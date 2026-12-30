@@ -783,6 +783,10 @@ PONY_API int pony_init(int argc, char** argv)
     exit(BAD_OPTION_EXIT_CODE);
   }
 
+  // The runtime can also start a thread for asynchronous I/O and one for
+  // tracing.
+  ponyint_thread_fit_stack_size(opt.threads + 2);
+
 #ifndef USE_RUNTIMESTATS
   if(opt.stats_interval != UINT32_MAX)
     printf("Printing runtime stats requires building with RUNTIMESTATS enabled. Ignoring.\n");

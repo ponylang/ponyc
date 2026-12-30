@@ -195,6 +195,9 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset windows-arm64-debug -R pony-mutate-tests
+      - name: Test the stack size of the tools
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset windows-arm64-debug -R '^tool-stack-'
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -259,6 +262,9 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-mutate-tests
+      - name: Test the stack size of the tools
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R '^tool-stack-'
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -409,6 +415,9 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-mutate-tests
+      - name: Test the stack size of the tools
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R '^tool-stack-'
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -552,6 +561,15 @@ jobs:
             -w /home/pony/project \
             ${{ matrix.image }} \
             ctest --preset armv8-a-debug -R pony-mutate-tests
+      - name: Test the stack size of the tools
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          docker run --rm \
+            --user pony \
+            -v ${{ github.workspace }}:/home/pony/project \
+            -w /home/pony/project \
+            ${{ matrix.image }} \
+            ctest --preset armv8-a-debug -R '^tool-stack-'
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.

@@ -368,6 +368,7 @@ jobs:
           ctest --preset x86-64-debug -R pony-lint-tests
           ctest --preset x86-64-debug -R pony-lsp-tests
           ctest --preset x86-64-debug -R pony-mutate-tests
+          ctest --preset x86-64-debug -R '^tool-stack-'
           EOF
       - name: Shutdown VM
         if: ${{ always() && hashFiles('.libs-cache-miss') == '' }}
@@ -493,6 +494,7 @@ jobs:
           ctest --preset x86-64-debug -R pony-lint-tests
           ctest --preset x86-64-debug -R pony-lsp-tests
           ctest --preset x86-64-debug -R pony-mutate-tests
+          ctest --preset x86-64-debug -R '^tool-stack-'
           # native sanitizer link smoke test — see the script for details.
           sh .ci-scripts/freebsd-sanitizer-smoke.sh
           # use=coverage smoke test — see the script for details. Both smokes
@@ -598,6 +600,9 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-mutate-tests
+      - name: Test the stack size of the tools
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R '^tool-stack-'
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -729,6 +734,7 @@ jobs:
           ctest --preset x86-64-debug -R pony-lint-tests
           ctest --preset x86-64-debug -R pony-lsp-tests
           ctest --preset x86-64-debug -R pony-mutate-tests
+          ctest --preset x86-64-debug -R '^tool-stack-'
           # gcc use=coverage smoke test — see the script for details. It does a
           # clean + reconfigure of the debug build with use=coverage, so it runs
           # last, after the release tests that depend on the prior builds.

@@ -959,12 +959,12 @@ if (PONY_CROSS_LIBPONYRT)
     # cross toolchain -- exercised by the cross-compile CI (see #5588 cross work).
     install(TARGETS libponyrt DESTINATION ${PONY_INSTALL_LIBDIR})
 else()
+    # The compiler's stack size in bytes. The user's limits can make a stack
+    # smaller.
+    set(PONY_COMPILER_STACK_SIZE 268435456)
     add_subdirectory(src/libponyc)
     add_subdirectory(src/libponylto)
     add_subdirectory(src/libponyrt)
-    # The compiler's stack size in bytes. On POSIX, src/ponyc/main.cc adjusts it
-    # to the user's limits.
-    set(PONY_COMPILER_STACK_SIZE 268435456)
     add_subdirectory(src/ponyc-compiler)
     add_subdirectory(src/ponylink)
 
@@ -1089,7 +1089,7 @@ else()
         WATCH ${CMAKE_SOURCE_DIR}/tools/pony-mutate)
 
     # On-demand aggregate: build every self-hosted tool test in one target. Run
-    # `cmake --build <dir> --target tool-tests` before `ctest -L tools`.
+    # `cmake --build <dir> --target tools tool-tests` before `ctest -L tools`.
     set(PONY_TOOL_TESTS
         pony-compiler-tests pony-doc-tests pony-lint-tests pony-lsp-tests
         pony-dep-tests pony-agent-server-tests pony-mutate-tests)
@@ -1234,6 +1234,18 @@ else()
     else()
         set(_build_config_args "")
     endif()
+    function(add_binary_is_current_test _name _target _aggregate _inputs)
+        add_test(NAME ${_name}-binary-is-current
+            COMMAND ${CMAKE_COMMAND}
+                -DINPUTS_FILE=${_inputs}
+                -DTARGET=${_target}
+                -DAGGREGATE=${_aggregate}
+                -DBUILD_DIR=${CMAKE_BINARY_DIR}
+                ${_build_config_args}
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckPonyBinaryCurrent.cmake)
+        set_tests_properties(${_name}-binary-is-current PROPERTIES
+            FIXTURES_SETUP ${_name}-binary LABELS tools)
+    endfunction()
     foreach(_tool_test IN LISTS PONY_TOOL_TESTS)
         get_property(_inputs_file GLOBAL PROPERTY
             PONY_BINARY_INPUTS_FILE_${_tool_test})
@@ -1242,19 +1254,52 @@ else()
                 "add_pony_binary call has that NAME. Its add_pony_binary target "
                 "and NAME must both be ${_tool_test}.")
         endif()
-        add_test(NAME ${_tool_test}-binary-is-current
-            COMMAND ${CMAKE_COMMAND}
-                -DINPUTS_FILE=${_inputs_file}
-                -DTARGET=${_tool_test}
-                -DAGGREGATE=${PONY_TOOL_TESTS_TARGET}
-                -DBUILD_DIR=${CMAKE_BINARY_DIR}
-                ${_build_config_args}
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckPonyBinaryCurrent.cmake)
-        set_tests_properties(${_tool_test}-binary-is-current PROPERTIES
-            FIXTURES_SETUP ${_tool_test}-binary LABELS tools)
+        add_binary_is_current_test(${_tool_test} ${_tool_test}
+            ${PONY_TOOL_TESTS_TARGET} ${_inputs_file})
         set_tests_properties(${_tool_test} PROPERTIES
             FIXTURES_REQUIRED ${_tool_test}-binary)
     endforeach()
+
+    # On a computer with many CPUs, a 32-bit address space has no room for the
+    # stacks that these tests need.
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        # pony-mutate doesn't run the compiler in its own process.
+        set(_compiling_tools ${PONY_TOOLS})
+        list(REMOVE_ITEM _compiling_tools tools.pony-mutate)
+        list(TRANSFORM _compiling_tools REPLACE "^tools\\." "")
+        foreach(_tool IN LISTS _compiling_tools)
+            get_property(_inputs_file GLOBAL PROPERTY
+                PONY_BINARY_INPUTS_FILE_${_tool})
+            if(NOT _inputs_file)
+                message(FATAL_ERROR "PONY_TOOLS lists tools.${_tool}, but no "
+                    "add_pony_binary call has the NAME ${_tool}.")
+            endif()
+            add_binary_is_current_test(${_tool} tools.${_tool} tools
+                ${_inputs_file})
+            add_test(NAME tool-stack-${_tool}
+                COMMAND ${CMAKE_COMMAND}
+                    -DTOOL=${_tool}
+                    -DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+                    -DBINDIR=${PONY_OUTPUT_DIR}
+                    -DPACKAGES=${CMAKE_SOURCE_DIR}/packages
+                    -DWORKDIR=${PONY_OUTPUT_DIR}
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunToolStack.cmake)
+            set_tests_properties(tool-stack-${_tool} PROPERTIES
+                FIXTURES_REQUIRED ${_tool}-binary LABELS tools)
+        endforeach()
+
+        # A tool has to start when stacks of the size that it sets don't fit in
+        # the user's limit. The stacks of one scheduler thread, the async I/O
+        # thread and the tracing thread take more than this limit. A sanitizer's
+        # own memory does too.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PONY_SANITIZERS_ENABLED)
+            add_test(NAME tool-stack-low-memory
+                COMMAND sh -c "ulimit -v 700000 && exec \"$0\" --ponymaxthreads 1 --version"
+                    ${PONY_OUTPUT_DIR}/pony-lint)
+            set_tests_properties(tool-stack-low-memory PROPERTIES
+                FIXTURES_REQUIRED pony-lint-binary LABELS tools)
+        endif()
+    endif()
 
     get_property(_tool_inputs GLOBAL PROPERTY PONY_BINARY_INPUTS_FILE_pony-lint)
     get_property(_test_inputs GLOBAL PROPERTY PONY_BINARY_INPUTS_FILE_pony-mutate-tests)

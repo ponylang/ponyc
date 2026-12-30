@@ -1,7 +1,8 @@
 # ctest wrapper: check that subtype checks of long chains of types fit in a
-# stack of STACK_KB. The tools that check types, such as pony-lint, do it on a
-# thread whose stack they can't choose. Runs the compiler itself, because the
-# ponyc driver raises the limit for it.
+# stack of STACK_KB. The ponyc driver and the tools that check types, such as
+# pony-lint, set a larger stack size, but the user's limits can make the stack
+# smaller. This runs the compiler itself, because the driver would raise the
+# limit.
 #
 # If this fails after a change to the functions that call one another for each
 # type of the chain (from is_part_sub_part to the check_fun_* functions in

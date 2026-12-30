@@ -469,7 +469,8 @@ static __pony_thread_local bool short_checks = false;
 // METHODS_DEPTH more for each two types whose methods it compares, because that
 // takes more of the C stack. Another value would change where the guard stops,
 // and with it which programs compile. In a debug build, a depth of 500 has to
-// fit in 1 MB, the stack of pony-lsp's threads on Windows (see
+// fit in 1 MB, the default size of a thread's stack on Windows, because a Pony
+// program that uses libponyc can check types on such a thread (see
 // SUBTYPE_DEPTH_LIMIT). An isolated check goes on counting, because it's on the
 // same stack. The guard adds how deep the types nest, because copying a type
 // takes a call for each level.

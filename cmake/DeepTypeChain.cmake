@@ -2,7 +2,8 @@
 # interface that each start a chain of _length more, where the check of each
 # class against its interface runs inside the check of the pair before it. A
 # test that needs the check to overflow a stack has to pass a _length that does
-# that. With a shorter chain, the test passes whatever ponyc does.
+# that. With a shorter chain, the test passes whatever stack ponyc or the tool
+# has.
 function(write_deep_type_chain _dir _length)
     set(_program "")
 

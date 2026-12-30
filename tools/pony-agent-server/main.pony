@@ -3,6 +3,8 @@ use "files"
 use "path:../lib/ponylang/pony_compiler/"
 use "pony_compiler"
 
+use @use_compiler_stack_size[None]()
+
 actor Main
   new create(env: Env) =>
     let cs =
@@ -89,6 +91,9 @@ actor Main
 
     let server = AgentServer(env, argv0, user_flags)
     server.compile(file_path)
+
+  fun @runtime_override_defaults(rto: RuntimeOptions) =>
+    @use_compiler_stack_size()
 
   fun _print_queries(env: Env) =>
     env.out.print(QueryHelp())

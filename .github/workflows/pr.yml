@@ -286,6 +286,9 @@ jobs:
       - name: Test pony-agent-server
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset debug -R pony-agent-server-tests
+      - name: Test the stack size of the tools
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ctest --preset debug -R '^tool-stack-'
       - name: Test pony-mutate
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset debug -R '^(pony-mutate-tests|mutation-reports)$'

@@ -1,4 +1,4 @@
-# ctest fixture: fail when a binary that add_pony_binary builds on demand is
+# ctest fixture: fail when a binary that add_pony_binary builds is
 # missing, older than one of its inputs, or has an input that doesn't exist, so
 # its test doesn't run a stale binary.
 #

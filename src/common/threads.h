@@ -2,6 +2,8 @@
 #define PLATFORM_THREADS_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 /** Multithreading support.
  *
@@ -45,6 +47,26 @@ uint32_t ponyint_numa_core_list(cpu_set_t* hw_cpus, cpu_set_t* ht_cpus,
 
 uint32_t ponyint_numa_node_of_cpu(uint32_t cpu);
 #endif
+
+/** Sets the stack size, in bytes, of the threads that ponyint_thread_create
+ * starts after this call. 0 means the default size.
+ *
+ * On Windows, the default is the size in the executable's header. On other
+ * platforms, it is the soft limit RLIMIT_STACK if that limit is usable: finite,
+ * large enough for a thread, and at most SIZE_MAX. Otherwise it is the C
+ * library's default. A usable soft limit that is larger than the size set here
+ * replaces it. Emscripten always uses the C library's default.
+ */
+void ponyint_thread_set_stack_size(size_t size);
+
+/** Reduces the size that ponyint_thread_set_stack_size set, so that a thread
+ * can start with it and the stacks of this many threads take at most a quarter
+ * of the memory that the process can map. The rest is for the program. A size
+ * below 2 MB, set or reduced, becomes the default size. A larger usable soft
+ * limit still replaces the reduced size. On Windows and Emscripten, the size
+ * doesn't change. Call this before the threads start.
+ */
+void ponyint_thread_fit_stack_size(uint32_t threads);
 
 bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
   uint32_t cpu, void* arg);
