@@ -1528,12 +1528,19 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   }
 
   ast_t* wl_type = consume_binding_type(fl_type, opt);
+  ast_t* unwrapped_left = unwrap_pattern(left);
+  bool is_inferred_local = ((ast_id(unwrapped_left) == TK_VAR) ||
+    (ast_id(unwrapped_left) == TK_LET)) &&
+    ast_checkflag(unwrapped_left, AST_FLAG_INFERRED_TYPE);
+  bool indet_err = false;
+  ast_t* recovered_left_type = (!is_inferred_local && (wl_type != NULL)) ?
+    recovered_newref_type(wl_type, right, &indet_err, opt) : NULL;
 
-  ast_t* recovered_left_type = (wl_type != NULL) ?
-    recovered_newref_type(wl_type, right, opt) : NULL;
-
-  if(recovered_left_type != NULL)
-    r_type = recovered_left_type;
+  if(indet_err)
+  {
+    free_assign_types(fl_type, wl_type, recovered_left_type);
+    return false;
+  }
 
   bool retyped = false;
   errorframe_t info = NULL;
@@ -1563,7 +1570,16 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  bool fits = is_subtype(r_type, wl_type, &info, opt);
+  bool fits = false;
+
+  if((recovered_left_type != NULL) &&
+    is_subtype(recovered_left_type, wl_type, NULL, opt))
+  {
+    r_type = recovered_left_type;
+    fits = true;
+  } else {
+    fits = is_subtype(r_type, wl_type, &info, opt);
+  }
 
   if(!fits && assume_complete_this(opt, right))
   {
@@ -1572,25 +1588,43 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     fits = is_subtype(r_type, wl_type, &info, opt);
   }
 
-  if(!fits &&
-    !(retyped = control_retype_to_fit(opt, right, wl_type, CONTROL_FIT_NORMAL,
-      &info)))
+  if(fits && !is_inferred_local &&
+    !control_check_newref_indeterminate(opt, right, wl_type))
   {
-    ast_error_frame(&frame, ast, "right side must be a subtype of left side");
-
-    if(ast_checkflag(ast_type(right), AST_FLAG_INCOMPLETE))
-      ast_error_frame(&frame, right,
-        "this might be possible if all fields were already defined");
-
-    final_tag_note(opt, &frame, right);
-    suggest_consume(opt, right, wl_type, &info);
-    add_maybe_consumed_notes(opt, &frame, &info, right);
-
-    viewpoint_adaptation_info(&frame, right, r_type, wl_type, opt);
-    errorframe_append(&frame, &info);
-    errorframe_report(&frame, opt->check.errors);
+    errorframe_discard(&info);
     free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
+  }
+
+  if(!fits)
+  {
+    control_value_fit_t retype_res = control_retype_to_fit_ex(opt, right,
+      wl_type, CONTROL_FIT_NORMAL, false, &info);
+
+    if(retype_res == CONTROL_VALUE_FIT_OK)
+    {
+      retyped = true;
+    } else if(retype_res == CONTROL_VALUE_FIT_ERROR) {
+      errorframe_discard(&info);
+      free_assign_types(fl_type, wl_type, recovered_left_type);
+      return false;
+    } else {
+      ast_error_frame(&frame, ast, "right side must be a subtype of left side");
+
+      if(ast_checkflag(ast_type(right), AST_FLAG_INCOMPLETE))
+        ast_error_frame(&frame, right,
+          "this might be possible if all fields were already defined");
+
+      final_tag_note(opt, &frame, right);
+      suggest_consume(opt, right, wl_type, &info);
+      add_maybe_consumed_notes(opt, &frame, &info, right);
+
+      viewpoint_adaptation_info(&frame, right, r_type, wl_type, opt);
+      errorframe_append(&frame, &info);
+      errorframe_report(&frame, opt->check.errors);
+      free_assign_types(fl_type, wl_type, recovered_left_type);
+      return false;
+    }
   }
 
   if(retyped)
@@ -1602,7 +1636,6 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  ast_t* unwrapped_left = unwrap_pattern(left);
   bool ok_mutable = safe_to_mutate(left);
   if(!ok_mutable)
   {

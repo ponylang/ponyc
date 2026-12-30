@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 #include <expr/call.h>
+#include <expr/control.h>
 #include <type/alias.h>
 #include <type/cap.h>
 #include <type/viewpoint.h>
@@ -4830,7 +4831,7 @@ TEST_F(RecoverTest, CantAutoRecover_VaryingOrNonQualifyingTarget)
     "  new create() => None\n"
     "class G[T: Any #read]\n"
     "  fun make(y: T): T =>\n"
-    "    iftype T <: Foo val then Foo else y end";
+    "    iftype T <: Foo #read then Foo else y end";
 
   TEST_ERRORS_1(src4, "function body isn't the result type");
 
@@ -4928,12 +4929,12 @@ TEST_F(RecoverTest, CantAutoRecover_VaryingOrNonQualifyingTarget)
   TearDown();
   SetUp();
 
-  // Uniform-capability viewpoint whose leaf is a type parameter, not a nominal.
+  // Non-uniform viewpoint whose leaf is a type parameter.
   const char* src12 =
     "class Key\n"
     "class Foo\n"
     "  new create() => None\n"
-    "class GArrowLeaf[A: Key val, T: Foo val]\n"
+    "class GArrowLeaf[A: Key #read, T: Foo ref]\n"
     "  fun make(): A->T => Foo";
 
   TEST_ERRORS_1(src12, "function body isn't the result type");
@@ -9874,5 +9875,1490 @@ TEST_F(RecoverTest, CantAutoRecover_ZeroInstantiationsVacuousTarget)
     ast_t* res = newref_target_type(obj_alias, NULL, &opt);
     EXPECT_EQ((void*)NULL, res);
     ast_free_unattached(res);
+  }
+}
+
+
+TEST_F(RecoverTest, CanAutoRecover_ConstructableTypeParamCtor)
+{
+  const char* src =
+    "class Boxed\n"
+    "class Arg\n"
+    "  new ref create() => None\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "interface MakeTrn\n"
+    "  new trn create()\n"
+    "interface MakeBox\n"
+    "  new box create()\n"
+    "interface MakeArg\n"
+    "  new ref create(x: Arg val)\n"
+    "interface MakeTrnArg\n"
+    "  new ref create(x: Arg trn)\n"
+    "interface MakeGen\n"
+    "  new ref make[X: Any #any]()\n"
+    "class CMake is Make\n"
+    "  new ref create() => None\n"
+    "class CMakeTrn is MakeTrn\n"
+    "  new trn create() => None\n"
+    "class CMakeBox is MakeBox\n"
+    "  new box create() => None\n"
+    "class CMakeArg is MakeArg\n"
+    "  new ref create(x: Arg val) => None\n"
+    "class CMakeTrnArg is MakeTrnArg\n"
+    "  new ref create(x: Arg trn) => None\n"
+    "class CMakeGen is MakeGen\n"
+    "  new ref make[X: Any #any]() => None\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "type Id[X: Any #any] is X\n"
+    "class Holder[A: Any #any]\n"
+    "  var f: A\n"
+    "  new create(init: A) => f = consume init\n"
+    "primitive Example\n"
+    "  fun to_iface[A: Make #read](): Make val =>\n"
+    "    A.create()\n"
+    "  fun to_explicit[A: Make #read](): A val =>\n"
+    "    A.create()\n"
+    "  fun to_fixed[A: Make val](): A =>\n"
+    "    A.create()\n"
+    "  fun to_narrowed[A: Make #read](fallback: A): A =>\n"
+    "    iftype A <: Make val then A.create() else fallback end\n"
+    "  fun nominal_to_narrowed[T: Any #read](y: T): T =>\n"
+    "    iftype T <: Foo val then Foo else y end\n"
+    "  fun arrow_tp_leaf[A: Boxed val, T: Foo val](): A->T =>\n"
+    "    Foo\n"
+    "  fun lift_iso[A: Make #read](): A iso^ =>\n"
+    "    A.create()\n"
+    "  fun lift_trn[A: Make #read](): A trn^ =>\n"
+    "    A.create()\n"
+    "  fun lift_trn_to_iso[A: MakeTrn #any](): A iso^ =>\n"
+    "    A.create()\n"
+    "  fun lift_trn_to_val[A: MakeTrn #any](): A val =>\n"
+    "    A.create()\n"
+    "  fun lift_box_to_val[A: MakeBox #any](): A val =>\n"
+    "    A.create()\n"
+    // Declared single-cap constraints whose constructor results canonicalize
+    // to unmodified `A`, `A^`, or `A!`, including under an unsatisfiable
+    // method specialization guard.
+    "  fun canon_ref_val[A: Make ref](): A val =>\n"
+    "    A.create()\n"
+    "  fun canon_trn_iso[A: MakeTrn trn](): A iso^ =>\n"
+    "    A.create()\n"
+    "  fun canon_trn_val[A: MakeTrn trn](): A val =>\n"
+    "    A.create()\n"
+    "  fun canon_box_val[A: MakeBox trn](): A val =>\n"
+    "    A.create()\n"
+    "  fun canon_guard[A: Make ref](): Make val =>\n"
+    "    A.create()\n"
+    "  fun canon_guard[A: Make ref](): Make val iftype A <: Make val =>\n"
+    "    A.create()\n"
+    "  fun val_recv_plain[A: Make #read](a: A): A val =>\n"
+    "    a.create()\n"
+    "  fun val_recv_box[A: Make #read](a: A box): A iso^ =>\n"
+    "    a.create()\n"
+    "  fun val_recv_tag[A: Make #read](a: A tag): A trn^ =>\n"
+    "    a.create()\n"
+    "  fun box val_recv_this[A: Make #read](a: this->A): A val =>\n"
+    "    a.create()\n"
+    "  fun qualified_gen[A: MakeGen #read](): A iso^ =>\n"
+    "    A.make[U8]()\n"
+    "  fun safe_iso_arg[A: MakeArg #read](x: Arg val): A iso^ =>\n"
+    "    A.create(x)\n"
+    "  fun safe_trn_arg[A: MakeTrnArg #read](x: Arg trn): A val =>\n"
+    "    A.create(consume x)\n"
+    "  fun safe_trn_target_arg[A: MakeTrnArg #read](x: Arg trn): A trn^ =>\n"
+    "    A.create(consume x)\n"
+    "  fun def_param[A: Make val](x: A = A.create()): A =>\n"
+    "    x\n"
+    "  fun alias_target[A: Make val](): Id[A] =>\n"
+    "    A.create()\n"
+    "  fun iso_field_assign[A: Make val](h: Holder[A] iso, c: Bool) =>\n"
+    "    h.f = A.create()\n"
+    "    h.f = if c then A.create() else A.create() end\n"
+    "  fun trn_field_assign[A: Make val](h: Holder[A] trn, c: Bool) =>\n"
+    "    h.f = A.create()\n"
+    "    h.f = if c then A.create() else A.create() end\n"
+    "  fun non_return_union[A: Make #any](): None =>\n"
+    "    let x: (A iso | A val) = A.create()\n"
+    "    let arr: Array[(A iso | A val)] = [as (A iso | A val): A.create()]\n"
+    "    _take_union[A](A.create())\n"
+    "    None\n"
+    "  fun _take_union[A: Make #any](x: (A iso | A val)) => None\n"
+    "  fun uniform_view[A: Make #read, B: Boxed val](): B->A ref =>\n"
+    "    A.create()\n"
+    "  fun uniform_view_clears_eph[A: Make #read, B: Boxed val]():\n"
+    "    B->A iso^\n"
+    "  =>\n"
+    "    A.create()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Example.to_iface[CMake ref]()\n"
+    "    Example.to_explicit[CMake ref]()\n"
+    "    Example.to_fixed[CMake val]()\n"
+    "    Example.to_narrowed[CMake val](recover CMake end)\n"
+    "    Example.nominal_to_narrowed[Foo val](recover Foo end)\n"
+    "    Example.arrow_tp_leaf[Boxed val, Foo val]()\n"
+    "    Example.lift_iso[CMake ref]()\n"
+    "    Example.lift_trn[CMake ref]()\n"
+    "    Example.lift_trn_to_iso[CMakeTrn trn]()\n"
+    "    Example.lift_trn_to_val[CMakeTrn trn]()\n"
+    "    Example.lift_box_to_val[CMakeBox box]()\n"
+    "    Example.canon_ref_val[CMake ref]()\n"
+    "    Example.canon_trn_iso[CMakeTrn trn]()\n"
+    "    Example.canon_trn_val[CMakeTrn trn]()\n"
+    "    Example.canon_box_val[CMakeBox trn]()\n"
+    "    Example.canon_guard[CMake ref]()\n"
+    "    Example.val_recv_plain[CMake ref](CMake)\n"
+    "    Example.val_recv_box[CMake ref](CMake)\n"
+    "    Example.val_recv_tag[CMake ref](CMake)\n"
+    "    Example.val_recv_this[CMake ref](CMake)\n"
+    "    Example.qualified_gen[CMakeGen ref]()\n"
+    "    Example.safe_iso_arg[CMakeArg ref](recover Arg end)\n"
+    "    Example.safe_trn_arg[CMakeTrnArg ref](recover Arg end)\n"
+    "    Example.safe_trn_target_arg[CMakeTrnArg ref](recover Arg end)\n"
+    "    Example.def_param[CMake val]()\n"
+    "    Example.alias_target[CMake val]()\n"
+    "    Example.iso_field_assign[CMake val](\n"
+    "      recover Holder[CMake val](recover CMake end) end, true)\n"
+    "    Example.trn_field_assign[CMake val](\n"
+    "      recover trn Holder[CMake val](recover CMake end) end, true)\n"
+    "    Example.non_return_union[CMake ref]()\n"
+    "    Example.uniform_view[CMake ref, Boxed val]()\n"
+    "    Example.uniform_view_clears_eph[CMake ref, Boxed val]()\n";
+
+  TEST_COMPILE_IR(src);
+
+  // Direct API test for flattened union leaves of constructable type-parameter
+  // constructor calls, including non-lifting B: MakeIso #any*.
+  {
+    const char* api_src =
+      "interface MakeRef\n"
+      "  new ref create()\n"
+      "interface MakeIso\n"
+      "  new iso create()\n"
+      "class G[A: MakeRef #any, B: MakeIso #any*]\n"
+      "  fun f(u_ref_val: (A ref | A val),\n"
+      "    u_ref_iso: (A ref | A iso^),\n"
+      "    u_iso_trn: (A iso^ | A trn^),\n"
+      "    u_ref_tag: (A ref | A tag),\n"
+      "    u_canon_ref: (B | B ref),\n"
+      "    t_iso: A iso^, t_trn: A trn^, t_val: A val,\n"
+      "    b_iso: B iso^, b_trn: B trn^, b_val: B val)\n"
+      "  =>\n"
+      "    let c_a = A.create()\n"
+      "    let c_b = B.create()\n"
+      "    None\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(api_src);
+
+    ast_t* c_a = lookup_type("G");
+    ASSERT_NE((void*)NULL, c_a);
+    ast_t* call_a = NULL;
+    ast_t* call_b = NULL;
+    ast_t* g_f = lookup_in(c_a, "f");
+    ASSERT_NE((void*)NULL, g_f);
+    ast_t* body = ast_childidx(g_f, 7);
+
+    for(ast_t* s = ast_child(body); s != NULL; s = ast_sibling(s))
+    {
+      if(ast_id(s) != TK_ASSIGN)
+        continue;
+
+      ast_t* lhs = ast_child(s);
+      ast_t* rhs = ast_childidx(s, 1);
+
+      if(ast_id(lhs) == TK_LET)
+      {
+        const char* name = ast_name(ast_child(lhs));
+
+        if(strcmp(name, "c_a") == 0)
+          call_a = rhs;
+        else if(strcmp(name, "c_b") == 0)
+          call_b = rhs;
+      }
+    }
+
+    ASSERT_NE((void*)NULL, call_a);
+    ASSERT_NE((void*)NULL, call_b);
+
+    ast_t* t_iso = type_of("t_iso");
+    ast_t* t_trn = type_of("t_trn");
+    ast_t* t_val = type_of("t_val");
+    ast_t* b_iso = type_of("b_iso");
+    ast_t* b_trn = type_of("b_trn");
+    ast_t* b_val = type_of("b_val");
+    ast_t* orig_a = ast_dup(ast_type(call_a));
+    ast_t* orig_b = ast_dup(ast_type(call_b));
+
+    ast_settype(call_a, ast_dup(type_of("u_ref_val")));
+    ast_t* r = recovered_newref_type(t_val, call_a, NULL, &opt);
+    ASSERT_NE((void*)NULL, r);
+    EXPECT_EQ(TK_VAL, type_cap(r));
+    ast_free_unattached(r);
+    EXPECT_EQ((void*)NULL, recovered_newref_type(t_iso, call_a, NULL, &opt));
+    EXPECT_EQ((void*)NULL, recovered_newref_type(t_trn, call_a, NULL, &opt));
+
+    ast_settype(call_a, ast_dup(type_of("u_ref_iso")));
+    r = recovered_newref_type(t_iso, call_a, NULL, &opt);
+    ASSERT_NE((void*)NULL, r);
+    EXPECT_EQ(TK_ISO, type_cap(r));
+    EXPECT_EQ(TK_EPHEMERAL, type_eph(r));
+    ast_free_unattached(r);
+    r = recovered_newref_type(t_trn, call_a, NULL, &opt);
+    ASSERT_NE((void*)NULL, r);
+    EXPECT_EQ(TK_TRN, type_cap(r));
+    EXPECT_EQ(TK_EPHEMERAL, type_eph(r));
+    ast_free_unattached(r);
+    r = recovered_newref_type(t_val, call_a, NULL, &opt);
+    ASSERT_NE((void*)NULL, r);
+    EXPECT_EQ(TK_VAL, type_cap(r));
+    ast_free_unattached(r);
+
+    ast_settype(call_a, ast_dup(type_of("u_iso_trn")));
+    r = recovered_newref_type(t_iso, call_a, NULL, &opt);
+    ASSERT_NE((void*)NULL, r);
+    EXPECT_EQ(TK_ISO, type_cap(r));
+    ast_free_unattached(r);
+    r = recovered_newref_type(t_val, call_a, NULL, &opt);
+    ASSERT_NE((void*)NULL, r);
+    EXPECT_EQ(TK_VAL, type_cap(r));
+    ast_free_unattached(r);
+    EXPECT_EQ((void*)NULL, recovered_newref_type(t_trn, call_a, NULL, &opt));
+
+    ast_settype(call_a, ast_dup(type_of("u_ref_tag")));
+    EXPECT_EQ((void*)NULL, recovered_newref_type(t_iso, call_a, NULL, &opt));
+    EXPECT_EQ((void*)NULL, recovered_newref_type(t_trn, call_a, NULL, &opt));
+    EXPECT_EQ((void*)NULL, recovered_newref_type(t_val, call_a, NULL, &opt));
+    ast_settype(call_a, orig_a);
+
+    // Plain B has #any*, not iso^, so (B | B ref) cannot lift.
+    // Also B.create() (new iso create()) never lifts.
+    EXPECT_EQ((void*)NULL, recovered_newref_type(b_iso, call_b, NULL, &opt));
+    EXPECT_EQ((void*)NULL, recovered_newref_type(b_val, call_b, NULL, &opt));
+    ast_settype(call_b, ast_dup(type_of("u_canon_ref")));
+    EXPECT_EQ((void*)NULL, recovered_newref_type(b_iso, call_b, NULL, &opt));
+    ast_settype(call_b, orig_b);
+  }
+
+  {
+    const char* canon_src =
+      "interface Make\n"
+      "  new ref create()\n"
+      "interface MakeTrn\n"
+      "  new trn create()\n"
+      "interface MakeBox\n"
+      "  new box create()\n"
+      "interface MakeIso\n"
+      "  new iso create()\n"
+      "type Aliased[X: Any #any*] is X!\n"
+      "class G[T: Make val, B: MakeIso #any*, M: MakeTrn #any,\n"
+      "  R: Make ref, K: MakeTrn trn, X: MakeBox trn]\n"
+      "  fun f(t_ref: T ref, t_box: T box, t_tag: T tag,\n"
+      "    t_iso_bang: T iso!, t_trn_bang: T trn!,\n"
+      "    b_iso_t: B iso, m_trn_t: M trn,\n"
+      "    r_val: R val, k_iso: K iso, x_val: X val)\n"
+      "  =>\n"
+      "    let c_m = M.create()\n"
+      "    let c_r = R.create()\n"
+      "    let c_k = K.create()\n"
+      "    let c_x = X.create()\n"
+      "    iftype B <: MakeIso iso^ then\n"
+      "      let u_b: (B | B ref) = B.create()\n"
+      "      let u_b_series: (Aliased[B]^ | B ref) = B.create()\n"
+      "      let u_b_tag: (B | B tag) = B.create()\n"
+      "      let c_b = B.create()\n"
+      "      None\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(canon_src);
+
+    // Explicit non-lifting caps on T: Make val must return NULL (never fall
+    // through to T's declared Make val constraint).
+    EXPECT_EQ((void*)NULL, newref_target_type(type_of("t_ref"), NULL, &opt));
+    EXPECT_EQ((void*)NULL, newref_target_type(type_of("t_box"), NULL, &opt));
+    EXPECT_EQ((void*)NULL, newref_target_type(type_of("t_tag"), NULL, &opt));
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("t_iso_bang"), NULL, &opt));
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("t_trn_bang"), NULL, &opt));
+
+    ast_t* u_b = type_of("u_b");
+    ast_t* u_b_series = type_of("u_b_series");
+    ast_t* u_b_tag = type_of("u_b_tag");
+    ast_t* b_iso_t = type_of("b_iso_t");
+    ast_t* m_trn_t = type_of("m_trn_t");
+    ast_t* r_val = type_of("r_val");
+    ast_t* k_iso = type_of("k_iso");
+    ast_t* x_val = type_of("x_val");
+    ASSERT_NE((void*)NULL, u_b);
+    ASSERT_NE((void*)NULL, u_b_series);
+    ASSERT_NE((void*)NULL, u_b_tag);
+    ASSERT_NE((void*)NULL, b_iso_t);
+    ASSERT_NE((void*)NULL, m_trn_t);
+    ASSERT_NE((void*)NULL, r_val);
+    ASSERT_NE((void*)NULL, k_iso);
+    ASSERT_NE((void*)NULL, x_val);
+    ast_t* g = lookup_type("G");
+    ast_t* gf = lookup_in(g, "f");
+    ast_t* body = ast_childidx(gf, 7);
+    ast_t* call_m = ast_childidx(ast_child(body), 1);
+    ast_t* stmt_r = ast_sibling(ast_child(body));
+    ast_t* stmt_k = ast_sibling(stmt_r);
+    ast_t* stmt_x = ast_sibling(stmt_k);
+    ast_t* call_r = ast_childidx(stmt_r, 1);
+    ast_t* call_k = ast_childidx(stmt_k, 1);
+    ast_t* call_x = ast_childidx(stmt_x, 1);
+    ASSERT_NE((void*)NULL, call_m);
+    ASSERT_NE((void*)NULL, call_r);
+    ASSERT_NE((void*)NULL, call_k);
+    ASSERT_NE((void*)NULL, call_x);
+    // Verify R.create(), K.create(), and X.create() actually canonicalized
+    // without a constructor conversion entry.
+    EXPECT_FALSE(cap_series_has_conversion(ast_type(call_r)));
+    EXPECT_FALSE(cap_series_has_conversion(ast_type(call_k)));
+    EXPECT_FALSE(cap_series_has_conversion(ast_type(call_x)));
+    EXPECT_EQ(TK_EPHEMERAL, type_eph(ast_type(call_k)));
+    EXPECT_EQ(TK_ALIASED, type_eph(ast_type(call_x)));
+    ast_t* r_rec = recovered_newref_type(r_val, call_r, NULL, &opt);
+    ASSERT_NE((void*)NULL, r_rec);
+    ast_free_unattached(r_rec);
+    ast_t* k_rec = recovered_newref_type(k_iso, call_k, NULL, &opt);
+    ASSERT_NE((void*)NULL, k_rec);
+    ast_free_unattached(k_rec);
+    ast_t* x_rec = recovered_newref_type(x_val, call_x, NULL, &opt);
+    ASSERT_NE((void*)NULL, x_rec);
+    ast_free_unattached(x_rec);
+    // trn constructor does not lift to trn.
+    EXPECT_EQ((void*)NULL, recovered_newref_type(m_trn_t, call_m, NULL, &opt));
+
+    // Positive non-empty cap_series replay for both target resolution and
+    // union constructor leaf capability replay (`Aliased[B]^` on iso^ -> iso^).
+    ast_t* b_series_target = ast_child(u_b_series);
+    ASSERT_NE((void*)NULL, b_series_target);
+    ast_t* series_unfolded = typealias_unfold(b_series_target);
+    ASSERT_NE((void*)NULL, series_unfolded);
+    EXPECT_FALSE(cap_series_empty(series_unfolded));
+    ast_t* series_res = newref_target_type(series_unfolded, NULL, &opt);
+    ASSERT_NE((void*)NULL, series_res);
+    EXPECT_EQ(TK_ISO, type_cap(series_res));
+    ast_free_unattached(series_res);
+    ast_free_unattached(series_unfolded);
+
+    ast_t* iftype_set = ast_sibling(stmt_x);
+    ast_t* then_body = ast_childidx(ast_child(iftype_set), 2);
+    ast_t* call_b = NULL;
+
+    for(ast_t* s = ast_child(then_body); s != NULL; s = ast_sibling(s))
+    {
+      if((ast_id(s) == TK_ASSIGN) && (ast_id(ast_child(s)) == TK_LET) &&
+        (strcmp(ast_name(ast_child(ast_child(s))), "c_b") == 0))
+        call_b = ast_childidx(s, 1);
+    }
+
+    ASSERT_NE((void*)NULL, call_b);
+    ast_t* orig_b = ast_dup(ast_type(call_b));
+    ast_settype(call_b, ast_dup(u_b));
+    ast_t* r = recovered_newref_type(b_iso_t, call_b, NULL, &opt);
+    ASSERT_NE((void*)NULL, r);
+    ast_free_unattached(r);
+
+    ast_t* u_b_series_unfolded = ast_dup(u_b_series);
+    ast_t* first_mem = ast_child(u_b_series_unfolded);
+    ast_t* unfolded_mem = typealias_unfold(first_mem);
+    ASSERT_NE((void*)NULL, unfolded_mem);
+    EXPECT_FALSE(cap_series_empty(unfolded_mem));
+    ast_replace(&first_mem, unfolded_mem);
+    ast_settype(call_b, u_b_series_unfolded);
+    r = recovered_newref_type(b_iso_t, call_b, NULL, &opt);
+    ASSERT_NE((void*)NULL, r);
+    ast_free_unattached(r);
+
+    // Explicit B tag member must not be mistaken for B's narrowed iso^ capset.
+    ast_settype(call_b, ast_dup(u_b_tag));
+    EXPECT_EQ((void*)NULL, recovered_newref_type(b_iso_t, call_b, NULL, &opt));
+    ast_settype(call_b, orig_b);
+  }
+
+  // Suggests an explicit recover for a constructable type-parameter
+  // constructor on an uncombinable union receiver.
+  {
+    const char* note_src =
+      "interface Make\n"
+      "  new ref create()\n"
+      "class TakeVal[A: Make #any]\n"
+      "  fun f(x: A val) => None\n"
+      "class TakeRef[A: Make #any]\n"
+      "  fun f(x: A ref) => None\n"
+      "primitive P\n"
+      "  fun call[A: Make #any](r: (TakeVal[A] | TakeRef[A])) =>\n"
+      "    r.f(A.create())\n";
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(note_src, "ir",
+      "argument not assignable to parameter",
+      "Perhaps you meant to put it in a 'recover' expression"));
+  }
+}
+
+
+TEST_F(RecoverTest, CanAutoRecover_SingleCapTypeParamTargets)
+{
+  const char* src =
+    "class Other\n"
+    "class Arg\n"
+    "  new ref create() => None\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "interface MakeArg\n"
+    "  new ref create(x: Arg val)\n"
+    "class CMake is Make\n"
+    "  new ref create() => None\n"
+    "class CMakeArg is MakeArg\n"
+    "  new ref create(x: Arg val) => None\n"
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  new ref create() => None\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Cell\n"
+    "trait BoxCell[X]\n"
+    "  new ref create()\n"
+    "class CVal is BoxCell[Cell val]\n"
+    "  new ref create() => None\n"
+    "class CRef is BoxCell[Cell ref]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    // Constructor call recovers from a declared single-cap constraint even
+    // inside an unsatisfiable iftype branch (with safe arg).
+    "  fun decl_unsat[T: MakeArg val](x: Arg val, fallback: T): T =>\n"
+    "    iftype T <: MakeArg ref then T.create(x) else fallback end\n"
+    "  fun decl_iso[T: Make iso](): T^ =>\n"
+    "    T.create()\n"
+    "  fun decl_trn[T: Make trn](): T^ =>\n"
+    "    T.create()\n"
+    "  fun narrowed_trn[T: Make #any](): T^ ? =>\n"
+    "    iftype T <: Make trn then T.create() else error end\n"
+    "  fun array_two_elem[T: Make val](): Array[T] =>\n"
+    "    [as T: T.create(); T.create()]\n"
+    // Indeterminate declared constraint resolved to val by active narrowing
+    // in both expression and return positions.
+    "  fun decl_indet_narrowed_yes[\n"
+    "    A: ((Impl ref & GrowTwo[U8] ref) | CMake val)](fallback: A): A\n"
+    "  =>\n"
+    "    iftype A <: CMake val then CMake else fallback end\n"
+    "  fun decl_indet_narrowed_yes_return[\n"
+    "    A: ((Impl ref & GrowTwo[U8] ref) | CMake val)](fallback: A): A\n"
+    "  =>\n"
+    "    iftype A <: CMake val then\n"
+    "      return CMake\n"
+    "    end\n"
+    "    fallback\n"
+    "  fun unnarrowed_corr[A: (CMake val | Other ref),\n"
+    "    B: (A & CMake #read)](): B\n"
+    "  =>\n"
+    "    B.create()\n"
+    "  fun fwd_narrow_iftype[A: Make #read, B: A](fb: B): B =>\n"
+    "    iftype A <: Make val then B.create() else fb end\n"
+    "  fun fwd_narrow_guard[A: Make #read, B: A](fb: B): B =>\n"
+    "    fb\n"
+    "  fun fwd_narrow_guard[A: Make #read, B: A](fb: B): B\n"
+    "    iftype A <: Make val\n"
+    "  =>\n"
+    "    B.create()\n"
+    // Modifier replay on narrowed single-cap target: B! on iso^ -> iso, and
+    // T^ on #any* narrowed to iso -> iso^.
+    "  fun narrowed_bang_iso_eph[A: Any #any*, B: (A & Make #any*)](\n"
+    "    fb: B!): B!\n"
+    "  =>\n"
+    "    iftype A <: (CMake iso^ | Other ref) then\n"
+    "      iftype B <: CMake #any* then B.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n"
+    "  fun star_hat_narrowed_iso[T: Make #any*](): T^ ? =>\n"
+    "    iftype T <: Make iso then T.create() else error end\n"
+    // #any* narrowed to iso (both iso^ and iso share base cap iso).
+    "  fun star_narrowed_iso[T: Make #any*](): T ? =>\n"
+    "    iftype T <: Make iso then T.create() else error end\n"
+    // Tuple-capable single-cap type parameter (Any val can be (U8, U8)).
+    "  fun tuple_single_cap[T: Any val](fb: T): T =>\n"
+    "    iftype T <: CMake val then CMake else fb end\n"
+    // Consistent declared-constraint recovery across declared-type positions
+    // inside an unsatisfiable narrowed branch.
+    "  fun _take_t[T: Any #any](x: T) => None\n"
+    "  fun decl_unsat_fallback[T: Make val](c: Bool, fb: T) =>\n"
+    "    iftype T <: Make ref then\n"
+    "      let x: T = T.create()\n"
+    "      _take_t[T](T.create())\n"
+    "      let y: T = if c then T.create() else fb end\n"
+    "      let arr: Array[T] = [as T: T.create()]\n"
+    "      None\n"
+    "    end\n"
+    // Explicit non-lifting cap on indeterminate T does not trigger
+    // indeterminate error, and untyped inferred locals do not either.
+    "  fun indet_explicit_box[T: Impl #read]() =>\n"
+    "    iftype T <: (Impl val & GrowTwo[U8] val) then\n"
+    "      let x: T box = Impl\n"
+    "      None\n"
+    "    end\n"
+    "  fun indet_untyped_local[A: (Impl #read & GrowTwo[U8] #read)](\n"
+    "    c: Bool, a: A)\n"
+    "  =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      let x = if c then a else A.create() end\n"
+    "      let y = A.create()\n"
+    "      None\n"
+    "    end\n"
+    // Top-level non-iftype control-flow bound arguments on partial
+    // applications are excluded from constructor recovery, so they do not
+    // fail with an indeterminate target error.
+    "class GuardPartial[A: (Impl #read & GrowTwo[U8] #read)]\n"
+    "  fun take(x: A) => None\n"
+    "  fun f(c: Bool, a: A) => None\n"
+    "  fun f(c: Bool, a: A) iftype A <: Impl ref =>\n"
+    "    this~take(if c then Impl else a end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.decl_unsat[CMakeArg val](recover Arg end,\n"
+    "      recover CMakeArg(recover Arg end) end)\n"
+    "    P.decl_iso[CMake iso]()\n"
+    "    P.decl_trn[CMake trn]()\n"
+    "    try P.narrowed_trn[CMake trn]()? end\n"
+    "    P.array_two_elem[CMake val]()\n"
+    "    P.decl_indet_narrowed_yes[CMake val](recover CMake end)\n"
+    "    P.decl_indet_narrowed_yes_return[CMake val](recover CMake end)\n"
+    "    P.unnarrowed_corr[CMake val, CMake val]()\n"
+    "    P.fwd_narrow_iftype[CMake val, CMake val](recover CMake end)\n"
+    "    P.fwd_narrow_guard[CMake val, CMake val](recover CMake end)\n"
+    "    P.narrowed_bang_iso_eph[CMake iso^, CMake iso^](recover CMake end)\n"
+    "    try P.star_hat_narrowed_iso[CMake iso]()? end\n"
+    "    try P.star_narrowed_iso[CMake iso]()? end\n"
+    "    P.tuple_single_cap[CMake val](recover CMake end)\n"
+    "    P.decl_unsat_fallback[CMake val](true, recover CMake end)\n";
+
+  TEST_COMPILE_IR(src);
+
+  // Subtype checking compares these targets against their syntactic `#read`
+  // cap, so verify target resolution and recovery directly.
+  {
+    const char* this_src =
+      "class Other\n"
+      "interface Make\n"
+      "  new ref create()\n"
+      "class CMake is Make\n"
+      "  new ref create() => None\n"
+      "class Cell\n"
+      "trait BoxCell[X]\n"
+      "  new ref create()\n"
+      "class CVal is BoxCell[Cell val]\n"
+      "  new ref create() => None\n"
+      "class CRef is BoxCell[Cell ref]\n"
+      "  new ref create() => None\n"
+      "trait HasOut[X]\n"
+      "trait HasIn[Y]\n"
+      "class PairVal is (HasOut[Cell val] & HasIn[Cell val])\n"
+      "  new ref create() => None\n"
+      "class PairMixed is (HasOut[Cell val] & HasIn[Cell box])\n"
+      "  new ref create() => None\n"
+      "primitive P\n"
+      "  fun narrowed_corr[A: (CMake val | Other ref),\n"
+      "    B: (A & Make #any)](b: B)\n"
+      "  =>\n"
+      "    iftype B <: CMake #read then\n"
+      "      let b_narrowed: B = b\n"
+      "      let c_b = B.create()\n"
+      "      None\n"
+      "    end\n"
+      "  fun box prim_direct[\n"
+      "    A: (BoxCell[this->Cell ref] #read & (CRef ref | CVal val))](\n"
+      "    p_direct: A)\n"
+      "  =>\n"
+      "    None\n"
+      "  fun box prim_narrowed[A: BoxCell[this->Cell ref] #read](a: A) =>\n"
+      "    iftype A <: (CRef ref | CVal val) then\n"
+      "      let p_narrowed: A = a\n"
+      "      None\n"
+      "    end\n"
+      "  fun box prim_trans[A: BoxCell[this->Cell ref] #read,\n"
+      "    B: (A & (CRef ref | CVal val))](p_trans: B)\n"
+      "  =>\n"
+      "    None\n"
+      "  fun box prim_lambda[\n"
+      "    A: (BoxCell[this->Cell ref] #read & (CRef ref | CVal val))]():\n"
+      "    {(A)}\n"
+      "  =>\n"
+      "    {(p_lam: A) => None}\n"
+      "  fun box two_never_ref[X: HasOut[this->Cell ref] #read]() =>\n"
+      "    object\n"
+      "      fun box mid[Y: HasIn[this->Cell ref] #read]() =>\n"
+      "        object\n"
+      "          fun inner[\n"
+      "            A: (X & Y & (PairVal val | PairMixed ref))](p_two: A)\n"
+      "          =>\n"
+      "            None\n"
+      "        end\n"
+      "    end\n"
+      "  fun tuple_only[T: Any val](t_any_val: T) => None\n"
+      "class C\n"
+      "  fun box cls_direct[\n"
+      "    A: (BoxCell[this->Cell ref] #read & (CRef ref | CVal val))](\n"
+      "    c_direct: A)\n"
+      "  =>\n"
+      "    None\n"
+      "  fun box cls_trans[A: BoxCell[this->Cell ref] #read,\n"
+      "    B: (A & (CRef ref | CVal val))](c_trans: B)\n"
+      "  =>\n"
+      "    None\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(this_src);
+
+    ast_t* prim = lookup_type("P");
+    ast_t* cls = lookup_type("C");
+    ASSERT_NE((void*)NULL, prim);
+    ASSERT_NE((void*)NULL, cls);
+
+    // Un-narrowed tuple-capable T: Any val resolves from its declared cap.
+    ast_t* rt = newref_target_type(type_of("t_any_val"), NULL, &opt);
+    ASSERT_NE((void*)NULL, rt);
+    EXPECT_EQ(TK_VAL, type_cap(rt));
+    ast_free_unattached(rt);
+
+    // Calling newref_target_type on a `this->` target with opt.check.frame
+    // NULL must not crash (defaults to conservative `this` may be ref).
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("p_direct"), NULL, &opt));
+
+    // Propagated primitive `this->` inside a lambda resolves to val even
+    // without an active typecheck frame.
+    ast_t* rl = newref_target_type(type_of("p_lam"), NULL, &opt);
+    ASSERT_NE((void*)NULL, rl);
+    EXPECT_EQ(TK_VAL, type_cap(rl));
+    ast_free_unattached(rl);
+
+    // Two independent captured primitive `this` parameters vary independently
+    // over {val, box} x {val, box}, admitting both PairVal val and
+    // PairMixed ref (at outer=val, mid=box), so p_two does not qualify.
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("p_two"), NULL, &opt));
+
+    // Narrowed correlated disjoint constraint: B resolves to val and
+    // B.create() recovers to B val.
+    ast_t* b_narrowed = type_of("b_narrowed");
+    ASSERT_NE((void*)NULL, b_narrowed);
+    ast_t* rn = newref_target_type(b_narrowed, NULL, &opt);
+    ASSERT_NE((void*)NULL, rn);
+    EXPECT_EQ(TK_VAL, type_cap(rn));
+    ast_free_unattached(rn);
+
+    ast_t* nc_fun = lookup_in(prim, "narrowed_corr");
+    ASSERT_NE((void*)NULL, nc_fun);
+    ast_t* nc_iftype = ast_child(ast_childidx(nc_fun, 7));
+    ast_t* nc_then = ast_childidx(ast_child(nc_iftype), 2);
+    ast_t* call_b = NULL;
+
+    for(ast_t* s = ast_child(nc_then); s != NULL; s = ast_sibling(s))
+    {
+      if((ast_id(s) == TK_ASSIGN) && (ast_id(ast_child(s)) == TK_LET) &&
+        (strcmp(ast_name(ast_child(ast_child(s))), "c_b") == 0))
+        call_b = ast_childidx(s, 1);
+    }
+
+    ASSERT_NE((void*)NULL, call_b);
+    ast_t* rec_b = recovered_newref_type(b_narrowed, call_b, NULL, &opt);
+    ASSERT_NE((void*)NULL, rec_b);
+    EXPECT_EQ(TK_TYPEPARAMREF, ast_id(rec_b));
+    EXPECT_EQ(TK_VAL, type_cap(rec_b));
+    ast_free_unattached(rec_b);
+
+    // Check inside primitive P frame (viewpoint_this_can_be_ref == false).
+    typecheck_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.type = prim;
+    typecheck_frame_t* saved_frame = opt.check.frame;
+    opt.check.frame = &frame;
+
+    ast_t* r1 = newref_target_type(type_of("p_direct"), NULL, &opt);
+    ASSERT_NE((void*)NULL, r1);
+    EXPECT_EQ(TK_VAL, type_cap(r1));
+    ast_free_unattached(r1);
+
+    ast_t* r2 = newref_target_type(type_of("p_narrowed"), NULL, &opt);
+    ASSERT_NE((void*)NULL, r2);
+    EXPECT_EQ(TK_VAL, type_cap(r2));
+    ast_free_unattached(r2);
+
+    ast_t* r3 = newref_target_type(type_of("p_trans"), NULL, &opt);
+    ASSERT_NE((void*)NULL, r3);
+    EXPECT_EQ(TK_VAL, type_cap(r3));
+    ast_free_unattached(r3);
+
+    // Check inside class C frame (viewpoint_this_can_be_ref == true):
+    // both CRef ref and CVal val are reachable, so target does not qualify;
+    // propagated primitive `this->` inside a lambda still resolves to val.
+    frame.type = cls;
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("c_direct"), NULL, &opt));
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("c_trans"), NULL, &opt));
+    ast_t* rl_cls = newref_target_type(type_of("p_lam"), NULL, &opt);
+    ASSERT_NE((void*)NULL, rl_cls);
+    EXPECT_EQ(TK_VAL, type_cap(rl_cls));
+    ast_free_unattached(rl_cls);
+
+    opt.check.frame = saved_frame;
+  }
+}
+
+
+TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
+{
+  const char* cases[] = {
+    // Explicit non-lifting cap must not fall through to declared or narrowed
+    // single-cap target resolution, and box constructors cannot lift to iso
+    // or trn.
+    "interface MakeBox\n"
+    "  new box create()\n"
+    "primitive P\n"
+    "  fun f[T: MakeBox val](): T ref => T.create()\n",
+    "interface MakeBox\n"
+    "  new box create()\n"
+    "primitive P\n"
+    "  fun f[A: MakeBox #any](): A iso^ => A.create()\n",
+    "interface MakeBox\n"
+    "  new box create()\n"
+    "primitive P\n"
+    "  fun f[A: MakeBox #any](): A trn^ => A.create()\n",
+    // Non-lifting constructor capabilities.
+    "interface MakeVal\n"
+    "  new val create()\n"
+    "primitive P\n"
+    "  fun f[A: MakeVal #any](): A iso^ => A.create()\n",
+    "interface MakeTag\n"
+    "  new tag create()\n"
+    "primitive P\n"
+    "  fun f[A: MakeTag #any](): A val => A.create()\n",
+    "actor Act\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(): Act val => Act\n",
+    "actor Act\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f[A: Act #any](): A val => A.create()\n",
+    // Unsafe constructor arguments.
+    "class Arg\n"
+    "  new ref create() => None\n"
+    "interface MakeArg\n"
+    "  new ref create(x: Arg ref)\n"
+    "primitive P\n"
+    "  fun f[A: MakeArg #read](x: Arg ref): A val => A.create(x)\n",
+    "class Arg\n"
+    "  new ref create() => None\n"
+    "interface MakeTrnArg\n"
+    "  new ref create(x: Arg trn)\n"
+    "primitive P\n"
+    "  fun f[A: MakeTrnArg #read](x: Arg trn): A iso^ =>\n"
+    "    A.create(consume x)\n",
+    "class Arg\n"
+    "  new ref create() => None\n"
+    "interface MakeBoxArg\n"
+    "  new ref create(x: Arg box)\n"
+    "primitive P\n"
+    "  fun f[A: MakeBoxArg #read](x: Arg box): A trn^ =>\n"
+    "    A.create(x)\n",
+    // Unsafe ref arg inside an unsatisfiable iftype branch recovering from
+    // its declared val constraint (write-safety must check against val, not
+    // the narrowed ref).
+    "class Arg\n"
+    "  new ref create() => None\n"
+    "interface MakeArg\n"
+    "  new ref create(x: Arg ref)\n"
+    "primitive P\n"
+    "  fun f[T: MakeArg val](x: Arg ref, fb: T): T =>\n"
+    "    iftype T <: MakeArg ref then T.create(x) else fb end\n",
+    // Modifier replay rejections (multi-cap after !, including viewed
+    // ref->T! on #send* and T! on (Make iso | Make iso^)).
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[T: Make #any*](fb: T!): T! =>\n"
+    "    iftype T <: (Make iso^ | Make val) then T.create() else fb end\n",
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[T: Make #any*](fb: T!): T! =>\n"
+    "    iftype T <: (Make iso | Make iso^) then T.create() else fb end\n",
+    "interface Make\n"
+    "  new ref create()\n"
+    "class Key\n"
+    "primitive P\n"
+    "  fun f[K: Key ref, T: Make #send*](fb: K->T!): K->T! =>\n"
+    "    iftype T <: (Make iso | Make iso^) then T.create() else fb end\n",
+    "class Other\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: (Make #any* | Other ref), B: (A & Make #any*)](fb: B!): B! =>\n"
+    "    iftype A <: (Make iso^ | Make val) then\n"
+    "      iftype B <: Make #any* then B.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+    // Multi-cap and tuple-capable multi-cap targets.
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[T: Make #read](): T => T.create()\n",
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[T: Any #read](fb: T): T =>\n"
+    "    iftype T <: Foo #read then Foo else fb end\n",
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f(): (Foo val | (Foo val, Foo ref)) => Foo\n",
+    // Unsatisfiable narrowed and declared-unsatisfiable targets.
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[T: Make #read](fb: T): T =>\n"
+    "    iftype T <: Make val then\n"
+    "      iftype T <: Make ref then T.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+    "class Cell\n"
+    "trait BoxCell[X]\n"
+    "  new ref create()\n"
+    "class CRef is BoxCell[Cell ref]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun box f[A: BoxCell[this->Cell ref] #read](fb: A): A =>\n"
+    "    iftype A <: CRef val then A.create() else fb end\n",
+    "class Other\n"
+    "  new create(x: U8) => None\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[T: (Make val & Other val)](): T => T.create()\n",
+    // class fun box: this-> can be ref, so BoxCell[this->Cell ref] admits
+    // both CRef ref and CVal val (not single cap).
+    "class Cell\n"
+    "trait BoxCell[X]\n"
+    "  new ref create()\n"
+    "class CVal is BoxCell[Cell val]\n"
+    "  new ref create() => None\n"
+    "class CRef is BoxCell[Cell ref]\n"
+    "  new ref create() => None\n"
+    "class C\n"
+    "  fun box f[\n"
+    "    A: (BoxCell[this->Cell ref] #read & (CRef ref | CVal val))](): A\n"
+    "  =>\n"
+    "    A.create()\n",
+    "class Cell\n"
+    "trait BoxCell[X]\n"
+    "  new ref create()\n"
+    "class CVal is BoxCell[Cell val]\n"
+    "  new ref create() => None\n"
+    "class CRef is BoxCell[Cell ref]\n"
+    "  new ref create() => None\n"
+    "class C\n"
+    "  fun box f[A: BoxCell[this->Cell ref] #read,\n"
+    "    B: (A & (CRef ref | CVal val))](): B\n"
+    "  =>\n"
+    "    B.create()\n",
+    // Return position (A iso | A val) has no pointwise ^.
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #any](): (A iso | A val) => A.create()\n",
+    // Enclosed iftype inside non-iftype control expression must not drive
+    // forward-referenced sibling recovery on B: A (both direct and under an
+    // outer iftype). Uses A: Make #any and A <: Make iso so B iso^ <: B would
+    // compile if recovery erroneously used the inner iftype scope.
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #any, B: A](c: Bool, fb: B): B^ =>\n"
+    "    if c then\n"
+    "      iftype A <: Make iso then B.create() else consume fb end\n"
+    "    else\n"
+    "      consume fb\n"
+    "    end\n",
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #any, B: A, C: Any #any](cond: Bool, fb: B): B^ =>\n"
+    "    iftype C <: Any #any then\n"
+    "      if cond then\n"
+    "        iftype A <: Make iso then B.create() else consume fb end\n"
+    "      else\n"
+    "        consume fb\n"
+    "      end\n"
+    "    else\n"
+    "      consume fb\n"
+    "    end\n",
+    // Reverse-dependent sibling unsatisfiability blocks narrowed recovery on A.
+    "class Other\n"
+    "  new create(x: U8) => None\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #read, B: (A & Other ref)](fb: A): A =>\n"
+    "    iftype A <: Make val then A.create() else fb end\n",
+    // this-coupled sibling unsatisfiability: A only at this=val, B only at
+    // this=ref (each individually satisfiable), so (this, A, B) is jointly
+    // unsatisfiable.
+    "class Cell\n"
+    "trait BoxCell[X]\n"
+    "  new ref create()\n"
+    "trait Link[T]\n"
+    "class CVal is BoxCell[Cell val]\n"
+    "  new ref create() => None\n"
+    "class CRef[T] is (BoxCell[Cell ref] & Link[T])\n"
+    "  new ref create() => None\n"
+    "class C\n"
+    "  fun box f[A: BoxCell[this->Cell ref] #read,\n"
+    "    B: (BoxCell[this->Cell ref] #read & Link[A])](\n"
+    "    fb: A): A\n"
+    "  =>\n"
+    "    iftype A <: CVal val then\n"
+    "      iftype B <: CRef[A] box then A.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+    // Unreachable enclosing iftype guards on A's connected component block
+    // narrowed recovery (both individually unsatisfiable and jointly
+    // unsatisfiable across sibling conditions).
+    "class Other\n"
+    "  new create(x: U8) => None\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #read, B: A](fb: A): A =>\n"
+    "    iftype B <: Other val then\n"
+    "      iftype A <: Make val then A.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #read, B: A](fb: A): A =>\n"
+    "    iftype B <: Make ref then\n"
+    "      iftype A <: Make val then A.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+    // Unsimplified viewpoints.
+    "interface Make\n"
+    "  new ref create()\n"
+    "class C\n"
+    "  fun box f[A: Make ref](): this->A => A.create()\n",
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun box f(): this->Foo ref => Foo\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "function body isn't the result type");
+  }
+
+  // Enclosed iftype inside non-iftype control expression must not drive
+  // recovery during field assignment either (x: B iso fits B #any and is
+  // sendable, so erroneous recovery to B iso^ would compile).
+  {
+    const char* write_safe_src =
+      "interface MakeTrn\n"
+      "  new trn create()\n"
+      "class Holder[A: Any #any]\n"
+      "  var f: A\n"
+      "  new create(init: A) => f = consume init\n"
+      "primitive P\n"
+      "  fun f[A: MakeTrn #any, B: A](h: Holder[B] trn, c: Bool,\n"
+      "    x: B iso)\n"
+      "  =>\n"
+      "    h.f = if c then\n"
+      "      iftype A <: MakeTrn iso then B.create() else consume x end\n"
+      "    else\n"
+      "      consume x\n"
+      "    end\n"
+      "    None\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(write_safe_src, "right side must be a subtype of left side");
+  }
+
+  // Constructable type parameter whose declared capset is undecided refuses
+  // recovery even toward a concrete nominal target.
+  {
+    const char* refused_src =
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "class Impl\n"
+      "  new ref create() => None\n"
+      "  fun f(): GrowThree[W[U8]] => f()\n"
+      "primitive P\n"
+      "  fun f[A: (Impl #read & GrowTwo[U8] #read)](): Impl val =>\n"
+      "    A.create()\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(refused_src,
+      "can't apply capability 'ref' to type parameter 'A'");
+  }
+
+  // Direct API check for value_type_safe (write-safety) with an enclosed
+  // iftype inside a non-iftype control expression, and for
+  // is_subtype_ignore_cap with a TK_STRUCT against union, narrowed
+  // intersection, and repeated-alias DAG constraints (with errorf non-NULL).
+  {
+    const char* api_src =
+      "interface MakeTrn\n"
+      "  new trn create()\n"
+      "struct S\n"
+      "struct OtherS\n"
+      "type SVal is S val\n"
+      "class Box[T]\n"
+      "type RecAlias is (Box[RecAlias] val | U8)\n"
+      "primitive P\n"
+      "  fun check_if[A: MakeTrn #read, B: A](c: Bool, x: B val,\n"
+      "    b_target: B)\n"
+      "  =>\n"
+      "    let v = if c then\n"
+      "      iftype A <: MakeTrn val then B.create() else x end\n"
+      "    else\n"
+      "      x\n"
+      "    end\n"
+      "  fun check_sub[P1: S val, U: (P1 | U8), B: (U8 | Bool),\n"
+      "    D: SVal, N: OtherS #any, R: RecAlias](\n"
+      "    u: U, b: B, d: D, n: N, r: R, s_ref: S ref)\n"
+      "  =>\n"
+      "    iftype D <: SVal then\n"
+      "      let d_dag: D = d\n"
+      "      None\n"
+      "    end\n"
+      "    iftype N <: OtherS val then\n"
+      "      let n_isect: N = n\n"
+      "      None\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(api_src);
+
+    ast_t* prim = lookup_type("P");
+    ASSERT_NE((void*)NULL, prim);
+    ast_t* fn = lookup_in(prim, "check_if");
+    ASSERT_NE((void*)NULL, fn);
+    ast_t* assign = ast_child(ast_childidx(fn, 7));
+    ast_t* if_expr = ast_childidx(assign, 1);
+    ast_t* b_target = type_of("b_target");
+    ASSERT_NE((void*)NULL, b_target);
+
+    auto check_sendable = [](ast_t*, ast_t*, ast_t* type,
+      pass_opt_t* check_opt) -> bool
+    {
+      return (type != NULL) && sendable(type, check_opt);
+    };
+    EXPECT_FALSE(value_type_safe(&opt, if_expr, ast_type(if_expr), b_target,
+      check_sendable, NULL));
+
+    EXPECT_TRUE(is_subtype_ignore_cap(type_of("s_ref"), type_of("u"), NULL,
+      &opt));
+    errorframe_t dag_err = NULL;
+    EXPECT_TRUE(is_subtype_ignore_cap(type_of("s_ref"), type_of("d_dag"),
+      &dag_err, &opt));
+    errorframe_discard(&dag_err);
+    errorframe_t err = NULL;
+    EXPECT_FALSE(is_subtype_ignore_cap(type_of("s_ref"), type_of("b"), &err,
+      &opt));
+    EXPECT_NE((void*)NULL, err);
+    errorframe_discard(&err);
+    EXPECT_FALSE(is_subtype_ignore_cap(type_of("s_ref"), type_of("n_isect"),
+      &err, &opt));
+    EXPECT_NE((void*)NULL, err);
+    errorframe_discard(&err);
+    EXPECT_FALSE(is_subtype_ignore_cap(type_of("s_ref"), type_of("r"), &err,
+      &opt));
+    errorframe_discard(&err);
+  }
+
+  // Modifier replay targets whose aliased base caps are non-lifting or mixed.
+  {
+    const char* bang_src =
+      "class Other\n"
+      "interface Make\n"
+      "  new ref create()\n"
+      "type Aliased[X: Any #any*] is X!\n"
+      "primitive P\n"
+      "  fun f_tag[A: (Make iso | Other ref), B: (A & Make #any)](fb: B!) =>\n"
+      "    iftype B <: Make #any then\n"
+      "      let b_bang_tag: B! = fb\n"
+      "      None\n"
+      "    end\n"
+      "  fun f_iso_tag[T: Make #any*](fb: T!) =>\n"
+      "    iftype T <: Make iso then\n"
+      "      let t_bang_iso: T! = fb\n"
+      "      None\n"
+      "    end\n"
+      "  fun f_view_iso_tag[K: Other ref, T: Make #send*](fb: K->T!) =>\n"
+      "    iftype T <: Make iso then\n"
+      "      let k_t_bang: K->T! = fb\n"
+      "      None\n"
+      "    end\n"
+      "  fun f_sib_iso[A: Make #any*, B: A!](fb_sib_iso: B) =>\n"
+      "    iftype A <: Make iso then\n"
+      "      let b_sib_iso: B = fb_sib_iso\n"
+      "      None\n"
+      "    end\n"
+      "  fun f_sib_iso_eph[A: Make #any*, B: A!](fb_sib_eph: B) =>\n"
+      "    iftype A <: Make iso^ then\n"
+      "      let b_sib_eph: B = consume fb_sib_eph\n"
+      "      None\n"
+      "    end\n"
+      "  fun f_trn_box[T: Make #any*](fb: T!) =>\n"
+      "    iftype T <: Make trn then\n"
+      "      let t_bang_trn: T! = fb\n"
+      "      None\n"
+      "    end\n"
+      "  fun f_box[T: Make #any](fb: T!) =>\n"
+      "    iftype T <: Make trn then\n"
+      "      let t_bang_box: T! = fb\n"
+      "      None\n"
+      "    end\n"
+      "  fun f_bang2[T: Make #any*](fb: Aliased[T]!) =>\n"
+      "    iftype T <: Make iso^ then\n"
+      "      let t_bang2: Aliased[T]! = fb\n"
+      "      None\n"
+      "    end\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(bang_src);
+
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("b_bang_tag"), NULL, &opt));
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("t_bang_iso"), NULL, &opt));
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("k_t_bang"), NULL, &opt));
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("b_sib_iso"), NULL, &opt));
+
+    // Unnarrowed parameter B inside `iftype A <: Make iso` preserves `!` on A!.
+    ast_t* prim = lookup_type("P");
+    ASSERT_NE((void*)NULL, prim);
+    ast_t* f_sib_iso = lookup_in(prim, "f_sib_iso");
+    ASSERT_NE((void*)NULL, f_sib_iso);
+    ast_t* sib_then = ast_childidx(ast_child(ast_child(
+      ast_childidx(f_sib_iso, 7))), 2);
+    ast_t* sib_pos = ast_child(sib_then);
+    ast_t* fb_sib_iso = type_of("fb_sib_iso");
+    ASSERT_NE((void*)NULL, fb_sib_iso);
+    EXPECT_EQ((void*)NULL, newref_target_type(fb_sib_iso, sib_pos, &opt));
+
+    // Same check after normalizing A!'s cap series so `!` is absorbed into
+    // the capability.
+    ast_t* b_def = (ast_t*)ast_data(fb_sib_iso);
+    ASSERT_NE((void*)NULL, b_def);
+    ast_t* b_con = ast_childidx(b_def, 1);
+    type_normalize_caps(b_con);
+    EXPECT_TRUE(cap_series_empty(b_con));
+    EXPECT_EQ((void*)NULL, newref_target_type(fb_sib_iso, sib_pos, &opt));
+
+    // Contrast: `iftype A <: Make iso^` makes A! -> iso (single lifting cap).
+    ast_t* r_sib_eph = newref_target_type(type_of("b_sib_eph"), NULL, &opt);
+    ASSERT_NE((void*)NULL, r_sib_eph);
+    EXPECT_EQ(TK_ISO, type_cap(r_sib_eph));
+    ast_free_unattached(r_sib_eph);
+
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("t_bang_trn"), NULL, &opt));
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("t_bang_box"), NULL, &opt));
+    EXPECT_EQ((void*)NULL,
+      newref_target_type(type_of("t_bang2"), NULL, &opt));
+  }
+}
+
+
+TEST_F(RecoverTest, CantAutoRecover_IndeterminateTypeParamTarget)
+{
+  const char* preamble =
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  new ref create() => None\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n";
+
+  const char* cases[] = {
+    // Satisfiability of the single-cap constraint cannot be decided.
+    "primitive P\n"
+    "  fun f[T: (Impl val & GrowTwo[U8] val)](): T => Impl\n",
+    // Indeterminate target inside a method specialization guard.
+    "class G[A: Impl #read]\n"
+    "  fun f() => None\n"
+    "  fun f() iftype A <: (Impl val & GrowTwo[U8] val) =>\n"
+    "    let x: A = Impl\n"
+    "    None\n",
+    // Forward-referenced sibling narrowing (B: A) with indeterminate A.
+    "primitive P\n"
+    "  fun f[A: Impl #read, B: A](fb: B): B =>\n"
+    "    iftype A <: (Impl val & GrowTwo[U8] val) then\n"
+    "      let x: B = B.create()\n"
+    "      x\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+    // Reverse-dependent sibling indeterminacy under narrowing.
+    "primitive P\n"
+    "  fun f[A: Impl #read, B: (A & GrowTwo[U8] val)](fb: A): A =>\n"
+    "    iftype A <: Impl val then A.create() else fb end\n",
+    // Enclosing sibling iftype guard whose joint satisfiability with A's
+    // narrowing is indeterminate.
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #read, B: (Impl #read & A)](fb: A): A =>\n"
+    "    iftype A <: Make val then\n"
+    "      iftype B <: (GrowTwo[U8] val | Make ref) then\n"
+    "        A.create()\n"
+    "      else\n"
+    "        fb\n"
+    "      end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+    // Constructor calls under A <: Impl ref across declared-type positions
+    // when the declared constraint is indeterminate.
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)]() =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      let x: A = A.create()\n"
+    "      None\n"
+    "    end\n",
+    "primitive P\n"
+    "  fun take[A: Any #any](x: A) => None\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)]() =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      take[A](A.create())\n"
+    "    end\n",
+    "primitive P\n"
+    "  fun take[A: Any #any](x: A) => None\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: Any #any](\n"
+    "    c: Bool, a: A, b: B)\n"
+    "  =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      this~take[A](iftype B <: A then b else\n"
+    "        if c then A.create() else a end\n"
+    "      end)\n"
+    "    end\n",
+    // Viewpoint targets involving an indeterminate type parameter (both
+    // identity K: Key ref and adapting K: Key val, plus indeterminate origin).
+    "class Key\n"
+    "primitive P\n"
+    "  fun f[K: Key ref, A: (Impl val & GrowTwo[U8] val)](): K->A =>\n"
+    "    Impl\n",
+    "class Key\n"
+    "primitive P\n"
+    "  fun f[K: Key val, A: (Impl val & GrowTwo[U8] val)](): K->A =>\n"
+    "    Impl\n",
+    "primitive P\n"
+    "  fun f[K: (Impl #read & GrowTwo[U8] #read), B: Impl #read]()\n"
+    "    : val->(K->B ref)\n"
+    "  =>\n"
+    "    Impl\n",
+    // Exceeding the bounded independent captured-primitive-this limit degrades
+    // to indeterminate.
+    "class Cell\n"
+    "trait H1[X]\n"
+    "trait H2[X]\n"
+    "trait H3[X]\n"
+    "trait H4[X]\n"
+    "trait H5[X]\n"
+    "class All5 is (H1[Cell val] & H2[Cell val] & H3[Cell val] &\n"
+    "  H4[Cell val] & H5[Cell val])\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun box f1[T1: H1[this->Cell ref] #read]() =>\n"
+    "    object\n"
+    "      fun box f2[T2: H2[this->Cell ref] #read]() =>\n"
+    "        object\n"
+    "          fun box f3[T3: H3[this->Cell ref] #read]() =>\n"
+    "            object\n"
+    "              fun box f4[T4: H4[this->Cell ref] #read]() =>\n"
+    "                object\n"
+    "                  fun box f5[T5: H5[this->Cell ref] #read]() =>\n"
+    "                    object\n"
+    "                      fun g[A: (T1 & T2 & T3 & T4 & T5 &\n"
+    "                        All5 val)](): A\n"
+    "                      =>\n"
+    "                        All5\n"
+    "                    end\n"
+    "                end\n"
+    "            end\n"
+    "        end\n"
+    "    end\n",
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)](fb: A): A =>\n"
+    "    iftype A <: Impl ref then A.create() else fb end\n",
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)](fb: A): A =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      return A.create()\n"
+    "    end\n"
+    "    fb\n",
+    "class G[A: (Impl #read & GrowTwo[U8] #read)]\n"
+    "  fun f(x: A) => None\n"
+    "  fun f(x: A = Impl) iftype A <: Impl ref => None\n",
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)]() =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      let arr: Array[A] = [as A: A.create()]\n"
+    "      None\n"
+    "    end\n",
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)]() =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      let lam = {()(x: A = A.create()) => x}\n"
+    "      None\n"
+    "    end\n",
+    // Control-flow indeterminate cases across assignment, call arg, return,
+    // default param, array element, and struct-branch positions.
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)](c: Bool, a: A) =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      let x: A = if c then A.create() else a end\n"
+    "      None\n"
+    "    end\n",
+    "primitive P\n"
+    "  fun take[A: Any #any](x: A) => None\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)](c: Bool, a: A) =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      take[A](if c then A.create() else a end)\n"
+    "    end\n",
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)](c: Bool, a: A): A =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      return if c then A.create() else a end\n"
+    "    end\n"
+    "    a\n",
+    "class G[A: (Impl #read & GrowTwo[U8] #read)]\n"
+    "  fun f(x: A) => None\n"
+    "  fun f(x: A = if true then Impl else Impl end)\n"
+    "    iftype A <: Impl ref\n"
+    "  =>\n"
+    "    None\n",
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read)](c: Bool, a: A) =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      let arr: Array[A] = [as A: if c then A.create() else a end]\n"
+    "      None\n"
+    "    end\n",
+    "struct S\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl val & GrowTwo[U8] val)](c: Bool, s: S val): A =>\n"
+    "    if c then S else s end\n",
+    // Nested already-fitting if inside outer iftype.
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: Any #any](\n"
+    "    c2: Bool, a: A, b: B)\n"
+    "  =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      let y: A = iftype B <: A then b else\n"
+    "        if c2 then A.create() else a end\n"
+    "      end\n"
+    "      None\n"
+    "    end\n",
+    // Control-flow field assignment with indeterminate target (must report
+    // exactly 1 error, with no cascading write-safety error).
+    "class Holder[A: (Impl val & GrowTwo[U8] val)]\n"
+    "  var f: A\n"
+    "  new create(init: A) => f = init\n"
+    "  fun ref update(c: Bool, fb: A) =>\n"
+    "    f = if c then Impl else fb end\n",
+  };
+
+  for(const char* body : cases)
+  {
+    std::string src = std::string(preamble) + body;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "can't determine whether this constructor call recovers");
+  }
+
+  // Speculative type-argument inference suppresses indeterminate errors when
+  // probing an indeterminate outer type parameter.
+  {
+    std::string sup_src = std::string(preamble) +
+      "primitive P\n"
+      "  fun pair[X: Any #any](a: X, b: X) => None\n"
+      "  fun infer_indet[A: (Impl val & GrowTwo[U8] val)](a: A) =>\n"
+      "    pair(a, Impl)\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(sup_src.c_str(),
+      "the arguments give conflicting types for type parameter 'X'");
+  }
+
+  // Partial application checks a direct iftype branch by branch, but excludes
+  // a top-level non-iftype control-flow bound argument (per spec). Normal
+  // calls check top-level `if` even when the branch already fits `A`.
+  {
+    const char* trn_preamble =
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "class Impl\n"
+      "  new trn create() => None\n"
+      "  fun f(): GrowThree[W[U8]] => f()\n"
+      "primitive P\n"
+      "  fun take[X: Any #any](x: X) => None\n";
+
+    std::string partial_if_src = std::string(trn_preamble) +
+      "  fun f[A: (Impl trn & GrowTwo[U8] trn)](c: Bool, a: A) =>\n"
+      "    this~take[A](if c then Impl else consume a end)\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(partial_if_src.c_str(),
+      "argument not assignable to parameter");
+
+    std::string partial_iftype_src = std::string(trn_preamble) +
+      "  fun f[A: (Impl trn & GrowTwo[U8] trn)](a: A) =>\n"
+      "    this~take[A](iftype A <: Impl trn then Impl else consume a end)\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(partial_iftype_src.c_str(),
+      "can't determine whether this constructor call recovers");
+
+    std::string call_if_src = std::string(trn_preamble) +
+      "  fun f[A: (Impl trn & GrowTwo[U8] trn)](c: Bool, a: A) =>\n"
+      "    take[A](if c then Impl else consume a end)\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(call_if_src.c_str(),
+      "can't determine whether this constructor call recovers");
   }
 }

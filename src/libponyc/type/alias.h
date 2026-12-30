@@ -160,6 +160,16 @@ ast_t* recover_type_checked(ast_t* type, token_id cap, ast_t* pos,
   pass_opt_t* opt, refused_cap_t* refused);
 
 /**
+ * Recovers a constructable TK_TYPEPARAMREF constructor result `type` to `cap`
+ * (`TK_ISO`, `TK_TRN`, or `TK_VAL`), applying `cap^` for `iso`/`trn` and `val`
+ * for `val` with declared-constraint canonicalization and capability-refusal
+ * checks. Returns a new unattached type that the caller owns, or NULL if `cap`
+ * is refused.
+ */
+ast_t* recover_typeparam_ctor(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt);
+
+/**
  * What a `.>` call can't do to its receiver.
  *
  * `unique` is true when a call to a ref or box method leaves no alias outside
@@ -274,6 +284,26 @@ guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
  * `opt->check.undecided_caps`.
  */
 guard_rel_t type_has_declared_unsatisfiable_typeparam(ast_t* type,
+  pass_opt_t* opt);
+
+/**
+ * Determines whether a TK_TYPEPARAMREF target `ref` (with no explicit concrete
+ * capability and not ending in a viewpoint) has a single base concrete
+ * capability in `{TK_ISO, TK_TRN, TK_VAL}` across all valid instantiations
+ * (after `ref`'s `!`/`^` modifiers and across tuple elements). Checks
+ * forward-only declared constraints and `ref`'s active forward constraints
+ * gated on satisfiability of `orig_def`'s connected dependency component at
+ * `pos`, under the active `this->` capability range. `orig_def` is the active
+ * TK_TYPEPARAM definition for `ref`. `comp_unsat` points to an optional
+ * precomputed unsatisfiability result for `orig_def` at `pos`, or is NULL when
+ * not precomputed.
+ *
+ * Returns GUARD_REL_YES and writes the single base capability to `*out_cap` if
+ * either check succeeds, GUARD_REL_NO only if both return GUARD_REL_NO, and
+ * GUARD_REL_INDETERMINATE otherwise. Preserves `opt->check.undecided_caps`.
+ */
+guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
+  ast_t* pos, const guard_rel_t* comp_unsat, token_id* out_cap,
   pass_opt_t* opt);
 
 PONY_EXTERN_C_END

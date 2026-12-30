@@ -8,6 +8,8 @@
 
 PONY_EXTERN_C_BEGIN
 
+typedef struct newref_target_cache_t newref_target_cache_t;
+
 /** Call this for an expression that jumps away on every path. Returns false
  * after an error if code that the user wrote follows it in its sequence.
  */
@@ -185,6 +187,23 @@ ast_t* iftype_of_value(ast_t* value);
 bool control_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   control_fit_t fit, errorframe_t* errorf);
 
+typedef enum
+{
+  CONTROL_VALUE_FIT_OK,
+  CONTROL_VALUE_FIT_NO,
+  CONTROL_VALUE_FIT_ERROR
+} control_value_fit_t;
+
+/**
+ * Like control_retype_to_fit, with explicit control over indeterminate target
+ * error reporting (`try_only` suppresses reporting). Returns
+ * CONTROL_VALUE_FIT_OK when the branches fit, CONTROL_VALUE_FIT_ERROR when an
+ * indeterminate constructor-recovery error was reported, or
+ * CONTROL_VALUE_FIT_NO otherwise.
+ */
+control_value_fit_t control_retype_to_fit_ex(pass_opt_t* opt, ast_t* value,
+  ast_t* target, control_fit_t fit, bool try_only, errorframe_t* errorf);
+
 /**
  * Whether `value` is a control-flow expression, possibly in sequences, that has
  * a value whose type outside an iftype is too large to work out
@@ -196,11 +215,29 @@ bool control_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
 bool control_value_too_large(pass_opt_t* opt, ast_t* value, bool report);
 
 /**
- * Like `control_retype_to_fit` for a top-level `iftype` expression, but does
- * not change the type or flags of `value` or any nested control expression.
+ * Like control_retype_to_fit_ex for a top-level `iftype` expression, without
+ * changing the type or flags of `value` or any nested control expression.
  */
-bool iftype_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
-  control_fit_t fit, errorframe_t* errorf);
+control_value_fit_t iftype_fits_ex(pass_opt_t* opt, ast_t* value,
+  ast_t* target, control_fit_t fit, bool try_only, errorframe_t* errorf);
+
+/**
+ * Checks non-jumping value-producing branches of `control` for direct
+ * constructor-call leaves whose target capability check against `target` is
+ * indeterminate, reporting a compile error and returning false if one is.
+ * `outer` is the outermost non-iftype control-flow expression around `control`
+ * (as in branch_check_t), or NULL if none.
+ */
+bool control_check_newref_indeterminate_in(pass_opt_t* opt, ast_t* control,
+  ast_t* target, ast_t* outer);
+
+/**
+ * Like control_check_newref_indeterminate_in for `value` at top level
+ * (`outer == NULL`). Returns true immediately when `value` is not a
+ * control-flow expression.
+ */
+bool control_check_newref_indeterminate(pass_opt_t* opt, ast_t* value,
+  ast_t* target);
 
 /**
  * `type`, the type of a value at `from`, as it is outside each iftype around
@@ -263,13 +300,31 @@ void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
   errorframe_t* errorf);
 
 /**
- * Whether `value` fits `target` through automatic constructor recovery
- * (recovered_newref_type) or control-flow branch retyping
- * (control_retype_to_fit with CONTROL_FIT_NORMAL). On success, discards
- * `errorf` (if non-NULL) and returns true.
+ * Checks whether `value` (whose current type is `*value_type`) fits `target`
+ * via direct subtyping (checking `unnarrowed_target` first for diagnostics
+ * when non-NULL, then `target`), automatic constructor recovery, optional
+ * `assume_complete_this` when `check_complete_this` is true (updating
+ * `*value_type` if applied), or control-flow branch retyping. Also checks
+ * already-fitting direct constructor calls and control-flow expressions for
+ * indeterminate constructor-recovery targets.
+ *
+ * Returns CONTROL_VALUE_FIT_OK when `value` fits (discarding `errorf`),
+ * CONTROL_VALUE_FIT_ERROR when an indeterminate constructor-recovery error was
+ * reported (discarding `errorf`), or CONTROL_VALUE_FIT_NO otherwise (leaving
+ * subtyping diagnostics in `errorf`).
  */
-bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
-  errorframe_t* errorf);
+control_value_fit_t control_or_newref_fits(pass_opt_t* opt, ast_t* value,
+  ast_t** value_type, ast_t* target, ast_t* unnarrowed_target,
+  bool check_complete_this, errorframe_t* errorf);
+
+/**
+ * Like control_or_newref_fits, reusing `target_cache` across sibling checks
+ * sharing `(target, target_pos)` (using `value` when `target_pos` is NULL).
+ */
+control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
+  ast_t* value, ast_t** value_type, ast_t* target, ast_t* unnarrowed_target,
+  ast_t* target_pos, bool check_complete_this,
+  newref_target_cache_t* target_cache, errorframe_t* errorf);
 
 /**
  * Whether iftype_mark_declared_target marked `value`, an iftype (possibly in

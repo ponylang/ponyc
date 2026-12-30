@@ -7506,7 +7506,8 @@ bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
 bool viewpoint_this_can_be_ref(pass_opt_t* opt)
 {
   // Without a typechecker frame, `this` might be ref.
-  if((opt == NULL) || opt->check.in_isect_norm || opt->check.comparing_methods)
+  if((opt == NULL) || (opt->check.frame == NULL) ||
+    opt->check.in_isect_norm || opt->check.comparing_methods)
     return true;
 
   // A primitive is never ref, so in its own box methods `this` is val or box.
@@ -9045,6 +9046,45 @@ static bool has_synthesized_guard_constraint(ast_t* def)
   return found;
 }
 
+static token_id typeparam_default_start_cap(ast_t* ref, ast_t* def)
+{
+  ast_t* probe = ast_from(ref, TK_TYPEPARAMREF);
+  ast_append(probe, ast_dup(ast_child(ref)));
+  ast_append(probe, ast_from(ref, TK_NONE));
+  ast_append(probe, ast_from(ref, TK_NONE));
+  ast_setdata(probe, def);
+  typeparam_set_cap(probe);
+  token_id default_cap = type_start_cap(probe);
+  ast_free_unattached(probe);
+  return default_cap;
+}
+
+bool viewpoint_typeparam_has_absorbed_star_alias(ast_t* ref)
+{
+  if((ref == NULL) || (ast_id(ref) != TK_TYPEPARAMREF))
+    return false;
+
+  if(cap_series_has_conversion(ref) ||
+    ast_checkflag(ast_childidx(ref, 1), AST_FLAG_WRITTEN_CAP))
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return false;
+
+  token_id orig_start = type_start_cap(ref);
+  token_id orig_start_eph = cap_series_empty(ref) ?
+    type_eph(ref) : type_start_eph(ref);
+
+  if(orig_start_eph == TK_EPHEMERAL)
+    return false;
+
+  token_id default_cap = typeparam_default_start_cap(ref, def);
+  return is_cap_star(default_cap) &&
+    (orig_start == cap_star_plain(default_cap));
+}
+
 static void rebind_typeparamref(ast_t* ref, ast_t* def)
 {
   pony_assert((ref != NULL) && (ast_id(ref) == TK_TYPEPARAMREF));
@@ -9066,30 +9106,20 @@ static void rebind_typeparamref(ast_t* ref, ast_t* def)
   if(can_rebind_cap)
   {
     token_id orig_start = type_start_cap(ref);
-    token_id orig_start_eph = cap_series_empty(ref) ?
-      type_eph(ref) : type_start_eph(ref);
 
     if(old_def == NULL)
     {
       rebind_cap = orig_start == TK_NONE;
+    } else if(viewpoint_typeparam_has_absorbed_star_alias(ref)) {
+      rebind_cap = true;
+      absorbed_star_alias = true;
     } else {
-      ast_t* probe = ast_from(ref, TK_TYPEPARAMREF);
-      ast_append(probe, ast_dup(ast_child(ref)));
-      ast_append(probe, ast_from(ref, TK_NONE));
-      ast_append(probe, ast_from(ref, TK_NONE));
-      ast_setdata(probe, old_def);
-      typeparam_set_cap(probe);
-      token_id default_cap = type_start_cap(probe);
-      ast_free_unattached(probe);
+      token_id default_cap = typeparam_default_start_cap(ref, old_def);
 
-      if(orig_start == default_cap)
-      {
+      if((orig_start == default_cap) ||
+        (is_cap_star(default_cap) &&
+          (orig_start == cap_star_plain(default_cap))))
         rebind_cap = true;
-      } else if(is_cap_star(default_cap) &&
-        (orig_start == cap_star_plain(default_cap))) {
-        rebind_cap = true;
-        absorbed_star_alias = !has_conv && (orig_start_eph != TK_EPHEMERAL);
-      }
     }
   }
 
@@ -9144,6 +9174,11 @@ static void rebind_typeparamref(ast_t* ref, ast_t* def)
   }
 }
 
+void viewpoint_rebind_typeparamref(ast_t* ref, ast_t* def)
+{
+  rebind_typeparamref(ref, def);
+}
+
 static ast_t* declared_typeparam_def(ast_t* def)
 {
   if(def == NULL)
@@ -9156,6 +9191,11 @@ static ast_t* declared_typeparam_def(ast_t* def)
     decl = typeparam_is_temporary(decl) ? decl : typeparam_root(decl);
 
   return decl;
+}
+
+ast_t* viewpoint_declared_typeparam_def(ast_t* def)
+{
+  return declared_typeparam_def(def);
 }
 
 static ast_t* declared_typeparamref(ast_t* ref)
@@ -9519,9 +9559,32 @@ static void restore_narrowed_typeparams(ast_t* node, const decl_tp_map_t* map,
     restore_narrowed_typeparams(child, map, temps_only);
 }
 
-ast_t* viewpoint_with_declared_typeparams(ast_t* type,
+ast_t* viewpoint_decl_map_orig(const viewpoint_decl_map_t* map, ast_t* def)
+{
+  if((map == NULL) || (def == NULL))
+    return def;
+
+  ast_t* orig = decl_tp_map_find(map, def, false);
+  return (orig != NULL) ? orig : def;
+}
+
+typedef struct viewpoint_decl_plain_env_t
+{
+  viewpoint_declared_type_t fn;
+  void* fn_env;
+} viewpoint_decl_plain_env_t;
+
+static ast_t* viewpoint_decl_plain_cb(ast_t* decl_type,
+  const viewpoint_decl_map_t* map, void* env)
+{
+  (void)map;
+  viewpoint_decl_plain_env_t* p = (viewpoint_decl_plain_env_t*)env;
+  return p->fn(decl_type, p->fn_env);
+}
+
+ast_t* viewpoint_with_declared_typeparams_ex(ast_t* type,
   viewpoint_typeparam_filter_t filter, void* filter_env,
-  viewpoint_declared_type_t fn, void* fn_env)
+  viewpoint_declared_type_ex_t fn, void* fn_env)
 {
   if((type == NULL) || (fn == NULL))
     return NULL;
@@ -9533,7 +9596,7 @@ ast_t* viewpoint_with_declared_typeparams(ast_t* type,
   ast_set_scope(decl_copy, ast_scope_parent(type));
   rewrite_declared_typeparams(&decl_copy, &map, filter, filter_env);
 
-  ast_t* res = fn(decl_copy, fn_env);
+  ast_t* res = fn(decl_copy, &map, fn_env);
 
   if(res != NULL)
   {
@@ -9547,6 +9610,18 @@ ast_t* viewpoint_with_declared_typeparams(ast_t* type,
   subtype_temp_typeparam_leave();
   decl_tp_map_free(&map);
   return res;
+}
+
+ast_t* viewpoint_with_declared_typeparams(ast_t* type,
+  viewpoint_typeparam_filter_t filter, void* filter_env,
+  viewpoint_declared_type_t fn, void* fn_env)
+{
+  if(fn == NULL)
+    return NULL;
+
+  viewpoint_decl_plain_env_t env = {fn, fn_env};
+  return viewpoint_with_declared_typeparams_ex(type, filter, filter_env,
+    viewpoint_decl_plain_cb, &env);
 }
 
 #define CAP_MEMO_BIT_OK ((uintptr_t)1 << 0)

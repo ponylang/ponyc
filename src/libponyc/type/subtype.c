@@ -1685,8 +1685,13 @@ static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
   return ok;
 }
 
-static bool is_x_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
-  errorframe_t* errorf, pass_opt_t* opt)
+static bool is_x_sub_constraint_ignore_cap_rec(ast_t* sub, ast_t* constraint,
+  astlist_t* visiting, alias_memo_t** seen, errorframe_t* errorf,
+  pass_opt_t* opt);
+
+static bool is_x_sub_isect_members(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool constraint_ignore_cap, astlist_t* visiting,
+  alias_memo_t** seen, errorframe_t* errorf, pass_opt_t* opt)
 {
   // T1 <: T2
   // T1 <: T3
@@ -1704,8 +1709,12 @@ static bool is_x_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
   {
     size_t elem_exp = expansive_guard_stops;
     size_t elem_nm = non_monotone_guard_stops;
+    bool ok = constraint_ignore_cap ?
+      is_x_sub_constraint_ignore_cap_rec(sub, child, visiting, seen,
+        ret ? errorf : NULL, opt) :
+      is_x_sub_x(sub, child, check_cap, ret ? errorf : NULL, opt);
 
-    if(!is_x_sub_x(sub, child, check_cap, ret ? errorf : NULL, opt))
+    if(!ok)
     {
       ret = false;
 
@@ -1733,6 +1742,13 @@ static bool is_x_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
   }
 
   return ret;
+}
+
+static bool is_x_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  return is_x_sub_isect_members(sub, super, check_cap, false, NULL, NULL,
+    errorf, opt);
 }
 
 static bool is_x_sub_union(ast_t* sub, ast_t* super, check_cap_t check_cap,
@@ -7462,6 +7478,135 @@ static void lower_failure_error(ast_t* sub, ast_t* super,
   }
 }
 
+// A type parameter's `&` or `|` constraint uses TK_ISECTTYPE/TK_UNIONTYPE
+// rather than a value-type compound; check it memberwise so TK_STRUCT subtypes
+// such as Pointer[None] are not rejected as value-type intersections or unions.
+static const int constraint_ignore_cap_true = 1;
+static const int constraint_ignore_cap_false = 2;
+
+static bool is_struct_nominal(ast_t* type)
+{
+  if((type == NULL) || (ast_id(type) != TK_NOMINAL))
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(type);
+  return (def != NULL) && (ast_id(def) == TK_STRUCT);
+}
+
+static bool constraint_visiting_contains(astlist_t* visiting, ast_t* alias)
+{
+  for(astlist_t* p = visiting; p != NULL; p = astlist_next(p))
+  {
+    if(type_same_tree((ast_t*)astlist_data(p), alias))
+      return true;
+  }
+
+  return false;
+}
+
+static bool is_x_sub_constraint_ignore_cap_rec(ast_t* sub, ast_t* constraint,
+  astlist_t* visiting, alias_memo_t** seen, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  if(ast_id(constraint) == TK_ARROW)
+    return is_x_sub_constraint_ignore_cap_rec(sub, ast_childidx(constraint, 1),
+      visiting, seen, errorf, opt);
+
+  if(ast_id(constraint) == TK_TYPEALIASREF)
+  {
+    const void* cached = NULL;
+
+    if((seen != NULL) && alias_memo_get(*seen, constraint, &cached))
+    {
+      if(cached == &constraint_ignore_cap_true)
+        return true;
+
+      if((cached == &constraint_ignore_cap_false) && (errorf == NULL))
+        return false;
+    }
+
+    if(constraint_visiting_contains(visiting, constraint))
+      return false;
+
+    if(subtype_work_spent())
+      return false;
+
+    ast_t* unfolded = counted_unfold(constraint);
+
+    if(unfolded == NULL)
+      return false;
+
+    size_t saved_exp = expansive_guard_stops;
+    size_t saved_nm = non_monotone_guard_stops;
+    visiting = astlist_push(visiting, constraint);
+    bool ok = is_x_sub_constraint_ignore_cap_rec(sub, unfolded, visiting, seen,
+      errorf, opt);
+    ast_t* popped;
+    visiting = astlist_pop(visiting, &popped);
+    (void)popped;
+    ast_free_unattached(unfolded);
+
+    if((seen != NULL) && (errorf == NULL) &&
+      (expansive_guard_stops == saved_exp) &&
+      (non_monotone_guard_stops == saved_nm))
+    {
+      alias_memo_add(seen, constraint,
+        ok ? &constraint_ignore_cap_true : &constraint_ignore_cap_false);
+    }
+
+    return ok;
+  }
+
+  if(ast_id(constraint) == TK_ISECTTYPE)
+    return is_x_sub_isect_members(sub, constraint, CHECK_CAP_IGNORE, true,
+      visiting, seen, errorf, opt);
+
+  if(ast_id(constraint) == TK_UNIONTYPE)
+  {
+    size_t saved_exp = expansive_guard_stops;
+    size_t saved_nm = non_monotone_guard_stops;
+    bool saved_poisoned = subtype_cache_subtree_poisoned_get();
+
+    for(ast_t* child = ast_child(constraint); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(is_x_sub_constraint_ignore_cap_rec(sub, child, visiting, seen, NULL,
+        opt))
+      {
+        expansive_guard_stops = saved_exp;
+        non_monotone_guard_stops = saved_nm;
+        subtype_cache_subtree_poisoned_set(saved_poisoned);
+        return true;
+      }
+    }
+
+    if(errorf != NULL)
+    {
+      ast_error_frame(errorf, sub,
+        "%s is not a subtype of any element of %s",
+        ast_print_type(sub, opt->strtab),
+        ast_print_type(constraint, opt->strtab));
+    }
+
+    return false;
+  }
+
+  return is_x_sub_x(sub, constraint, CHECK_CAP_IGNORE, errorf, opt);
+}
+
+static bool is_x_sub_constraint_ignore_cap(ast_t* sub, ast_t* constraint,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(!is_struct_nominal(sub))
+    return is_x_sub_x(sub, constraint, CHECK_CAP_IGNORE, errorf, opt);
+
+  alias_memo_t* seen = NULL;
+  bool ok = is_x_sub_constraint_ignore_cap_rec(sub, constraint, NULL, &seen,
+    errorf, opt);
+  alias_memo_free(seen);
+  return ok;
+}
+
 static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -7482,7 +7627,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
       return false;
     }
 
-    return is_x_sub_x(sub, constraint, CHECK_CAP_IGNORE, errorf, opt);
+    return is_x_sub_constraint_ignore_cap(sub, constraint, errorf, opt);
   }
 
   // N k <: lowerbound(A k')

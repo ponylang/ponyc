@@ -3983,3 +3983,186 @@ TEST_F(BareTest, IntersectionThatDoesNotMixKindsOfMethods)
     DO(test_compile(src.c_str(), "expr"));
   }
 }
+
+
+TEST_F(BareTest, BareCall_PointerNoneAutoRecoverTypeParam)
+{
+  std::string builtin = default_builtin();
+  builtin +=
+    "\ntype BuiltinPtrAlias is Pointer[None] val\n"
+    "primitive BuiltinBarePtrAutoRecover\n"
+    "  fun @take_none(p: Pointer[None] val) => None\n"
+    "  fun @take_tp[T: Pointer[None] #any](p: T) => None\n"
+    "  fun test_target_narrowed[A: Pointer[None] #any](c: Bool,\n"
+    "    p: Pointer[U8] val)\n"
+    "  =>\n"
+    "    iftype A <: Pointer[None] val then\n"
+    "      take_tp[A](Pointer[U8])\n"
+    "      take_tp[A](if c then Pointer[U8] else p end)\n"
+    "      let lam = @{(x: A) => None}\n"
+    "      lam(Pointer[U8])\n"
+    "      lam(if c then Pointer[U8] else p end)\n"
+    "    end\n"
+    "  fun test_target_alias_isect[A: Pointer[None] #any]() =>\n"
+    "    iftype A <: BuiltinPtrAlias then\n"
+    "      take_tp[A](Pointer[U8])\n"
+    "    end\n"
+    "  fun test_arg_ctor[A: Pointer[U8] #read, B: Pointer[None] #any]() =>\n"
+    "    take_none(A.create())\n"
+    "    let lam = @{(x: Pointer[None] val) => None}\n"
+    "    lam(A.create())\n"
+    "    iftype B <: Pointer[None] val then\n"
+    "      take_tp[B](A.create())\n"
+    "      let lam_b = @{(x: B) => None}\n"
+    "      lam_b(A.create())\n"
+    "    end\n"
+    "  fun test_arg_narrowed[A: Any #any](a: A) =>\n"
+    "    iftype A <: Pointer[U8] val then\n"
+    "      take_none(a)\n"
+    "    end\n"
+    "  fun test_arg_mod_subject[A: Pointer[U8] #any*](a: A!) =>\n"
+    "    iftype A! <: Pointer[U8] val then\n"
+    "      take_none(a)\n"
+    "    end\n"
+    "  fun test_arg_mixed_isect[A: Any #send](a: A) =>\n"
+    "    iftype A <: Pointer[U8] #read then\n"
+    "      take_none(a)\n"
+    "    end\n"
+    "  fun test_arg_isect_ptr_first[A: Pointer[U8] #read](a: A) =>\n"
+    "    iftype A <: Any #send then\n"
+    "      take_none(a)\n"
+    "    end\n"
+    "  fun test_arg_arrow[A: Pointer[U8] #read](a: val->A) =>\n"
+    "    take_none(a)\n"
+    "  fun test_arg_union[P1: Pointer[U8] val, P2: Pointer[U16] val,\n"
+    "    A: (P1 | P2)](a: A)\n"
+    "  =>\n"
+    "    take_none(a)\n"
+    "  fun test_arg_union_narrowed[P1: Pointer[U8] #read, A: (P1 | U8)](\n"
+    "    a: A)\n"
+    "  =>\n"
+    "    iftype A <: Pointer[U8] val then\n"
+    "      take_none(a)\n"
+    "    end\n";
+  set_builtin(builtin.c_str());
+
+  TEST_COMPILE(
+    "actor Main\n"
+    "  new create(env: Env) => None\n");
+}
+
+
+TEST_F(BareTest, BareCall_PointerNoneAutoRecoverTypeParamErrors)
+{
+  const char* cases[] = {
+    // Non-single-cap type-parameter target does not recover Pointer[U8].
+    "primitive BuiltinBareErr\n"
+    "  fun @take_tp[T: Pointer[None] #any](p: T) => None\n"
+    "  fun f[A: Pointer[None] #read]() =>\n"
+    "    take_tp[A](Pointer[U8])\n",
+    // Uncollapsed compound target (Pointer[None] val & Pointer[None] ref).
+    "class TakeVal\n"
+    "  fun @f(p: Pointer[None] val) => None\n"
+    "class TakeRef\n"
+    "  fun @f(p: Pointer[None] ref) => None\n"
+    "primitive BuiltinBareErr\n"
+    "  fun f(r: (TakeVal | TakeRef)) =>\n"
+    "    r.f(Pointer[U8])\n",
+    // Uncollapsed compound target (Pointer[None] val & Pointer[U8] val).
+    "class TakeNone\n"
+    "  fun @f(p: Pointer[None] val) => None\n"
+    "class TakeU8\n"
+    "  fun @f(p: Pointer[U8] val) => None\n"
+    "primitive BuiltinBareErr\n"
+    "  fun f(r: (TakeNone | TakeU8)) =>\n"
+    "    r.f(Pointer[U8])\n",
+    // Partial union containing a non-Pointer member must be rejected.
+    "primitive BuiltinBareErr\n"
+    "  fun @take_none(p: Pointer[None] val) => None\n"
+    "  fun f[P1: Pointer[U8] val, A: (P1 | None)](a: A) =>\n"
+    "    take_none(a)\n",
+    // Unconstrained type parameter is not a Pointer type.
+    "primitive BuiltinBareErr\n"
+    "  fun @take_none(p: Pointer[None] val) => None\n"
+    "  fun f[A](a: A) =>\n"
+    "    take_none(a)\n",
+    // Mutually narrowed cyclic type parameters terminate cleanly.
+    "primitive BuiltinBareErr\n"
+    "  fun @take_none(p: Pointer[None] val) => None\n"
+    "  fun f[A, B](a: A) =>\n"
+    "    iftype A <: B then\n"
+    "      iftype B <: A then\n"
+    "        take_none(a)\n"
+    "      end\n"
+    "    end\n",
+    // Recursive type alias is not a Pointer type.
+    "class BuiltinBox[T]\n"
+    "type BuiltinRec is (BuiltinBox[BuiltinRec] val | U8)\n"
+    "primitive BuiltinBareErr\n"
+    "  fun @take_none(p: Pointer[None] val) => None\n"
+    "  fun f(a: BuiltinRec) =>\n"
+    "    take_none(a)\n",
+  };
+
+  for(const char* extra : cases)
+  {
+    SCOPED_TRACE(extra);
+    TearDown();
+    SetUp();
+    std::string builtin = default_builtin();
+    builtin += "\n";
+    builtin += extra;
+    set_builtin(builtin.c_str());
+
+    TEST_ERROR(
+      "actor Main\n"
+      "  new create(env: Env) => None\n",
+      "argument not assignable to parameter");
+  }
+
+  // Capability mismatch on a Pointer[U8] ref type-parameter value.
+  {
+    TearDown();
+    SetUp();
+    std::string builtin = default_builtin();
+    builtin +=
+      "\nprimitive BuiltinBareErr\n"
+      "  fun @take_none(p: Pointer[None] val) => None\n"
+      "  fun f[A: Pointer[U8] ref](a: A) =>\n"
+      "    take_none(a)\n";
+    set_builtin(builtin.c_str());
+
+    DO(test_expected_error_with_frame(
+      "actor Main\n"
+      "  new create(env: Env) => None\n",
+      "ir",
+      "argument not assignable to parameter",
+      "is checked as Pointer[None val] ref"));
+  }
+
+  // Indeterminate type-parameter target in a bare call reports an error.
+  {
+    TearDown();
+    SetUp();
+    std::string builtin = default_builtin();
+    builtin +=
+      "\nclass BuiltinW[A]\n"
+      "interface BuiltinGrowTwo[A]\n"
+      "  fun f(): BuiltinGrowTwo[BuiltinW[A]]\n"
+      "interface BuiltinGrowThree[A]\n"
+      "  fun f(): BuiltinGrowThree[BuiltinW[A]]\n"
+      "class BuiltinImpl\n"
+      "  new ref create() => None\n"
+      "  fun f(): BuiltinGrowThree[BuiltinW[U8]] => f()\n"
+      "primitive BuiltinBareIndet\n"
+      "  fun @take_tp[T: Any #any](p: T) => None\n"
+      "  fun f[A: (BuiltinImpl val & BuiltinGrowTwo[U8] val)]() =>\n"
+      "    take_tp[A](BuiltinImpl)\n";
+    set_builtin(builtin.c_str());
+
+    TEST_ERROR(
+      "actor Main\n"
+      "  new create(env: Env) => None\n",
+      "can't determine whether this constructor call recovers");
+  }
+}
