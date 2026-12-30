@@ -839,6 +839,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix order-dependent subtyping for unreachable `iftype` specializations ([PR #9550](https://github.com/ponylang/ponyc/pull/9550))
 - Fix automatic constructor recovery for type parameters ([PR #9551](https://github.com/ponylang/ponyc/pull/9551))
 - Fix union folding hiding invalid intersections in type aliases and viewpoints ([PR #9565](https://github.com/ponylang/ponyc/pull/9565))
+- Fix valid programs rejected because of unions in constraints ([PR #9566](https://github.com/ponylang/ponyc/pull/9566))
 
 ### Added
 
