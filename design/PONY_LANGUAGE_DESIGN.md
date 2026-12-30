@@ -22,9 +22,9 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
 
 ## Topic Files
 
-- [Declarations, Expressions, Control Flow, Packages, and Privacy](language/expressions-and-control-flow.md): Platforms, compile-time errors, declarations (including sub-expression local scope), expressions, loops, `try`, `with`, packages, privacy, identity, arithmetic, literals, evaluation order, return-position auto-consume, synthesized methods, and compiler-generated calls.
+- [Declarations, Expressions, Control Flow, Packages, and Privacy](language/expressions-and-control-flow.md): Platforms, compile-time errors, declarations (including sub-expression local scope), expressions (including `Bool`-valued conditions), loops, `try`, `with`, packages, privacy, identity, arithmetic, literals, evaluation order, return-position auto-consume, synthesized methods, and compiler-generated calls.
   - Principles: Platforms, Compile-time errors, Declarations, Expressions, Loops, Errors, `with` blocks, Packages, Privacy, Identity, Arithmetic.
-  - Implications: Literals, Loop expressions, Synthesized methods, Evaluation order, Return-position auto-consume, Value identity across static types, Try expressions, Compiler-generated calls.
+  - Implications: Literals, `Bool`-valued conditions, Loop expressions, Synthesized methods, Evaluation order, Return-position auto-consume, Value identity across static types, Try expressions, Compiler-generated calls.
 - [Traits, Interfaces, Default Arguments, and Type Aliases](language/traits-interfaces-and-aliases.md): Default arguments (including `where` and `update` named-argument agreement), transparent and recursive type aliases, traits, trait inheritance (including conflicting inherited methods with clause-set matching and numeric literals in trait default methods), interfaces, and `struct` trait default methods.
   - Principles: Default arguments, Type aliases, Traits, Interfaces.
   - Implications: Trait inheritance, Structs, Transparent type aliases and recursive transparent type aliases.
@@ -37,19 +37,19 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
 - [Subtyping and Recursive Types](language/subtyping-and-recursive-types.md): Subtyping and method lookup, method-kind subtyping (`be` and `fun`), static equivalence, union-to-concrete layout classification, written-type validation, normalized structural type agreement, interface reflexivity, alpha-equivalence renaming, environment conditions, non-monotone check boundaries, open-world quantification, whole-program indeterminate subtyping, and finite recursive subtyping.
   - Principles: Subtyping and method lookup.
   - Implications: Statically equivalent types and union-to-concrete classification, Method-kind subtyping, Open-world type quantification, Recursive subtyping.
-- [Unions, Intersections, and Type Merging](language/unions-intersections-and-merging.md): Union and intersection subtyping, order-independent type merging, and intersection normalization to disjunctive normal form (DNF).
+- [Unions, Intersections, and Type Merging](language/unions-intersections-and-merging.md): Union and intersection subtyping, order-independent type merging, intersection normalization to disjunctive normal form (DNF), stated unions, unstated constructed unions, held-position ephemeral-member dropping, post-aliasing deduplication, and value-only union collapsing.
   - Principles: Union, intersection, and type merging.
-  - Implications: Intersection normalization and type merging.
-- [Compound Call Signatures](language/compound-call-signatures.md): Synthesized union and intersection call signatures, four-pass collapsing (narrowed type parameters and equivalent tuples), outer-union covering, and implications for `where` and `update` named-argument agreement and contextual candidate collapsing.
+  - Implications: Intersection normalization and type merging, Stated unions and value-only union collapsing.
+- [Compound Call Signatures](language/compound-call-signatures.md): Synthesized union and intersection call signatures, four-pass collapsing (narrowed type parameters and equivalent tuples), outer-union covering, and implications for `where` and `update` named-argument agreement, expected-type same-shape capability collapsing, and contextual candidate collapsing.
   - Principles: Compound-call signature synthesis and collapsing.
   - Implications: Compound calls and contextual candidates.
 - [Generics and Constraints](language/generics-and-constraints.md): Exact capability matching on type parameter constraints and `iftype` conditions, constructable constraints, `&` type constraints, generic invariance, upper bounds, definition-time checking, and `#any*`/`#send*` ephemeral type arguments.
   - Principles: Generic type parameters and constraints.
   - Implications: Ephemeral type arguments, Constructable constraints.
-- [Type Inference](language/type-inference.md): Default type arguments, local contextual type inference (arrays, lambdas, literals, and contextual candidate collapsing), call-site type-argument inference, and strict-then-loose call-site default type-argument resolution.
+- [Type Inference](language/type-inference.md): Default type arguments, local contextual type inference (same-shape capability collapsing, arrays, lambdas, literals, and contextual candidate collapsing), call-site type-argument inference, and strict-then-loose call-site default type-argument resolution.
   - Principles: Default type arguments, contextual inference, and call-site inference.
   - Implications: Type argument inference.
-- [`iftype` and Specializations](language/iftype-and-specializations.md): Four-valued `iftype` clause evaluation, constructive refutation, declaration-order specialization selection, `iftype` guard coverage (override matching and shadowing), `iftype` expressions, and branch-leaving type derivation.
+- [`iftype` and Specializations](language/iftype-and-specializations.md): Four-valued `iftype` clause evaluation, constructive refutation, declaration-order specialization selection, `iftype` guard coverage (override matching and shadowing), `iftype` expressions, and branch-leaving type derivation (including shared post-capability deduplication).
   - Principles: `iftype` clauses and specializations, `iftype` expressions.
   - Implications: `iftype`.
 - [Capabilities and Garbage Collection](language/capabilities-and-gc.md): Ephemeral types and aliasing, sendability, `tag` opacity, garbage-collection tracing (including `Pointer[A]` tracing), and explicit capabilities on open type parameters and bare types.
