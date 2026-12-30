@@ -66,20 +66,6 @@ bool is_sub_cap_and_ephemeral(ast_t* sub, ast_t* super);
 bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
-/**
- * Whether a value of the type `sub` can go where a `super` is expected: into a
- * variable, a field, an array or a parameter, or out of a method as its result.
- *
- * Returns true whenever is_subtype returns true, and also when the value-only
- * constraint rules prove the value fits. Populates `errorf` from is_subtype.
- *
- * Only use this to accept such a value, or for a diagnostic hint about one. No
- * other check may rely on the result (see subtype_uses_value_rules). The
- * receiver of a call uses is_subtype.
- */
-bool is_subtype_value(ast_t* sub, ast_t* super, errorframe_t* errorf,
-  pass_opt_t* opt);
-
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
@@ -96,8 +82,9 @@ bool is_subtype_exact_dontcare_noting_guard(ast_t* sub, ast_t* super,
  * a non-monotone check boundary, or an indeterminate iftype specialization
  * guard stopped part of the check, because the unions in an intersection give
  * too many choices to check, because a constraint has too many types to combine
- * their capabilities, or because ponyc can't tell whether two guarded methods
- * are ever chosen for the same types, and to false otherwise.
+ * their capabilities, because ponyc can't tell whether two guarded methods
+ * are ever chosen for the same types, or because a closed query hit an
+ * imprecise cutoff or uninhabited-constraint boundary, and to false otherwise.
  * Restores the caller's stop state on return.
  */
 bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
@@ -206,23 +193,6 @@ typedef struct subtype_non_monotone_state_t
 void subtype_note_context_stop(void);
 
 /**
- * Whether the current check can use the unions in the bounds of type
- * parameters, and limit the members of an `&` in a bound to the capabilities
- * that they share. True only during is_subtype_value. Even there, it's false
- * while the methods of two types are compared, while a type argument is checked
- * against its constraint, in is_subtype_exact_dontcare, and in a check that
- * subtype_isolate_begin starts.
- *
- * If a comparison of methods could use these rules, a class could fit one
- * interface, and that interface could fit a second one, when the class doesn't
- * fit the second one. Reach and code generation compare the class with the
- * second interface, and a call would run the method of another class. The same
- * goes for each result that a comparison of methods relies on, such as whether
- * a type argument fits its constraint.
- */
-bool subtype_uses_value_rules(pass_opt_t* opt);
-
-/**
  * Establish a non-monotone check boundary at the current assumption stack
  * depth, saving and clearing exact don't-care matching for checks inside the
  * boundary.
@@ -303,6 +273,7 @@ typedef struct subtype_isolated_state_t
   size_t non_monotone_floor;
   size_t expansive_guard_stops;
   size_t non_monotone_guard_stops;
+  size_t search_guard_stops;
   size_t subtype_pushes;
   size_t method_comparisons;
   size_t temp_typeparam_depth;
@@ -325,7 +296,19 @@ typedef struct subtype_isolated_state_t
   bool stopped_a_part;
   bool comparing_methods;
   bool in_isect_norm;
-  bool checking_value;
+  bool sound_refutation;
+  bool refuted_has_ref_stop;
+  ast_t* combined_type;
+  bool combined_base_uncertain;
+  bool combined_sound_uncertain;
+  bool combined_imp_other;
+  bool combined_imp_tp_cap;
+  int combined_bounds_state;
+  ast_t* sub_fits_sub;
+  bool sub_fits_computed;
+  bool sub_fits_inhabited;
+  ast_t* no_union_bounds_sub;
+  int no_union_bounds_cap;
   guard_typeargs_limit_t typeargs_limit;
   bool counting_work;
   size_t work_end;
@@ -628,11 +611,13 @@ bool admits_only_concrete(ast_t* type, pass_opt_t* opt);
 
 // Whether a method with the type parameter `needs` can take every type argument
 // that another method takes for `gives`, as far as concrete types go. False if
-// `needs` is constructable, `gives` isn't, and `gives_constraint` can admit a
-// type that isn't concrete. `gives_constraint` is the constraint of `gives`
-// where the methods are compared. `siblings` are the type parameters that it
-// can refer to, with the constraints to use for them. This checks one
-// direction. If both have to agree, call it again with the two swapped.
+// `needs` requires a concrete type argument (because it is constructable or
+// its constraint admits only a concrete type), `gives` isn't constructable,
+// and `gives_constraint` can admit a type that isn't concrete.
+// `gives_constraint` is the constraint of `gives` where the methods are
+// compared. `siblings` are the type parameters that it can refer to, with the
+// constraints to use for them. This checks one direction. If both have to
+// agree, call it again with the two swapped.
 bool typeparam_constructable_agrees(ast_t* needs, ast_t* gives,
   ast_t* gives_constraint, ast_t* siblings, pass_opt_t* opt);
 
@@ -748,8 +733,9 @@ const char* typeexpr_desc(ast_t* type);
 /**
  * Whether some type arguments fit the type parameters of `method`, whatever the
  * type arguments of its type are. False if that depends on more than this looks
- * at: a constraint that isn't a single type. If nothing fits, nothing can call
- * the method, and each method with its shape can take its place.
+ * at: a constraint that isn't a single non-struct, non-bare nominal type (or
+ * bare capability set) with a capability. If nothing fits, nothing can call the
+ * method, and each method with its shape can take its place.
  */
 bool method_always_fits(ast_t* method);
 

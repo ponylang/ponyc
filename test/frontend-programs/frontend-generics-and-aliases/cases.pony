@@ -1232,3 +1232,88 @@ class IG47E
   fun ref inc(): U8 =>
     _n = _n + 1
     _n
+
+// Interface subtyping stays transitive across union/intersection constraints,
+// capability intersections, and unsatisfiable class intersections, so calling
+// through the wider interface dispatches to the receiver's own method rather
+// than another class's.
+primitive IG48Run
+  fun apply(out: _SyncOut) =>
+    out.push("transitive-interface-subtyping-union-constraint",
+      _call1(IG48R2).string() + " " + _call1(_large1(IG48R1)).string())
+
+    out.push("transitive-interface-subtyping-cap-isect",
+      _call2(IG48CapR2).string() + " " + _call2(_large2(IG48CapR1)).string())
+
+    out.push("transitive-interface-subtyping-empty-isect",
+      _call3(IG48EmpR2).string() + " " + _call3(_large3(IG48EmpR1)).string())
+
+  fun _large1(s: IG48Small): IG48Large => s
+  fun _call1(l: IG48Large): U8 => l.f[IG48C, IG48C]()
+
+  fun _large2(s: IG48CapSmall): IG48CapLarge => s
+  fun _call2(l: IG48CapLarge): U8 => l.f[IG48CapT1 box, IG48CapT1 box]()
+
+  fun _large3(s: IG48EmpSmall): IG48EmpLarge => s
+  fun _call3(l: IG48EmpLarge): U8 => l.g()
+
+trait IG48T1
+trait IG48T2
+class val IG48C is (IG48T1 & IG48T2)
+class val IG48D is IG48T1
+
+interface val IG48Small
+  fun f[A: (IG48C | IG48D), X: ((IG48C | IG48D) & IG48T2 val)](): U8
+
+interface val IG48Large
+  fun f[A: (IG48C | IG48D), X: (A & IG48T2 val)](): U8
+
+class val IG48R1
+  let _s: String = "abc"
+  fun f[A: (IG48C | IG48D), X: IG48T2 val](): (U8 | String) => "not a U8"
+  fun f[A: (IG48C | IG48D), X: IG48T2 val](): U8 iftype X <: IG48C =>
+    _s.size().u8()
+
+class val IG48R2
+  let _n: U64 = 8
+  fun f[A: (IG48C | IG48D), X: (A & IG48T2 val)](): U8 => _n.u8()
+
+trait IG48CapT1
+
+interface val IG48CapSmall
+  fun f[A: IG48CapT1 #any*, X: (IG48CapT1 #any & Any #alias)](): U8
+
+interface val IG48CapLarge
+  fun f[A: IG48CapT1 #any*, X: (A! & Any box)](): U8
+
+class val IG48CapR1
+  let _s: String = "abc"
+  fun f[A: IG48CapT1 #any*, X: IG48CapT1 #alias](): U8 => _s.size().u8()
+
+class val IG48CapR2
+  let _n: U64 = 8
+  fun f[A: IG48CapT1 #any*, X: (A! & Any box)](): U8 => _n.u8()
+
+class val IG48EmpC
+  new val create() => None
+
+class val IG48EmpD
+  new val create() => None
+
+interface val IG48EmpSmall
+  fun f[A: IG48EmpC, B: IG48EmpD, X: (IG48EmpC & IG48EmpD)](): U8
+  fun g(): U8
+
+interface val IG48EmpLarge
+  fun f[A: IG48EmpC, B: IG48EmpD, X: (A & B)](): U8
+  fun g(): U8
+
+class val IG48EmpR1
+  let _s: String = "abc"
+  fun f[A: IG48EmpC, B: IG48EmpD, X: U8](): U8 => 0
+  fun g(): U8 => _s.size().u8()
+
+class val IG48EmpR2
+  let _n: U64 = 8
+  fun f[A: IG48EmpC, B: IG48EmpD, X: (A & B)](): U8 => 0
+  fun g(): U8 => _n.u8()

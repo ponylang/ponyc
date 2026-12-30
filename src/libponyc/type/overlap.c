@@ -5512,6 +5512,131 @@ static overlap_t isect_sub_interface(query_t* q, ast_t* a, ast_t* b)
   return out;
 }
 
+typedef struct union_walk_t
+{
+  unfold_set_t unfolds;
+  size_t stamp;
+} union_walk_t;
+
+static bool isect_reaches_union_walk(query_t* q, ast_t* t, union_walk_t* seen);
+
+static bool isect_reaches_union_impl(query_t* q, ast_t* t, union_walk_t* seen)
+{
+  if(!tick(&node_count))
+    return true;
+
+  if(t == NULL)
+    return false;
+
+  switch(ast_id(t))
+  {
+    case TK_UNIONTYPE:
+      return true;
+
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
+      {
+        if(isect_reaches_union_walk(q, c, seen))
+          return true;
+      }
+
+      return false;
+
+    case TK_ARROW:
+      if(!viewpoint_left_is_known(t) || !viewpoint_can_open(t))
+        return isect_reaches_union_walk(q, ast_childidx(t, 1), seen);
+      // fallthrough
+
+    case TK_TYPEALIASREF:
+    {
+      size_t index = 0;
+      ast_t* body = unfold(q, t, &index);
+
+      if((body == NULL) || limit_hit)
+        return true;
+
+      if(!unfold_set_add(&seen->unfolds, index))
+        return false;
+
+      return isect_reaches_union_walk(q, body, seen);
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      class_read_t r;
+
+      if(!read_class(q, t, &r))
+        return true;
+
+      if(seen->stamp == 0)
+        seen->stamp = stamp_new(q);
+
+      if(!stamp_mark(r.root, seen->stamp))
+        return false;
+
+      for(size_t i = 0; i < r.bindings_len; i++)
+      {
+        if(!tick(&scan_count) ||
+          isect_reaches_union_walk(q, read_binding(&r, i), seen))
+          return true;
+      }
+
+      for(size_t i = 0; i < r.cons_len; i++)
+      {
+        if(!tick(&scan_count) ||
+          isect_reaches_union_walk(q, read_cons(&r, i), seen))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool isect_reaches_union_walk(query_t* q, ast_t* t, union_walk_t* seen)
+{
+  if(!depth_enter())
+    return true;
+
+  bool reaches = isect_reaches_union_impl(q, t, seen);
+  depth_count--;
+  return reaches;
+}
+
+// Whether an intersection `a` contains a union directly or through aliases,
+// viewpoints, or type-parameter bindings/constraints. When it does,
+// subtype.c's distributed_isect_sub_x can prove `a <: b` across union choices
+// even when no single member of `a` is a subtype of `b`.
+static bool isect_reaches_union(query_t* q, ast_t* a)
+{
+  union_walk_t seen;
+  memset(&seen, 0, sizeof(union_walk_t));
+  bool reaches = isect_reaches_union_walk(q, a, &seen);
+  unfold_set_free(&seen.unfolds);
+  return reaches;
+}
+
+static overlap_t sub_isect_or_union(query_t* q, ast_t* a, ast_t* b,
+  token_id ia, token_id ib)
+{
+  if((ia == TK_ISECTTYPE) && isect_reaches_union(q, a))
+    return limit_hit ? OVERLAP_INDETERMINATE : OVERLAP_MAYBE;
+
+  pairs_t p;
+  pairs_init(&p);
+
+  if(ia == TK_ISECTTYPE)
+    add_split(q, &p, REL_SUB, a, b, true);
+
+  if(ib == TK_UNIONTYPE)
+    add_split(q, &p, REL_SUB, b, a, false);
+
+  return any_pairs(q, &p);
+}
+
 // A tuple as a subtype or a value of a nominal type, with `rel` REL_SUB or
 // REL_OVERLAP. A tuple is an instance of no class, actor, primitive, struct
 // or trait, and has no methods, so only an interface that can have no
@@ -5571,17 +5696,19 @@ static overlap_t sub_step(query_t* q, ast_t* a, ast_t* b)
 
   token_id ia = ast_id(a);
   token_id ib = ast_id(b);
-  pairs_t p;
-  pairs_init(&p);
 
   if(ia == TK_UNIONTYPE)
   {
+    pairs_t p;
+    pairs_init(&p);
     add_split(q, &p, REL_SUB, a, b, true);
     return all_pairs(q, &p);
   }
 
   if(ib == TK_ISECTTYPE)
   {
+    pairs_t p;
+    pairs_init(&p);
     add_split(q, &p, REL_SUB, b, a, false);
     return all_pairs(q, &p);
   }
@@ -5590,6 +5717,8 @@ static overlap_t sub_step(query_t* q, ast_t* a, ast_t* b)
   // of each of its constraints.
   if(rb != NULL)
   {
+    pairs_t p;
+    pairs_init(&p);
     class_read_t r;
     read_root(q, rb, &r);
     add_class_terms(&p, USE_SUB_RIGHT, &r, TERMS_BINDINGS | TERMS_CONS, a,
@@ -5600,19 +5729,8 @@ static overlap_t sub_step(query_t* q, ast_t* a, ast_t* b)
   if((ia == TK_ISECTTYPE) && is_interface(b))
     return isect_sub_interface(q, a, b);
 
-  // The rule for an intersection on the left holds only while it has no union in
-  // it. With one, distributed_isect_sub_x in type/subtype.c can make it a
-  // subtype. A constraint can have one, but isn't on the left here.
   if((ia == TK_ISECTTYPE) || (ib == TK_UNIONTYPE))
-  {
-    if(ia == TK_ISECTTYPE)
-      add_split(q, &p, REL_SUB, a, b, true);
-
-    if(ib == TK_UNIONTYPE)
-      add_split(q, &p, REL_SUB, b, a, false);
-
-    return any_pairs(q, &p);
-  }
+    return sub_isect_or_union(q, a, b, ia, ib);
 
   if((ia == TK_TUPLETYPE) && (ib == TK_TUPLETYPE))
     return tuple_elementwise(q, REL_SUB, a, b);

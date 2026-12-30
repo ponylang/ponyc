@@ -10794,3 +10794,127 @@ TEST_F(OverlapTest, SeededPrograms)
   ASSERT_GE(witnessed_nos, 55u);
   ASSERT_GE(witness_checks, 650u);
 }
+
+// sub_isect_or_union does not split an intersection memberwise when it can
+// reach a union through a type parameter's bindings, a type alias, or an
+// unopenable viewpoint arrow, so could_overlap agrees with subtype.c's
+// distributed_isect_sub_x.
+TEST_F(OverlapTest, IsectReachingUnionThroughTypeparamAndAlias)
+{
+  const char* src =
+    "trait val T1\n"
+    "trait val T2\n"
+    "class val C is (T1 & T2)\n"
+    "class val D is T1\n"
+    "type CD is (C | D)\n"
+    "class val Box[T: Any val]\n"
+    "interface HasCreate\n"
+    "  new create()\n"
+    "class Holder[A: Any val, X: (A & T2 val), V: HasCreate #read, Y: C val,\n"
+    "  U: (C val | D val), XU: (U & T2 val)]\n"
+    "  let x_val: X\n"
+    "  let xu_val: XU\n"
+    "  let v_val: V\n"
+    "  let u_val: (C val | D val)\n"
+    "  let d_val: D val\n"
+    "  let t2_val: T2 val\n"
+    "  let a_box: Box[A]\n"
+    "  let tp_u: (Box[(C val | D val)], Box[Y])\n"
+    "  let tp_a: (Box[CD], Box[Y])\n"
+    "  let y_box: Box[Y]\n"
+    "  new create(x': X, xu': XU, v': V, u': (C val | D val), d': D val,\n"
+    "    t2': T2 val, ab: Box[A], u: (Box[(C val | D val)], Box[Y]),\n"
+    "    a: (Box[CD], Box[Y]), yb: Box[Y])\n"
+    "  =>\n"
+    "    x_val = x'; xu_val = xu'; v_val = v'; u_val = u'; d_val = d'\n"
+    "    t2_val = t2'; a_box = ab; tp_u = u; tp_a = a; y_box = yb\n";
+
+  TEST_COMPILE(src);
+
+  auto make_box = [&](ast_t* arg) -> ast_t*
+  {
+    ast_t* box = ast_dup(type_of("a_box"));
+    ast_t* targs = ast_childidx(box, 2);
+    ast_t* cur = ast_child(targs);
+    ast_replace(&cur, arg);
+    return box;
+  };
+
+  ast_t* x_tp = (ast_t*)ast_data(type_of("x_val"));
+  ast_t* x_constraint = ast_childidx(x_tp, 1);
+
+  // Build (Box[A], Box[(A & T2 val)]) (the constraint AST shape guard.c passes
+  // to could_overlap). Unifying against (Box[(C | D)], Box[Y]) or
+  // (Box[CD], Box[Y]) binds A to the union and runs REL_SUB((A & T2 val), C).
+  ast_t* tp_l = ast_from(type_of("tp_u"), TK_TUPLETYPE);
+  ast_append(tp_l, ast_dup(type_of("a_box")));
+  ast_append(tp_l, make_box(ast_dup(x_constraint)));
+
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(tp_l, type_of("tp_u"), &opt));
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(type_of("tp_u"), tp_l, &opt));
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(tp_l, type_of("tp_a"), &opt));
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(type_of("tp_a"), tp_l, &opt));
+  ast_free_unattached(tp_l);
+
+  // Also test a type parameter whose union comes from its constraint rather
+  // than a binding: bind U to non-union D val (REL_SUB(D val, C val) == NO)
+  // while comparing Box[(U & T2 val)] vs Box[Y], so isect_reaches_union must
+  // walk U's constraint (C val | D val) to return OVERLAP_MAYBE.
+  ast_t* xu_tp = (ast_t*)ast_data(type_of("xu_val"));
+  ast_t* xu_constraint = ast_childidx(xu_tp, 1);
+  ast_t* u_ref = ast_child(xu_constraint);
+  ast_t* xu_l = ast_from(type_of("tp_u"), TK_TUPLETYPE);
+  ast_append(xu_l, make_box(ast_dup(u_ref)));
+  ast_append(xu_l, make_box(ast_dup(xu_constraint)));
+  ast_t* xu_r = ast_from(type_of("tp_u"), TK_TUPLETYPE);
+  ast_append(xu_r, make_box(ast_dup(type_of("d_val"))));
+  ast_append(xu_r, ast_dup(type_of("y_box")));
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(xu_l, xu_r, &opt));
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(xu_r, xu_l, &opt));
+  ast_free_unattached(xu_l);
+  ast_free_unattached(xu_r);
+
+  // Build Box[(V->(C val | D val) & T2 val)] and unify against Box[Y]
+  // (Y: C val), running REL_SUB((V->(C val | D val) & T2 val), C val). V has
+  // cap set #read, so the arrow cannot open; isect_reaches_union must still
+  // walk its right side to find the union.
+  ast_t* arrow = ast_from(type_of("u_val"), TK_ARROW);
+  ast_append(arrow, ast_dup(type_of("v_val")));
+  ast_append(arrow, ast_dup(type_of("u_val")));
+  ast_t* arrow_isect = ast_from(type_of("u_val"), TK_ISECTTYPE);
+  ast_append(arrow_isect, arrow);
+  ast_append(arrow_isect, ast_dup(type_of("t2_val")));
+  ast_t* arrow_box = make_box(arrow_isect);
+
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(arrow_box, type_of("y_box"), &opt));
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(type_of("y_box"), arrow_box, &opt));
+  ast_free_unattached(arrow_box);
+
+  // Precision: when the unopenable arrow's right side has no union
+  // (V->D val & T2 val), memberwise splitting still proves OVERLAP_NO.
+  ast_t* arrow_no = ast_from(type_of("d_val"), TK_ARROW);
+  ast_append(arrow_no, ast_dup(type_of("v_val")));
+  ast_append(arrow_no, ast_dup(type_of("d_val")));
+  ast_t* arrow_no_isect = ast_from(type_of("d_val"), TK_ISECTTYPE);
+  ast_append(arrow_no_isect, arrow_no);
+  ast_append(arrow_no_isect, ast_dup(type_of("t2_val")));
+  ast_t* arrow_no_box = make_box(arrow_no_isect);
+
+  ASSERT_EQ(OVERLAP_NO, could_overlap(arrow_no_box, type_of("y_box"), &opt));
+  ASSERT_EQ(OVERLAP_NO, could_overlap(type_of("y_box"), arrow_no_box, &opt));
+  ast_free_unattached(arrow_no_box);
+
+  // Openable viewpoint arrow inside an intersection: val->(C val | D val)
+  // opens directly to (C val | D val) so isect_reaches_union returns true.
+  ast_t* open_arrow = ast_from(type_of("u_val"), TK_ARROW);
+  ast_append(open_arrow, ast_from(type_of("u_val"), TK_VAL));
+  ast_append(open_arrow, ast_dup(type_of("u_val")));
+  ast_t* open_isect = ast_from(type_of("u_val"), TK_ISECTTYPE);
+  ast_append(open_isect, open_arrow);
+  ast_append(open_isect, ast_dup(type_of("t2_val")));
+  ast_t* open_box = make_box(open_isect);
+
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(open_box, type_of("y_box"), &opt));
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(type_of("y_box"), open_box, &opt));
+  ast_free_unattached(open_box);
+}

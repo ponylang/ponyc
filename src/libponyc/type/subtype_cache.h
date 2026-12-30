@@ -66,6 +66,8 @@ typedef enum
 typedef struct
 {
   bool result;
+  // Whether closed-query sound refutation was active when computed.
+  bool sound;
   subtype_cache_kind_t kind;
 } subtype_cache_value_t;
 
@@ -124,8 +126,10 @@ bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t mode,
   subtype_cache_value_t* out);
 
 /**
- * Insert a result into the cache, replacing any prior entry for the
- * same (sub, super, mode).
+ * Insert a result into the cache for (sub, super, mode), replacing any prior
+ * entry except that a non-sound false insert preserves a prior sound false
+ * entry of the same kind. `sound` records whether closed-query sound
+ * refutation was active.
  *
  * Calling pattern:
  *
@@ -138,18 +142,22 @@ bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t mode,
  *     invalidation rule).
  */
 void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
-  bool result, subtype_cache_kind_t kind);
+  bool result, bool sound, subtype_cache_kind_t kind);
 
 /**
- * The answer of a top-level subtype check. When `ok` is false, `expansive` and
- * `other` are what is_subtype_noting_stops says, and if neither is true, the
- * answer is a definite "no".
+ * The answer of a top-level subtype check. When `ok` is false, `expansive`,
+ * `other`, and `refutation` distinguish expansive stops, search/unshown stops,
+ * and pure sound-refutation stops; if none is true, the answer is a definite
+ * "no". `sound` is whether closed-query sound refutation was active when the
+ * answer was computed.
  */
 typedef struct
 {
   bool ok;
   bool expansive;
   bool other;
+  bool refutation;
+  bool sound;
 } subtype_kept_t;
 
 /**
@@ -195,6 +203,11 @@ bool subtype_kept_has_defs(ast_t* sub, ast_t* super);
 bool subtype_kept_get(ast_t* sub, ast_t* super, int tag,
   subtype_kept_t* answer);
 
+/**
+ * Record `answer` under `(sub, super, tag)`. When a non-sound `false` entry
+ * displaces an existing sound `false` entry for the same key, the existing
+ * sound entry and its stop flags are preserved.
+ */
 void subtype_kept_add(ast_t* sub, ast_t* super, int tag,
   subtype_kept_t answer);
 

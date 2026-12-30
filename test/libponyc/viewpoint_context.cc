@@ -734,7 +734,7 @@ TEST_F(ViewpointContextTest, CacheKeyCoversContext)
     ast_t* y = arrow_with(t_arrow, c.second);
 
     subtype_cache_clear();
-    subtype_cache_insert(x, x, 0, true, CACHE_UNCONDITIONAL);
+    subtype_cache_insert(x, x, 0, true, false, CACHE_UNCONDITIONAL);
 
     // The key lists siblings in order. Another order only misses.
     EXPECT_EQ(c.equal && !c.reordered, subtype_cache_lookup(y, y, 0, &out))
@@ -761,7 +761,7 @@ TEST_F(ViewpointContextTest, CacheKeyCoversContext)
   ast_t* y = arrow_with(y_raw, sib_ref_param);
 
   subtype_cache_clear();
-  subtype_cache_insert(x, x, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(x, x, 0, true, false, CACHE_UNCONDITIONAL);
   ASSERT_TRUE(subtype_cache_lookup(x, x, 0, &out));
   ASSERT_FALSE(subtype_cache_lookup(y, y, 0, &out));
 

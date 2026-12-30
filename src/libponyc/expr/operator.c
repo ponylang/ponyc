@@ -1583,7 +1583,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     r_type = recovered_left_type;
     fits = true;
   } else {
-    fits = is_subtype_value(r_type, wl_type, &info, opt);
+    fits = is_subtype(r_type, wl_type, &info, opt);
   }
 
   ast_free_unattached(resolved_left_type);
@@ -1592,7 +1592,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   {
     errorframe_discard(&info);
     r_type = ast_type(right);
-    fits = is_subtype_value(r_type, wl_type, &info, opt);
+    fits = is_subtype(r_type, wl_type, &info, opt);
   }
 
   if(fits && !is_inferred_local &&

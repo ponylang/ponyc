@@ -1366,7 +1366,7 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
 static bool alias_fits(pass_opt_t* opt, ast_t* type, ast_t* need)
 {
   ast_t* aliased = alias(type, opt);
-  bool ok = is_subtype_value(aliased, need, NULL, opt);
+  bool ok = is_subtype(aliased, need, NULL, opt);
 
   if(aliased != type)
     ast_free_unattached(aliased);
@@ -4436,8 +4436,7 @@ bool value_type_fits(ast_t* type, ast_t* target, bool bare_arg,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   errorframe_t info = NULL;
-  bool ok = is_subtype_value(type, target, (errorf != NULL) ? &info : NULL,
-    opt);
+  bool ok = is_subtype(type, target, (errorf != NULL) ? &info : NULL, opt);
   ast_t* pointer = (!ok && bare_arg) ? as_pointer_none(type, opt) : NULL;
 
   // `Pointer[None]` takes any type argument. If `pointer` fits except for its
@@ -7029,11 +7028,10 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 
     ast_t* receiver = alias(read, opt);
 
-    // Match the checks run on a box apply body: receiver checks use
-    // is_subtype, and return checks use is_subtype_value.
+    // Match the receiver and return checks run on a box apply body.
     if((call_can_error != can_error) ||
       !is_subtype(receiver, need, NULL, opt) ||
-      !is_subtype_value(result, ast_childidx(sig, 3), NULL, opt))
+      !is_subtype(result, ast_childidx(sig, 3), NULL, opt))
     {
       ast_free_unattached(call_sig);
       call_sig = NULL;
@@ -7140,7 +7138,7 @@ static token_id plan_partial_captures(pass_opt_t* opt, ast_t* ast,
     if(ast_id(arg) == TK_NONE)
     {
       field_type = ast_from(arg, TK_NONE);
-      fits_box = (need != NULL) && is_subtype_value(written, need, NULL, opt);
+      fits_box = (need != NULL) && is_subtype(written, need, NULL, opt);
     } else {
       fits_box = plan_partial_capture(opt, ast, arg, ast_childidx(in_param, 1),
         written, need, receivers, &field_type, failed);

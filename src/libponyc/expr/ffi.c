@@ -282,7 +282,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     bool no_own_type = iftype_used_declared_target(arg);
     errorframe_t info = NULL;
     bool fits = !no_own_type && (ffi_void_star_param(p_type, a_type, opt) ||
-      is_subtype_value(a_type, target, &info, opt));
+      is_subtype(a_type, target, &info, opt));
 
     bool a_type_is_args = (a_type == arg_type);
 
@@ -295,7 +295,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
         ast_free_unattached(a_type);
 
       a_type = ast_type(arg);
-      fits = is_subtype_value(a_type, target, &info, opt);
+      fits = is_subtype(a_type, target, &info, opt);
     }
 
     if(!fits && consumed_target)
@@ -327,7 +327,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
       ast_t* passed = ((consumed != NULL) && !consumed_target) ?
         alias(consumed, opt) : consumed;
 
-      if((passed != NULL) && is_subtype_value(passed, target, NULL, opt))
+      if((passed != NULL) && is_subtype(passed, target, NULL, opt))
         ast_error_frame(&info, arg, EPHEMERAL_CAP_HINT);
 
       if(passed != consumed)

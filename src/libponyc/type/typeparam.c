@@ -854,6 +854,8 @@ typedef struct constraint_mask_memo_t
   // Whether the walk uses only declared constraints, omitting narrowings and
   // unmet-constraint fallbacks.
   bool declared_only;
+  // Whether apply_cap or isect_members_cap lost precision or skipped narrowing.
+  bool narrowed_skipped;
 } constraint_mask_memo_t;
 
 // The answers of cap_constraint_mask_walk for references to aliases without
@@ -2233,6 +2235,15 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
     if(is_lower)
       return false;
 
+    if(!memo->narrowed_skipped && (tcap != TK_NONE) && (tcap != TK_CAP_ANY))
+    {
+      cap_eph_mask_t type_mask = cap_eph_mask_apply_chain(
+        cap_constraint_mask_walk(type, memo, visited, NULL), chain_map);
+
+      if(cap_mask_narrow_by_cap(type_mask, tcap) != type_mask)
+        memo->narrowed_skipped = true;
+    }
+
     apply_outer_eph(type, chain_map, outer_eph);
     return true;
   }
@@ -2269,7 +2280,12 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
         type_apply_eph(type, cap_eph_op(outer_eph), type);
 
       if(!is_lower)
+      {
+        if(narrowed_bits != eff_bits)
+          memo->narrowed_skipped = true;
+
         return true;
+      }
 
       count = 0;
       return (narrowed_bits == eff_bits) &&
@@ -2290,6 +2306,9 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
 
     if((narrowed == TK_NONE) || (is_lower && (narrowed != eff_cap)))
       return false;
+
+    if(!is_lower && (narrowed != eff_cap))
+      memo->narrowed_skipped = true;
 
     token_id final_eph = post_chain_eph;
 
@@ -2324,6 +2343,9 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
   {
     // No one capability and ephemerality stands for a part of #send* or #any*,
     // so this keeps the whole set, also the capabilities that `tcap` rules out.
+    if((capset_of(orig_cap, TK_NONE) & ~capset_of(tcap, TK_NONE)) != 0)
+      memo->narrowed_skipped = true;
+
     type_set_start_cap(type, orig_cap);
     apply_outer_eph(type, chain_map, outer_eph);
     return true;
@@ -2342,6 +2364,9 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap,
       ((nm & CAPSET_TAG) ? CAPSET_ISO : 0) |
       ((nm & CAPSET_BOX) ? CAPSET_TRN : 0)) & capset_of(orig_cap, TK_NONE));
     token_id pre_cap = capset_cover(pre_mask);
+
+    if((capset_of(pre_cap, TK_NONE) & ~pre_mask) != 0)
+      memo->narrowed_skipped = true;
 
     final_cap = pre_cap;
     final_eph = TK_ALIASED;
@@ -2380,6 +2405,7 @@ static bool apply_cap_isect_uniform(ast_t* type, token_id tcap,
       if(is_lower)
         return false;
 
+      memo->narrowed_skipped = true;
       ast_remove(child);
     }
 
@@ -2455,6 +2481,7 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
         if(is_lower)
           return false;
 
+        memo->narrowed_skipped = true;
         ast_remove(child);
       }
 
@@ -2490,12 +2517,14 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
       if(!ok_base && !ok_eph)
       {
         ast_free_unattached(eph_copy);
+        memo->narrowed_skipped = true;
         ast_remove(child);
       } else if(!ok_base) {
         ast_replace(&child, eph_copy);
       } else if(!ok_eph) {
         ast_free_unattached(eph_copy);
       } else {
+        memo->narrowed_skipped = true;
         ast_t* u = ast_from(child, TK_UNIONTYPE);
         ast_append(u, ast_dup(child));
         ast_append(u, eph_copy);
@@ -2504,7 +2533,10 @@ static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
     } else {
       if(!apply_cap(&child, tcap, chain_map, outer_eph, false, visited, memo,
         opt))
+      {
+        memo->narrowed_skipped = true;
         ast_remove(child);
+      }
     }
 
     child = next;
@@ -2601,6 +2633,7 @@ static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
           visited_node_init(&node, def, visited);
 
           ast_t* unfolded = ast_dup(step);
+          memo->narrowed_skipped = true;
 
           bool ok = apply_cap(&unfolded, step_tcap, step_chain, outer_eph,
             false, &node, memo, opt);
@@ -2615,6 +2648,8 @@ static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
           ast_replace(typep, unfolded);
           return true;
         }
+      } else {
+        memo->narrowed_skipped = true;
       }
     }
   }
@@ -2674,29 +2709,85 @@ static bool can_have_cap(ast_t* type, token_id tcap, eph_map_t chain_map,
 // argument has a capability that all of them allow. So if one member allows
 // more, this is the smallest capability set with the common ones.
 //
-// Returns `tcap` unchanged when subtype_uses_value_rules is false, when `type`
-// carries AST_FLAG_MODIFIED_SUBJECT (an iftype subject whose members need not
-// share a capability), when `tcap` is ephemeral (`is_cap_star`, which
-// `possible_caps` drops), or when the type argument can be a tuple (whose
-// elements can have different capabilities).
+// Returns `tcap` unchanged when `type` carries AST_FLAG_MODIFIED_SUBJECT (an
+// iftype subject whose members need not share a capability), when `tcap` is
+// ephemeral (`is_cap_star`, which `possible_caps` drops), or when the type
+// argument can be a tuple (whose elements can have different capabilities).
 static token_id isect_members_cap(ast_t* type, token_id tcap,
   eph_map_t chain_map, visited_node_t* visited, constraint_mask_memo_t* memo,
   pass_opt_t* opt)
 {
-  if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT) || is_cap_star(tcap) ||
-    !subtype_uses_value_rules(opt))
+  if(ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+  {
+    memo->narrowed_skipped = true;
+    return tcap;
+  }
+
+  // Fast path: when every direct member is a nominal without recorded cap
+  // changes and all share the same cap and ephemerality, their possible caps
+  // are identical, so no member can narrow another.
+  ast_t* first = ast_child(type);
+
+  if((first != NULL) && (ast_id(first) == TK_NOMINAL) &&
+    cap_series_empty(first))
+  {
+    token_id first_cap = type_cap(first);
+    token_id first_eph = type_eph(first);
+    bool all_same = true;
+
+    for(ast_t* child = ast_sibling(first); child != NULL;
+      child = ast_sibling(child))
+    {
+      if((ast_id(child) != TK_NOMINAL) || !cap_series_empty(child) ||
+        (type_cap(child) != first_cap) || (type_eph(child) != first_eph))
+      {
+        all_same = false;
+        break;
+      }
+    }
+
+    if(all_same)
+      return tcap;
+  }
+
+  if(is_cap_star(tcap))
+  {
+    if((first != NULL) && (ast_sibling(first) != NULL))
+      memo->narrowed_skipped = true;
+
+    return tcap;
+  }
+
+  // A single concrete capability cannot be narrowed further.
+  if((tcap != TK_NONE) && !is_cap_set(tcap))
     return tcap;
 
   capset_t common = possible_caps(type, tcap, chain_map, visited, memo);
 
   if(common == CAPSET_NONE)
+  {
+    memo->narrowed_skipped = true;
     return tcap;
+  }
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
     if((possible_caps(child, tcap, chain_map, visited, memo) & ~common) != 0)
-      return type_can_be_tuple(type, opt) ? tcap : capset_cover(common);
+    {
+      if(type_can_be_tuple(type, opt))
+      {
+        memo->narrowed_skipped = true;
+        return tcap;
+      }
+
+      token_id cover = capset_cover(common);
+
+      if((capset_of(cover, TK_NONE) & ~common) != 0)
+        memo->narrowed_skipped = true;
+
+      return cover;
+    }
   }
 
   return tcap;
@@ -2764,12 +2855,18 @@ static size_t alias_types(ast_t* type, constraint_mask_memo_t* memo)
   return 1;
 }
 
+// States returned by `apply_cap_keeps` and stored in `kept_aliases` memos.
+#define KEPT_ALIAS_NO 1u
+#define KEPT_ALIAS_NO_ISECT 2u
+#define KEPT_ALIAS_CLEAN 3u
+#define KEPT_ALIAS_IMPRECISE 4u
+
 // Whether apply_cap changes nothing in `type`, apart from replacing aliases by
-// their types, when no type parameter on the way changes the ephemerality. It's
-// also false for a type parameter or a viewpoint, even if apply_cap changes
-// nothing there. It has to agree with apply_cap and apply_cap_to_single, but
-// without `each_isect`, it ignores what isect_members_cap changes.
-static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
+// their types, when no type parameter on the way changes the ephemerality.
+// Returns KEPT_ALIAS_CLEAN or KEPT_ALIAS_IMPRECISE when `type` can stay,
+// KEPT_ALIAS_NO_ISECT when `each_isect` narrowing alone rejected it, and
+// KEPT_ALIAS_NO otherwise. Without `each_isect`, ignores isect_members_cap.
+static uintptr_t apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
   bool is_lower, bool each_isect, visited_node_t* visited,
   constraint_mask_memo_t* memo, pass_opt_t* opt)
 {
@@ -2780,7 +2877,7 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
       if((ast_id(type) == TK_ISECTTYPE) && !is_lower && each_isect &&
         (isect_members_cap(type, tcap, eph_map_identity(), visited, memo,
           opt) != tcap))
-        return false;
+        return KEPT_ALIAS_NO_ISECT;
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
@@ -2788,40 +2885,54 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
         // apply_cap takes such a member out of a union.
         if((ast_id(type) == TK_UNIONTYPE) && !is_lower &&
           !can_have_cap(child, tcap, eph_map_identity(), visited, memo))
-          return false;
+          return KEPT_ALIAS_NO;
 
-        if(!apply_cap_keeps(child, tcap, outer_eph, is_lower, each_isect,
-          visited, memo, opt))
-          return false;
+        uintptr_t child_res = apply_cap_keeps(child, tcap, outer_eph, is_lower,
+          each_isect, visited, memo, opt);
+
+        if((child_res == KEPT_ALIAS_NO) || (child_res == KEPT_ALIAS_NO_ISECT))
+          return child_res;
       }
 
-      return true;
+      return KEPT_ALIAS_CLEAN;
 
     case TK_NOMINAL:
     {
       // In an intersection, a member that is ephemeral changes the others.
       if(!cap_series_empty(type) || (type_eph(type) != TK_NONE))
-        return false;
+        return KEPT_ALIAS_NO;
 
       token_id cap = type_start_cap(type);
-      return (cap_set_isect(cap, tcap) == cap) &&
-        ((outer_eph == TK_NONE) || !cap_tracks_eph(cap));
+      return ((cap_set_isect(cap, tcap) == cap) &&
+        ((outer_eph == TK_NONE) || !cap_tracks_eph(cap))) ?
+        KEPT_ALIAS_CLEAN : KEPT_ALIAS_NO;
     }
 
     case TK_TUPLETYPE:
       if(is_lower)
-        return false;
+        return KEPT_ALIAS_NO;
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!can_have_cap(child, tcap, eph_map_identity(), visited, memo) ||
-          !apply_cap_keeps(child, TK_CAP_ANY, outer_eph, false, each_isect,
-            visited, memo, opt))
-          return false;
+        cap_eph_mask_t child_mask = cap_constraint_mask_walk(child, memo,
+          visited, NULL);
+        cap_eph_mask_t narrowed_mask = cap_mask_narrow_by_cap(child_mask, tcap);
+
+        if(narrowed_mask == 0)
+          return KEPT_ALIAS_NO;
+
+        if(narrowed_mask != child_mask)
+          memo->narrowed_skipped = true;
+
+        uintptr_t child_res = apply_cap_keeps(child, TK_CAP_ANY, outer_eph,
+          false, each_isect, visited, memo, opt);
+
+        if((child_res == KEPT_ALIAS_NO) || (child_res == KEPT_ALIAS_NO_ISECT))
+          return child_res;
       }
 
-      return true;
+      return KEPT_ALIAS_CLEAN;
 
     case TK_TYPEALIASREF:
     {
@@ -2829,21 +2940,36 @@ static bool apply_cap_keeps(ast_t* type, token_id tcap, token_id outer_eph,
       const void* known;
 
       if(alias_memo_get(*kept, type, &known))
-        return known != NULL;
+      {
+        uintptr_t tag = (uintptr_t)known;
 
+        if(tag == KEPT_ALIAS_IMPRECISE)
+          memo->narrowed_skipped = true;
+
+        return tag;
+      }
+
+      bool saved_skipped = memo->narrowed_skipped;
+      memo->narrowed_skipped = false;
       ast_t* unfolded = typealias_unfold_nested(type);
-      bool keeps = (unfolded != NULL) &&
+      uintptr_t res = (unfolded != NULL) ?
         apply_cap_keeps(unfolded, tcap, outer_eph, is_lower, each_isect,
-          visited, memo, opt);
+          visited, memo, opt) : KEPT_ALIAS_NO;
       ast_free_unattached(unfolded);
-      alias_memo_add(kept, type, (const void*)(uintptr_t)keeps);
-      return keeps;
+      bool alias_imprecise = memo->narrowed_skipped;
+      memo->narrowed_skipped = saved_skipped || alias_imprecise;
+
+      uintptr_t tag = ((res == KEPT_ALIAS_NO) ||
+        (res == KEPT_ALIAS_NO_ISECT)) ? res :
+        (alias_imprecise ? KEPT_ALIAS_IMPRECISE : KEPT_ALIAS_CLEAN);
+      alias_memo_add(kept, type, (const void*)tag);
+      return tag;
     }
 
     default: {}
   }
 
-  return false;
+  return KEPT_ALIAS_NO;
 }
 
 static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
@@ -2882,9 +3008,11 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
           } else {
             ast_free_unattached(orig);
           }
-        } else if(!can_have_cap(child, tcap, chain_map, visited, memo) ||
-          !apply_cap(&child, tcap, chain_map, outer_eph, false, visited, memo,
-            opt)) {
+        } else if(!can_have_cap(child, tcap, chain_map, visited, memo)) {
+          ast_remove(child);
+        } else if(!apply_cap(&child, tcap, chain_map, outer_eph, false, visited,
+          memo, opt)) {
+          memo->narrowed_skipped = true;
           ast_remove(child);
         }
 
@@ -2917,21 +3045,39 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
       // The bound is then wider, but still a bound.
       if(memo->nested && eph_map_is_identity(chain_map))
       {
-        if(apply_cap_keeps(type, tcap, outer_eph, is_lower, true, visited, memo,
-          opt))
+        bool saved_skipped = memo->narrowed_skipped;
+        uintptr_t kept = apply_cap_keeps(type, tcap, outer_eph, is_lower, true,
+          visited, memo, opt);
+
+        if((kept == KEPT_ALIAS_CLEAN) || (kept == KEPT_ALIAS_IMPRECISE))
           return true;
 
-        if(!is_lower && subtype_uses_value_rules(opt) &&
-          (alias_types(type, memo) > NARROWED_ALIAS_TYPES_MAX) &&
-          apply_cap_keeps(type, memo->wide_cap, outer_eph, false, false,
-            visited, memo, opt))
-          return true;
+        memo->narrowed_skipped = saved_skipped;
+
+        if(!is_lower &&
+          ((tcap != memo->wide_cap) || (kept == KEPT_ALIAS_NO_ISECT)) &&
+          (alias_types(type, memo) > NARROWED_ALIAS_TYPES_MAX))
+        {
+          uintptr_t wide = apply_cap_keeps(type, memo->wide_cap, outer_eph,
+            false, false, visited, memo, opt);
+
+          if((wide == KEPT_ALIAS_CLEAN) || (wide == KEPT_ALIAS_IMPRECISE))
+          {
+            memo->narrowed_skipped = true;
+            return true;
+          }
+
+          memo->narrowed_skipped = saved_skipped;
+        }
       }
 
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
+      {
+        memo->narrowed_skipped = true;
         return false;
+      }
 
       if(!apply_cap(&unfolded, tcap, chain_map, outer_eph, is_lower, visited,
         memo, opt))
@@ -2959,9 +3105,21 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
       for(ast_t* child = ast_child(type); ok && (child != NULL);
         child = ast_sibling(child))
       {
-        ok = can_have_cap(child, tcap, chain_map, visited, memo) &&
-          apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
-            memo, opt);
+        cap_eph_mask_t child_mask = cap_eph_mask_apply_chain(
+          cap_constraint_mask_walk(child, memo, visited, NULL), chain_map);
+        cap_eph_mask_t narrowed_mask = cap_mask_narrow_by_cap(child_mask, tcap);
+
+        if(narrowed_mask == 0)
+        {
+          ok = false;
+          break;
+        }
+
+        if(narrowed_mask != child_mask)
+          memo->narrowed_skipped = true;
+
+        ok = apply_cap(&child, TK_CAP_ANY, chain_map, outer_eph, false, visited,
+          memo, opt);
       }
 
       memo->wide_cap = wide_cap;
@@ -2969,12 +3127,29 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
     }
 
     case TK_ARROW:
+    {
       if(is_lower)
         return false;
 
-      return apply_eph_to_arrow_bound(typep, (outer_eph == TK_NONE) ?
-        chain_map : eph_map_compose(eph_map_from_token(outer_eph), chain_map),
-        opt);
+      eph_map_t arrow_map = (outer_eph == TK_NONE) ? chain_map :
+        eph_map_compose(eph_map_from_token(outer_eph), chain_map);
+
+      if(!eph_map_is_identity(arrow_map))
+      {
+        memo->narrowed_skipped = true;
+      }
+      else if(!memo->narrowed_skipped && (tcap != TK_NONE) &&
+        (tcap != TK_CAP_ANY))
+      {
+        cap_eph_mask_t arrow_mask = cap_eph_mask_apply_chain(
+          cap_constraint_mask_walk(type, memo, visited, NULL), chain_map);
+
+        if(cap_mask_narrow_by_cap(arrow_mask, tcap) != arrow_mask)
+          memo->narrowed_skipped = true;
+      }
+
+      return apply_eph_to_arrow_bound(typep, arrow_map, opt);
+    }
 
     default: {}
   }
@@ -3114,28 +3289,56 @@ static bool set_lower_bound_cap(ast_t* type, const token_id* caps,
   }
 }
 
+static bool constraint_chain_is_cycle(ast_t* def, ast_t* last_def)
+{
+  ast_t* end_def = (last_def != NULL) ? last_def : def;
+  ast_t* direct = (end_def != NULL) ? ast_childidx(end_def, 1) : NULL;
+  return (direct != NULL) && (ast_id(direct) != TK_NONE) &&
+    !is_own_constraint(direct, end_def);
+}
+
 // The constraint of `typeparamref` as a bound: with the type parameter's
 // capability applied. With `nested`, the bound can keep the aliases that are in
 // the constraint.
 static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
-  pass_opt_t* opt)
+  bool* imprecise, pass_opt_t* opt)
 {
+  if(imprecise != NULL)
+    *imprecise = false;
+
   bool pending = type_starts_with_pending_capset(typeparamref);
 
   if(pending && is_lower)
-    return NULL;
+  {
+    if(imprecise != NULL)
+      *imprecise = true;
 
+    return NULL;
+  }
+
+  ast_t* def = (ast_t*)ast_data(typeparamref);
   eph_map_t chain_map = eph_map_identity();
-  ast_t* constraint = typeparam_constraint_with_eph(
-    (ast_t*)ast_data(typeparamref), &chain_map, NULL);
+  ast_t* last_def = NULL;
+  ast_t* constraint = typeparam_constraint_with_eph(def, &chain_map, &last_def);
 
   if((constraint == NULL) || (ast_id(constraint) == TK_NONE))
+  {
+    if((imprecise != NULL) && (constraint == NULL) &&
+      constraint_chain_is_cycle(def, last_def))
+      *imprecise = true;
+
     return NULL;
+  }
 
   token_id tcap = type_start_cap(typeparamref);
 
   if(tcap == TK_NONE)
+  {
+    if(imprecise != NULL)
+      *imprecise = true;
+
     return NULL;
+  }
 
   bool has_series = !cap_series_empty(typeparamref);
 
@@ -3168,6 +3371,9 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
 
     if(!cap_typeparam_pending_start(typeparamref, &p_cap, &p_eph))
     {
+      if(imprecise != NULL)
+        *imprecise = true;
+
       constraint_mask_memo_destroy(&memo);
       return NULL;
     }
@@ -3177,9 +3383,14 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
 
     if(r_constraint == NULL)
     {
+      if(imprecise != NULL)
+        *imprecise = true;
+
       constraint_mask_memo_destroy(&memo);
       return NULL;
     }
+
+    memo.narrowed_skipped = true;
   } else {
     r_constraint = ast_dup(constraint);
     bool ok = apply_cap(&r_constraint, tcap, chain_map, outer_eph, is_lower,
@@ -3187,6 +3398,9 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
 
     if(!ok)
     {
+      if(imprecise != NULL)
+        *imprecise = true;
+
       constraint_mask_memo_destroy(&memo);
       ast_free_unattached(r_constraint);
       return NULL;
@@ -3202,6 +3416,9 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
 
     if(r_constraint == NULL)
     {
+      if(imprecise != NULL)
+        *imprecise = true;
+
       constraint_mask_memo_destroy(&memo);
       return NULL;
     }
@@ -3232,6 +3449,9 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
     if(is_lower && (!replayed_caps(typeparamref, &memo, caps, ephs, &count) ||
       !set_lower_bound_cap(converted, caps, ephs, count)))
     {
+      if(imprecise != NULL)
+        *imprecise = true;
+
       constraint_mask_memo_destroy(&memo);
       ast_free_unattached(r_constraint);
       ast_free_unattached(converted);
@@ -3241,6 +3461,9 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
     ast_free_unattached(r_constraint);
     r_constraint = converted;
   }
+
+  if(imprecise != NULL)
+    *imprecise = memo.narrowed_skipped;
 
   constraint_mask_memo_destroy(&memo);
   return r_constraint;
@@ -3693,13 +3916,19 @@ ast_t* typeparam_origin(ast_t* def)
 ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  return constraint_cap(typeparamref, false, false, opt);
+  return constraint_cap(typeparamref, false, false, NULL, opt);
+}
+
+ast_t* typeparam_upper_nested_ex(ast_t* typeparamref, bool* imprecise,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+  return constraint_cap(typeparamref, false, true, imprecise, opt);
 }
 
 ast_t* typeparam_upper_nested(ast_t* typeparamref, pass_opt_t* opt)
 {
-  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  return constraint_cap(typeparamref, false, true, opt);
+  return typeparam_upper_nested_ex(typeparamref, NULL, opt);
 }
 
 static capset_t capset_apply_eph_map(capset_t set, eph_map_t chain);
@@ -3977,13 +4206,21 @@ int typeparam_keep_permitted_caps(ast_t* typeparamref, cap_member_t* caps,
   return kept;
 }
 
-// Whether a type argument for this constraint has to be a primitive, struct,
-// class or actor. A trait or an interface has subtypes that the constraint
-// doesn't name. In a union, that has to be so for each element, and in an
-// intersection, for one member.
-static bool constraint_has_lower(ast_t* type, bool in_union,
-  alias_memo_t* memo)
+// Bit flags used by constraint_lower_scan.
+// LOWER_SCAN_HAS: every type argument for this constraint must be a primitive,
+// struct, class, or actor (for a union, every member; for an intersection, at
+// least one member).
+// LOWER_SCAN_IMPRECISE: the scan encountered a construct whose lower-bound
+// presence could not be ruled out definitely.
+// LOWER_SCAN_VISITING: sentinel stored in a memo while visiting a node.
+#define LOWER_SCAN_HAS 0x1u
+#define LOWER_SCAN_IMPRECISE 0x2u
+#define LOWER_SCAN_VISITING 0x4u
+
+static uintptr_t constraint_lower_scan(ast_t* type, bool in_union,
+  bool need_imprecise, alias_memo_t** memo_plain, alias_memo_t** memo_union)
 {
+  pony_assert(in_union ? (memo_union != NULL) : (memo_plain != NULL));
   const void* found;
 
   switch(ast_id(type))
@@ -3992,107 +4229,232 @@ static bool constraint_has_lower(ast_t* type, bool in_union,
     case TK_ISECTTYPE:
     {
       bool is_union = ast_id(type) == TK_UNIONTYPE;
+      bool has = is_union;
+      uintptr_t imp = (is_union || !need_imprecise) ? 0u : LOWER_SCAN_IMPRECISE;
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(constraint_has_lower(child, in_union || is_union, memo) != is_union)
-          return !is_union;
+        uintptr_t r = constraint_lower_scan(child, in_union || is_union,
+          need_imprecise, memo_plain, memo_union);
+        imp |= (r & LOWER_SCAN_IMPRECISE);
+
+        if(((r & LOWER_SCAN_HAS) != 0) != is_union)
+          has = !is_union;
+
+        if(!is_union && has)
+          break;
+
+        if(is_union && !has && (!need_imprecise || (imp != 0)))
+          break;
       }
 
-      return is_union;
+      return (has ? LOWER_SCAN_HAS : 0u) | imp;
     }
+
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      return need_imprecise ? LOWER_SCAN_IMPRECISE : 0u;
 
     case TK_TYPEPARAMREF:
     {
       if(!in_union)
-        break;
+      {
+        uintptr_t res = is_known(type) ? LOWER_SCAN_HAS : 0u;
+
+        if(!need_imprecise)
+          return res;
+
+        if(!cap_series_empty(type) || (type_eph(type) != TK_NONE) ||
+          type_starts_with_pending_capset(type))
+          res |= LOWER_SCAN_IMPRECISE;
+
+        ast_t* def = (ast_t*)ast_data(type);
+        ast_t* direct = (def != NULL) ? ast_childidx(def, 1) : NULL;
+
+        if((direct != NULL) && (ast_id(direct) != TK_NONE) &&
+          !is_own_constraint(direct, def))
+        {
+          if(!alias_memo_get(*memo_plain, type, &found))
+          {
+            alias_memo_add(memo_plain, type, (const void*)LOWER_SCAN_VISITING);
+            uintptr_t sub = constraint_lower_scan(direct, false, true,
+              memo_plain, memo_union);
+
+            if(((sub & LOWER_SCAN_IMPRECISE) != 0) ||
+              (((sub & LOWER_SCAN_HAS) != 0) && ((res & LOWER_SCAN_HAS) == 0)))
+              res |= LOWER_SCAN_IMPRECISE;
+
+            alias_memo_put(*memo_plain, type, (const void*)res);
+          } else {
+            uintptr_t v = (uintptr_t)found;
+            res |= ((v & LOWER_SCAN_VISITING) != 0) ? LOWER_SCAN_IMPRECISE :
+              (v & LOWER_SCAN_IMPRECISE);
+          }
+        }
+
+        return res;
+      }
 
       // The type argument can be any type that this type parameter allows.
       // Type parameters in unions can share their constraints, as in
       // C: (A | B), D: (B | A), so look at each only once.
-      if(alias_memo_get(memo, type, &found))
-        return found != NULL;
+      if(alias_memo_get(*memo_union, type, &found))
+      {
+        uintptr_t v = (uintptr_t)found;
+        return ((v & LOWER_SCAN_VISITING) != 0) ?
+          (need_imprecise ? LOWER_SCAN_IMPRECISE : 0u) : v;
+      }
 
-      // This is the answer if the constraint leads back here.
-      alias_memo_put(memo, type, NULL);
-      ast_t* constraint = typeparam_constraint(type);
-      bool ok = (constraint != NULL) &&
-        constraint_has_lower(constraint, true, memo);
+      alias_memo_add(memo_union, type, (const void*)LOWER_SCAN_VISITING);
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* direct = (def != NULL) ? ast_childidx(def, 1) : NULL;
+      uintptr_t res = 0u;
 
-      if(ok)
-        alias_memo_put(memo, type, type);
+      if((direct != NULL) && (ast_id(direct) != TK_NONE) &&
+        !is_own_constraint(direct, def))
+      {
+        if(need_imprecise &&
+          (!cap_series_empty(type) || (type_eph(type) != TK_NONE) ||
+            type_starts_with_pending_capset(type)))
+          res |= LOWER_SCAN_IMPRECISE;
 
-      return ok;
+        res |= constraint_lower_scan(direct, true, need_imprecise, memo_plain,
+          memo_union);
+      }
+
+      alias_memo_put(*memo_union, type, (const void*)res);
+      return res;
     }
 
     case TK_TYPEALIASREF:
     {
       // A type parameter that the alias names counts differently in a union, so
-      // the memo only holds results from inside one.
-      if(in_union && alias_memo_get(memo, type, &found))
-        return found != NULL;
+      // keep separate memos for plain and union contexts.
+      alias_memo_t** memo = in_union ? memo_union : memo_plain;
 
+      if(alias_memo_get(*memo, type, &found))
+      {
+        uintptr_t v = (uintptr_t)found;
+        return ((v & LOWER_SCAN_VISITING) != 0) ?
+          (need_imprecise ? LOWER_SCAN_IMPRECISE : 0u) : v;
+      }
+
+      alias_memo_add(memo, type, (const void*)LOWER_SCAN_VISITING);
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
-        return false;
+      {
+        uintptr_t fail = need_imprecise ? LOWER_SCAN_IMPRECISE : 0u;
+        alias_memo_put(*memo, type, (const void*)fail);
+        return fail;
+      }
 
-      bool ok = constraint_has_lower(unfolded, in_union, memo);
+      uintptr_t res = constraint_lower_scan(unfolded, in_union, need_imprecise,
+        memo_plain, memo_union);
       ast_free_unattached(unfolded);
-
-      if(in_union)
-        alias_memo_put(memo, type, ok ? type : NULL);
-
-      return ok;
+      alias_memo_put(*memo, type, (const void*)res);
+      return res;
     }
 
     default: {}
   }
 
-  return is_known(type);
+  return is_known(type) ? LOWER_SCAN_HAS : 0u;
 }
 
-static ast_t* lower_bound(ast_t* typeparamref, bool nested, pass_opt_t* opt)
-{
-  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  ast_t* constraint = typeparam_constraint(typeparamref);
-
-  if(constraint == NULL)
-    return NULL;
-
-  alias_memo_t* memo = alias_memo_create();
-  bool has_lower = constraint_has_lower(constraint, false, memo);
-  alias_memo_free(memo);
-
-  if(!has_lower)
-    return NULL;
-
-  return constraint_cap(typeparamref, true, nested, opt);
-}
-
-ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
-{
-  return lower_bound(typeparamref, false, opt);
-}
-
-ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt)
-{
-  return lower_bound(typeparamref, true, opt);
-}
-
-ast_t* typeparam_lower_inside(ast_t* typeparamref, alias_memo_t** memo,
+static ast_t* lower_bound(ast_t* typeparamref, bool nested, bool* imprecise,
   pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
 
-  if(*memo == NULL)
-    *memo = alias_memo_create();
+  if(imprecise != NULL)
+    *imprecise = false;
 
-  if(!constraint_has_lower(typeparamref, true, *memo))
+  ast_t* def = (ast_t*)ast_data(typeparamref);
+  eph_map_t chain_map = eph_map_identity();
+  ast_t* last_def = NULL;
+  ast_t* constraint = typeparam_constraint_with_eph(def, &chain_map, &last_def);
+
+  if(constraint == NULL)
+  {
+    if((imprecise != NULL) && constraint_chain_is_cycle(def, last_def))
+      *imprecise = true;
+
     return NULL;
+  }
 
-  return constraint_cap(typeparamref, true, true, opt);
+  alias_memo_t* memo_plain = NULL;
+  alias_memo_t* memo_union = NULL;
+  uintptr_t scan = constraint_lower_scan(constraint, false, imprecise != NULL,
+    &memo_plain, &memo_union);
+  alias_memo_free(memo_plain);
+  alias_memo_free(memo_union);
+
+  bool has_lower = (scan & LOWER_SCAN_HAS) != 0;
+  bool scan_imp = (scan & LOWER_SCAN_IMPRECISE) != 0;
+
+  if(!has_lower)
+  {
+    if(imprecise != NULL)
+      *imprecise = scan_imp;
+
+    return NULL;
+  }
+
+  bool cap_imp = false;
+  ast_t* res = constraint_cap(typeparamref, true, nested, &cap_imp, opt);
+
+  if(imprecise != NULL)
+    *imprecise = scan_imp || cap_imp || (res == NULL);
+
+  return res;
+}
+
+ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
+{
+  return lower_bound(typeparamref, false, NULL, opt);
+}
+
+ast_t* typeparam_lower_nested(ast_t* typeparamref, pass_opt_t* opt)
+{
+  return lower_bound(typeparamref, true, NULL, opt);
+}
+
+ast_t* typeparam_lower_nested_ex(ast_t* typeparamref, bool* imprecise,
+  pass_opt_t* opt)
+{
+  return lower_bound(typeparamref, true, imprecise, opt);
+}
+
+ast_t* typeparam_lower_inside(ast_t* typeparamref, alias_memo_t** memo,
+  bool* imprecise, pass_opt_t* opt)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+
+  if(imprecise != NULL)
+    *imprecise = false;
+
+  uintptr_t scan = constraint_lower_scan(typeparamref, true,
+    imprecise != NULL, NULL, memo);
+  bool scan_imp = (scan & LOWER_SCAN_IMPRECISE) != 0;
+
+  if((scan & LOWER_SCAN_HAS) == 0)
+  {
+    if(imprecise != NULL)
+      *imprecise = scan_imp;
+
+    return NULL;
+  }
+
+  bool cap_imp = false;
+  ast_t* res = constraint_cap(typeparamref, true, true,
+    (imprecise != NULL) ? &cap_imp : NULL, opt);
+
+  if(imprecise != NULL)
+    *imprecise = scan_imp || cap_imp || (res == NULL);
+
+  return res;
 }
 
 token_id typeparam_constraint_cap(ast_t* typeparamref)
@@ -8077,6 +8439,18 @@ typedef struct
 
   // Whether a capability changed, or a type was taken out.
   bool changed;
+
+  // Whether narrowing lost precision on a construct other than a non-tuple type
+  // parameter's recorded cap changes or ephemerality.
+  bool imprecise_other;
+
+  // Whether narrowing could not write back a tighter cap onto a non-tuple type
+  // parameter with recorded changes or ephemerality.
+  bool imprecise_tp_cap;
+
+  // Whether limit_constraint_caps is descending inside a tuple member, so
+  // type-parameter imprecision sets imprecise_other (not imprecise_tp_cap).
+  bool in_tuple;
 } limit_caps_t;
 
 // limit_constraint_caps for a type parameter or a type with a definition, whose
@@ -8096,6 +8470,9 @@ static void limit_member_caps(ast_t* type, capset_t own, capset_t set,
 
   capset_t limited = capset_of(cap, eph);
 
+  if((left != own) && ((limited != left) || cap_series_ends_in_view(type)))
+    state->imprecise_other = true;
+
   if((limited == own) || ((limited & ~own) != 0) ||
     cap_series_ends_in_view(type))
     return;
@@ -8114,7 +8491,17 @@ static void limit_member_caps(ast_t* type, capset_t own, capset_t set,
   // Different start capabilities can give the same result, so `left` doesn't
   // determine the start: if `A!` is a tag, `A` can be an iso.
   if(!cap_series_empty(type) || (eph != TK_NONE) || (type_eph(type) != TK_NONE))
+  {
+    if(left != own)
+    {
+      if(state->in_tuple)
+        state->imprecise_other = true;
+      else
+        state->imprecise_tp_cap = true;
+    }
+
     return;
+  }
 
   type_narrow_start_cap(type, cap);
   state->changed = true;
@@ -8158,11 +8545,16 @@ static limit_caps_result_t limit_constraint_caps(ast_t** typep, capset_t set,
   if((ast_id(type) == TK_TYPEALIASREF) && seen_alias(state, type))
     return LIMIT_CAPS_REDUNDANT;
 
+  capset_t own = constraint_capset(type, &state->memo);
+
   if((ast_id(type) == TK_ISECTTYPE) &&
     ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
-    return LIMIT_CAPS_KEPT;
+  {
+    if((own & set) != own)
+      state->imprecise_other = true;
 
-  capset_t own = constraint_capset(type, &state->memo);
+    return LIMIT_CAPS_KEPT;
+  }
 
   if((own & set) == CAPSET_NONE)
     return LIMIT_CAPS_NOTHING;
@@ -8224,7 +8616,12 @@ static limit_caps_result_t limit_constraint_caps(ast_t** typep, capset_t set,
       ast_t* unfolded = typealias_unfold_nested(type);
 
       if(unfolded == NULL)
+      {
+        if((own & set) != own)
+          state->imprecise_other = true;
+
         return LIMIT_CAPS_KEPT;
+      }
 
       state->seen = astlist_push(state->seen, ast_dup(type));
 
@@ -8252,6 +8649,8 @@ static limit_caps_result_t limit_constraint_caps(ast_t** typep, capset_t set,
       // A tuple only fits the other members if each element does. The aliases
       // that were seen are for the tuple and not for an element.
       astlist_t* seen = state->seen;
+      bool prev_in_tuple = state->in_tuple;
+      state->in_tuple = true;
       limit_caps_result_t result = LIMIT_CAPS_KEPT;
       ast_t* child = ast_child(type);
 
@@ -8273,21 +8672,31 @@ static limit_caps_result_t limit_constraint_caps(ast_t** typep, capset_t set,
         child = next;
       }
 
+      state->in_tuple = prev_in_tuple;
       state->seen = seen;
       return (result == LIMIT_CAPS_NOTHING) ? LIMIT_CAPS_NOTHING :
         LIMIT_CAPS_KEPT;
     }
 
     default:
+      if((own & set) != own)
+        state->imprecise_other = true;
+
       return LIMIT_CAPS_KEPT;
   }
 }
 
-combine_caps_t typeparam_combine_constraint_caps(ast_t* constraint,
-  ast_t** combined)
+combine_caps_t typeparam_combine_constraint_caps_ex(ast_t* constraint,
+  ast_t** combined, bool* imprecise_other, bool* imprecise_tp_cap)
 {
   pony_assert(ast_id(constraint) == TK_ISECTTYPE);
   *combined = NULL;
+
+  if(imprecise_other != NULL)
+    *imprecise_other = false;
+
+  if(imprecise_tp_cap != NULL)
+    *imprecise_tp_cap = false;
 
   unfold_scope_begin();
   limit_caps_t state;
@@ -8295,12 +8704,21 @@ combine_caps_t typeparam_combine_constraint_caps(ast_t* constraint,
   state.seen = NULL;
   state.work = 0;
   state.changed = false;
+  state.imprecise_other = false;
+  state.imprecise_tp_cap = false;
+  state.in_tuple = false;
   ast_t* limited = ast_dup(constraint);
   limit_caps_result_t result = limit_constraint_caps(&limited, CAPSET_ANY_STAR,
     &state);
   forget_aliases(&state, NULL);
   permitted_capset_memo_destroy(&state.memo);
   unfold_scope_end();
+
+  if(imprecise_other != NULL)
+    *imprecise_other = state.imprecise_other;
+
+  if(imprecise_tp_cap != NULL)
+    *imprecise_tp_cap = state.imprecise_tp_cap;
 
   if((state.work <= LIMIT_CAPS_MAX) && (result == LIMIT_CAPS_KEPT) &&
     state.changed)
@@ -8316,6 +8734,12 @@ combine_caps_t typeparam_combine_constraint_caps(ast_t* constraint,
 
   return (result == LIMIT_CAPS_NOTHING) ? COMBINE_CAPS_IMPOSSIBLE :
     COMBINE_CAPS_SAME;
+}
+
+combine_caps_t typeparam_combine_constraint_caps(ast_t* constraint,
+  ast_t** combined)
+{
+  return typeparam_combine_constraint_caps_ex(constraint, combined, NULL, NULL);
 }
 
 static capset_t typeparam_permitted_capset_ex(ast_t* typeparam,
