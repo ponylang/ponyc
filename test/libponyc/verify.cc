@@ -30590,6 +30590,348 @@ TEST_F(VerifyTest, ValuePatternWithoutConsumeLaterCaseConsumesAllowed)
   TEST_COMPILE(src);
 }
 
+// A case can fail after each value pattern, and then the rest of its pattern
+// and its guard don't run.
+TEST_F(VerifyTest, ConsumeRestoredAfterPatternCanFailRejected)
+{
+  const char* decls =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso): U64 => 2\n"
+    "primitive P\n"
+    "  fun f(p: Box iso, x: (None | U64), b: Bool, c: Bool) =>\n"
+    "    var a: Box iso = consume p\n"
+    "    ";
+
+  for(const char* body : {
+    // The guard assigns `a` again.
+    "match U64(1)\n"
+    "    | Sink.take(consume a) if (a = Box; true) => None\n"
+    "    | U64(1) => Sink.take(consume a)\n"
+    "    end",
+    "match U64(1)\n"
+    "    | Sink.take(consume a) if (a = Box; true) => None\n"
+    "    end\n"
+    "    Sink.take(consume a)",
+    "match U64(1)\n"
+    "    | Sink.take(consume a) if (a = Box; true) => None\n"
+    "    | if c => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    "match U64(1)\n"
+    "    | Sink.take(consume a) if (a = Box; true)\n"
+    "    | U64(9) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    // A later element of the tuple assigns `a` again.
+    "match (U64(1), U64(5))\n"
+    "    | (Sink.take(consume a), (a = Box; U64(5))) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    "match (U64(1), U64(5), U64(6))\n"
+    "    | (Sink.take(consume a), let n: U64, (a = Box; U64(5))) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    "match ((U64(1), U64(5)), U64(5))\n"
+    "    | ((Sink.take(consume a), U64(5)), (a = Box; U64(5))) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    "match (U64(5), (U64(1), U64(5)))\n"
+    "    | (U64(5), (Sink.take(consume a), (a = Box; U64(5)))) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    // The error after the failed match leaves through the else of the try.
+    "try\n"
+    "      match U64(1)\n"
+    "      | Sink.take(consume a) if (a = Box; true) => None\n"
+    "      else error\n"
+    "      end\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    // The match that fails is in a pattern.
+    "match U64(1)\n"
+    "    | (match U64(3)\n"
+    "      | Sink.take(consume a) if (a = Box; true) => U64(9)\n"
+    "      else U64(8)\n"
+    "      end) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    // An assignment uses the previous value of `a`.
+    "match U64(1)\n"
+    "    | Sink.take(consume a) if (a = Box; true) => None\n"
+    "    else Sink.take(a = Box)\n"
+    "    end",
+    // The value of a Bool pattern is compared after the pattern runs.
+    "match b\n"
+    "    | (Sink.take(consume a); true) if (a = Box; c) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    // A String never runs the first pattern, but every case that can fail counts
+    // for each later case.
+    "match (if b then U64(1) else \"s\" end)\n"
+    "    | Sink.take(consume a) if (a = Box; true) => None\n"
+    "    | let s: String => Sink.take(consume a)\n"
+    "    end",
+    // This pattern can't fail after it runs, but every value pattern counts as
+    // one that can.
+    "match x\n"
+    "    | (Sink.take(consume a); None) if (a = Box; c) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(decls) + body;
+
+    TEST_ERRORS_1(src.c_str(),
+      "can't use a consumed local or field in an expression");
+  }
+}
+
+TEST_F(VerifyTest, LoopConsumeRestoredAfterPatternCanFailRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso): U64 => 2\n"
+    "primitive P\n"
+    "  fun f(c: Bool, p: Box iso) =>\n"
+    "    var a: Box iso = consume p\n"
+    "    while c do\n"
+    "      match U64(1)\n"
+    "      | Sink.take(consume a) if (a = Box; true) => None\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'a' is consumed when the loop exits");
+  DO(check_error_info(0, 7, 5, "'a' is consumed here", 9, 19));
+}
+
+TEST_F(VerifyTest, ConsumeRestoredAfterPatternCanFailThenReturnedRejected)
+{
+  // Returning `a` consumes it automatically.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso): U64 => 2\n"
+    "primitive P\n"
+    "  fun f(p: Box iso): Box iso^ =>\n"
+    "    var a: Box iso = consume p\n"
+    "    match U64(1)\n"
+    "    | Sink.take(consume a) if (a = Box; true) => Box\n"
+    "    else a\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeRestoredAfterPatternCanFailShowsPatternConsume)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso): U64 => 2\n"
+    "primitive P\n"
+    "  fun f(p: Box iso) =>\n"
+    "    var a: Box iso = consume p\n"
+    "    match U64(1)\n"
+    "    | Sink.take(consume a) if (a = Box; true) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  DO(check_error_info(0, 9, 28, "'a' is consumed here", 8, 17));
+}
+
+TEST_F(VerifyTest, ConsumeRestoredBeforePatternCanFailAllowed)
+{
+  const char* decls =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso): U64 => 2\n"
+    "primitive P\n"
+    "  fun f(p: Box iso) =>\n"
+    "    var a: Box iso = consume p\n"
+    "    ";
+
+  for(const char* body : {
+    "match (U64(1), U64(5))\n"
+    "    | ((let n = Sink.take(consume a); a = Box; n), U64(5)) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    "match U64(1)\n"
+    "    | let n: U64 if (Sink.take(consume a); a = Box; false) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end",
+    "match U64(1)\n"
+    "    | Sink.take(consume a) => None\n"
+    "    | if (a = Box; false) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(decls) + body;
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, AssignedInPatternWhoseTypeTestCanFailRejected)
+{
+  // For None, the type test fails before the pattern assigns n.
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (None | U64)): U64 =>\n"
+    "    var n: U64\n"
+    "    match x\n"
+    "    | (n = 1; U64(1)) => 0\n"
+    "    else n\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, GuardOfCaseWithoutPatternAssignsForLaterCasesAllowed)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: U64, c: Bool): U8 =>\n"
+    "    var n: U8\n"
+    "    match x\n"
+    "    | if (n = 1; c) => n\n"
+    "    | U64(1) => n\n"
+    "    else n\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, GuardOfCaseWithoutPatternRestoresForLaterCasesAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(x: U64, c: Bool, p: Box iso) =>\n"
+    "    var a: Box iso = consume p\n"
+    "    Sink.take(consume a)\n"
+    "    match x\n"
+    "    | if (a = Box; c) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, GuardOfCaseWithoutPatternCompletesThisForElseAllowed)
+{
+  const char* src =
+    "primitive Use\n"
+    "  fun apply(c: C ref) => None\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(x: U64, c: Bool) =>\n"
+    "    match x\n"
+    "    | if (f = 1; c) => None\n"
+    "    else Use(this)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PatternThatCanFailLeavesThisIncompleteForElseRejected)
+{
+  const char* src =
+    "primitive Use\n"
+    "  fun apply(c: C ref) => None\n"
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(x: U64, c: Bool) =>\n"
+    "    match x\n"
+    "    | U64(1) if (f = 1; c) => None\n"
+    "    else Use(this); f = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(VerifyTest, GuardOfCaseWithoutPatternConsumesForLaterCasesRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: U64, a: Box iso) =>\n"
+    "    match x\n"
+    "    | if Sink.take(consume a) => None\n"
+    "    else Sink.take(consume a)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, LoopConsumeReassignedByExhaustiveMatchAllowed)
+{
+  // From issue #7261
+  const char* decls =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: U64, p: Box iso) =>\n"
+    "    var y: Box iso = consume p\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      match x\n"
+    "      ";
+
+  for(const char* cases : {
+    "| 0 => y = Box\n"
+    "      | let n: U64 => y = Box\n"
+    "      end\n"
+    "    end",
+    "| 0 => y = Box; continue\n"
+    "      | let n: U64 => y = Box\n"
+    "      end\n"
+    "    end"})
+  {
+    SCOPED_TRACE(cases);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(decls) + cases;
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, LoopConsumeReassignedByNonExhaustiveMatchRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: U64, p: Box iso) =>\n"
+    "    var y: Box iso = consume p\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      match x\n"
+    "      | 0 => y = Box\n"
+    "      | 1 => y = Box\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
 TEST_F(VerifyTest, ContinueOutOfConsumingAssignmentInLoopRejected)
 {
   const char* src =
@@ -40801,8 +41143,8 @@ TEST_F(VerifyTest, ConstructorReturnLeavingConsumedAndUnassignedGetsBoth)
   DO(check_error_at(2, 17, 19));
 }
 
-// Issue #7030: a consume in a `match` guard or pattern value runs on the path
-// to every later case.
+// Issue #7030: a consume in a `match` guard or pattern value can run before a
+// later case does.
 static const char* match_header =
   "class Holder\n"
   "  var s: String iso = recover iso String end\n"

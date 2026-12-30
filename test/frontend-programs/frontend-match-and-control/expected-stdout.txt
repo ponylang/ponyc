@@ -89,3 +89,6 @@ with-evaluation-order: after continue
 with-evaluation-order: -- return in init --
 with-evaluation-order: make 1
 with-evaluation-order: after return
+guard-without-pattern-assigns-for-later-cases: guard 2
+guard-without-pattern-assigns-for-later-cases: case 2
+guard-without-pattern-assigns-for-later-cases: else 3

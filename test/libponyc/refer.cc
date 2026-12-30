@@ -11846,3 +11846,30 @@ TEST_F(ReferTest, DefaultArgumentReferencingParameterRejected)
   DO(test_expected_errors(src, "refer", errs));
   DO(check_error_line(0, 2));
 }
+
+TEST_F(ReferTest, MatchCaptureUsedBeforeItsDeclarationRejected)
+{
+  // A tuple pattern matches from left to right, so a capture has no value
+  // before the element that declares it. The refer pass checks the body of a
+  // lambda or an object literal when the expr pass gets to it.
+  for(const char* pattern : {
+    "(m, let m: U8)",
+    "((m, U8(1)), let m: U8)",
+    "(({(): U8 => m })(), let m: U8)",
+    "((object fun apply(): U8 => m end)(), let m: U8)"})
+  {
+    SCOPED_TRACE(pattern);
+    TearDown();
+    SetUp();
+
+    std::string src =
+      "primitive P\n"
+      "  fun f(x: Any val) =>\n"
+      "    match x\n"
+      "    | ";
+    src += std::string(pattern) + " => None\n    end";
+
+    const char* errs[] = {"declaration of 'm' appears after use", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}

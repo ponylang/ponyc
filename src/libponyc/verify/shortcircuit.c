@@ -4286,20 +4286,30 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
   }
 }
 
-// The match gets the value of `pattern` and then runs the eq method on it.
+// The match gets the value of `pattern` and then runs the eq method on it. If
+// that returns false, the rest of the case doesn't run.
 static bool sc_walk_value_pattern(sc_ctx_t* ctx, ast_t* pattern,
-  sc_state_t* state)
+  sc_state_t* state, sc_state_t* fallthrough)
 {
   bool ok = sc_walk(ctx, pattern, state);
 
-  if(!state->jumps_away && !sc_check_field_use(ctx, SC_USE_PATTERN,
-    pattern_unwrap_seq(pattern), state))
+  if(state->jumps_away)
+    return ok;
+
+  if(!sc_check_field_use(ctx, SC_USE_PATTERN, pattern_unwrap_seq(pattern),
+    state))
     ok = false;
 
+  sc_accum_merge(fallthrough, state);
   return ok;
 }
 
-static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
+// Merge the state at each point where the pattern can fail into `fallthrough`,
+// which must already hold the state before the pattern. A type test that fails
+// needs no merge. Only captures can have changed since the last merge, and
+// later cases can't use them.
+static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state,
+  sc_state_t* fallthrough)
 {
   if(pattern == NULL)
     return true;
@@ -4323,7 +4333,7 @@ static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
       for(ast_t* child = ast_child(pattern); child != NULL;
         child = ast_sibling(child))
       {
-        if(!sc_walk_pattern(ctx, child, state))
+        if(!sc_walk_pattern(ctx, child, state, fallthrough))
           ok = false;
 
         if(state->jumps_away)
@@ -4346,18 +4356,18 @@ static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
           case TK_DONTCAREREF:
           case TK_TUPLE:
           case TK_SEQ:
-            return sc_walk_pattern(ctx, inner, state);
+            return sc_walk_pattern(ctx, inner, state, fallthrough);
 
           default:
             break;
         }
       }
 
-      return sc_walk_value_pattern(ctx, pattern, state);
+      return sc_walk_value_pattern(ctx, pattern, state, fallthrough);
     }
 
     default:
-      return sc_walk_value_pattern(ctx, pattern, state);
+      return sc_walk_value_pattern(ctx, pattern, state, fallthrough);
   }
 }
 
@@ -5841,6 +5851,9 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
   if(!state->jumps_away)
   {
+    // The state that the next case or the else clause starts with. At first,
+    // it is the state after the operand. After each case, it is the join of
+    // the states at each point where that case can fail.
     sc_state_t fallthrough = sc_state_clone(state);
     sc_state_t acc = sc_state_empty(false);
 
@@ -5861,13 +5874,27 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         if(track_case_vars)
           sc_push_var_scope_frame(ctx, the_case, NULL);
 
-        if(!sc_walk_pattern(ctx, pattern, &cs))
+        if(!sc_walk_pattern(ctx, pattern, &cs, &fallthrough))
           case_ok = false;
 
         if(!cs.jumps_away && (ast_id(guard) != TK_NONE))
         {
           if(!sc_walk(ctx, guard, &cs))
             case_ok = false;
+
+          if(!cs.jumps_away)
+          {
+            // A case with no pattern can't fail before its guard.
+            if(ast_id(pattern) == TK_NONE)
+            {
+              sc_state_free(&fallthrough);
+              fallthrough = sc_state_clone(&cs);
+            }
+            else
+            {
+              sc_accum_merge(&fallthrough, &cs);
+            }
+          }
         }
 
         // Every non-jumping path through an unparenthesized match guard must
@@ -5882,13 +5909,6 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
           after_guard = sc_state_clone(&cs);
           has_after_guard = true;
         }
-
-        // A failing pattern or guard falls through to later cases and
-        // else_clause; meet propagates consumes without retaining definitions
-        // from skipped subexpressions.
-        sc_state_t next_ft = sc_state_meet(&fallthrough, &cs);
-        sc_state_free(&fallthrough);
-        fallthrough = next_ft;
 
         if(!cs.jumps_away && (ast_id(body) != TK_NONE))
         {

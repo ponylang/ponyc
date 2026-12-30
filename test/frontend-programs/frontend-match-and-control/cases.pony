@@ -728,3 +728,19 @@ class MC24Runner
 primitive MC24Run
   fun apply(out: _SyncOut) =>
     MC24Runner(out)
+
+primitive MC25P
+  fun f(x: U8, stop: Bool): String =>
+    var n: U8
+    match x
+    | if (n = x + 1; stop) => "guard " + n.string()
+    | 1 => "case " + n.string()
+    else "else " + n.string()
+    end
+
+primitive MC25Run
+  fun apply(out: _SyncOut) =>
+    let name = "guard-without-pattern-assigns-for-later-cases"
+    out.push(name, MC25P.f(1, true))
+    out.push(name, MC25P.f(1, false))
+    out.push(name, MC25P.f(2, false))

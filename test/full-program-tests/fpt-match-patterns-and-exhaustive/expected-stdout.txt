@@ -158,3 +158,19 @@ denied-capture-after-too-many-combinations: 0
 denied-capture-after-too-many-combinations: 10
 denied-capture-after-too-many-combinations: G
 denied-capture-after-too-many-combinations: none
+capture-used-later-in-its-pattern: number: same 7
+capture-used-later-in-its-pattern: number: different
+capture-used-later-in-its-pattern: union: same 7
+capture-used-later-in-its-pattern: union: same x
+capture-used-later-in-its-pattern: union: different
+capture-used-later-in-its-pattern: any: same a
+capture-used-later-in-its-pattern: any: different
+capture-used-later-in-its-pattern: any: same 7a
+capture-used-later-in-its-pattern: any: different
+capture-used-later-in-its-pattern: lambda: same a
+capture-used-later-in-its-pattern: lambda: different
+capture-used-later-in-its-pattern: object: same a
+capture-used-later-in-its-pattern: object: different
+capture-used-later-in-its-pattern: generic: same 7
+capture-used-later-in-its-pattern: generic: different
+capture-used-later-in-its-pattern: generic: different
