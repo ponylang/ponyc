@@ -1517,3 +1517,77 @@ primitive MP36Run
       n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
     out.push(name, MP36P.f[MP36G[MP36X] ref, MP36N]((None, n, n, n, n, n, n, n,
       n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
+
+class val MP37C is Equatable[MP37C]
+  let s: String
+
+  new val create(s': String) =>
+    s = s'
+
+  fun eq(that: MP37C box): Bool =>
+    s == that.s
+
+primitive MP37P
+  fun number(x: (U8, U8)): String =>
+    match x
+    | (let m: U8, m) => "same " + m.string()
+    else "different"
+    end
+
+  fun in_union(x: ((U8 | String), (U8 | String))): String =>
+    match x
+    | (let m: U8, m) => "same " + m.string()
+    | (let m: String, m) => "same " + m
+    else "different"
+    end
+
+  fun in_any(x: Any val): String =>
+    match x
+    | (let m: MP37C, m) => "same " + m.s
+    | ((let m: U8, let c: MP37C), (m, c)) => "same " + m.string() + c.s
+    else "different"
+    end
+
+  fun in_lambda(x: (MP37C, MP37C)): String =>
+    match x
+    | (let m: MP37C, ({(): MP37C => m })()) => "same " + m.s
+    else "different"
+    end
+
+  fun in_object(x: (MP37C, MP37C)): String =>
+    match x
+    | (let m: MP37C, (object
+        let c: MP37C = m
+        fun apply(): MP37C => c
+      end)()) => "same " + m.s
+    else "different"
+    end
+
+  fun in_generic[A: (U8 | String)](x: (A, U8)): String =>
+    match x
+    | (let m: U8, m) => "same " + m.string()
+    else "different"
+    end
+
+primitive MP37Run
+  fun apply(out: _SyncOut) =>
+    let name = "capture-used-later-in-its-pattern"
+    let a = MP37C("a")
+    let a' = MP37C("a")
+    let b = MP37C("b")
+    out.push(name, "number: " + MP37P.number((7, 7)))
+    out.push(name, "number: " + MP37P.number((7, 8)))
+    out.push(name, "union: " + MP37P.in_union((U8(7), U8(7))))
+    out.push(name, "union: " + MP37P.in_union(("x", "x")))
+    out.push(name, "union: " + MP37P.in_union((U8(7), "x")))
+    out.push(name, "any: " + MP37P.in_any((a, a')))
+    out.push(name, "any: " + MP37P.in_any((a, b)))
+    out.push(name, "any: " + MP37P.in_any(((U8(7), a), (U8(7), a'))))
+    out.push(name, "any: " + MP37P.in_any(((U8(7), a), (U8(7), b))))
+    out.push(name, "lambda: " + MP37P.in_lambda((a, a')))
+    out.push(name, "lambda: " + MP37P.in_lambda((a, b)))
+    out.push(name, "object: " + MP37P.in_object((a, a')))
+    out.push(name, "object: " + MP37P.in_object((a, b)))
+    out.push(name, "generic: " + MP37P.in_generic[U8]((7, 7)))
+    out.push(name, "generic: " + MP37P.in_generic[U8]((7, 8)))
+    out.push(name, "generic: " + MP37P.in_generic[String](("x", 7)))
