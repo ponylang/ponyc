@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix non-transitive interface subtyping that could call the wrong method or crash ([PR #9599](https://github.com/ponylang/ponyc/pull/9599))
 - Simplify invariant `this->` viewpoints ([PR #9530](https://github.com/ponylang/ponyc/pull/9530))
 - Fix capability recovery and capability checks for viewpoint-adapted and intersection types ([PR #9454](https://github.com/ponylang/ponyc/pull/9454))
 - Fix order-dependent checking of inherited `iftype` specializations ([PR #9428](https://github.com/ponylang/ponyc/pull/9428))
@@ -880,6 +881,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Narrow intersection constraints in `match`, `as`, and overrides ([PR #9599](https://github.com/ponylang/ponyc/pull/9599))
 - Reject `primitive` `fun box` intersection types whose members differ for `this = ref` ([PR #9530](https://github.com/ponylang/ponyc/pull/9530))
 - Keep non-sendable tag-lub viewpoints unchanged under default recover and strip viewpoint origins under explicit recover ([PR #9454](https://github.com/ponylang/ponyc/pull/9454))
 - Reject mismatched inherited `iftype` specializations and shadowing or undecidable local specializations ([PR #9428](https://github.com/ponylang/ponyc/pull/9428))
