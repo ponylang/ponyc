@@ -835,6 +835,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Canonicalize ignored alias type arguments during reification ([PR #9538](https://github.com/ponylang/ponyc/pull/9538))
 - Fix 'this->' in primitive fun box methods checking 'this' as ref ([PR #9541](https://github.com/ponylang/ponyc/pull/9541))
 - Fix missing and misplaced inlay hints in pony-lsp ([PR #9545](https://github.com/ponylang/ponyc/pull/9545))
+- Lift object literals that inherit a behaviour to anonymous actors ([PR #9546](https://github.com/ponylang/ponyc/pull/9546))
 
 ### Added
 
