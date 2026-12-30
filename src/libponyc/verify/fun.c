@@ -761,7 +761,7 @@ static bool is_call_to_method(pass_opt_t* opt, ast_t* ast, ast_t* method)
 
   ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
     receiver_type, opt);
-  deferred_reification_t* method_def = lookup_try(opt, receiver,
+  deferred_reification_t* method_def = lookup_try(opt, ast,
     effective_recv_type, ast_name(method_name), true);
 
   if(effective_recv_type != receiver_type)

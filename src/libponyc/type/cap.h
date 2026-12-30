@@ -915,24 +915,36 @@ token_id cap_single(ast_t* type);
 
 /**
  * The capability of `this` in a `fun box` method that is called on a receiver
- * with the capability `cap`. TK_NONE if `cap` isn't a single capability.
+ * with capability `cap` and ephemerality `eph`. TK_NONE if `cap` isn't a single
+ * capability.
  *
- * `kept` says whether the call gives its receiver back, as a `.>` does. A trn
- * can then become a val. If `this` were a ref, the method could give away a ref
- * of what is in that val, so `this` is a box.
+ * A non-ephemeral `trn` gives `box`, because the caller still holds the `trn`
+ * and can later turn it into a `val`. `kept` says whether the call retains its
+ * receiver, as `.>` and `~` do; a kept `trn^` gives `box` for the same reason,
+ * while an unkept `trn^` gives `ref`.
  */
-token_id cap_box_this(token_id cap, bool kept);
+token_id cap_box_this(token_id cap, token_id eph, bool kept);
+
+/**
+ * The normalized concrete capability of `type`, with its ephemerality written
+ * to `*eph` (`eph` must be non-NULL). Returns TK_NONE (and sets `*eph` to
+ * TK_NONE) if `type` is a tuple (or intersection of only tuples), or is or
+ * contains (in an intersection) a union, arrow, un-unfoldable alias, trailing
+ * viewpoint, or open capability set.
+ */
+token_id cap_dispatch_concrete(ast_t* type, token_id* eph);
 
 /**
  * The receiver capability that chooses which version of a method a call on
  * `type` runs. An object has no capability at runtime, so a union has one for
  * all its members: ref, val or box, the capability of `this` in a `fun box`
- * method. For another type it can be any capability.
+ * method. For another type it is the type's own capability; pass the
+ * post-downcast `this` type for `fun box` calls.
  *
  * TK_NONE for a tuple, and for a type whose capability isn't known before
  * reification: an arrow, or a union with a member that is an arrow or has a
  * capability set. But such a union gives box if its other members are enough to
- * make it box: one of them is a box, or two of them give different
+ * make it box: one of them gives box, or two of them give different
  * capabilities. A type parameter with a capability set gives that set.
  */
 token_id cap_dispatch(ast_t* type);

@@ -3924,7 +3924,7 @@ TEST_F(ViewpointDowngradeTest, ChainGivesThisAsABoxOnATrn)
     "  fun f[T: Origin trn](h: ";
   std::string plain = "Outer trn) =>\n    (consume h)";
   std::string view = "Source[T^] box) =>\n    h.get()";
-  std::string nested = "Source[View[T, T^]] box) =>\n    h.get()";
+  std::string nested = "Source[View[T^, T^]] box) =>\n    h.get()";
   std::string in_union = "(Outer trn | Other trn)) =>\n    (consume h)";
   std::string in_alias = "Either) =>\n    (consume h)";
   std::string with_ref = "(Outer trn | Other ref)) =>\n    (consume h)";
@@ -3942,6 +3942,14 @@ TEST_F(ViewpointDowngradeTest, ChainGivesThisAsABoxOnATrn)
     COMPILE_AT("verify", (start + receiver +
       ".share({(i: Inner ref) => None} val)\n").c_str());
   }
+
+  // T->T^ is a non-ephemeral trn, so `this` is `box` even on `.`.
+  std::string noneph_nested = "Source[View[T, T^]] box) =>\n    h.get()";
+  REJECT_AT("expr", (start + noneph_nested +
+    ".share({(i: Inner ref) => None} val)\n").c_str(), 14,
+    "argument not assignable to parameter");
+  COMPILE_AT("verify", (start + noneph_nested +
+    ".share({(i: Inner box) => None} val)\n").c_str());
 }
 
 TEST_F(ViewpointDowngradeTest, BindingWhoseWholeViewIsNeverEphemeral)
@@ -3986,8 +3994,9 @@ TEST_F(ViewpointDowngradeTest, ReceiverWithManyTypeParametersKeepsItsView)
 
 TEST_F(ViewpointDowngradeTest, ReceiverThatIsAlwaysUniqueIsARef)
 {
-  // T->T^ is a trn^, so `this` is a ref, as for a trn^ without a view.
-  const char* src =
+  // T^->T^ is a trn^, so `this` is a ref on `.`. T->T^ is a non-ephemeral trn,
+  // so `this` is a box.
+  std::string prefix =
     "class Inner\n"
     "class Outer\n"
     "  let inner: Inner ref = Inner\n"
@@ -3995,11 +4004,18 @@ TEST_F(ViewpointDowngradeTest, ReceiverThatIsAlwaysUniqueIsARef)
     "interface SourceOf[Give: #any*] fun box get(): Give\n"
     "type Source[V: Origin #any*] is SourceOf[V->Outer ref]\n"
     "type View[X: Origin #any*, Y: Origin #any*] is X->Y\n"
-    "primitive P\n"
-    "  fun f[T: Origin trn](h: Source[View[T, T^]] box): Inner ref =>\n"
-    "    h.get().get()\n";
+    "primitive P\n";
 
-  COMPILE_AT("verify", src);
+  COMPILE_AT("verify", (prefix +
+    "  fun f[T: Origin trn](h: Source[View[T^, T^]] box): Inner ref =>\n"
+    "    h.get().get()\n").c_str());
+  COMPILE_AT("verify", (prefix +
+    "  fun f[T: Origin trn](h: Source[View[T, T^]] box): Inner box =>\n"
+    "    h.get().get()\n").c_str());
+  REJECT_AT("expr", (prefix +
+    "  fun f[T: Origin trn](h: Source[View[T, T^]] box): Inner ref =>\n"
+    "    h.get().get()\n").c_str(), 10,
+    "function body isn't the result type");
 }
 
 TEST_F(ViewpointDowngradeTest, TypeArgumentThatCanBeEphemeral)

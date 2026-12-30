@@ -7083,16 +7083,20 @@ static const char* const this_guard_prefix =
 
 TEST_F(IftypeTest, GuardThatMentionsThisIsDecidedForReceiver)
 {
-  // An iso or trn receiver of a `fun box` is a ref in it.
+  // An iso or consumed trn^ receiver of a `fun box` is `ref`; a non-ephemeral
+  // trn receiver is `box`.
   const char* methods[] =
   {
     "  fun f(c: OfRef ref): U8 => c.get()\n",
     "  fun f(c: OfVal val): U8 => c.get()\n",
     "  fun f(c: OfBox box): U8 => c.get()\n",
     "  fun f(c: OfRef iso): U8 => c.get()\n",
-    "  fun f(c: OfRef trn): U8 => c.get()\n",
+    "  fun f(c: OfBox trn): U8 => c.get()\n",
+    "  fun f(c: OfRef trn): U8 => (consume c).get()\n",
     "  fun f(c: OfRef iso): U8 => (consume c).get()\n",
-    "  fun f(c: OfRef ref): U8 => c + 1\n"
+    "  fun f(c: OfRef ref): U8 => c + 1\n",
+    "  fun f(c: OfBox trn): U8 => c + 1\n",
+    "  fun f(c: OfRef trn): U8 => (consume c) + 1\n"
   };
 
   for(const char* method : methods)
@@ -7111,9 +7115,13 @@ TEST_F(IftypeTest, GuardThatMentionsThisIsFalseForReceiver)
   {
     "  fun f(c: OfRef box): U8 => c.get()\n",
     "  fun f(c: OfRef val): U8 => c.get()\n",
+    "  fun f(c: OfRef trn): U8 => c.get()\n",
+    "  fun f(c: OfRef trn): U8 => c + 1\n",
     "  fun f(c: OfVal ref): U8 => c.get()\n",
     "  fun f(c: OfVal iso): U8 => c.get()\n",
-    "  fun f(c: OfBox ref): U8 => c.get()\n"
+    "  fun f(c: OfBox ref): U8 => c.get()\n",
+    "  fun f(c: OfBox trn): U8 => (consume c).get()\n",
+    "  fun f(c: OfBox trn): U8 => (consume c) + 1\n"
   };
 
   for(const char* method : methods)
@@ -7124,6 +7132,111 @@ TEST_F(IftypeTest, GuardThatMentionsThisIsFalseForReceiver)
     TearDown();
     SetUp();
   }
+}
+
+TEST_F(IftypeTest, OpenObjectTrnEphemeralitySelectsSpecialization)
+{
+  // Intersection constraints leave `this` open while fixing the receiver's
+  // capability to `trn`.
+  const char* prefix =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "interface HasGet[A: Any #any]\n"
+    "  fun box get(): (U8 | String)\n"
+    "  fun box get(): U8 iftype A <: Cell[this->Foo ref] ref\n"
+    "interface Marker\n"
+    "  fun box mark(): None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n";
+
+  TEST_COMPILE((std::string(prefix) +
+    "  fun ok_eph[T: (HasGet[Cell[Foo ref] ref] trn & Marker trn)](\n"
+    "    x: T): U8 => (consume x).get()\n").c_str());
+  TearDown();
+  SetUp();
+
+  TEST_ERROR((std::string(prefix) +
+    "  fun bad_eph[T: (HasGet[Cell[Foo box] ref] trn & Marker trn)](\n"
+    "    x: T): U8 => (consume x).get()\n").c_str(),
+    "function body isn't the result type");
+  TearDown();
+  SetUp();
+
+  // Single-cap `trn->iso` arrow resolves `this` to `ref`, not `box`.
+  TEST_COMPILE((std::string(prefix) +
+    "  fun ok_trn_iso[O: Foo trn,\n"
+    "    S: (HasGet[Cell[Foo ref] ref] iso & Marker iso)](\n"
+    "    x: O->S): U8 => x.get()\n").c_str());
+  TearDown();
+  SetUp();
+
+  TEST_ERROR((std::string(prefix) +
+    "  fun bad_trn_iso[O: Foo trn,\n"
+    "    S: (HasGet[Cell[Foo box] ref] iso & Marker iso)](\n"
+    "    x: O->S): U8 => x.get()\n").c_str(),
+    "function body isn't the result type");
+  TearDown();
+  SetUp();
+
+  // Non-ephemeral `trn` instantiates `this` as `box`, so `Cell[Foo box]`
+  // matches the specialization and `Cell[Foo ref]` uses the default.
+  TEST_COMPILE((std::string(prefix) +
+    "  fun ok_noneph[T: (HasGet[Cell[Foo box] ref] trn & Marker trn)](\n"
+    "    x: T): U8 => x.get()\n").c_str());
+  TearDown();
+  SetUp();
+
+  TEST_ERROR((std::string(prefix) +
+    "  fun bad_noneph[T: (HasGet[Cell[Foo ref] ref] trn & Marker trn)](\n"
+    "    x: T): U8 => x.get()\n").c_str(),
+    "function body isn't the result type");
+  TearDown();
+  SetUp();
+
+  // Consumed `trn^` on `~` partial application instantiates `this` as `box`.
+  TEST_COMPILE((std::string(prefix) +
+    "  fun ok_partial[T: (HasGet[Cell[Foo box] ref] trn & Marker trn)](\n"
+    "    x: T): U8 =>\n"
+    "    let g = (consume x)~get()\n"
+    "    g()\n").c_str());
+  TearDown();
+  SetUp();
+
+  TEST_ERROR((std::string(prefix) +
+    "  fun bad_partial[T: (HasGet[Cell[Foo ref] ref] trn & Marker trn)](\n"
+    "    x: T): U8 =>\n"
+    "    let g = (consume x)~get()\n"
+    "    g()\n").c_str(),
+    "function body isn't the result type");
+  TearDown();
+  SetUp();
+
+  // Consumed `trn^` on `.>` instantiates `this` as `box`, so `Cell[Foo box]`
+  // matches the non-partial specialization and `Cell[Foo ref]` uses the
+  // partial default.
+  const char* chain_prefix =
+    "class Foo\n"
+    "class Cell[T: Any #any]\n"
+    "interface HasCheck[A: Any #any]\n"
+    "  fun box check() ?\n"
+    "  fun box check() iftype A <: Cell[this->Foo ref] ref\n"
+    "interface Marker\n"
+    "  fun box mark(): None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive P\n";
+
+  TEST_COMPILE((std::string(chain_prefix) +
+    "  fun ok_chain[T: (HasCheck[Cell[Foo box] ref] trn & Marker trn)](\n"
+    "    x: T) => (consume x).>check()\n").c_str());
+  TearDown();
+  SetUp();
+
+  TEST_ERROR((std::string(chain_prefix) +
+    "  fun bad_chain[T: (HasCheck[Cell[Foo ref] ref] trn & Marker trn)](\n"
+    "    x: T) => try (consume x).>check() end\n").c_str(),
+    "a question mark is required after this call");
 }
 
 TEST_F(IftypeTest, GuardThatMentionsThisIsUndecidedForOpenReceiver)

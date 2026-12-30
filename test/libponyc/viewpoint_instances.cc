@@ -1042,3 +1042,583 @@ TEST_F(ViewpointInstancesTest, CodeForEachTypeArgument)
 
   DO(test_compile(src.c_str(), "ir"));
 }
+
+TEST_F(ViewpointInstancesTest, TrnBoxThisCapability)
+{
+  const std::string common =
+    "use @take_box[None](p: @{(Foo trn): Hold[Bar box]})\n"
+    "use @take_ref[None](p: @{(Foo trn): Hold[Bar ref]})\n"
+    "class Bar\n"
+    "  var x: U64 = 0\n"
+    "class val Hold[A]\n"
+    "  new val create() => None\n"
+    "class Origin\n"
+    "  new iso create_iso() => None\n"
+    "  new trn create_trn() => None\n"
+    "interface Source[A: #any*]\n"
+    "  fun box get(): A\n"
+    "class Foo\n"
+    "  let _bar: Bar ref = Bar\n"
+    "  new trn create() => None\n"
+    "  fun box get(): this->Bar ref => _bar\n"
+    "  fun box with_bar(cb: {ref(this->Bar ref)} ref) => cb(_bar)\n"
+    "  fun box hold(): Hold[this->Bar ref] => Hold[this->Bar ref]\n"
+    "  fun box add(n: U8): this->Bar ref => _bar\n"
+    "  fun box eq(that: Hold[this->Bar ref]): Bool => true\n"
+    "  fun box each(cb: {(this->Bar ref)} val) => cb(_bar)\n"
+    "type MyFoo is Foo trn\n"
+    "type ViewFoo[B: Origin #any] is B->Foo trn\n"
+    "type LeftFoo[V: Any #any] is V->Foo trn\n"
+    "class Outer\n"
+    "  let _foo: Foo trn = Foo\n"
+    "  fun box get_bar(): this->Bar box => _foo.get()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive Use\n";
+
+  const char* accepted[] =
+  {
+    "  fun f(x: Foo trn): Bar box => x.get()\n",
+    "  fun f(x: Foo trn) => x.with_bar({ref(b: Bar box) => None})\n",
+    "  fun f(x: Foo trn) => x.>with_bar({ref(b: Bar box) => None})\n",
+
+    "  fun f(x: Foo trn): Bar ref => (consume x).get()\n",
+    "  fun f(): Bar ref => (recover trn Foo end).get()\n",
+    "  fun f(): Bar ref => Foo.get()\n",
+    "  fun f(x: Foo trn) => (consume x).with_bar({ref(b: Bar ref) => None})\n",
+    "  fun f() => Foo.with_bar({ref(b: Bar ref) => None})\n",
+
+    "  fun f(x: Foo trn): Foo trn^ =>\n"
+    "    (consume x).>with_bar({ref(b: Bar box) => None})\n",
+    "  fun f(): Foo trn^ => Foo.>with_bar({ref(b: Bar box) => None})\n",
+
+    "  fun f[A: Foo trn](a: A): Bar box => a.get()\n",
+    "  fun f[A: Foo trn](a: A): Bar ref => (consume a).get()\n",
+    "  fun f[A: Foo trn](a: A) =>\n"
+    "    (consume a).>with_bar({ref(b: Bar box) => None})\n",
+    "  fun f[A: (Foo trn | Foo ref)](a: A): Bar box => a.get()\n",
+    "  fun f[A: (Foo trn | Foo ref)](a: A): Bar ref => (consume a).get()\n",
+    "  fun f[A: (Foo trn | Foo ref)](a: A) =>\n"
+    "    (consume a).>with_bar({ref(b: Bar box) => None})\n",
+
+    "  fun f(o: Outer ref): Bar box => o.get_bar()\n",
+    "  fun f(o: Outer val): Bar val => o.get_bar()\n",
+    "  fun f(o: Outer box): Bar box => o.get_bar()\n",
+    "  fun f[T: Origin #read](x: T->Foo trn): T->Bar box => x.get()\n",
+    "  fun f[T: Origin trn](x: T->Foo trn): Bar box => x.get()\n",
+    "  fun f[T: (Origin #any & (Origin trn | Origin val))](x: T->Foo trn):\n"
+    "    T->Bar box => x.get()\n",
+    "  fun f[T: Origin trn](s: Source[T^->Foo trn] box): Bar ref =>\n"
+    "    s.get().get()\n",
+    "  fun f[T: Origin trn](s: Source[T^->Foo trn] box) =>\n"
+    "    s.get().>with_bar({ref(b: Bar box) => None})\n",
+    "  fun f[T: Origin iso](x: T->Foo trn): Hold[Bar ref] => x.hold()\n",
+    "  fun f[W: Origin iso, A: (Foo trn | Foo ref)](x: W->A): Hold[Bar ref]\n"
+    "  => x.hold()\n",
+    "  fun f[W: Origin iso, T: Origin trn](x: W->T->Foo trn): Hold[Bar ref]\n"
+    "  => x.hold()\n",
+    "  fun f[T: Origin trn](x: T->Foo iso): Hold[Bar ref] => x.hold()\n",
+    "  fun f[T: Origin trn](x: T->Foo iso): Bar ref => (consume x).get()\n",
+    "  fun f[T: Origin trn](s: Source[T^->Foo iso] box): Bar ref =>\n"
+    "    s.get().get()\n",
+    "  fun f[W: Origin #read, T: Origin trn](x: LeftFoo[W->T]):\n"
+    "    W->Bar box => x.get()\n",
+    "  fun f[A: (Foo #any & (Foo ref | Foo val))](\n"
+    "    s: Source[trn->A] box): A->Bar box => s.get().get()\n",
+    "  fun f[W: Origin iso, T: Origin trn,\n"
+    "    A: (Foo #any & (Foo ref | Foo val))](\n"
+    "    x: W->T^->A, cb: {(A->Bar ref)} val) => x.>each(cb)\n",
+    "  fun f[W: Origin iso, T: Origin trn,\n"
+    "    A: (Foo #any & (Foo ref | Foo val))](\n"
+    "    x: W->T->A, cb: {(A->Bar ref)} val) => x.>each(cb)\n",
+    "  fun f[W: Origin ref, T: Origin trn,\n"
+    "    A: (Foo #any & (Foo ref | Foo val))](\n"
+    "    s: Source[W->T^->A] box, cb: {(A->Bar box)} val) =>\n"
+    "    s.get().>each(cb)\n",
+    "  fun f[A: Origin trn](x: A->MyFoo): Bar box => x.get()\n",
+    "  fun f[A: Origin trn](x: A->MyFoo): Bar ref => (consume x).get()\n",
+    "  fun f[A: Origin iso](x: A->MyFoo): Bar ref => (consume x).get()\n",
+    "  fun f[A: Origin iso, B: Origin trn](x: A->ViewFoo[B]): Bar ref =>\n"
+    "    (consume x).get()\n",
+
+    // Partial application on `trn^` captures a non-ephemeral `trn` field, so
+    // `this` is `box` (including for inferred lambda parameters, generic
+    // receivers, and arrows).
+    "  fun f(x: Foo trn): {box(): Bar box} => (consume x)~get()\n",
+    "  fun f[A: Foo trn](a: A): {box(): Bar box} => (consume a)~get()\n",
+    "  fun f[T: Origin trn](x: T->Foo trn): {box(): Bar box} =>\n"
+    "    (consume x)~get()\n",
+    "  fun f(x: Foo trn) =>\n"
+    "    let g = (consume x)~with_bar({ref(b: Bar box) => None})\n"
+    "    g()\n",
+    "  fun f(x: Foo trn) =>\n"
+    "    let g = (consume x)~with_bar({ref(b) => let _: U64 = b.x})\n"
+    "    g()\n",
+
+    "  fun f(x: Foo trn): Bar box => x + 1\n",
+    "  fun f(x: Foo trn): Bar ref => (consume x) + 1\n",
+
+    "  fun f(x: Foo trn, h: Hold[Bar box]) =>\n"
+    "    match h | x => None end\n",
+    "  fun f(x: Foo trn, h: Hold[Bar ref]) =>\n"
+    "    match h | (consume x) => None end\n",
+
+    "  fun f(x: Foo trn) => @take_box(addressof x.hold)\n"
+  };
+
+  for(const char* method : accepted)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    DO(test_compile((common + method).c_str(), "verify"));
+  }
+
+  const struct { const char* method; const char* err; } rejected[] =
+  {
+    {"  fun f(x: Foo trn): Bar ref => x.get()\n",
+      "function body isn't the result type"},
+    {"  fun f(x: Foo trn) => x.with_bar({ref(b: Bar ref) => None})\n",
+      "argument not assignable to parameter"},
+    {"  fun f(x: Foo trn) => x.>with_bar({ref(b: Bar ref) => None})\n",
+      "argument not assignable to parameter"},
+
+    {"  fun f(x: Foo trn) =>\n"
+      "    (consume x).>with_bar({ref(b: Bar ref) => None})\n",
+      "argument not assignable to parameter"},
+    {"  fun f() => Foo.>with_bar({ref(b: Bar ref) => None})\n",
+      "argument not assignable to parameter"},
+
+    {"  fun f[A: Foo trn](a: A): Bar ref => a.get()\n",
+      "function body isn't the result type"},
+    {"  fun f[A: Foo trn](a: A) =>\n"
+      "    (consume a).>with_bar({ref(b: Bar ref) => None})\n",
+      "argument not assignable to parameter"},
+    {"  fun f[A: (Foo trn | Foo ref)](a: A): Bar ref => a.get()\n",
+      "function body isn't the result type"},
+    {"  fun f[A: (Foo trn | Foo ref)](a: A) =>\n"
+      "    (consume a).>with_bar({ref(b: Bar ref) => None})\n",
+      "argument not assignable to parameter"},
+
+    {"  fun f[T: Origin #read](x: T->Foo trn): T->Bar ref => x.get()\n",
+      "function body isn't the result type"},
+    {"  fun f[T: Origin trn](x: T->Foo trn): Bar ref => x.get()\n",
+      "function body isn't the result type"},
+    {"  fun f[T: (Origin #any & (Origin trn | Origin val))](x: T->Foo trn):\n"
+      "    T->Bar ref => x.get()\n",
+      "function body isn't the result type"},
+    {"  fun f[A: (Foo #any & (Foo ref | Foo val))](\n"
+      "    s: Source[trn->A] box): A->Bar ref => s.get().get()\n",
+      "function body isn't the result type"},
+    {"  fun f[W: Origin ref, T: Origin trn,\n"
+      "    A: (Foo #any & (Foo ref | Foo val))](\n"
+      "    s: Source[W->T^->A] box, cb: {(A->Bar ref)} val) =>\n"
+      "    s.get().>each(cb)\n",
+      "argument not assignable to parameter"},
+    {"  fun f[A: Origin trn](x: A->MyFoo): Bar ref => x.get()\n",
+      "function body isn't the result type"},
+    {"  fun f[A: Origin trn](x: A->MyFoo) =>\n"
+      "    (consume x).>with_bar({ref(b: Bar ref) => None})\n",
+      "argument not assignable to parameter"},
+    {"  fun f[T: Origin trn](s: Source[T^->Foo trn] box) =>\n"
+      "    s.get().>with_bar({ref(b: Bar ref) => None})\n",
+      "argument not assignable to parameter"},
+
+    {"  fun f(x: Foo trn): {box(): Bar ref} => (consume x)~get()\n",
+      "function body isn't the result type"},
+    {"  fun f[A: Foo trn](a: A): {box(): Bar ref} => (consume a)~get()\n",
+      "function body isn't the result type"},
+    {"  fun f[T: Origin trn](x: T->Foo trn): {box(): Bar ref} =>\n"
+      "    (consume x)~get()\n",
+      "function body isn't the result type"},
+    {"  fun f[T: Origin trn](x: T->Foo iso): Hold[Bar box] => x.hold()\n",
+      "function body isn't the result type"},
+    {"  fun f[W: Origin #read, T: Origin trn](x: LeftFoo[W->T]):\n"
+      "    W->Bar ref => x.get()\n",
+      "function body isn't the result type"},
+    {"  fun f(x: Foo trn) =>\n"
+      "    let g = (consume x)~with_bar({ref(b: Bar ref) => None})\n"
+      "    g()\n",
+      "argument not assignable to parameter"},
+    {"  fun f(x: Foo trn) =>\n"
+      "    let g = (consume x)~with_bar({ref(b) => b.x = 1})\n"
+      "    g()\n",
+      "left side is immutable"},
+
+    {"  fun f(x: Foo trn): Bar ref => x + 1\n",
+      "function body isn't the result type"},
+
+    {"  fun f(x: Foo trn, h: Hold[Bar ref]) =>\n"
+      "    match h | x => None end\n",
+      "this pattern can never match"},
+    {"  fun f(x: Foo trn, h: Hold[Bar box]) =>\n"
+      "    match h | (consume x) => None end\n",
+      "this pattern can never match"},
+
+    {"  fun f(x: Foo trn) => @take_ref(addressof x.hold)\n",
+      "argument not a assignable to parameter"}
+  };
+
+  for(const auto& row : rejected)
+  {
+    SCOPED_TRACE(row.method);
+    TearDown();
+    SetUp();
+    const char* errs[] = {row.err, NULL};
+    DO(test_expected_errors((common + row.method).c_str(), "verify", errs));
+  }
+
+  const char* outer_rejected[] =
+  {
+    "class BadOuterBox\n"
+    "  let _foo: Foo trn = Foo\n"
+    "  fun box get_bar(): this->Bar ref => _foo.get()\n",
+    "class BadOuterRef\n"
+    "  let _foo: Foo trn = Foo\n"
+    "  fun ref get_bar(): Bar ref => _foo.get()\n"
+  };
+
+  for(const char* cls : outer_rejected)
+  {
+    SCOPED_TRACE(cls);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors((common + cls).c_str(), "verify", errs));
+  }
+}
+
+TEST_F(ViewpointInstancesTest, TrnBoxThisFallbackSoundness)
+{
+  const std::string common =
+    "class Bar\n"
+    "  var n: U64 = 0\n"
+    "class Origin\n"
+    "  let foo: Foo trn = Foo\n"
+    "  let bar: Bar box = Bar\n"
+    "class Link[A: Any #any]\n"
+    "class RecC[A: Any #any]\n"
+    "  let _bar: Bar ref = Bar\n"
+    "  new trn create() => None\n"
+    "  fun box get(): this->Bar ref => _bar\n"
+    "  fun box with_bar(cb: {(this->Bar ref)} val) => cb(_bar)\n"
+    "class RecD\n"
+    "  let _bar: Bar ref = Bar\n"
+    "  new trn create() => None\n"
+    "  fun box get(): this->Bar ref => _bar\n"
+    "  fun box with_bar(cb: {(this->Bar ref)} val) => cb(_bar)\n"
+    "type Rec is (RecC[Rec] trn | RecD trn)\n"
+    "type RecFirstUnchanged is (RecD val | RecC[RecFirstUnchanged] trn)\n"
+    "type RecLastUnchanged is (RecC[RecLastUnchanged] trn | RecD val)\n"
+    "type RecArrow[A: (Origin #any & (Origin trn | Origin val))] is\n"
+    "  (A->RecC[RecArrow[A]] ref | RecD val)\n"
+    "interface IGet\n"
+    "  fun box get(): this->Bar ref\n"
+    "interface IMark\n"
+    "  fun box mark(): None\n"
+    "type IsectTrn is (IGet trn & IMark trn)\n"
+    "type LeftRef[V: Any #any] is V->Foo ref\n"
+    "class Foo\n"
+    "  let _bar: Bar ref = Bar\n"
+    "  new trn create() => None\n"
+    "  fun box get(): this->Bar ref => _bar\n"
+    "  fun box run(f: {(): this->Bar ref} val): U64 => f().n\n"
+    "  fun box take(b: this->Bar ref): U64 => b.n\n"
+    "  fun box with_bar(cb: {(this->Bar ref)} val) => cb(_bar)\n"
+    "class Boxed[A: Any #any]\n"
+    "  let _bar: Bar ref = Bar\n"
+    "  new trn create() => None\n"
+    "  fun box get(): this->Bar ref => _bar\n"
+    "  fun box run(f: {(): this->Bar ref} val): U64 => f().n\n"
+    "  fun box with_bar(cb: {(this->Bar ref)} val) => cb(_bar)\n"
+    "type MyFoo is Foo trn\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive Test\n";
+
+  // `A->Foo trn` with `A: (Origin #any & (Origin iso | Origin ref))` must not
+  // keep `A->Foo box` (which adapts to `Foo tag` for `Origin iso` while
+  // runtime dispatches `box`). It falls back to `Foo box`.
+  DO(test_compile((common +
+    "  fun ok[A: (Origin #any & (Origin iso | Origin ref))](x: A->Foo trn,\n"
+    "    f: {(): Bar box} val): U64 => x.run(f)\n").c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad[A: (Origin #any & (Origin iso | Origin ref))](x: A->Foo trn,\n"
+      "    f: {(): A->Bar box} val): U64 => x.run(f)\n").c_str(),
+      "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_alias[A: (Origin #any & (Origin iso | Origin ref))](\n"
+    "    x: A->MyFoo, f: {(): Bar box} val): U64 => x.run(f)\n").c_str(),
+    "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_alias[A: (Origin #any & (Origin iso | Origin ref))](\n"
+      "    x: A->MyFoo, f: {(): A->Bar box} val): U64 => x.run(f)\n").c_str(),
+      "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_narrow[T: Origin #any](o: T,\n"
+    "    f: {(): Bar box} val): U64 =>\n"
+    "    iftype T <: (Origin iso | Origin ref) then o.foo.run(f) else 0 end\n")
+    .c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_narrow[T: Origin #any](o: T): U64 =>\n"
+      "    iftype T <: (Origin iso | Origin ref) then\n"
+      "      o.foo.take(o.bar)\n"
+      "    else 0 end\n")
+      .c_str(), "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {
+      "can't be a viewpoint, because it can be a tag", NULL
+    };
+    DO(test_expected_errors((common +
+      "  fun bad_any[T: Origin #any](x: T->Foo trn,\n"
+      "    f: {(): Bar box} val): U64 => x.run(f)\n").c_str(),
+      "verify", errs));
+  }
+
+  // Unreadable `T: Origin #any` arrow with whole-type modifier (`consume x`)
+  // also falls back to `Foo box` instead of leaving an un-downcast isolated
+  // arrow (so only the tag viewpoint error is reported).
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {
+      "can't be a viewpoint, because it can be a tag", NULL
+    };
+    DO(test_expected_errors((common +
+      "  fun bad_any_mod[T: Origin #any](x: T->Foo trn,\n"
+      "    f: {(): Bar box} val): U64 => (consume x).run(f)\n").c_str(),
+      "verify", errs));
+  }
+
+  const std::string read_chain_params =
+    "R1: Link[R2] #read, R2: Link[R3] #read, R3: Link[R4] #read,\n"
+    "    R4: Link[R5] #read, R5: Link[R6] #read, R6: Origin #read";
+  const std::string read_chain_view = "R1->R2->R3->R4->R5->R6->";
+
+  // Deep arrow with 2^9 = 512 instantiations (exceeding the coverage check
+  // limit) and an `iso` side falls back to joined `box` rather than keeping an
+  // arrow that adapts to `tag`.
+  const std::string iso_chain_params =
+    "W: (Link[R1] #any & (Link[R1] iso | Link[R1] ref)),\n"
+    "    R1: (Link[R2] #any & (Link[R2] ref | Link[R2] val)),\n"
+    "    R2: (Link[R3] #any & (Link[R3] ref | Link[R3] val)),\n"
+    "    R3: (Link[R4] #any & (Link[R4] ref | Link[R4] val)),\n"
+    "    R4: (Link[R5] #any & (Link[R5] ref | Link[R5] val)),\n"
+    "    R5: (Link[R6] #any & (Link[R6] ref | Link[R6] val)),\n"
+    "    R6: (Link[R7] #any & (Link[R7] ref | Link[R7] val)),\n"
+    "    R7: (Link[R8] #any & (Link[R8] ref | Link[R8] val)),\n"
+    "    R8: (Origin #any & (Origin ref | Origin val))";
+  const std::string iso_chain_view = "W->R1->R2->R3->R4->R5->R6->R7->R8->";
+
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_deep[" + iso_chain_params + "](\n"
+    "    x: " + iso_chain_view + "Boxed[R8] trn,\n"
+    "    f: {(): Bar box} val): U64 =>\n"
+    "    x.run(f)\n").c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_deep[" + iso_chain_params + "](\n"
+      "    x: " + iso_chain_view + "Boxed[R8] trn,\n"
+      "    f: {(): " + iso_chain_view + "Bar box} val): U64 =>\n"
+      "    x.run(f)\n").c_str(), "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_mod[" + read_chain_params + "](\n"
+    "    x: " + read_chain_view + "Boxed[R6] trn): Bar box =>\n"
+    "    (consume x).>with_bar({(b: Bar box) => None} val).get()\n").c_str(),
+    "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_mod_chain[" + read_chain_params + "](\n"
+      "    x: " + read_chain_view + "Boxed[R6] trn) =>\n"
+      "    (consume x).>with_bar({(b: Bar ref) => None} val)\n").c_str(),
+      "verify", errs));
+  }
+
+  // `{trn^, val}` retained by `.>` must downcast to `box`, not `val`.
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_mod_trn_val[T: (Origin #any & (Origin ref | Origin val))](\n"
+    "    x: T->Foo trn) =>\n"
+    "    (consume x).>with_bar({(b: Bar box) => None} val)\n").c_str(),
+    "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_mod_trn_val[T: (Origin #any & (Origin ref | Origin val))](\n"
+      "    x: T->Foo trn) =>\n"
+      "    (consume x).>with_bar({(b: Bar val) => None} val)\n").c_str(),
+      "verify", errs));
+  }
+
+  // Recursive union alias behind an arrow must downcast for both `.` and `.>`.
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_rec[T: Origin #read](x: T->Rec): T->Bar box => x.get()\n")
+    .c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_rec[T: Origin #read](x: T->Rec): T->Bar ref => x.get()\n")
+      .c_str(), "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_rec_chain[T: Origin #read](x: T->Rec) =>\n"
+    "    (consume x).>with_bar({(b: Bar box) => None} val)\n").c_str(),
+    "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_rec_chain[T: Origin #read](x: T->Rec) =>\n"
+      "    (consume x).>with_bar({(b: Bar ref) => None} val)\n").c_str(),
+      "verify", errs));
+  }
+
+  // Mixed union aliases (unchanged member first/last), arrow member inside
+  // recursive union alias, and intersection alias behind an arrow.
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_rec_mixed[T: Origin #read](\n"
+    "    x: T->RecFirstUnchanged, y: T->RecLastUnchanged,\n"
+    "    z: T->IsectTrn): T->Bar box =>\n"
+    "    let _: Bar box = x.get()\n"
+    "    let _: Bar box = y.get()\n"
+    "    z.get()\n"
+    "class RecOuter\n"
+    "  fun box ok_arrow[A: (Origin #any & (Origin trn | Origin val))](\n"
+    "    x: this->RecArrow[A]): Bar box =>\n"
+    "    x.get()\n").c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_isect[T: Origin #read](z: T->IsectTrn): T->Bar ref =>\n"
+      "    z.get()\n").c_str(), "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_rec_first[T: Origin #read](x: T->RecFirstUnchanged):\n"
+      "    (Bar val | T->Bar ref) =>\n"
+      "    x.get()\n").c_str(), "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_rec_last[T: Origin #read](y: T->RecLastUnchanged):\n"
+      "    (Bar val | T->Bar ref) =>\n"
+      "    y.get()\n").c_str(), "verify", errs));
+  }
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors((common +
+      "class BadRecOuter\n"
+      "  fun box bad_arrow[A: (Origin #any & (Origin trn | Origin val))](\n"
+      "    x: this->RecArrow[A]): (Bar val | this->A->Bar ref) =>\n"
+      "    x.get()\n").c_str(), "verify", errs));
+  }
+
+  // Downcasting left-nested `(W->Link trn)->Foo ref` must not accept
+  // `(W->Link box)->Foo ref`, which is unreadable at `W = iso`.
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_unreadable_to[W: (Origin #any & (Origin iso | Origin ref))](\n"
+    "    x: LeftRef[W->Link[Origin] trn],\n"
+    "    f: {(): Bar box} val): U64 =>\n"
+    "    x.run(f)\n"
+    "  fun ok_mod_alias[T: Origin #read](x: T->MyFoo): Bar box =>\n"
+    "    let y = x\n"
+    "    y.get()\n").c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  {
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors((common +
+      "  fun bad_unreadable_to[W: (Origin #any & (Origin iso | Origin ref))](\n"
+      "    x: LeftRef[W->Link[Origin] trn],\n"
+      "    f: {(): W->Bar box} val): U64 =>\n"
+      "    x.run(f)\n").c_str(), "verify", errs));
+  }
+
+  // Deep pure-`#read` arrow preserves its full view across aliasing and
+  // `consume`.
+  TearDown();
+  SetUp();
+  DO(test_compile((common +
+    "  fun ok_mod_read[" + read_chain_params + "](\n"
+    "    x: " + read_chain_view + "Boxed[R6] ref):\n"
+    "    " + read_chain_view + "Bar ref\n"
+    "  =>\n"
+    "    let y = x\n"
+    "    let r1: " + read_chain_view + "Bar ref = y.get()\n"
+    "    let r2: " + read_chain_view + "Bar ref = (consume x).get()\n"
+    "    r1\n").c_str(), "verify"));
+}

@@ -3366,12 +3366,14 @@ token_id cap_single(ast_t* type)
   return tcap;
 }
 
-token_id cap_box_this(token_id cap, bool kept)
+token_id cap_box_this(token_id cap, token_id eph, bool kept)
 {
+  cap_aliasing(&cap, &eph);
+
   switch(cap)
   {
     case TK_TRN:
-      return kept ? TK_BOX : TK_REF;
+      return (!kept && (eph == TK_EPHEMERAL)) ? TK_REF : TK_BOX;
 
     case TK_ISO:
     case TK_REF:
@@ -3389,6 +3391,9 @@ token_id cap_box_this(token_id cap, bool kept)
   }
 }
 
+static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
+  bool concrete_only, bool* is_tuple);
+
 // Combines the capability of `this` for each member of `type`, a union or a
 // member of one, into `cap`. TK_NONE there means no member so far has a known
 // one. Sets `open` if a member has an unknown one. A union in an alias shares
@@ -3396,26 +3401,39 @@ token_id cap_box_this(token_id cap, bool kept)
 // make a box.
 static void union_this_cap(ast_t* type, token_id* cap, bool* open)
 {
+  if(*cap == TK_BOX)
+    return;
+
   if(ast_id(type) == TK_UNIONTYPE)
   {
-    for(ast_t* child = ast_child(type); child != NULL;
+    for(ast_t* child = ast_child(type);
+      (child != NULL) && (*cap != TK_BOX);
       child = ast_sibling(child))
       union_this_cap(child, cap, open);
 
     return;
   }
 
-  ast_t* unfolded = (ast_id(type) == TK_TYPEALIASREF) ?
-    typealias_unfold(type) : NULL;
-
-  if(unfolded != NULL)
+  if(ast_id(type) == TK_TYPEALIASREF)
   {
-    union_this_cap(unfolded, cap, open);
-    ast_free_unattached(unfolded);
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+    {
+      union_this_cap(unfolded, cap, open);
+      ast_free_unattached(unfolded);
+    }
+    else
+    {
+      *open = true;
+    }
+
     return;
   }
 
-  token_id this_cap = cap_box_this(cap_dispatch(type), false);
+  token_id member_eph = TK_NONE;
+  token_id member_cap = cap_dispatch_eph(type, &member_eph, false, NULL);
+  token_id this_cap = cap_box_this(member_cap, member_eph, false);
 
   if(this_cap == TK_NONE)
     *open = true;
@@ -3425,17 +3443,26 @@ static void union_this_cap(ast_t* type, token_id* cap, bool* open)
     *cap = TK_BOX;
 }
 
-token_id cap_dispatch(ast_t* type)
+static token_id cap_dispatch_eph(ast_t* type, token_id* eph,
+  bool concrete_only, bool* is_tuple)
 {
+  *eph = TK_NONE;
+
+  if(is_tuple != NULL)
+    *is_tuple = false;
+
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     {
+      if(concrete_only)
+        return TK_NONE;
+
       token_id cap = TK_NONE;
       bool open = false;
       union_this_cap(type, &cap, &open);
 
-      // With a box member, the other members don't matter.
+      // Once cap is box, open members don't change the result.
       return (open && (cap != TK_BOX)) ? TK_NONE : cap;
     }
 
@@ -3446,33 +3473,68 @@ token_id cap_dispatch(ast_t* type)
       // has no methods, so the method is dispatched on the other members. If a
       // member is an arrow, they all are.
       token_id cap = TK_NONE;
+      token_id best_eph = TK_NONE;
 
       for(ast_t* child = ast_child(type);
         child != NULL;
         child = ast_sibling(child))
       {
-        token_id child_cap = cap_dispatch(child);
-
-        if(child_cap == TK_NONE)
+        if(ast_id(child) == TK_TUPLETYPE)
           continue;
 
+        token_id child_eph = TK_NONE;
+        bool child_tuple = false;
+        token_id child_cap = cap_dispatch_eph(child, &child_eph,
+          concrete_only, &child_tuple);
+
+        if(child_tuple)
+          continue;
+
+        if(child_cap == TK_NONE)
+        {
+          if(concrete_only)
+            return TK_NONE;
+
+          continue;
+        }
+
         if((cap == TK_NONE) ||
-          is_cap_sub_cap(child_cap, TK_NONE, cap, TK_NONE))
+          is_cap_sub_cap(child_cap, child_eph, cap, best_eph))
+        {
           cap = child_cap;
+          best_eph = child_eph;
+        }
       }
 
+      *eph = best_eph;
       return cap;
     }
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return cap_single(type);
+    {
+      if(concrete_only && cap_series_ends_in_view(type))
+        return TK_NONE;
+
+      token_id tcap = type_cap(type);
+      token_id teph = type_eph(type);
+      cap_aliasing(&tcap, &teph);
+
+      if(concrete_only && (is_cap_set(tcap) || (tcap == TK_NONE)))
+        return TK_NONE;
+
+      *eph = teph;
+      return tcap;
+    }
 
     case TK_ARROW:
       return TK_NONE;
 
     case TK_TUPLETYPE:
       // A tuple has no methods.
+      if(is_tuple != NULL)
+        *is_tuple = true;
+
       return TK_NONE;
 
     case TK_TYPEALIASREF:
@@ -3482,7 +3544,8 @@ token_id cap_dispatch(ast_t* type)
       if(unfolded == NULL)
         return TK_NONE;
 
-      token_id result = cap_dispatch(unfolded);
+      token_id result = cap_dispatch_eph(unfolded, eph, concrete_only,
+        is_tuple);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -3492,6 +3555,17 @@ token_id cap_dispatch(ast_t* type)
 
   pony_assert(0);
   return TK_NONE;
+}
+
+token_id cap_dispatch_concrete(ast_t* type, token_id* eph)
+{
+  return cap_dispatch_eph(type, eph, true, NULL);
+}
+
+token_id cap_dispatch(ast_t* type)
+{
+  token_id eph = TK_NONE;
+  return cap_dispatch_eph(type, &eph, false, NULL);
 }
 
 token_id cap_for_this(typecheck_t* t)

@@ -588,10 +588,10 @@ TEST_F(ChainTest, Chain_ConstraintOfMemberMethodUsesReceiver)
     "  fun isect[A: (I1 #read & I2 #read)](x: A, z: Z ref): A =>\n"
     "    x.>n[Array[A->Z ref] ref](z)\n"
     "  fun view[B: (I2 iso & I1 iso), A: Cell[B] trn](x: A, z: Z ref):\n"
-    "    Any box => (consume x).item.>n[Array[Z box] ref](z)\n"
-    // Array[Z ref] doesn't meet I1's constraint, so only I2's method counts.
-    "  fun view_ref[B: (I2 iso & I1 iso), A: Cell[B] trn](x: A, z: Z ref):\n"
-    "    B^ => (consume x).item.>n[Array[Z ref] ref](z)\n"
+    "    Any box => (consume x).item.>n[Array[Z ref] ref](z)\n"
+    // Array[Z box] doesn't meet I1's constraint, so only I2's method counts.
+    "  fun view_box[B: (I2 iso & I1 iso), A: Cell[B] trn](x: A, z: Z ref):\n"
+    "    B^ => (consume x).item.>n[Array[Z box] ref](z)\n"
     "  fun meets(x: (I iso & J[Any ref] iso), z: Z ref):\n"
     "    (I val & J[Any ref] val) => (consume x).>g[Z ref](z)\n"
     "  fun fails(x: (I iso & J[Any val] iso), z: Z ref):\n"
@@ -603,9 +603,9 @@ TEST_F(ChainTest, Chain_ConstraintOfMemberMethodUsesReceiver)
     "  fun meets(x: (I iso & J[Any ref] iso), z: Z ref):\n"
     "    (I iso^ & J[Any ref] iso^) => (consume x).>g[Z ref](z)\n"
     "  fun view[B: (I2 iso & I1 iso), A: Cell[B] trn](x: A, z: Z ref):\n"
-    "    B^ => (consume x).item.>n[Array[Z box] ref](z)\n"
+    "    B^ => (consume x).item.>n[Array[Z ref] ref](z)\n"
     "  fun nested[E: I2 iso, B: (E & I1 iso), A: Cell[B] trn](x: A,\n"
-    "    z: Z ref): B^ => (consume x).item.>n[Array[Z box] ref](z)";
+    "    z: Z ref): B^ => (consume x).item.>n[Array[Z ref] ref](z)";
   const char* errs[] = {wrong_result, wrong_result, wrong_result, NULL};
   DO(test_expected_errors(bad.c_str(), "expr", errs));
 }

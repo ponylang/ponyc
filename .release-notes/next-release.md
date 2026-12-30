@@ -18036,7 +18036,7 @@ class C
 
 A `fun box` method can use `this->` in its signature, so its types depend on the capability of the receiver. When the receiver was a union whose members have different capabilities, such as `(C ref | D trn)` or `(C val | D ref)`, the type checker used each member's own capability. The method that ran used one capability for all of them. The two could disagree about the type of the result, and a `match` on it could then run the wrong branch.
 
-Now both use the same capability. If every member is `val`, `this` is `val`. If every member is `ref`, `trn` or `iso`, `this` is `ref`. Otherwise `this` is `box`.
+Now both use the same capability. If every member is `val`, `this` is `val`. If every member is `ref`, `iso`, or a `trn^` called with `.`, `this` is `ref`. Otherwise `this` is `box`.
 
 Some calls that ponyc used to reject now compile. With `fun get(): this->String ref` in both `C` and `D`, `x.get()` on a `(C ref | D val)` is a `String box`. It used to be an error, because the members' methods had different types.
 
@@ -21581,7 +21581,7 @@ primitive Example
   fun f[A: K #any](x: box->A): K tag => same(x)
 ```
 
-A method called with `.>` on a `trn`, consumed or not, if the method gives away a `this->` reference. The `trn` is still a `trn` after the call, and it can then become a `val`. The method could give away a `ref` of what is in it, so a program could change a `val`. That reference is now a `box`. A call with `.` doesn't change. Before:
+A method called with `.>` on a `trn`, consumed or not, if the method gives away a `this->` reference. The `trn` is still a `trn` after the call, and it can then become a `val`. The method could give away a `ref` of what is in it, so a program could change a `val`. That reference is now a `box`. A call with `.` on a consumed `trn^` stays a `ref`. Before:
 
 ```pony
 class Counter

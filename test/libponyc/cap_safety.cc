@@ -9159,16 +9159,16 @@ TEST_F(CapSafetyTest, EphemeralLookupIsoOverTrnReceiverValidAndTagRejected)
     "class Pair\n"
     "  fun box take(s: this->String ref): U32 => 0\n"
     "class Outer[A: Con iso, B: Con trn, P: Pair ref]\n"
-    "  fun ok(x: A->(B->P), s: String val): U32 =>\n"
-    "    x.take(s)\n"
+    "  fun ok(x: A->(B->P), s: String iso): U32 =>\n"
+    "    x.take(consume s)\n"
     "  fun bad(x: A->(B->P), s: String tag): U32 =>\n"
     "    x.take(s)\n";
 
   const char* errs[] = {"argument not assignable to parameter", NULL};
   const char* frame0[] = {
     "argument type is String tag",
-    "parameter type requires String box^",
-    "String tag is not a subtype of String box^",
+    "parameter type requires String ref^",
+    "String tag is not a subtype of String ref^",
     NULL
   };
   const char** frames[] = {frame0, NULL};
