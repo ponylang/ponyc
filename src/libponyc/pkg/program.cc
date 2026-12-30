@@ -510,6 +510,7 @@ typedef struct program_t
   bool aliases_checked;
   bool recording_alias_answers;
   alias_answer_map_t alias_answers[ALIAS_QUESTION_COUNT];
+  ast_ptr_map_t alias_written_bodies;
 
   // The copies of type parameters (reify.c).
   alpha_typeparam_t* alpha_typeparams;
@@ -597,6 +598,8 @@ program_t* program_create()
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
     alias_answer_map_init(&p->alias_answers[i], 16);
 
+  ast_ptr_map_init(&p->alias_written_bodies, 16);
+
   p->alpha_typeparams = NULL;
   alpha_origin_map_init(&p->alpha_origins, 16);
   typeparam_copies_map_init(&p->typeparam_copies, 16);
@@ -649,6 +652,14 @@ void program_free(program_t* program)
 
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
     alias_answer_map_destroy(&program->alias_answers[i]);
+
+  size_t wb_i = HASHMAP_BEGIN;
+  ast_ptr_pair_t* wb;
+
+  while((wb = ast_ptr_map_next(&program->alias_written_bodies, &wb_i)) != NULL)
+    ast_free_unattached(wb->val);
+
+  ast_ptr_map_destroy(&program->alias_written_bodies);
 
   ast_ptr_map_destroy(&program->effective_decls);
   typeparam_canon_map_destroy(&program->typeparam_canon);
@@ -1833,6 +1844,49 @@ void program_alias_body_changed(ast_t* def)
     alias_answer_map_destroy(&p->alias_answers[i]);
     alias_answer_map_init(&p->alias_answers[i], 16);
   }
+}
+
+
+void program_set_alias_written_body(ast_t* def, ast_t* body)
+{
+  program_t* p = program_of(def);
+  ast_ptr_pair_t key;
+  key.key = def;
+  key.val = NULL;
+  size_t i = HASHMAP_UNKNOWN;
+  ast_ptr_pair_t* e = ast_ptr_map_get(&p->alias_written_bodies, &key, &i);
+  ast_t* copy = ast_dup(body);
+
+  if(e != NULL)
+  {
+    ast_free_unattached(e->val);
+    e->val = copy;
+    return;
+  }
+
+  e = POOL_ALLOC(ast_ptr_pair_t);
+  e->key = def;
+  e->val = copy;
+  ast_ptr_map_putindex(&p->alias_written_bodies, e, i);
+}
+
+
+ast_t* program_alias_written_body(ast_t* def)
+{
+  if(def == NULL)
+    return NULL;
+
+  program_t* p = program_of(def);
+
+  if(p == NULL)
+    return NULL;
+
+  ast_ptr_pair_t key;
+  key.key = def;
+  key.val = NULL;
+  size_t i = HASHMAP_UNKNOWN;
+  ast_ptr_pair_t* e = ast_ptr_map_get(&p->alias_written_bodies, &key, &i);
+  return (e == NULL) ? NULL : e->val;
 }
 
 

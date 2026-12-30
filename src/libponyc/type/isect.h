@@ -73,6 +73,22 @@ void isect_mark_viewed_arrow_result(ast_t* arrow, ast_t* reduced,
   bool in_alias_constraint, isect_amp_t amp);
 
 /**
+ * Whether `ast` is in a position outside a type alias body (such as an alias
+ * default type argument, alias lambda interface, alias type argument, or
+ * reducible arrow with an alias) where check_isect_types defers checking to a
+ * use site or an enclosing node. Type alias bodies fold normally because
+ * fold_aliases records their pre-fold body via program_set_alias_written_body.
+ */
+bool isect_checks_deferred_at(pass_opt_t* opt, ast_t* ast);
+
+/**
+ * Whether `member` of a union at a deferred position must not be dropped or
+ * joined because it may contain an invalid or uncheckable intersection that
+ * `other` (NULL when checking tuple joining) would not preserve.
+ */
+bool isect_member_must_keep(ast_t* member, ast_t* other, pass_opt_t* opt);
+
+/**
  * Checks the intersection types in `arrow`, an unreduced copy of a TK_ARROW
  * with an alias outside nominal types on its right side. A viewpoint can turn
  * `(C & C)` into `C` or fold a union into one type, so the check runs on the

@@ -1,5 +1,6 @@
 #include "isect.h"
 #include "../pass/expr.h"
+#include "../pkg/program.h"
 #include "cap.h"
 #include "guard.h"
 #include "reify.h"
@@ -1309,6 +1310,12 @@ static bool rel_walk_ast(rel_walk_ctx_t* ctx, ast_t* node,
   return top_isect;
 }
 
+static ast_t* alias_isect_body(ast_t* def)
+{
+  ast_t* written = program_alias_written_body(def);
+  return (written != NULL) ? written : typealias_body(def);
+}
+
 static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
 {
   rel_def_t* existing = rel_map_lookup(check, def);
@@ -1327,7 +1334,7 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
 
     if(ast_id(d) == TK_TYPE)
     {
-      ast_t* body = typealias_body(d);
+      ast_t* body = alias_isect_body(d);
 
       if(body != NULL)
         rel_discover_ast(check, body, &list, &count, &cap);
@@ -1357,7 +1364,7 @@ static rel_def_t* relevance_for(isect_check_t* check, ast_t* def)
 
       if(ast_id(d) == TK_TYPE)
       {
-        ast_t* body = typealias_body(d);
+        ast_t* body = alias_isect_body(d);
 
         if(body != NULL)
         {
@@ -2982,22 +2989,22 @@ bool check_provided_lambda_isects(pass_opt_t* opt, ast_t* type)
   return walk_with_memos(&check, type, ISECT_AMP_CONSTRAINT);
 }
 
-bool check_isect_types(pass_opt_t* opt, ast_t* ast)
+static bool isect_deferral_at(pass_opt_t* opt, ast_t* ast, isect_amp_t* amp_out,
+  ast_t** arrow_out, ast_t** first_out)
 {
-  if(is_addressof_type(opt->check.frame->type, opt) ||
-    is_alias_lambda_type(opt->check.frame->type, opt))
-    return true;
-
-  pony_assert((ast_id(ast) == TK_ISECTTYPE) ||
-    (ast_id(ast) == TK_TYPEALIASREF));
-
-  if(ast_checkflag(ast, AST_FLAG_ISECT_CHECKED))
+  if((opt != NULL) && (opt->check.frame != NULL) &&
+    (opt->check.frame->type != NULL) &&
+    (is_addressof_type(opt->check.frame->type, opt) ||
+      is_alias_lambda_type(opt->check.frame->type, opt)))
     return true;
 
   isect_amp_t amp;
 
   if(!amp_at(ast, &amp))
     return true;
+
+  if(amp_out != NULL)
+    *amp_out = amp;
 
   // One check of a viewpoint covers all aliases in it, and each written `&`
   // that isn't inside a nominal type.
@@ -3009,13 +3016,142 @@ bool check_isect_types(pass_opt_t* opt, ast_t* ast)
 
     if(first != NULL)
     {
-      if((ast != first) || !amp_at(arrow, &amp))
+      if(arrow_out != NULL)
+        *arrow_out = arrow;
+
+      if(first_out != NULL)
+        *first_out = first;
+
+      return true;
+    }
+  }
+
+  return false;
+}
+
+static bool is_in_typealias_body(ast_t* ast)
+{
+  ast_t* provides = ast_nearest(ast, TK_PROVIDES);
+  return (provides != NULL) && (ast_parent(provides) != NULL) &&
+    (ast_id(ast_parent(provides)) == TK_TYPE);
+}
+
+bool isect_checks_deferred_at(pass_opt_t* opt, ast_t* ast)
+{
+  // Alias bodies fold normally; fold_aliases records their pre-fold body via
+  // program_set_alias_written_body so intersection checking inspects it later.
+  if(is_in_typealias_body(ast))
+    return false;
+
+  return isect_deferral_at(opt, ast, NULL, NULL, NULL);
+}
+
+// Whether `type` can contain an intersection whose validation is deferred.
+// Inside an alias body (`in_alias_body`), the alias's type arguments and
+// default type arguments are already checked, so its own type parameters do
+// not introduce new intersections.
+static bool member_has_deferred_isect_impl(ast_t* type, pass_opt_t* opt,
+  bool in_alias_body, astlist_t** visited)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_TYPEPARAMREF:
+      return !in_alias_body;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typeargs = ast_childidx(type, 1);
+
+      if(member_has_deferred_isect_impl(typeargs, opt, in_alias_body, visited))
         return true;
 
-      isect_check_t check = new_check(opt, ast);
-      check.mode.written = true;
-      return walk_with_memos(&check, arrow, amp);
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def == NULL) || (ast_id(def) != TK_TYPE))
+        return true;
+
+      for(astlist_t* v = *visited; v != NULL; v = astlist_next(v))
+      {
+        if(astlist_data(v) == def)
+          return false;
+      }
+
+      *visited = astlist_push(*visited, def);
+      ast_t* typeparams = ast_childidx(def, 1);
+
+      for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+      {
+        ast_t* defarg = ast_childidx(tp, 2);
+
+        if((ast_id(defarg) != TK_NONE) &&
+          member_has_deferred_isect_impl(defarg, opt, true, visited))
+          return true;
+      }
+
+      return member_has_deferred_isect_impl(alias_isect_body(def), opt, true,
+        visited);
     }
+
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def != NULL) && is_alias_lambda_type(def, opt))
+        return true;
+
+      break;
+    }
+
+    default:
+      break;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(member_has_deferred_isect_impl(child, opt, in_alias_body, visited))
+      return true;
+  }
+
+  return false;
+}
+
+bool isect_member_must_keep(ast_t* member, ast_t* other, pass_opt_t* opt)
+{
+  if((other != NULL) && type_same_tree(member, other))
+    return false;
+
+  astlist_t* visited = NULL;
+  bool found = member_has_deferred_isect_impl(member, opt, false, &visited);
+  astlist_free(visited);
+  return found;
+}
+
+bool check_isect_types(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert((ast_id(ast) == TK_ISECTTYPE) ||
+    (ast_id(ast) == TK_TYPEALIASREF));
+
+  if(ast_checkflag(ast, AST_FLAG_ISECT_CHECKED))
+    return true;
+
+  isect_amp_t amp;
+  ast_t* arrow = NULL;
+  ast_t* first = NULL;
+
+  if(isect_deferral_at(opt, ast, &amp, &arrow, &first))
+  {
+    if((arrow == NULL) || (ast != first) || !amp_at(arrow, &amp))
+      return true;
+
+    isect_check_t check = new_check(opt, ast);
+    check.mode.written = true;
+    return walk_with_memos(&check, arrow, amp);
   }
 
   if(ast_id(ast) == TK_TYPEALIASREF)

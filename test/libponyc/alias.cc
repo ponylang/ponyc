@@ -5521,7 +5521,7 @@ TEST_F(AliasTest, UsesOfAliasesWithGrowingTypeArgumentsTakeLittleWork)
       std::string src =
         "trait val T1\n"
         "trait val T2\n"
-        "class val E is (T1 & T2)\n"
+        "trait val E is (T1 & T2)\n"
         "class val Cell[Q: Any #any]\n"
         "type X0[Q: Any #any] is (T1 & T2)\n";
 
