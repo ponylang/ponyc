@@ -1,4 +1,5 @@
 #include "noalloc_check.h"
+#include "fold_tag_tests.h"
 #include "gc_calls.h"
 #include "heap_to_stack.h"
 #include "noalloc_records.h"
@@ -23,6 +24,7 @@
 #include <llvm/IR/Attributes.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DiagnosticInfo.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -2668,7 +2670,8 @@ public:
 
     init();
 
-    if(const Function* copy = checked_copies.lookup(target))
+    if(const Function* copy =
+      checked_copies.lookup(const_cast<Function*>(target)))
     {
       if((checked_copy_target(*copy, checked_copy_md) == target) ||
         (checked_copy_target(*copy, version_md) == target))
@@ -2680,6 +2683,24 @@ public:
       nullptr : target;
   }
 
+  // Returns the function that a call to target runs after ResolveCheckedCalls
+  // has redirected the call, or nullptr if no body is available. HeapToStack
+  // can inspect the result only if it has an exact definition. For a held
+  // target, this is the target and not its copy, so the call counts as one that
+  // keeps its arguments even if HeapToStack can inspect the copy later.
+  const Function* resolve_inspected_body(const Function* target)
+  {
+    const Function* body = resolve_target_body(target);
+
+    if((body == nullptr) || (body == target) ||
+      !target->hasFnAttribute(PONY_ATTR_NOALLOC))
+      return body;
+
+    DenseMap<const Function*, bool> memo;
+    return copy_exposes_caller_check(*body, checked_copies, memo,
+      /*pre_inlining=*/true) ? target : body;
+  }
+
 private:
   const Module* module = nullptr;
   WeakVH compiler_used_gv;
@@ -2687,14 +2708,14 @@ private:
   bool initialized = false;
   unsigned checked_copy_md = 0;
   unsigned version_md = 0;
-  DenseMap<const Function*, const Function*> checked_copies;
+  DenseMap<Function*, Function*> checked_copies;
 
   void register_fn(const Function& F)
   {
     for(unsigned md_kind : {checked_copy_md, version_md})
     {
-      if(const Function* orig = checked_copy_target(F, md_kind))
-        checked_copies.try_emplace(orig, &F);
+      if(Function* orig = checked_copy_target(F, md_kind))
+        checked_copies.try_emplace(orig, const_cast<Function*>(&F));
     }
   }
 
@@ -2752,18 +2773,305 @@ static Constant* insert_const_aggregate_element(Constant* agg, Constant* val,
     static_cast<Constant*>(UndefValue::get(st));
 }
 
+constexpr unsigned MAX_EVAL_DEPTH = 16;
+constexpr unsigned MAX_EVAL_STEPS = 128;
+constexpr unsigned MAX_CHOICE_EVAL_STEPS = 1024;
+
+enum class EvalMode
+{
+  // Follow loads, address arithmetic, aggregates, pointer casts and freezes.
+  Values,
+  // Also follow comparisons, selects, branches, arithmetic and other casts.
+  Choices
+};
+
+struct EvalState
+{
+  const EvalMode mode;
+  unsigned steps = 0;
+  std::unique_ptr<DominatorTree> dominators;
+
+  bool take_step()
+  {
+    unsigned max_steps = (mode == EvalMode::Choices) ?
+      MAX_CHOICE_EVAL_STEPS : MAX_EVAL_STEPS;
+    return steps++ < max_steps;
+  }
+
+  // One evaluation stays inside one function.
+  const DominatorTree& dominators_of(const Function& F)
+  {
+    if(!dominators)
+      dominators = std::make_unique<DominatorTree>(const_cast<Function&>(F));
+
+    assert(dominators->getRoot()->getParent() == &F);
+    return *dominators;
+  }
+};
+
 static Constant* eval_const_value(const Value* V,
   ArrayRef<Constant*> arg_consts, const DataLayout& DL, unsigned depth,
-  unsigned& eval_steps)
-{
-  constexpr unsigned MAX_EVAL_DEPTH = 16;
-  constexpr unsigned MAX_EVAL_STEPS = 128;
+  EvalState& state);
 
-  if((V == nullptr) || (depth >= MAX_EVAL_DEPTH) ||
-    (eval_steps >= MAX_EVAL_STEPS))
+// EvalMode::Values follows nothing that depends on a value whose type contains
+// no pointer, so it skips those values.
+static bool is_evaluated_type(Type* type, EvalMode mode)
+{
+  return (mode == EvalMode::Choices) || type_contains_pointer(type);
+}
+
+static Constant* eval_const_icmp(const ICmpInst& cmp,
+  ArrayRef<Constant*> arg_consts, const DataLayout& DL, unsigned depth,
+  EvalState& state)
+{
+  Constant* lhs = eval_const_value(cmp.getOperand(0), arg_consts, DL,
+    depth + 1, state);
+  Constant* rhs = eval_const_value(cmp.getOperand(1), arg_consts, DL,
+    depth + 1, state);
+
+  if(rhs == nullptr)
     return nullptr;
 
-  eval_steps++;
+  const Value* tested = (lhs != nullptr) ? lhs : cmp.getOperand(0);
+
+  if(is_tag_test_of_object(cmp.getPredicate(), tested, rhs, DL))
+    return ConstantInt::getFalse(cmp.getType());
+
+  if(lhs == nullptr)
+    return nullptr;
+
+  Constant* folded = ConstantFoldCompareInstOperands(cmp.getPredicate(), lhs,
+    rhs, DL);
+  return isa_and_nonnull<ConstantInt>(folded) ? folded : nullptr;
+}
+
+// The edges into the block end that a function can't take when its arguments
+// have the values in arg_consts. start has to dominate end.
+class DeadEdges
+{
+public:
+  DeadEdges(const BasicBlock* start, const BasicBlock* end,
+    ArrayRef<Constant*> arg_consts, const DataLayout& DL, unsigned depth,
+    EvalState& state) :
+    start(start), end(end), arg_consts(arg_consts), DL(DL), depth(depth),
+    state(state)
+  {}
+
+  bool is_dead(const BasicBlock* pred)
+  {
+    if(!searched)
+    {
+      searched = true;
+      finished = find_live_preds();
+    }
+
+    return finished && !live_preds.contains(pred);
+  }
+
+private:
+  const BasicBlock* start;
+  const BasicBlock* end;
+  ArrayRef<Constant*> arg_consts;
+  const DataLayout& DL;
+  unsigned depth;
+  EvalState& state;
+  bool searched = false;
+  bool finished = false;
+  SmallPtrSet<const BasicBlock*, 8> live_preds;
+
+  // Returns false if it runs out of steps.
+  bool find_live_preds()
+  {
+    // Only the blocks between start and end matter.
+    SmallPtrSet<const BasicBlock*, 16> between;
+    SmallVector<const BasicBlock*, 16> worklist{end};
+
+    while(!worklist.empty())
+    {
+      for(const BasicBlock* pred : predecessors(worklist.pop_back_val()))
+      {
+        if(!between.insert(pred).second)
+          continue;
+
+        if(!state.take_step())
+          return false;
+
+        if(pred != start)
+          worklist.push_back(pred);
+      }
+    }
+
+    SmallPtrSet<const BasicBlock*, 16> live{start};
+    worklist.push_back(start);
+
+    while(!worklist.empty())
+    {
+      const BasicBlock* block = worklist.pop_back_val();
+      const BasicBlock* taken = only_successor(*block);
+
+      for(const BasicBlock* succ : successors(block))
+      {
+        if((taken != nullptr) && (succ != taken))
+          continue;
+
+        if(succ == end)
+          live_preds.insert(block);
+
+        if(between.contains(succ) && live.insert(succ).second)
+          worklist.push_back(succ);
+      }
+    }
+
+    return true;
+  }
+
+  ConstantInt* eval_condition(const Value* condition)
+  {
+    return dyn_cast_or_null<ConstantInt>(eval_const_value(condition,
+      arg_consts, DL, depth + 1, state));
+  }
+
+  const BasicBlock* only_successor(const BasicBlock& block)
+  {
+    const Instruction* term = block.getTerminator();
+
+    if(const auto* br = dyn_cast<CondBrInst>(term))
+    {
+      if(ConstantInt* cond = eval_condition(br->getCondition()))
+        return br->getSuccessor(cond->isZero() ? 1 : 0);
+    }
+    else if(const auto* sw = dyn_cast<SwitchInst>(term))
+    {
+      if(ConstantInt* cond = eval_condition(sw->getCondition()))
+        return sw->findCaseValue(cond)->getCaseSuccessor();
+    }
+
+    return nullptr;
+  }
+};
+
+static Constant* eval_const_phi(const PHINode& phi,
+  ArrayRef<Constant*> arg_consts, const DataLayout& DL, unsigned depth,
+  EvalState& state)
+{
+  SmallVector<Constant*, 4> values;
+  Constant* known = nullptr;
+  bool known_agree = true;
+
+  for(const Value* incoming : phi.incoming_values())
+  {
+    Constant* value = eval_const_value(incoming, arg_consts, DL, depth + 1,
+      state);
+    values.push_back(value);
+
+    if(value == nullptr)
+      continue;
+
+    known_agree &= (known == nullptr) || (value == known);
+    known = value;
+  }
+
+  if(known_agree && !is_contained(values, nullptr))
+    return known;
+
+  // Every path to the phi goes through its block's immediate dominator, so the
+  // branches before that don't matter. Leaving them out also gives the same
+  // result before and after the function is inlined into another one.
+  const BasicBlock* block = phi.getParent();
+  const auto* node = state.dominators_of(*block->getParent()).getNode(block);
+
+  if((node == nullptr) || (node->getIDom() == nullptr))
+    return nullptr;
+
+  DeadEdges edges(node->getIDom()->getBlock(), block, arg_consts, DL, depth,
+    state);
+  Constant* result = nullptr;
+
+  for(unsigned i = 0, e = phi.getNumIncomingValues(); i < e; ++i)
+  {
+    Constant* value = values[i];
+
+    if(((value == nullptr) || !known_agree) &&
+      edges.is_dead(phi.getIncomingBlock(i)))
+      continue;
+
+    if((value == nullptr) || ((result != nullptr) && (value != result)))
+      return nullptr;
+
+    result = value;
+  }
+
+  return result;
+}
+
+// Evaluates the instructions that only EvalMode::Choices follows.
+static Constant* eval_const_choice(const Instruction& inst,
+  ArrayRef<Constant*> arg_consts, const DataLayout& DL, unsigned depth,
+  EvalState& state)
+{
+  if(const auto* cmp = dyn_cast<ICmpInst>(&inst))
+    return eval_const_icmp(*cmp, arg_consts, DL, depth, state);
+
+  if(const auto* phi = dyn_cast<PHINode>(&inst))
+    return eval_const_phi(*phi, arg_consts, DL, depth, state);
+
+  if(const auto* sel = dyn_cast<SelectInst>(&inst))
+  {
+    auto eval = [&](const Value* value) {
+      return eval_const_value(value, arg_consts, DL, depth + 1, state);
+    };
+
+    if(auto* cond = dyn_cast_or_null<ConstantInt>(eval(sel->getCondition())))
+      return eval(cond->isZero() ? sel->getFalseValue() : sel->getTrueValue());
+
+    Constant* value = eval(sel->getTrueValue());
+    return ((value != nullptr) && (value == eval(sel->getFalseValue()))) ?
+      value : nullptr;
+  }
+
+  // Folding a floating-point operation can give a different result than running
+  // it.
+  if((!isa<CastInst>(inst) && !isa<BinaryOperator>(inst)) ||
+    inst.getType()->isFPOrFPVectorTy())
+    return nullptr;
+
+  SmallVector<Constant*, 2> ops;
+
+  for(const Value* op : inst.operands())
+  {
+    Constant* value = eval_const_value(op, arg_consts, DL, depth + 1, state);
+
+    if(value == nullptr)
+      return nullptr;
+
+    ops.push_back(value);
+  }
+
+  Constant* folded = ConstantFoldInstOperands(&inst, ops, DL);
+  return ((folded != nullptr) && !isa<UndefValue>(folded)) ? folded : nullptr;
+}
+
+// Returns nullptr if it can't replace the element.
+static Constant* insert_const_at(Constant* agg, Constant* value,
+  ArrayRef<unsigned> indices)
+{
+  if(indices.size() > 1)
+  {
+    Constant* element = agg->getAggregateElement(indices[0]);
+    value = (element != nullptr) ?
+      insert_const_at(element, value, indices.drop_front()) : nullptr;
+  }
+
+  return (value != nullptr) ?
+    insert_const_aggregate_element(agg, value, indices[0]) : nullptr;
+}
+
+static Constant* eval_const_value(const Value* V,
+  ArrayRef<Constant*> arg_consts, const DataLayout& DL, unsigned depth,
+  EvalState& state)
+{
+  if((V == nullptr) || (depth >= MAX_EVAL_DEPTH) || !state.take_step())
+    return nullptr;
 
   if(const auto* C = dyn_cast<Constant>(V))
     return isa<UndefValue>(C) ? nullptr : const_cast<Constant*>(C);
@@ -2776,7 +3084,7 @@ static Constant* eval_const_value(const Value* V,
   {
     const auto* inst = cast<Instruction>(V);
     Constant* op = eval_const_value(inst->getOperand(0), arg_consts, DL,
-      depth + 1, eval_steps);
+      depth + 1, state);
 
     if(op == nullptr)
       return nullptr;
@@ -2795,14 +3103,15 @@ static Constant* eval_const_value(const Value* V,
 
   if(const auto* ext = dyn_cast<ExtractValueInst>(V))
   {
-    // Reject multi-index extracts from non-Constant aggregates to match LLVM's
-    // simplifyExtractValueInst.
-    if((ext->getNumIndices() != 1) &&
+    // EvalMode::Values relies on LLVM to fold the extract, and LLVM's
+    // simplifyExtractValueInst doesn't fold all multi-index extracts from
+    // non-Constant aggregates.
+    if((state.mode == EvalMode::Values) && (ext->getNumIndices() != 1) &&
       !isa<Constant>(ext->getAggregateOperand()))
       return nullptr;
 
     Constant* agg = eval_const_value(ext->getAggregateOperand(), arg_consts,
-      DL, depth + 1, eval_steps);
+      DL, depth + 1, state);
 
     for(unsigned idx : ext->indices())
     {
@@ -2820,14 +3129,15 @@ static Constant* eval_const_value(const Value* V,
 
   if(const auto* ins = dyn_cast<InsertValueInst>(V))
   {
-    if((ins->getNumIndices() != 1) || !type_contains_pointer(ins->getType()))
+    if(((state.mode == EvalMode::Values) && (ins->getNumIndices() != 1)) ||
+      !is_evaluated_type(ins->getType(), state.mode))
       return nullptr;
 
     Constant* agg = eval_const_value(ins->getAggregateOperand(), arg_consts,
-      DL, depth + 1, eval_steps);
+      DL, depth + 1, state);
     const Value* val_op = ins->getInsertedValueOperand();
-    Constant* val = type_contains_pointer(val_op->getType()) ?
-      eval_const_value(val_op, arg_consts, DL, depth + 1, eval_steps) : nullptr;
+    Constant* val = is_evaluated_type(val_op->getType(), state.mode) ?
+      eval_const_value(val_op, arg_consts, DL, depth + 1, state) : nullptr;
 
     if((agg == nullptr) && (val == nullptr))
       return nullptr;
@@ -2838,8 +3148,7 @@ static Constant* eval_const_value(const Value* V,
     if(val == nullptr)
       val = UndefValue::get(val_op->getType());
 
-    Constant* res = insert_const_aggregate_element(agg, val,
-      ins->getIndices()[0]);
+    Constant* res = insert_const_at(agg, val, ins->getIndices());
     return ((res != nullptr) && !isa<UndefValue>(res)) ? res : nullptr;
   }
 
@@ -2849,7 +3158,7 @@ static Constant* eval_const_value(const Value* V,
       return nullptr;
 
     Constant* ptr_c = eval_const_value(gep->getPointerOperand(), arg_consts,
-      DL, depth + 1, eval_steps);
+      DL, depth + 1, state);
 
     if(ptr_c == nullptr)
       return nullptr;
@@ -2882,7 +3191,7 @@ static Constant* eval_const_value(const Value* V,
     const Value* base = ptr->stripAndAccumulateConstantOffsets(DL, offset,
       /*AllowNonInbounds=*/true);
     Constant* base_const = eval_const_value(base, arg_consts, DL, depth + 1,
-      eval_steps);
+      state);
 
     if((base_const == nullptr) || !base_const->getType()->isPointerTy() ||
       (DL.getIndexTypeSizeInBits(base_const->getType()) !=
@@ -2894,12 +3203,14 @@ static Constant* eval_const_value(const Value* V,
     return ((folded != nullptr) && !isa<UndefValue>(folded)) ? folded : nullptr;
   }
 
-  return nullptr;
+  const auto* inst = dyn_cast<Instruction>(V);
+  return ((inst != nullptr) && (state.mode == EvalMode::Choices)) ?
+    eval_const_choice(*inst, arg_consts, DL, depth, state) : nullptr;
 }
 
 static void eval_call_arg_consts(const CallBase& cb,
   const Function& target_fn, ArrayRef<Constant*> caller_consts,
-  const DataLayout& DL, SmallVectorImpl<Constant*>& out)
+  const DataLayout& DL, EvalMode mode, SmallVectorImpl<Constant*>& out)
 {
   out.clear();
 
@@ -2913,15 +3224,15 @@ static void eval_call_arg_consts(const CallBase& cb,
   {
     Type* param_ty = target_fn.getArg(i)->getType();
 
-    if(!type_contains_pointer(param_ty))
+    if(!is_evaluated_type(param_ty, mode))
     {
       out.push_back(nullptr);
       continue;
     }
 
-    unsigned eval_steps = 0;
+    EvalState state{mode};
     Constant* c = eval_const_value(cb.getArgOperand(i), caller_consts, DL, 0,
-      eval_steps);
+      state);
 
     if((c != nullptr) && (c->getType() == param_ty))
     {
@@ -2988,11 +3299,11 @@ enum class TargetReachResolution
 };
 
 static Function* resolve_const_indirect_callee(const CallBase& cb,
-  ArrayRef<Constant*> arg_consts, const DataLayout& DL)
+  ArrayRef<Constant*> arg_consts, const DataLayout& DL, EvalMode mode)
 {
-  unsigned eval_steps = 0;
+  EvalState state{mode};
   Constant* c = eval_const_value(cb.getCalledOperand(), arg_consts, DL, 0,
-    eval_steps);
+    state);
 
   if(c == nullptr)
     return nullptr;
@@ -3007,7 +3318,156 @@ static Function* resolve_const_indirect_callee(const CallBase& cb,
   return target;
 }
 
-static void devirtualize_constant_indirect_calls(Function& F)
+// Whether the second stage finds a target for one of callee's own indirect
+// calls that the first stage doesn't find in callee. arg_consts has the values
+// of callee's arguments.
+static bool resolves_indirect_call(const Function& callee,
+  ArrayRef<Constant*> arg_consts, const DataLayout& DL)
+{
+  return any_of(instructions(callee), [&](const Instruction& inst) {
+    const auto* cb = dyn_cast<CallBase>(&inst);
+    return (cb != nullptr) && !cb->isInlineAsm() &&
+      (called_function(*cb) == nullptr) &&
+      (resolve_const_indirect_callee(*cb, {}, DL,
+        EvalMode::Values) == nullptr) &&
+      (resolve_const_indirect_callee(*cb, arg_consts, DL,
+        EvalMode::Choices) != nullptr);
+  });
+}
+
+// Whether InlineHeldCheckedTargets can inline this call to callee once the call
+// has no PONY_ATTR_TARGET_REACH_NOINLINE.
+static bool is_unmarked_inline_callee(const CallBase& call,
+  const Function& callee, const Function& caller)
+{
+  return !callee.hasFnAttribute(Attribute::NoInline) &&
+    is_inlineable_target_reach_callee(call, &callee, &caller);
+}
+
+// The operand of PONY_MD_SECOND_STAGE, or nullopt if F doesn't have it.
+static std::optional<unsigned> second_stage_insts(const Function& F)
+{
+  const MDNode* node = F.getMetadata(PONY_MD_SECOND_STAGE);
+
+  if(node == nullptr)
+    return std::nullopt;
+
+  return static_cast<unsigned>(
+    mdconst::extract<ConstantInt>(node->getOperand(0))->getZExtValue());
+}
+
+// Whether InlineHeldCheckedTargets can inline a call to callee so that the
+// constants that the call passes make an indirect call in callee direct.
+static bool inlines_for_constants(const CallBase& call, const Function& callee,
+  const Function& caller, ArrayRef<Constant*> callee_consts,
+  const DataLayout& DL)
+{
+  return !has_callsite_noinline(call) &&
+    is_unmarked_inline_callee(call, callee, caller) &&
+    resolves_indirect_call(callee, callee_consts, DL);
+}
+
+// Whether HeapToStack leaves an object on the heap if its address is in the
+// element at path in this argument, or in an element inside that one.
+// resolve_body returns the function to inspect for a callee.
+static bool captures_element(const CallBase& call, const Function* callee,
+  unsigned arg_i, Type* type, SmallVectorImpl<unsigned>& path,
+  function_ref<const Function*(const Function*)> resolve_body)
+{
+  if(type->isPointerTy())
+    return callCapturesArg(call, callee, arg_i, path, resolve_body);
+
+  if(!type->isStructTy())
+    return false;
+
+  for(unsigned i = 0, e = type->getStructNumElements(); i < e; ++i)
+  {
+    path.push_back(i);
+    bool captures = captures_element(call, callee, arg_i,
+      type->getStructElementType(i), path, resolve_body);
+    path.pop_back();
+
+    if(captures)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether this call can be the reason that HeapToStack left an object of the
+// caller on the heap.
+static bool keeps_new_object(const CallBase& call,
+  function_ref<const Function*(const Function*)> resolve_body)
+{
+  for(unsigned i = 0, e = call.arg_size(); i < e; ++i)
+  {
+    const Value* arg = call.getArgOperand(i);
+    SmallVector<unsigned, 4> path;
+
+    if((classify_arg_pointer_origin(arg).origin ==
+        ArgPointerOrigin::FromLocalHeapAlloc) &&
+      captures_element(call, call.getCalledFunction(), i, arg->getType(), path,
+        resolve_body))
+      return true;
+  }
+
+  return false;
+}
+
+// Replaces the arguments that evaluate to a constant with it, so that code
+// inlined from the callee has the same constants to work with as an analysis of
+// the callee. Returns whether it replaced any.
+static bool replace_constant_args(CallBase& call)
+{
+  bool changed = false;
+  const DataLayout& DL = call.getModule()->getDataLayout();
+
+  for(Use& arg : call.args())
+  {
+    // Evaluating an aggregate can leave some of its elements out.
+    if(isa<Constant>(arg) || arg->getType()->isAggregateType())
+      continue;
+
+    EvalState state{EvalMode::Choices};
+
+    if(Constant* value = eval_const_value(arg, {}, DL, 0, state))
+    {
+      arg.set(value);
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+static bool devirtualize_constant_indirect_calls(Function& F, EvalMode mode,
+  function_ref<bool(const CallBase&)> is_wanted = nullptr)
+{
+  bool changed = false;
+  const DataLayout& DL = F.getParent()->getDataLayout();
+
+  for(Instruction& inst : instructions(F))
+  {
+    auto* cb = dyn_cast<CallBase>(&inst);
+
+    if((cb == nullptr) || cb->isInlineAsm() ||
+      (called_function(*cb) != nullptr) ||
+      (is_wanted && !is_wanted(*cb)))
+      continue;
+
+    if(Function* target = resolve_const_indirect_callee(*cb, {}, DL, mode))
+    {
+      cb->setCalledOperand(target);
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+// Puts PONY_MD_KNOWN_TARGET on each indirect call whose target is known and was
+// generated by ponyc.
+static void record_known_targets(Function& F)
 {
   const DataLayout& DL = F.getParent()->getDataLayout();
 
@@ -3019,10 +3479,48 @@ static void devirtualize_constant_indirect_calls(Function& F)
       (called_function(*cb) != nullptr))
       continue;
 
-    if(Function* target = resolve_const_indirect_callee(*cb, {}, DL))
-      cb->setCalledOperand(target);
+    Function* target = resolve_const_indirect_callee(*cb, {}, DL,
+      EvalMode::Choices);
+
+    if((target != nullptr) && target->hasFnAttribute(PONY_ATTR_GENERATED))
+      cb->setMetadata(PONY_MD_KNOWN_TARGET, MDNode::get(F.getContext(),
+        ConstantAsMetadata::get(target)));
   }
 }
+
+// Makes each call with PONY_MD_KNOWN_TARGET direct and removes the metadata.
+static bool use_known_targets(Function& F, unsigned metadata_kind)
+{
+  bool changed = false;
+
+  for(Instruction& inst : instructions(F))
+  {
+    auto* cb = dyn_cast<CallBase>(&inst);
+
+    if(cb == nullptr)
+      continue;
+
+    MDNode* node = cb->getMetadata(metadata_kind);
+
+    if(node == nullptr)
+      continue;
+
+    cb->setMetadata(metadata_kind, nullptr);
+
+    // LLVM can already have made the call direct or deleted the target.
+    auto* target = mdconst::dyn_extract_or_null<Function>(node->getOperand(0));
+
+    if((target != nullptr) && (called_function(*cb) == nullptr))
+    {
+      cb->setCalledOperand(target);
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+using Stage = InlineHeldCheckedTargets::Stage;
 
 // Classifies a PONY_ATTR_TARGET_REACH_NOINLINE call to an inlineable callee in
 // a checked function:
@@ -3038,24 +3536,35 @@ static void devirtualize_constant_indirect_calls(Function& F)
 //   call resolves to a generated non-PONY_ATTR_NEEDS_FFI target (an inlineable
 //   definition for non-skipped marked calls).
 // - Held: otherwise keep the hold.
+//
+// The second stage also keeps the hold if the inlined code allocates an object
+// and also passes an argument that isn't a constant to a call that can keep it
+// (uninlined_call_keeps_arg). The argument doesn't have to be the allocated
+// object. In the second stage, targets can also resolve through comparisons,
+// branches and arithmetic on constants, and through the calls that
+// InlineHeldCheckedTargets inlines after it releases this one.
 class TargetReachAnalyzer
 {
 public:
   TargetReachAnalyzer(const CallBase& root_call,
     function_ref<const Function*(const Function*)> resolve_target_body,
+    function_ref<const Function*(const Function*)> resolve_inspected_body,
     function_ref<std::optional<unsigned>(const Function*)> get_callee_insts,
     unsigned cur_inlines, unsigned cur_inlined_insts, unsigned max_inlines,
-    unsigned max_inlined_insts, bool allow_inline_release) :
+    unsigned max_inlined_insts, bool allow_inline_release,
+    Stage stage) :
     root_call(root_call),
     root_fn(root_call.getFunction()),
     resolve_target_body(resolve_target_body),
+    resolve_inspected_body(resolve_inspected_body),
     get_callee_insts(get_callee_insts),
-    DL(root_call.getModule()->getDataLayout()),
+    DL(root_call.getDataLayout()),
     cur_inlines(cur_inlines),
     cur_inlined_insts(cur_inlined_insts),
     max_inlines(max_inlines),
     max_inlined_insts(max_inlined_insts),
-    allow_inline_release(allow_inline_release)
+    allow_inline_release(allow_inline_release),
+    stage(stage)
   {}
 
   bool visited_root() const { return visited_root_fn; }
@@ -3074,7 +3583,8 @@ public:
 
     if(can_inline_root)
     {
-      eval_call_arg_consts(root_call, *root_callee, {}, DL, init_consts);
+      eval_call_arg_consts(root_call, *root_callee, {}, DL,
+        stage_eval_mode(), init_consts);
       can_inline_root = !md_contains_function(root_hist, root_callee) &&
         reserve_inline_budget(root_callee);
 
@@ -3093,12 +3603,32 @@ public:
     if(root_summary.saw_inlined_alloc && root_summary.saw_after_recorded_tr)
       return TargetReachResolution::Held;
 
+    // The object that saw_kept_arg is about can be one that the inlined code
+    // allocates. HeapToStack would then leave it on the heap in root_fn, even
+    // if it's on the stack in the module that defines the inlined function. The
+    // first stage releases the call anyway. A literal argument can make the
+    // code that allocates unreachable, and this analysis doesn't see that.
+    if(root_summary.saw_inlined_alloc && root_summary.saw_kept_arg)
+      return TargetReachResolution::Held;
+
     if(!root_summary.needs_inline_release)
       return root_summary.saw_disallowed ? TargetReachResolution::Held :
         TargetReachResolution::StripOnly;
 
     return can_inline_root ? TargetReachResolution::ReleaseAndInline :
       TargetReachResolution::Held;
+  }
+
+  // Whether an analysis that reaches root_fn before a recorded call can go past
+  // the root call while that call is held. After a recorded call, it always
+  // can. root_fn is user-noinline, so the analysis knows no constants in it.
+  bool goes_past_root()
+  {
+    can_inline_root = allow_inline_release;
+    CheckSummary summary;
+    return check_fn(root_call.getCalledFunction(), {},
+      /*after_recorded=*/false, /*recorded_hops=*/0, /*depth=*/0,
+      InlineEntry::none(), summary);
   }
 
 private:
@@ -3142,6 +3672,7 @@ private:
     bool visited_root = false;
     bool saw_disallowed = false;
     bool saw_inlined_alloc = false;
+    bool saw_kept_arg = false;
     bool saw_after_recorded_tr = false;
     SmallVector<const Function*, 4> inlined_fns;
 
@@ -3161,6 +3692,7 @@ private:
       if(can_inline_callee)
       {
         saw_inlined_alloc |= other.saw_inlined_alloc;
+        saw_kept_arg |= other.saw_kept_arg;
         saw_after_recorded_tr |= other.saw_after_recorded_tr;
       }
 
@@ -3217,6 +3749,7 @@ private:
   const CallBase& root_call;
   const Function* root_fn;
   function_ref<const Function*(const Function*)> resolve_target_body;
+  function_ref<const Function*(const Function*)> resolve_inspected_body;
   function_ref<std::optional<unsigned>(const Function*)> get_callee_insts;
   const DataLayout& DL;
   unsigned cur_inlines;
@@ -3224,6 +3757,7 @@ private:
   unsigned max_inlines;
   unsigned max_inlined_insts;
   const bool allow_inline_release;
+  const Stage stage;
   bool can_inline_root = false;
   unsigned pending_inlines = 0;
   unsigned pending_insts = 0;
@@ -3235,6 +3769,17 @@ private:
   bool caller_inlined() const
   {
     return !active_stack.empty() && active_stack.back().entry.is_inlined();
+  }
+
+  EvalMode stage_eval_mode() const
+  {
+    return (stage == Stage::Second) ? EvalMode::Choices : EvalMode::Values;
+  }
+
+  // The pass only makes calls direct in the function that it inlines into.
+  EvalMode eval_mode() const
+  {
+    return caller_inlined() ? stage_eval_mode() : EvalMode::Values;
   }
 
   bool reserve_inline_budget(const Function* callee)
@@ -3256,7 +3801,7 @@ private:
   const Function* resolve_indirect_callee(const CallBase& cb,
     ArrayRef<Constant*> arg_consts) const
   {
-    return resolve_const_indirect_callee(cb, arg_consts, DL);
+    return resolve_const_indirect_callee(cb, arg_consts, DL, eval_mode());
   }
 
   bool is_blocked_by_active_history(const Function* fn) const
@@ -3292,7 +3837,8 @@ private:
     if(try_inline)
     {
       if(propagate_consts)
-        eval_call_arg_consts(cb, *next_fn, arg_consts, DL, next_consts);
+        eval_call_arg_consts(cb, *next_fn, arg_consts, DL, eval_mode(),
+          next_consts);
 
       bool blocked_by_active = is_blocked_by_active_history(next_fn);
       bool blocked = blocked_by_active ||
@@ -3325,6 +3871,72 @@ private:
     return ok;
   }
 
+  // Whether InlineHeldCheckedTargets inlines this call after it inlined the
+  // function that contains it.
+  bool pass_inlines_call(const CallBase& cb, const Function& callee,
+    ArrayRef<Constant*> arg_consts)
+  {
+    if(!caller_inlined() || (cb.getFunctionType() != callee.getFunctionType()))
+      return false;
+
+    if(callee.hasFnAttribute(PONY_ATTR_HELD_CHECKED))
+      return true;
+
+    if(has_target_reach_noinline(cb))
+    {
+      // The pass strips a stale marker and then inlines the call. The first
+      // stage doesn't count on that. If it did, it could release more calls,
+      // and the caller could become too large for LLVM to inline.
+      return (stage == Stage::Second) &&
+        is_stale_target_reach_callee(cb, callee) &&
+        is_unmarked_inline_callee(cb, callee, *root_fn);
+    }
+
+    if((stage == Stage::First) || !get_callee_insts(&callee))
+      return false;
+
+    SmallVector<Constant*, 8> callee_consts;
+    eval_call_arg_consts(cb, callee, arg_consts, DL, eval_mode(),
+      callee_consts);
+    return inlines_for_constants(cb, callee, *root_fn, callee_consts, DL);
+  }
+
+  // Whether this call can't be inlined, and makes HeapToStack leave an object
+  // on the heap if one of the arguments is a new object. A call doesn't count
+  // if its target isn't known or isn't generated by ponyc, or if the target is
+  // only too large to inline.
+  bool uninlined_call_keeps_arg(const CallBase& cb,
+    ArrayRef<Constant*> arg_consts) const
+  {
+    const Function* target = called_function(cb);
+
+    if((target == nullptr) && !cb.isInlineAsm())
+      target = resolve_indirect_callee(cb, arg_consts);
+
+    if((target == nullptr) || target->isIntrinsic() ||
+      !target->hasFnAttribute(PONY_ATTR_GENERATED))
+      return false;
+
+    bool call_noinline = has_callsite_noinline(cb) &&
+      !has_target_reach_noinline(cb);
+
+    if(!call_noinline && !is_user_noinline(*target) &&
+      !target->isDeclaration())
+      return false;
+
+    for(unsigned i = 0, e = cb.arg_size(); i < e; ++i)
+    {
+      const Value* arg = cb.getArgOperand(i);
+      SmallVector<unsigned, 4> path;
+
+      if(!isa<Constant>(arg) && captures_element(cb, target, i,
+        arg->getType(), path, resolve_inspected_body))
+        return true;
+    }
+
+    return false;
+  }
+
   bool step_resolved_target_body(const CallBase& cb, const Function* target,
     ArrayRef<Constant*> arg_consts, bool next_after_recorded,
     unsigned next_hops, unsigned depth, CheckSummary& summary)
@@ -3338,12 +3950,11 @@ private:
     summary.needs_inline_release = true;
     bool can_inline = !target->isDeclaration() && !is_user_noinline(*target) &&
       (!has_callsite_noinline(cb) || has_target_reach_noinline(cb));
-    bool is_held_inline = caller_inlined() && can_inline &&
-      (body == target) && body->hasFnAttribute(PONY_ATTR_HELD_CHECKED) &&
-      (cb.getFunctionType() == body->getFunctionType());
+    bool pass_inlines = can_inline && (body == target) &&
+      pass_inlines_call(cb, *body, arg_consts);
     StepMode mode = StepMode::NeverInlined;
 
-    if(is_held_inline)
+    if(pass_inlines)
       mode = (next_hops < MAX_DEVIRT_HOPS) ?
         StepMode::OptionalInlinePropagate : StepMode::OptionalInline;
     else if(can_inline)
@@ -3418,8 +4029,14 @@ private:
       if(target->isDeclaration())
         return true;
 
-      return step(cb, target, arg_consts, {StepMode::NotInlined,
-        /*after_recorded=*/true, next_hops, depth + 1}, summary);
+      StepMode mode = StepMode::NotInlined;
+
+      if(pass_inlines_call(cb, *target, arg_consts))
+        mode = (next_hops < MAX_DEVIRT_HOPS) ?
+          StepMode::OptionalInlinePropagate : StepMode::OptionalInline;
+
+      return step(cb, target, arg_consts, {mode, /*after_recorded=*/true,
+        next_hops, depth + 1}, summary);
     }
 
     return step_resolved_target_body(cb, target, arg_consts,
@@ -3512,7 +4129,8 @@ private:
       // immediate caller, literal constant arguments here can fold one indirect
       // call without caller-forwarded constants or another pass.
       SmallVector<Constant*, 8> literal_consts;
-      eval_call_arg_consts(cb, *callee, {}, DL, literal_consts);
+      eval_call_arg_consts(cb, *callee, {}, DL, EvalMode::Values,
+        literal_consts);
 
       if(!literal_consts.empty())
       {
@@ -3531,9 +4149,8 @@ private:
     if(body == nullptr)
       return false;
 
-    StepMode mode = (caller_inlined() && (body == callee) &&
-      callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED) &&
-      (cb.getFunctionType() == callee->getFunctionType())) ?
+    StepMode mode = ((body == callee) &&
+      pass_inlines_call(cb, *callee, arg_consts)) ?
       StepMode::OptionalInlinePropagate : StepMode::NotInlined;
 
     return step(cb, body, arg_consts, {mode, after_recorded, recorded_hops,
@@ -3678,15 +4295,33 @@ private:
     CheckSummary local;
     local.visited_root = local_visited_root;
 
+    // The first stage analyzes fn as if the second stage hadn't released calls
+    // in it. Otherwise it could release more calls in a caller of fn, or fewer.
+    // Before a recorded call, the analysis stops at fn. It would stop at the
+    // held call too, or that call can keep a new object of fn on the heap:
+    // the second stage doesn't release any other call.
+    std::optional<unsigned> second_stage = second_stage_insts(*fn);
+    unsigned uncounted = second_stage.value_or(0);
+
+    if((stage == Stage::First) && second_stage && !after_recorded)
+      return false;
+
     for(const Instruction& inst : instructions(*fn))
     {
-      if(++steps >= MAX_STEPS)
+      const auto* cb = dyn_cast<CallBase>(&inst);
+      bool skipped = (cb == nullptr) || ((stage == Stage::First) &&
+        cb->hasFnAttr(PONY_ATTR_SECOND_STAGE_CALL));
+
+      if(skipped && (uncounted > 0))
+        uncounted--;
+      else if(++steps >= MAX_STEPS)
         return false;
 
-      const auto* cb = dyn_cast<CallBase>(&inst);
-
-      if((cb == nullptr) || cb->hasFnAttr(PONY_ATTR_NEEDS_FFI))
+      if(skipped || cb->hasFnAttr(PONY_ATTR_NEEDS_FFI))
         continue;
+
+      if((stage == Stage::Second) && !local.saw_kept_arg)
+        local.saw_kept_arg = uninlined_call_keeps_arg(*cb, arg_consts);
 
       if(cb->hasFnAttr(PONY_ATTR_RECORDED_CALL))
       {
@@ -3751,7 +4386,9 @@ private:
   }
 };
 
-InlineHeldCheckedTargets::InlineHeldCheckedTargets() = default;
+InlineHeldCheckedTargets::InlineHeldCheckedTargets(Stage stage) :
+  stage(stage)
+{}
 InlineHeldCheckedTargets::~InlineHeldCheckedTargets() = default;
 InlineHeldCheckedTargets::InlineHeldCheckedTargets(
   InlineHeldCheckedTargets&&) noexcept = default;
@@ -3761,6 +4398,11 @@ InlineHeldCheckedTargets& InlineHeldCheckedTargets::operator=(
 PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
   CGSCCAnalysisManager &AM, LazyCallGraph &CG, CGSCCUpdateResult &UR)
 {
+  // An earlier pass split the SCC, so the first stage may not have visited all
+  // of its functions yet. LLVM runs all of the passes on the SCC again then.
+  if((stage == Stage::Second) && (UR.UpdatedC != nullptr))
+    return PreservedAnalyses::all();
+
   SmallVector<Function*, 4> functions;
   bool has_checked = false;
 
@@ -3768,7 +4410,16 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
   {
     Function& F = node.getFunction();
 
-    if(!F.isDeclaration() && is_checked_only_function(F))
+    if(F.isDeclaration() || !is_checked_only_function(F))
+      continue;
+
+    if(stage == Stage::Second)
+      record_known_targets(F);
+
+    // If the second stage made F larger, LLVM could stop inlining F into its
+    // callers, and their checks can depend on that inlining. LLVM never inlines
+    // a user-noinline function.
+    if((stage == Stage::First) || is_user_noinline(F))
     {
       functions.push_back(&F);
       has_checked = true;
@@ -3801,13 +4452,21 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
     unsigned inlined_insts = 0;
     bool fn_inlined = false;
     bool fn_changed = false;
+    bool fn_devirtualized = false;
     enum class CallKind
     {
       AllocReleased,
-      StripInline,
+      UnmarkedInline,
       ArgReleased,
+      ConstReleased,
       Failed,
       Skipped
+    };
+
+    auto is_released = [](CallKind kind)
+    {
+      return (kind == CallKind::AllocReleased) ||
+        (kind == CallKind::ArgReleased) || (kind == CallKind::ConstReleased);
     };
 
     struct CallState
@@ -3851,11 +4510,37 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
       return insts;
     };
 
+    auto resolve_body = [&](const Function* target) {
+      return copy_lookup->resolve_target_body(target);
+    };
+
+    auto resolve_inspected_body = [&](const Function* target) {
+      return copy_lookup->resolve_inspected_body(target);
+    };
+
+    // HeapToStack has run before the second stage. If F still allocates an
+    // object that this call can keep, only a change to F can move the object to
+    // the stack. A call in code inlined from a call that this stage released
+    // can need constants to resolve too.
+    auto needs_second_stage = [&](const CallBase& call)
+    {
+      return call.hasFnAttr(PONY_ATTR_SECOND_STAGE_CALL) ||
+        keeps_new_object(call, resolve_inspected_body);
+    };
+
+    // The second stage has its own inline limits, so it could inline calls that
+    // the first stage left because of its limits. It inlines such a call only
+    // if needs_second_stage is true for it.
+    auto inlines_unreleased = [&](const CallBase& call)
+    {
+      return (stage == Stage::First) || needs_second_stage(call);
+    };
+
     auto maybe_enqueue_stripped_call = [&](CallBase* call) -> bool
     {
       Function* callee = call->getCalledFunction();
 
-      if(callee == nullptr)
+      if((callee == nullptr) || !inlines_unreleased(*call))
       {
         call_states.erase(call);
         return false;
@@ -3867,10 +4552,9 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
         return true;
       }
 
-      if(!callee->hasFnAttribute(Attribute::NoInline) &&
-        is_inlineable_target_reach_callee(*call, callee, F))
+      if(is_unmarked_inline_callee(*call, *callee, *F))
       {
-        call_states[call] = {CallKind::StripInline};
+        call_states[call] = {CallKind::UnmarkedInline};
         return true;
       }
 
@@ -3884,15 +4568,13 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
       bool visited_root;
     };
 
-    auto analyze_target_reach = [&](CallBase* call,
-      bool allow_inline) -> AnalyzeResult
+    auto analyze_target_reach = [&](CallBase* call, bool allow_inline,
+      Stage analyzed_stage) -> AnalyzeResult
     {
-      auto resolve_body = [&](const Function* target) {
-        return copy_lookup->resolve_target_body(target);
-      };
-      TargetReachAnalyzer analyzer(*call, resolve_body,
-        get_inlineable_callee_insts, inlines, inlined_insts, MAX_INLINES_PER_FN,
-        MAX_INLINED_INSTS_PER_FN, allow_inline);
+      TargetReachAnalyzer analyzer(*call, resolve_body, resolve_inspected_body,
+        get_inlineable_callee_insts, inlines, inlined_insts,
+        MAX_INLINES_PER_FN, MAX_INLINED_INSTS_PER_FN, allow_inline,
+        analyzed_stage);
       TargetReachResolution res = analyzer.run();
       return {res, analyzer.visited_root()};
     };
@@ -3905,8 +4587,29 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
       return maybe_enqueue_stripped_call(call);
     };
 
+    // Whether the first stage can go past this call, while it is held, when it
+    // analyzes a caller of F (TargetReachAnalyzer::goes_past_root).
+    auto callers_go_past = [&](const CallBase& call)
+    {
+      TargetReachAnalyzer analyzer(call, resolve_body, resolve_inspected_body,
+        get_inlineable_callee_insts, /*cur_inlines=*/0,
+        /*cur_inlined_insts=*/0, MAX_INLINES_PER_FN, MAX_INLINED_INSTS_PER_FN,
+        /*allow_inline_release=*/true, Stage::First);
+      return analyzer.goes_past_root();
+    };
+
     auto classify_or_strip_target_reach_call = [&](CallBase* call) -> bool
     {
+      // If the second stage released or stripped such a call, the analysis of a
+      // caller of F could stop at F or run out of steps. So it changes the call
+      // only if NoAllocCheck would probably reject F otherwise.
+      if((stage == Stage::Second) && !needs_second_stage(*call) &&
+        callers_go_past(*call))
+      {
+        call_states[call] = {CallKind::Skipped};
+        return false;
+      }
+
       ArgOriginInfo origin_info = classify_call_arg_origin(*call);
 
       if(origin_info.origin == ArgPointerOrigin::FromLocalHeapAlloc)
@@ -3916,7 +4619,8 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
       }
 
       bool allow_inline = (origin_info.origin == ArgPointerOrigin::FromArg);
-      AnalyzeResult result = analyze_target_reach(call, allow_inline);
+      AnalyzeResult result = analyze_target_reach(call, allow_inline,
+        Stage::First);
 
       if(allow_inline &&
         (result.resolution == TargetReachResolution::ReleaseAndInline))
@@ -3928,6 +4632,20 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
       if(result.resolution == TargetReachResolution::StripOnly)
         return strip_and_enqueue(call);
 
+      if(allow_inline && (stage == Stage::Second))
+      {
+        AnalyzeResult with_constants = analyze_target_reach(call, allow_inline,
+          Stage::Second);
+
+        if(with_constants.resolution == TargetReachResolution::ReleaseAndInline)
+        {
+          call_states[call] = {CallKind::ConstReleased, inlines, inlined_insts};
+          return true;
+        }
+
+        result.visited_root |= with_constants.visited_root;
+      }
+
       if(!result.visited_root && origin_info.invariant)
         call_states[call] = {CallKind::Skipped};
       else
@@ -3938,10 +4656,9 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
 
     auto scan_and_release_target_reach_calls = [&]() -> bool
     {
-      bool has_candidate = any_of(call_states, [](const auto& entry) {
-        return (entry.second.kind == CallKind::AllocReleased) ||
-          (entry.second.kind == CallKind::StripInline) ||
-          (entry.second.kind == CallKind::ArgReleased);
+      bool has_candidate = any_of(call_states, [&](const auto& entry) {
+        return (entry.second.kind == CallKind::UnmarkedInline) ||
+          is_released(entry.second.kind);
       });
 
       for(Instruction& inst : instructions(*F))
@@ -3976,13 +4693,79 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
         {
           if(Function* callee = call->getCalledFunction())
           {
-            if(callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED))
+            if(callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED) &&
+              inlines_unreleased(*call))
               has_candidate = true;
           }
         }
       }
 
       return has_candidate;
+    };
+
+    auto forget_skipped_calls = [&]()
+    {
+      SmallVector<CallBase*, 4> skipped;
+
+      for(const auto& entry : call_states)
+      {
+        if(entry.second.kind == CallKind::Skipped)
+          skipped.push_back(entry.first);
+      }
+
+      for(CallBase* call : skipped)
+        call_states.erase(call);
+    };
+
+    auto mark_second_stage_call = [](CallBase& call)
+    {
+      call.addFnAttr(Attribute::get(call.getContext(),
+        PONY_ATTR_SECOND_STAGE_CALL));
+    };
+
+    auto scan_for_constants = [&]() -> bool
+    {
+      const DataLayout& DL = F->getParent()->getDataLayout();
+      bool has_candidate = false;
+
+      if(devirtualize_constant_indirect_calls(*F, EvalMode::Choices,
+        needs_second_stage))
+      {
+        fn_devirtualized = true;
+        any_changed = true;
+      }
+
+      for(Instruction& inst : instructions(*F))
+      {
+        auto* call = dyn_cast<CallBase>(&inst);
+        Function* callee = (call != nullptr) ? call->getCalledFunction() :
+          nullptr;
+
+        if((callee == nullptr) || has_target_reach_noinline(*call) ||
+          call_states.contains(call) || has_callsite_noinline(*call) ||
+          !is_unmarked_inline_callee(*call, *callee, *F) ||
+          !get_inlineable_callee_insts(callee) || !needs_second_stage(*call))
+          continue;
+
+        SmallVector<Constant*, 8> callee_consts;
+        eval_call_arg_consts(*call, *callee, {}, DL, EvalMode::Choices,
+          callee_consts);
+
+        if(inlines_for_constants(*call, *callee, *F, callee_consts, DL))
+        {
+          call_states[call] = {CallKind::UnmarkedInline};
+          has_candidate = true;
+        }
+      }
+
+      has_candidate |= scan_and_release_target_reach_calls();
+      return has_candidate;
+    };
+
+    auto scan_calls = [&]() -> bool
+    {
+      return (stage == Stage::First) ? scan_and_release_target_reach_calls() :
+        scan_for_constants();
     };
 
     struct InlineCandidate
@@ -3992,14 +4775,15 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
       unsigned insts = 0;
     };
 
-    if(scan_and_release_target_reach_calls())
+    if(scan_calls())
     {
       while((inlines < MAX_INLINES_PER_FN) &&
         (inlined_insts < MAX_INLINED_INSTS_PER_FN))
       {
         InlineCandidate target;
         InlineCandidate arg_cand;
-        InlineCandidate strip_cand;
+        InlineCandidate unmarked_cand;
+        InlineCandidate const_released_cand;
         bool requeued = false;
 
         for(Instruction& inst : instructions(*F))
@@ -4023,22 +4807,27 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
             continue;
 
           bool is_held = !has_callsite_noinline(*call) &&
-            callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED);
+            callee->hasFnAttribute(PONY_ATTR_HELD_CHECKED) &&
+            inlines_unreleased(*call);
           bool is_arg_released = !is_held && has_state &&
             (state_it->second.kind == CallKind::ArgReleased);
-          bool is_strip_inline = !is_held && has_state &&
-            (state_it->second.kind == CallKind::StripInline);
-          bool is_pending_tr = !is_held && has_state &&
-            ((state_it->second.kind == CallKind::AllocReleased) ||
-              is_strip_inline || is_arg_released);
+          bool is_unmarked_inline = !is_held && has_state &&
+            (state_it->second.kind == CallKind::UnmarkedInline);
+          bool is_const_released = !is_held && has_state &&
+            (state_it->second.kind == CallKind::ConstReleased);
+          bool is_pending = !is_held && has_state &&
+            (is_unmarked_inline || is_released(state_it->second.kind));
 
-          if(!is_held && !is_pending_tr)
+          if(!is_held && !is_pending)
             continue;
 
           if(!is_held && !is_inlineable_target_reach_callee(*call, callee, F))
             continue;
 
-          if(is_strip_inline && (strip_cand.call != nullptr))
+          if(is_unmarked_inline && (unmarked_cand.call != nullptr))
+            continue;
+
+          if(is_const_released && (const_released_cand.call != nullptr))
             continue;
 
           bool arg_stale = is_arg_released &&
@@ -4078,9 +4867,15 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
             continue;
           }
 
-          if(is_strip_inline)
+          if(is_unmarked_inline)
           {
-            strip_cand = {call, callee, *insts};
+            unmarked_cand = {call, callee, *insts};
+            continue;
+          }
+
+          if(is_const_released)
+          {
+            const_released_cand = {call, callee, *insts};
             continue;
           }
 
@@ -4099,7 +4894,22 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
           if(requeued)
             continue;
 
-          target = (arg_cand.call != nullptr) ? arg_cand : strip_cand;
+          target = (arg_cand.call != nullptr) ? arg_cand : unmarked_cand;
+
+          // The analysis of this call assumed that all of the remaining inline
+          // limits were available. So inline every other ready call first, and
+          // repeat the analysis if that used some of them.
+          if((target.call == nullptr) && (const_released_cand.call != nullptr))
+          {
+            target = const_released_cand;
+            const CallState& state = call_states.find(target.call)->second;
+
+            if((state.inlines != inlines) || (state.insts != inlined_insts))
+            {
+              classify_or_strip_target_reach_call(target.call);
+              continue;
+            }
+          }
 
           if(target.call == nullptr)
             break;
@@ -4110,17 +4920,30 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
         unsigned target_insts = target.insts;
 
         bool was_released = false;
+        bool from_second_stage =
+          target_call->hasFnAttr(PONY_ATTR_SECOND_STAGE_CALL);
         auto target_it = call_states.find(target_call);
 
         if(target_it != call_states.end())
         {
-          was_released = (target_it->second.kind == CallKind::AllocReleased) ||
-            (target_it->second.kind == CallKind::ArgReleased);
+          was_released = is_released(target_it->second.kind);
           call_states.erase(target_it);
         }
 
         if(was_released)
           clear_target_reach_noinline(*target_call);
+
+        // Code from other calls needs no marker. In the second stage, such a
+        // call can keep a new object of F on the heap, and only inlining the
+        // call can change that.
+        bool adds_released_code = from_second_stage ||
+          ((stage == Stage::Second) && was_released);
+
+        if((stage == Stage::Second) && replace_constant_args(*target_call))
+        {
+          fn_changed = true;
+          any_changed = true;
+        }
 
         AttributeSet old_fn_attrs = F->getAttributes().getFnAttrs();
         InlineFunctionInfo ifi{};
@@ -4136,22 +4959,31 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
           if(F->getAttributes().getFnAttrs() != old_fn_attrs)
           {
             callee_inst_cache.clear();
-            SmallVector<CallBase*, 4> skipped_to_clear;
-
-            for(const auto& entry : call_states)
-            {
-              if(entry.second.kind == CallKind::Skipped)
-                skipped_to_clear.push_back(entry.first);
-            }
-
-            for(CallBase* skipped : skipped_to_clear)
-              call_states.erase(skipped);
+            forget_skipped_calls();
           }
 
-          devirtualize_constant_indirect_calls(*F);
+          devirtualize_constant_indirect_calls(*F, EvalMode::Values);
+
+          if(adds_released_code)
+          {
+            unsigned insts = second_stage_insts(*F).value_or(0) + target_insts;
+            F->setMetadata(PONY_MD_SECOND_STAGE, MDNode::get(F->getContext(),
+              ConstantAsMetadata::get(ConstantInt::get(
+                Type::getInt32Ty(F->getContext()), insts))));
+
+            for(CallBase* call : ifi.InlinedCallSites)
+              mark_second_stage_call(*call);
+          }
+
           fn_inlined = true;
           any_changed = true;
-          scan_and_release_target_reach_calls();
+
+          // The inlined code can turn an argument of a skipped call into a
+          // constant.
+          if(stage == Stage::Second)
+            forget_skipped_calls();
+
+          scan_calls();
         }
         else
         {
@@ -4163,8 +4995,11 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
       }
     }
 
-    if(fn_inlined)
+    if(fn_inlined || fn_devirtualized)
     {
+      if(stage == Stage::Second)
+        record_known_targets(*F);
+
       FAM.invalidate(*F, PreservedAnalyses::none());
       LazyCallGraph::SCC* old_c = FC;
       FC = &updateCGAndAnalysisManagerForCGSCCPass(CG, *FC, *FN, AM, UR, FAM);
@@ -4191,6 +5026,16 @@ PreservedAnalyses InlineHeldCheckedTargets::run(LazyCallGraph::SCC &C,
   PreservedAnalyses PA;
   PA.preserve<FunctionAnalysisManagerCGSCCProxy>();
   PA.preserveSet<AllAnalysesOn<Function>>();
+
+  // HeapToStack ran before the second stage changed the function.
+  if((stage == Stage::Second) && !UR.InvalidatedSCCs.count(FC))
+  {
+    AM.invalidate(*FC, PA);
+    CGSCCPassManager passes;
+    addHeapToStackPasses(passes);
+    PA.intersect(passes.run(*FC, AM, CG, UR));
+  }
+
   return PA;
 }
 
@@ -4733,12 +5578,13 @@ static bool redirect_and_promote_checked_calls(Module& M,
   const SmallSetVector<Function*, 32>& checked_roots,
   const SmallPtrSetImpl<Function*>& unchecked_reachable,
   const DenseMap<Function*, Function*>& checked_copies,
+  const SmallPtrSetImpl<Function*>& devirtualized,
   HeapAllocCache& has_heap_alloc)
 {
   if(checked_roots.empty())
     return false;
 
-  SmallPtrSet<Function*, 16> all_redirected;
+  SmallPtrSet<Function*, 16> changed;
   SmallSetVector<Function*, 32> checked_scope;
   const unsigned max_hops = checked_copies.size() + 2;
 
@@ -4831,7 +5677,7 @@ static bool redirect_and_promote_checked_calls(Module& M,
           continue;
 
         call->setCalledOperand(copy);
-        all_redirected.insert(F);
+        changed.insert(F);
         hop_redirected = true;
       }
     }
@@ -4840,11 +5686,19 @@ static bool redirect_and_promote_checked_calls(Module& M,
       break;
   }
 
-  if(all_redirected.empty())
+  bool any_redirected = !changed.empty();
+
+  for(Function* F : devirtualized)
+  {
+    if(checked_scope.contains(F))
+      changed.insert(F);
+  }
+
+  if(changed.empty())
     return false;
 
-  // Only allocating functions in checked_scope that were redirected or can
-  // transitively reach a redirected function can gain new stack promotions.
+  // Only allocating functions in checked_scope that changed or can transitively
+  // reach a changed function can gain new stack promotions.
   DenseMap<Function*, SmallVector<Function*, 4>> scope_rev_callers;
 
   for(Function* F : checked_scope)
@@ -4863,10 +5717,8 @@ static bool redirect_and_promote_checked_calls(Module& M,
     }
   }
 
-  SmallPtrSet<Function*, 32> affected(all_redirected.begin(),
-    all_redirected.end());
-  SmallVector<Function*, 32> affected_work(all_redirected.begin(),
-    all_redirected.end());
+  SmallPtrSet<Function*, 32> affected(changed.begin(), changed.end());
+  SmallVector<Function*, 32> affected_work(changed.begin(), changed.end());
 
   while(!affected_work.empty())
   {
@@ -4924,7 +5776,7 @@ static bool redirect_and_promote_checked_calls(Module& M,
       has_heap_alloc.erase(F);
   }
 
-  return true;
+  return any_redirected;
 }
 
 static void cleanup_checked_markers(Module& M, ModuleAnalysisManager& MAM,
@@ -4989,8 +5841,31 @@ static void cleanup_checked_markers(Module& M, ModuleAnalysisManager& MAM,
 PreservedAnalyses ResolveCheckedCalls::run(Module& M,
   ModuleAnalysisManager& MAM)
 {
-  if(!has_resolve_work(M))
-    return PreservedAnalyses::all();
+  bool removed_markers = false;
+  SmallPtrSet<Function*, 16> devirtualized;
+  unsigned known_target = M.getMDKindID(PONY_MD_KNOWN_TARGET);
+
+  for(Function& F : M)
+  {
+    if(use_known_targets(F, known_target))
+      devirtualized.insert(&F);
+
+    if(!F.hasMetadata(PONY_MD_SECOND_STAGE))
+      continue;
+
+    F.setMetadata(PONY_MD_SECOND_STAGE, nullptr);
+    removed_markers = true;
+
+    for(Instruction& inst : instructions(F))
+    {
+      if(auto* call = dyn_cast<CallBase>(&inst))
+        call->removeFnAttr(PONY_ATTR_SECOND_STAGE_CALL);
+    }
+  }
+
+  if(devirtualized.empty() && !has_resolve_work(M))
+    return removed_markers ? PreservedAnalyses::none() :
+      PreservedAnalyses::all();
 
   bool has_target_reach = false;
 
@@ -5019,7 +5894,7 @@ PreservedAnalyses ResolveCheckedCalls::run(Module& M,
 
   bool any_redirected = false;
 
-  if(!checked_copies.empty())
+  if(!checked_copies.empty() || !devirtualized.empty())
   {
     HeapAllocCache has_heap_alloc;
     SmallSetVector<Function*, 32> checked_roots;
@@ -5049,7 +5924,7 @@ PreservedAnalyses ResolveCheckedCalls::run(Module& M,
     version_unversioned_vts(M, unversioned_vts, checked_roots, checked_copies,
       has_heap_alloc);
     any_redirected = redirect_and_promote_checked_calls(M, MAM, checked_roots,
-      unchecked_reachable, checked_copies, has_heap_alloc);
+      unchecked_reachable, checked_copies, devirtualized, has_heap_alloc);
   }
 
   cleanup_checked_markers(M, MAM, has_compiler_used, compiler_used,

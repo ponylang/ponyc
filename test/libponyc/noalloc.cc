@@ -6,6 +6,7 @@
 
 #include <codegen/genopt.h>
 #include <codegen/gensplit.h>
+#include <fold_tag_tests.h>
 #include <gc_calls.h>
 #include <heap_to_stack.h>
 #include <noalloc_check.h>
@@ -32,8 +33,11 @@
 #include <llvm/Transforms/IPO/ElimAvailExtern.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/IPO/Inliner.h>
+#include <llvm/Transforms/InstCombine/InstCombine.h>
+#include <llvm/Transforms/Scalar/SimplifyCFG.h>
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
+#include <llvm/Analysis/InstructionSimplify.h>
 
 #include "llvm_config_end.h"
 
@@ -41,6 +45,7 @@
 #include <filesystem>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
@@ -6305,6 +6310,40 @@ protected:
     ctx.setDiagnosticHandlerCallBack(nullptr, nullptr);
   }
 
+  // Adds both stages of InlineHeldCheckedTargets as the ThinLTO pipeline does.
+  static void add_inline_held(llvm::CGSCCPassManager& passes)
+  {
+    using Pass = pony::InlineHeldCheckedTargets;
+    passes.addPass(Pass(Pass::Stage::First));
+    pony::addHeapToStackPasses(passes);
+    passes.addPass(Pass(Pass::Stage::Second));
+  }
+
+  void run_first_stage()
+  {
+    using Pass = pony::InlineHeldCheckedTargets;
+    run_cgscc(Pass(Pass::Stage::First));
+  }
+
+  // InstCombine doesn't run before the second stage here, so it can't fold what
+  // a test is about.
+  void run_second_stage()
+  {
+    using Pass = pony::InlineHeldCheckedTargets;
+    run_cgscc(Pass(Pass::Stage::Second));
+  }
+
+  // Visits each function `visits` times before its callers.
+  void run_inline_held(int visits = 1)
+  {
+    llvm::CGSCCPassManager passes;
+
+    for(int i = 0; i < visits; i++)
+      add_inline_held(passes);
+
+    run_cgscc(std::move(passes));
+  }
+
   // Whether each call to `callee` in `caller` is marked noinline. Fails if
   // there is none.
   bool kept(const char* caller, const char* callee)
@@ -6329,6 +6368,23 @@ protected:
 
     EXPECT_TRUE(found) << caller << " doesn't call " << callee;
     return result;
+  }
+
+  unsigned count_calls(const char* caller, const char* callee)
+  {
+    unsigned count = 0;
+
+    for(const llvm::Instruction& inst :
+      llvm::instructions(module->getFunction(caller)))
+    {
+      const auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+      if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+        (call->getCalledFunction()->getName() == callee))
+        count++;
+    }
+
+    return count;
   }
 
   bool has_call(const char* caller, const char* callee)
@@ -6437,7 +6493,7 @@ TEST_F(NoAllocIRTest, AllowsGcActorAndCtxCopies)
 
   // InlineHeldCheckedTargets strips target_reach_noinline and inlines @helper
   // only when @ctx_copy and @actor_copy are not classified as FFI calls.
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_inline_held();
   EXPECT_FALSE(has_tr_attr("method", "helper"));
   EXPECT_FALSE(has_call("method", "helper"));
 
@@ -9333,7 +9389,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
     "attributes #8 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
     "!0 = !{ptr @unversioned_vt}\n"
     "!1 = !{}\n");
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_inline_held();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
   EXPECT_TRUE(has_call("checked_fn", "non_viable"));
@@ -9368,7 +9424,32 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
   EXPECT_TRUE(has_call("mut_a", "mut_a") || has_call("mut_a", "mut_c"));
 }
 
-TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesCleanParamForwarding)
+// The parameter is whether the second stage of the pass runs too. It must keep
+// the releases of the first stage, and it can add more. HeapToStack doesn't run
+// between them, because it would remove the allocations in the callees.
+class HeldCheckedTargetsCallerTest : public NoAllocIRTest,
+  public testing::WithParamInterface<bool>
+{
+protected:
+  void run_stages()
+  {
+    using Pass = pony::InlineHeldCheckedTargets;
+    llvm::CGSCCPassManager passes;
+    passes.addPass(Pass(Pass::Stage::First));
+
+    if(GetParam())
+      passes.addPass(Pass(Pass::Stage::Second));
+
+    run_cgscc(std::move(passes));
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(NoAllocIRTest, HeldCheckedTargetsCallerTest,
+  testing::Bool(), [](const testing::TestParamInfo<bool>& info) {
+    return info.param ? "BothStages" : "FirstStage";
+  });
+
+TEST_P(HeldCheckedTargetsCallerTest, ReleasesCleanParamForwarding)
 {
   parse(
     "%Desc = type { ptr, ptr }\n"
@@ -9687,7 +9768,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesCleanParamForwarding)
     "!4 = !{ptr @noinline_vt}\n"
     "!5 = !{ptr @noinline_imp}\n"
     "!6 = !{ptr @recheck_vt}\n");
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_stages();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
   EXPECT_FALSE(has_call("noinline_vt.noalloc_version", "det_start"));
@@ -9732,7 +9813,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesCleanParamForwarding)
   }
 }
 
-TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsStaleStripAndForwardingEdges)
+TEST_P(HeldCheckedTargetsCallerTest, StaleStripAndForwardingEdges)
 {
   parse(
     "declare ptr @pony_alloc_small(ptr, i32)\n"
@@ -9785,7 +9866,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsStaleStripAndForwardingEdges)
       "[ptr @pos_stale_held, ptr @pos_stale_decl, "
       " ptr @pos_stale_mixed_canrun, ptr @neg_unbox_wrapper, "
       " ptr @pos_two_step_held, ptr @neg_two_step_noinline, "
-      " ptr @neg_two_step_plain_helper, ptr @neg_nonviable_held_step, "
+      " ptr @pos_two_step_plain_helper, ptr @neg_nonviable_held_step, "
       " ptr @pos_tuple_insert, ptr @neg_tuple_overwrite, "
       " ptr @pos_unimp_noalloc_target, ptr @strip_noalloc_copy_only_rec, "
       " ptr @pos_local_noalloc_ni, ptr @pos_four_hop, ptr @neg_five_hop, "
@@ -10106,7 +10187,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsStaleStripAndForwardingEdges)
       "ptr %b) #6\n"
     "  ret void\n"
     "}\n"
-    "define internal void @neg_two_step_plain_helper(ptr %b) #4 {\n"
+    "define internal void @pos_two_step_plain_helper(ptr %b) #4 {\n"
     "  call void @plain_helper_start(ptr @clean_inst, ptr %b) #6\n"
     "  ret void\n"
     "}\n"
@@ -10258,7 +10339,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsStaleStripAndForwardingEdges)
     "attributes #12 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" \"pony.can_run_noalloc\" }\n"
     "!0 = !{ptr @imp_ni_noalloc_rec}\n");
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_stages();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
   EXPECT_FALSE(has_call("pos_stale_held", "stale_held_callee"));
@@ -10284,6 +10365,12 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsStaleStripAndForwardingEdges)
   EXPECT_TRUE(has_call("strip_noalloc_copy_only_rec", "imp_ni_noalloc_rec"));
 
   EXPECT_FALSE(has_call("pos_two_step_held", "two_step_start"));
+  // Only the second stage inlines plain_helper.
+  EXPECT_EQ(!GetParam(),
+    has_call("pos_two_step_plain_helper", "plain_helper_start"));
+  EXPECT_FALSE(has_call("pos_two_step_plain_helper", "plain_helper"));
+  EXPECT_EQ(GetParam(),
+    has_call("pos_two_step_plain_helper", "clean_target"));
   EXPECT_FALSE(has_call("pos_tuple_insert", "tuple_det_start"));
   EXPECT_FALSE(has_call("pos_unimp_noalloc_target", "det_start"));
   EXPECT_FALSE(has_call("pos_local_noalloc_ni", "start_local_noalloc_ni"));
@@ -10306,7 +10393,6 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsStaleStripAndForwardingEdges)
     {"neg_unbox_wrapper", "unbox_wrap"},
     {"neg_unbox_wrapper_noaddr", "unbox_wrap_noaddr"},
     {"neg_two_step_noinline", "two_step_start"},
-    {"neg_two_step_plain_helper", "plain_helper_start"},
     {"neg_nonviable_held_step", "two_step_start"},
     {"neg_tuple_overwrite", "tuple_det_start"},
     {"neg_five_hop", "hop_start"},
@@ -10325,6 +10411,2864 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsStaleStripAndForwardingEdges)
     EXPECT_TRUE(kept(caller, callee)) << caller;
     EXPECT_TRUE(has_tr_attr(caller, callee)) << caller;
   }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsFollowsKnownBranches)
+{
+  // Each start function gets a descriptor in a different way and makes a
+  // recorded call through it.
+  parse(
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@one_desc = available_externally constant %Desc { ptr null, ptr "
+      "@one_target }\n"
+    "@one_inst = available_externally constant %Obj { ptr @one_desc }\n"
+    "@two_desc = available_externally constant %Desc { ptr null, ptr "
+      "@two_target }\n"
+    "@two_inst = available_externally constant %Obj { ptr @two_desc }\n"
+    "@num_desc = available_externally constant %Desc { ptr null, ptr "
+      "@num_target }\n"
+    "@keep = constant [12 x ptr] [ptr @tag_object, ptr @tag_number, ptr "
+      "@tag_unknown, ptr @switch_object, ptr @switch_case, "
+      "ptr @switch_default, ptr "
+      "@select_known, ptr @select_unknown, ptr @agree, ptr @disagree, ptr "
+      "@loop, ptr @leaf]\n"
+    "define available_externally void @one_target(ptr %t, ptr %b) #3 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @two_target(ptr %t, ptr %b) #3 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @num_target(ptr %t, ptr %b) #3 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @tag_start(ptr %t, ptr %b) #0 {\n"
+    "  %tagged = icmp slt ptr %t, null\n"
+    "  br i1 %tagged, label %number, label %object\n"
+    "number:\n"
+    "  br label %merge\n"
+    "object:\n"
+    "  %od = load ptr, ptr %t, align 8\n"
+    "  br label %merge\n"
+    "merge:\n"
+    "  %d = phi ptr [ @num_desc, %number ], [ %od, %object ]\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @switch_start(ptr %t, ptr %b) #0 {\n"
+    "  %tagged = icmp slt ptr %t, null\n"
+    "  br i1 %tagged, label %number, label %object\n"
+    "number:\n"
+    "  %bits = ptrtoint ptr %t to i64\n"
+    "  %high = lshr i64 %bits, 48\n"
+    "  %id = and i64 %high, 32767\n"
+    "  switch i64 %id, label %num_a [ i64 5, label %num_b ]\n"
+    "num_a:\n"
+    "  br label %num_merge\n"
+    "num_b:\n"
+    "  br label %num_merge\n"
+    "num_merge:\n"
+    "  %nd = phi ptr [ @num_desc, %num_a ], [ @two_desc, %num_b ]\n"
+    "  br label %merge\n"
+    "object:\n"
+    "  %od = load ptr, ptr %t, align 8\n"
+    "  br label %merge\n"
+    "merge:\n"
+    "  %d = phi ptr [ %nd, %num_merge ], [ %od, %object ]\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @select_start(ptr %t, ptr %k, ptr %b) #0 {\n"
+    "  %is_null = icmp eq ptr %k, null\n"
+    "  %d = select i1 %is_null, ptr @two_desc, ptr @one_desc\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @agree_start(ptr %t, i1 %c, ptr %b) #0 {\n"
+    "  br i1 %c, label %x, label %y\n"
+    "x:\n"
+    "  %xd = load ptr, ptr %t, align 8\n"
+    "  br label %merge\n"
+    "y:\n"
+    "  %yd = load ptr, ptr %t, align 8\n"
+    "  br label %merge\n"
+    "merge:\n"
+    "  %d = phi ptr [ %xd, %x ], [ %yd, %y ]\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @disagree_start(ptr %t, i1 %c, ptr %b) #0 {\n"
+    "  br i1 %c, label %x, label %y\n"
+    "x:\n"
+    "  %xd = load ptr, ptr %t, align 8\n"
+    "  br label %merge\n"
+    "y:\n"
+    "  br label %merge\n"
+    "merge:\n"
+    "  %d = phi ptr [ %xd, %x ], [ @two_desc, %y ]\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @loop_start(ptr %t, i1 %c, ptr %b) #0 {\n"
+    "entry:\n"
+    "  %od = load ptr, ptr %t, align 8\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %d = phi ptr [ %od, %entry ], [ @two_desc, %loop ]\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  br i1 %c, label %loop, label %done\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @leaf_helper(ptr %t, ptr %b) #3 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @leaf_start(ptr %p, ptr %b) #0 {\n"
+    "  %tagged = icmp slt ptr %p, null\n"
+    "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n"
+    "  call void @leaf_helper(ptr %t, ptr %b)\n"
+    "  %d = load ptr, ptr %t, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @tag_object(ptr %b) #1 {\n"
+    "  call void @tag_start(ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @tag_number(ptr %b) #1 {\n"
+    "  call void @tag_start("
+      "ptr inttoptr (i64 -9221683186994511872 to ptr), ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @tag_unknown(ptr %u, ptr %b) #1 {\n"
+    "  call void @tag_start(ptr %u, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @switch_object(ptr %b) #1 {\n"
+    "  call void @switch_start(ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @switch_default(ptr %b) #1 {\n"
+    "  call void @switch_start("
+      "ptr inttoptr (i64 -9221683186994511872 to ptr), ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @switch_case(ptr %b) #1 {\n"
+    "  call void @switch_start("
+      "ptr inttoptr (i64 -9221964661971222528 to ptr), ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @select_known(ptr %b) #1 {\n"
+    "  call void @select_start(ptr @one_inst, ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @select_unknown(ptr %u, ptr %b) #1 {\n"
+    "  call void @select_start(ptr @one_inst, ptr %u, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @agree(i1 %c, ptr %b) #1 {\n"
+    "  call void @agree_start(ptr @one_inst, i1 %c, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @disagree(i1 %c, ptr %b) #1 {\n"
+    "  call void @disagree_start(ptr @one_inst, i1 %c, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @loop(i1 %c, ptr %b) #1 {\n"
+    "  call void @loop_start(ptr @one_inst, i1 %c, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @leaf(ptr %b) #1 {\n"
+    "  call void @leaf_start(ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #3 = { \"pony.generated\" }\n");
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  const std::tuple<const char*, const char*, const char*> resolved_cases[] = {
+    {"tag_object", "tag_start", "one_target"},
+    {"tag_number", "tag_start", "num_target"},
+    {"switch_object", "switch_start", "one_target"},
+    {"switch_default", "switch_start", "num_target"},
+    {"switch_case", "switch_start", "two_target"},
+    {"select_known", "select_start", "one_target"},
+    {"agree", "agree_start", "one_target"},
+    {"leaf", "leaf_start", "one_target"},
+  };
+
+  for(const auto& [caller, start, target] : resolved_cases)
+  {
+    EXPECT_FALSE(has_call(caller, start)) << caller;
+
+    for(const char* other : {"one_target", "two_target", "num_target"})
+      EXPECT_EQ(std::string(other) == target, has_call(caller, other))
+        << caller << " " << other;
+  }
+
+  // leaf_helper makes no call that a constant could resolve.
+  EXPECT_TRUE(has_call("leaf", "leaf_helper"));
+
+  const std::pair<const char*, const char*> held_cases[] = {
+    {"tag_unknown", "tag_start"},
+    {"select_unknown", "select_start"},
+    {"disagree", "disagree_start"},
+    {"loop", "loop_start"},
+  };
+
+  for(const auto& [caller, start] : held_cases)
+  {
+    EXPECT_TRUE(has_call(caller, start)) << caller;
+    EXPECT_TRUE(has_tr_attr(caller, start)) << caller;
+  }
+}
+
+// Two objects, each with a method in slot 1 of its descriptor, for the tests of
+// calls whose receiver is known. The tests define @caller.
+static const char* const KNOWN_RECEIVER_IR =
+  "%Desc = type { ptr, ptr }\n"
+  "%Obj = type { ptr }\n"
+  "@one_desc = available_externally constant %Desc "
+    "{ ptr null, ptr @one_target }\n"
+  "@one_inst = available_externally constant %Obj { ptr @one_desc }\n"
+  "@two_desc = available_externally constant %Desc "
+    "{ ptr null, ptr @two_target }\n"
+  "@two_inst = available_externally constant %Obj { ptr @two_desc }\n"
+  "@keep = constant [1 x ptr] [ptr @caller]\n"
+  "declare ptr @pony_alloc_small(ptr, i32)\n"
+  "define available_externally void @one_target(ptr %t, ptr %b) #3 {\n"
+  "  ret void\n"
+  "}\n"
+  "define available_externally void @two_target(ptr %t, ptr %b) #3 {\n"
+  "  ret void\n"
+  "}\n"
+  // Only the second stage finds the target of this call, and only for a known
+  // %p.
+  "define available_externally void @choose(ptr %p, ptr %b) #3 {\n"
+  "  %tagged = icmp slt ptr %p, null\n"
+  "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n"
+  "  %d = load ptr, ptr %t, align 8\n"
+  "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+  "  %fn = load ptr, ptr %slot, align 8\n"
+  "  call void %fn(ptr %t, ptr %b) \"pony.noalloc\"\n"
+  "  ret void\n"
+  "}\n"
+  "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+  "attributes #1 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+  "attributes #2 = { noinline \"pony.target_reach_noinline\" "
+    "\"pony.noalloc\" }\n"
+  "attributes #3 = { \"pony.generated\" }\n"
+  "attributes #4 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+    "\"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+  "attributes #5 = { \"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+  "attributes #6 = { noinline \"pony.target_reach_noinline\" "
+    "\"pony.noalloc\" \"pony.can_run_noalloc\" }\n";
+
+// Calls the method of %`object` with %b.
+static std::string call_method(const std::string& object,
+  const std::string& attrs)
+{
+  return "  %d = load ptr, ptr %" + object + ", align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %" + object + ", ptr %b) " + attrs + "\n";
+}
+
+static std::string padding(int instructions)
+{
+  std::string ir;
+
+  for(int i = 0; i < instructions; i++)
+    ir += "  %x" + std::to_string(i) + " = load volatile i64, ptr %b\n";
+
+  return ir;
+}
+
+// Code that only the second stage changes. It uses no parameters of the
+// function that contains it, and it doesn't stop the analysis of that
+// function's callers.
+static std::string second_stage_change()
+{
+  return "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  call void @choose(ptr @one_inst, ptr %n)\n";
+}
+
+// Objects @inst0 to @inst`count - 1` with the same descriptor as @one_inst.
+static std::string one_insts(int count)
+{
+  std::string ir;
+
+  for(int i = 0; i < count; i++)
+    ir += "@inst" + std::to_string(i) +
+      " = available_externally constant %Obj { ptr @one_desc }\n";
+
+  return ir;
+}
+
+// Blocks %b0 to %b`count`, each of which goes to the next. The last one has no
+// terminator.
+static std::string block_chain(int count)
+{
+  std::string ir;
+
+  for(int i = 0; i < count; i++)
+    ir += "b" + std::to_string(i) + ":\n  br label %b" +
+      std::to_string(i + 1) + "\n";
+
+  return ir + "b" + std::to_string(count) + ":\n";
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsFindsTarget)
+{
+  // The merge point of a tag test can be the operand of the next one.
+  const char* body =
+    "define void @caller(ptr %b) {\n"
+    "entry:\n"
+    "  %c = icmp slt ptr @one_inst, null\n"
+    "  br i1 %c, label %number, label %object\n"
+    "number:\n"
+    "  br label %object\n"
+    "object:\n"
+    "  %o = phi ptr [ @two_inst, %number ], [ @one_inst, %entry ]\n"
+    "  %c2 = icmp slt ptr %o, null\n"
+    "  %t = select i1 %c2, ptr @two_inst, ptr %o\n";
+  parse((std::string(KNOWN_RECEIVER_IR) + body + call_method("t", "") +
+    "  ret void\n"
+    "}\n").c_str());
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("caller", "one_target"));
+  EXPECT_EQ(module->getFunction("caller")->size(), 1u);
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsOfConstantInteger)
+{
+  // If codegen tests the tag of a constant, InstCombine compares an integer.
+  parse(
+    "@g = external global ptr\n"
+    "define i1 @f() {\n"
+    "  %c = icmp slt i64 ptrtoint (ptr @g to i64), 0\n"
+    "  ret i1 %c\n"
+    "}\n");
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_TRUE(llvm::isa<llvm::ReturnInst>(
+    module->getFunction("f")->getEntryBlock().front()));
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsOfNewObject)
+{
+  // HeapToStack may already have moved the object to the stack.
+  for(const char* object :
+    {"call ptr @pony_alloc_small(ptr null, i32 0)", "alloca ptr, align 8"})
+  {
+    parse((std::string("declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define i1 @f() {\n"
+      "  %o = ") + object + "\n"
+      "  %c = icmp slt ptr %o, null\n"
+      "  ret i1 %c\n"
+      "}\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    auto* ret = llvm::cast<llvm::ReturnInst>(
+      module->getFunction("f")->getEntryBlock().getTerminator());
+    EXPECT_TRUE(llvm::isa<llvm::Constant>(ret->getReturnValue())) << object;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherComparisons)
+{
+  // Only the address of a global or a new object on a 64-bit target is known to
+  // have a clear tag bit. A tagged number has it set.
+  const std::pair<const char*, const char*> cases[] = {
+    {"p:64:64", "slt ptr %p, null"},
+    {"p:32:32", "slt i64 ptrtoint (ptr @g to i64), 0"},
+    {"p:64:64", "slt i32 ptrtoint (ptr @g to i32), 0"},
+    {"p:64:64", "slt ptr inttoptr (i64 -8 to ptr), null"},
+    {"p:64:64", "slt ptr @g, inttoptr (i64 8 to ptr)"},
+    {"p:64:64", "sgt ptr @g, null"},
+    {"p:64:64", "ult ptr @g, inttoptr (i64 8 to ptr)"},
+    {"p:32:32", "slt ptr @g, null"},
+  };
+
+  for(const auto& [layout, comparison] : cases)
+  {
+    parse((std::string("target datalayout = \"") + layout + "\"\n"
+      "@g = external global ptr\n"
+      "define i1 @f(ptr %p) {\n"
+      "  %c = icmp " + comparison + "\n"
+      "  ret i1 %c\n"
+      "}\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_TRUE(llvm::isa<llvm::ICmpInst>(
+      module->getFunction("f")->getEntryBlock().front()))
+      << layout << " " << comparison;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsPointerComparisons)
+{
+  // The address of a global or a new object has a clear sign bit, and the
+  // address of a global isn't null. Nothing else is known about them.
+  const std::pair<const char*, const char*> cases[] = {
+    {"slt ptr @one_inst, null", "one_target"},
+    {"slt ptr %b, null", "one_target"},
+    {"slt ptr %a, null", "one_target"},
+    {"slt ptr %l, null", nullptr},
+    {"eq ptr @one_inst, null", "one_target"},
+    {"ne ptr @one_inst, null", "two_target"},
+    {"ult ptr @one_inst, inttoptr (i64 4096 to ptr)", nullptr},
+    {"slt ptr @one_inst, inttoptr (i64 4096 to ptr)", nullptr},
+    {"slt ptr @one_inst, inttoptr (i64 -4096 to ptr)", nullptr},
+  };
+
+  for(const auto& [comparison, target] : cases)
+  {
+    // The call can keep %b on the heap, so the pass makes it direct in place. A
+    // wrong result would call the wrong method.
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@other = external global ptr\n"
+      "define internal void @caller() #1 {\n"
+      "  %a = alloca ptr, align 8\n"
+      "  %l = load ptr, ptr @other, align 8\n"
+      "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %c = icmp " + comparison + "\n"
+      "  %r = select i1 %c, ptr @two_inst, ptr @one_inst\n" +
+      call_method("r", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_second_stage();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << comparison;
+
+    for(const char* other : {"one_target", "two_target"})
+      EXPECT_EQ((target != nullptr) && (std::string(other) == target),
+        has_call("caller", other)) << comparison << " " << other;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsConstantFromInlinedCall)
+{
+  // Inlining first turns an argument of start into a constant, which resolves
+  // the call in start. With the receiver itself, start needs only the rules of
+  // the first stage then.
+  const std::tuple<const char*, const char*, const char*> starts[] = {
+    {"i1", "false", "  %t = select i1 %c, ptr @two_inst, ptr @one_inst\n"},
+    {"ptr", "@one_inst", "  %t = getelementptr i8, ptr %c, i64 0\n"},
+  };
+
+  for(const auto& [type_name, value, receiver] : starts)
+  {
+    const std::string type = type_name;
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define " + type + " @first(ptr %p, ptr %b) #3 {\n"
+      "  %tagged = icmp slt ptr %p, null\n"
+      "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret " + type + " " + value + "\n"
+      "}\n"
+      "define void @start(ptr %b, " + type + " %c) #0 {\n" +
+      receiver +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  %new = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %c = call " + type + " @first(ptr @one_inst, ptr %new)\n"
+      "  call void @start(ptr %b, " + type + " %c) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("caller", "first"));
+    EXPECT_FALSE(has_call("caller", "start")) << type;
+    EXPECT_TRUE(has_call("caller", "one_target"));
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsTagBitNeeds64BitPointers)
+{
+  // An address can have its sign bit set on a 32-bit target.
+  const char* tag_test = "icmp slt ptr %t, null";
+  const std::tuple<const char*, const char*, const char*, bool> cases[] = {
+    {"e-p:64:64", "8", tag_test, true},
+    {"e-p:32:32", "4", tag_test, false},
+    {"e-p:32:32", "4", "icmp eq ptr %t, null", true},
+  };
+
+  for(const auto& [layout, slot_offset, comparison, resolved] : cases)
+  {
+    std::string ir = std::string("target datalayout = \"") + layout + "\"\n" +
+      KNOWN_RECEIVER_IR +
+      "define void @start(ptr %t, ptr %b) #0 {\n"
+      "  %tagged = " + comparison + "\n"
+      "  br i1 %tagged, label %merge, label %object\n"
+      "object:\n"
+      "  %od = load ptr, ptr %t, align 4\n"
+      "  br label %merge\n"
+      "merge:\n"
+      "  %d = phi ptr [ @two_desc, %0 ], [ %od, %object ]\n"
+      "  %slot = getelementptr inbounds i8, ptr %d, i64 " + slot_offset + "\n"
+      "  %fn = load ptr, ptr %slot, align 4\n"
+      "  call void %fn(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << layout;
+    EXPECT_EQ(!resolved, has_call("caller", "start"))
+      << layout << comparison;
+    EXPECT_EQ(resolved, has_call("caller", "one_target"))
+      << layout << comparison;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsConstantThroughStaleCall)
+{
+  // The call in the start function runs step_target, which isn't \noalloc\, so
+  // the marker on the call is stale. The pass strips the marker and inlines the
+  // call. The first stage doesn't count on that, because it could then release
+  // more calls and make a function too large for LLVM to inline.
+  std::string ir =
+    "%Desc = type { ptr, ptr }\n"
+    "%Obj = type { ptr }\n"
+    "@leaf_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @leaf_target }\n"
+    "@leaf_inst = available_externally constant %Obj { ptr @leaf_desc }\n"
+    "@step_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @step_target }\n"
+    "@step_inst = available_externally constant %Obj { ptr @step_desc }\n"
+    "@keep = constant [1 x ptr] [ptr @caller]\n"
+    "define available_externally void @leaf_target(ptr %l, ptr %b) #3 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @step_target(ptr %s, ptr %l, ptr %b) "
+      "#4 {\n"
+    "  %d = load ptr, ptr %l, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %l, ptr %b) \"pony.recorded_call\"=\"leaf\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @start(ptr %s, ptr %l, ptr %b) #0 {\n"
+    "  %d = load ptr, ptr %s, align 8\n"
+    "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %fn = load ptr, ptr %slot, align 8\n"
+    "  call void %fn(ptr %s, ptr %l, ptr %b) #5\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @start(ptr @step_inst, ptr @leaf_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" }\n"
+    "attributes #3 = { \"pony.generated\" }\n"
+    "attributes #4 = { \"pony.virtual_target\"=\"vt\" \"pony.generated\" }\n"
+    "attributes #5 = { noinline \"pony.target_reach_noinline\" "
+      "\"pony.noalloc\" \"pony.can_run_noalloc\" "
+      "\"pony.recorded_call\"=\"step\" }\n";
+
+  for(bool user_noinline : {false, true})
+  {
+    parse(ir.c_str());
+
+    if(!user_noinline)
+      module->getFunction("caller")->removeFnAttr(llvm::Attribute::NoInline);
+
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(!user_noinline, has_call("caller", "start"));
+    EXPECT_FALSE(has_call("caller", "step_target"));
+    EXPECT_EQ(user_noinline, has_call("caller", "leaf_target"));
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsConstantInlineExclusions)
+{
+  // In each case the constant would make the inner function's call direct.
+  const std::tuple<const char*, const char*, bool> cases[] = {
+    {"#3", "", true},
+    {"#3", "noinline", false},
+    {"noinline \"pony.generated\"", "", false},
+    {"#0", "", true},
+  };
+
+  for(const auto& [inner_attrs, call_attrs, inlined] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @inner(ptr %t, ptr %b) " + inner_attrs + " {\n" +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %b) #0 {\n"
+      "  call void @inner(ptr @one_inst, ptr %b) " + call_attrs + "\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %ctx) #1 {\n"
+      "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  call void @start(ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("caller", "start"));
+    EXPECT_EQ(!inlined, has_call("caller", "inner"))
+      << inner_attrs << " " << call_attrs;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSecondStageHasOwnLimit)
+{
+  // The first stage inlines the call with the stale marker. Only the second
+  // stage inlines the helper calls, so they can't use up the inline limit of
+  // the first. There are more of them than the second stage's limit. start is
+  // available_externally so that the pass doesn't process it before caller.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) + one_insts(70);
+
+  for(const char* def :
+    {"@helper(ptr %t, ptr %b) #3", "@stale(ptr %t, ptr %b) #5"})
+    ir += std::string("define void ") + def + " {\n" +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n";
+
+  ir += "define available_externally void @start(ptr %b) #0 {\n";
+
+  for(int i = 0; i < 70; i++)
+    ir += "  call void @helper(ptr @inst" + std::to_string(i) + ", ptr %b)\n";
+
+  ir +=
+    "  call void @stale(ptr @one_inst, ptr %b) #6\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %ctx) #1 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @start(ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+  EXPECT_FALSE(has_call("caller", "stale"));
+  EXPECT_EQ(6u, count_calls("caller", "helper"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsRechecksInlineLimit)
+{
+  // Each of start_a and start_b needs its helper calls inlined to resolve their
+  // recorded calls, and the inline limit is too low for both.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) + one_insts(40);
+
+  for(const char* name : {"a", "b"})
+  {
+    std::string helper = std::string("@helper_") + name;
+    ir += "define void " + helper + "(ptr %t, ptr %b) #3 {\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start_" + name + "(ptr %b) #0 {\n";
+
+    for(int i = 0; i < 40; i++)
+      ir += "  call void " + helper + "(ptr @inst" + std::to_string(i) +
+        ", ptr %b)\n";
+
+    ir +=
+      "  ret void\n"
+      "}\n";
+  }
+
+  ir +=
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @start_a(ptr %b) #2\n"
+    "  call void @start_b(ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  // The pass either inlines everything that a start function needs or leaves
+  // the start function alone.
+  EXPECT_FALSE(has_call("caller", "start_a"));
+  EXPECT_FALSE(has_call("caller", "helper_a"));
+  EXPECT_TRUE(has_call("caller", "start_b"));
+  EXPECT_FALSE(has_call("caller", "helper_b"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsConstantReleaseTooLarge)
+{
+  // Resolving start's recorded calls would inline more than the pass inlines
+  // into one function, so the pass doesn't release start.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @helper(ptr %t, ptr %b) #3 {\n" +
+    padding(400) +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %b) #0 {\n";
+
+  for(int i = 0; i < 25; i++)
+    ir += "  call void @helper(ptr @one_inst, ptr %b)\n";
+
+  ir +=
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @start(ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("caller", "start"));
+  EXPECT_FALSE(has_call("caller", "helper"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesReleaseToCallers)
+{
+  // LLVM inlines middle into caller, which can then release start itself.
+  // Releasing start in middle first makes middle too large to inline. LLVM
+  // never inlines a user-noinline middle, so the pass releases start there. The
+  // other noinline middles are only held until a later pass.
+  const std::pair<const char*, bool> cases[] = {
+    {"#0", false},
+    {"noinline \"pony.held_inline\"=\"\" \"pony.noalloc\" \"pony.generated\"",
+      false},
+    {"#4", false},
+    {"noinline \"pony.noalloc\" \"pony.generated\"", true},
+  };
+
+  for(const auto& [attrs, released] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @helper(ptr %t, ptr %b) #3 {\n" +
+      padding(200) +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %t, ptr %b) #0 {\n"
+      "  call void @helper(ptr %t, ptr %b)\n"
+      "  ret void\n"
+      "}\n"
+      "define void @middle(ptr %b) " + attrs + " {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  call void @middle(ptr %b)\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    llvm::CGSCCPassManager passes;
+    passes.addPass(llvm::InlinerPass());
+    add_inline_held(passes);
+    passes.addPass(pony::ReleaseNoAllocFunctions());
+    run_cgscc(std::move(passes));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(!released, has_call("middle", "start")) << attrs;
+    EXPECT_EQ(released, has_call("caller", "middle")) << attrs;
+    EXPECT_EQ(!released, has_call("caller", "one_target")) << attrs;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsKeepsInlineableCallersSmall)
+{
+  // Inlining helper for the new object in middle can stop LLVM from inlining
+  // middle.
+  for(const char* attrs : {"#0", "\"pony.checked_only\" \"pony.generated\""})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @helper(ptr %t, ptr %b) #3 {\n" +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define void @middle(ptr %ctx) " + attrs + " {\n"
+      "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  call void @helper(ptr @one_inst, ptr %b)\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %ctx) #1 {\n"
+      "  call void @middle(ptr %ctx)\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_TRUE(has_call("middle", "helper")) << attrs;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsUnreachablePhi)
+{
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define internal void @caller(ptr %ctx, i1 %c) #1 {\n"
+    "  ret void\n"
+    "left:\n"
+    "  br i1 %c, label %right, label %merge\n"
+    "right:\n"
+    "  br label %merge\n"
+    "merge:\n"
+    "  %fn = phi ptr [ @one_target, %left ], [ @two_target, %right ]\n"
+    "  %new = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void %fn(ptr null, ptr %new) \"pony.noalloc\"\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_second_stage();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("caller", "pony_alloc_small"));
+  EXPECT_FALSE(has_call("caller", "one_target"));
+  EXPECT_FALSE(has_call("caller", "two_target"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsUnresolvedInNoinlineHelper)
+{
+  // Nothing makes the call in helper direct, because the pass doesn't inline
+  // helper. That's also true if helper itself decides the target.
+  for(const char* tested : {"%p", "@one_inst"})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @helper(ptr %p, ptr %b) noinline \"pony.generated\" {\n"
+      "  %tagged = icmp slt ptr " + tested + ", null\n"
+      "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %p, ptr %b) #0 {\n"
+      "  call void @helper(ptr %p, ptr %b)\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_TRUE(has_call("caller", "start")) << tested;
+  }
+}
+
+namespace
+{
+struct RecordPreserved : llvm::PassInfoMixin<RecordPreserved>
+{
+  bool* all_preserved;
+  // Whether the call graph has a call edge from caller to one_target.
+  bool* has_call_edge;
+  pony::InlineHeldCheckedTargets::Stage stage;
+
+  RecordPreserved(bool* all_preserved, bool* has_call_edge,
+    pony::InlineHeldCheckedTargets::Stage stage) :
+    all_preserved(all_preserved), has_call_edge(has_call_edge), stage(stage)
+  {}
+
+  llvm::PreservedAnalyses run(llvm::LazyCallGraph::SCC& C,
+    llvm::CGSCCAnalysisManager& AM, llvm::LazyCallGraph& CG,
+    llvm::CGSCCUpdateResult& UR)
+  {
+    llvm::PreservedAnalyses PA =
+      pony::InlineHeldCheckedTargets(stage).run(C, AM, CG, UR);
+    *all_preserved &= PA.areAllPreserved();
+    llvm::Module& M = *C.begin()->getFunction().getParent();
+    auto* caller = CG.lookup(*M.getFunction("caller"));
+    auto* target = CG.lookup(*M.getFunction("one_target"));
+
+    if((caller != nullptr) && (target != nullptr) && caller->isPopulated())
+    {
+      const auto* edge = (*caller)->lookup(*target);
+      *has_call_edge = (edge != nullptr) && edge->isCall();
+    }
+
+    return PA;
+  }
+};
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsResolvesCallWithoutInlining)
+{
+  // A call that could keep a new object becomes direct. One that passes only
+  // the caller's argument stays as it is.
+  const std::pair<const char*, bool> cases[] = {{"%new", true}, {"%b", false}};
+
+  for(const auto& [arg, resolved] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define internal void @caller(ptr %ctx, ptr %b) #1 {\n"
+      "  %new = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %tagged = icmp slt ptr @one_inst, null\n"
+      "  %fn = select i1 %tagged, ptr @two_target, ptr @one_target\n"
+      "  call void %fn(ptr null, ptr " + arg + ") \"pony.noalloc\"\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    bool all_preserved = true;
+    bool has_call_edge = false;
+    run_cgscc(RecordPreserved(&all_preserved, &has_call_edge,
+      pony::InlineHeldCheckedTargets::Stage::Second));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(resolved, has_call("caller", "one_target")) << arg;
+    EXPECT_EQ(!resolved, all_preserved) << arg;
+    EXPECT_EQ(resolved, has_call_edge) << arg;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsResolvesAfterInlining)
+{
+  // The selects of start and helper together are too deep for one evaluation.
+  // So the pass has to replace the argument of helper with a constant before it
+  // inlines helper. The phi comes after many blocks of caller, which must not
+  // count.
+  auto selects = [](const char* arg)
+  {
+    std::string ir;
+    std::string prev = arg;
+
+    for(int i = 0; i < 4; i++)
+    {
+      std::string n = std::to_string(i);
+      ir += "  %c" + n + " = icmp slt ptr " + prev + ", null\n"
+        "  %v" + n + " = select i1 %c" + n +
+        ", ptr @two_inst, ptr @one_inst\n";
+      prev = "%v" + n;
+    }
+
+    return ir;
+  };
+
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @helper(ptr %p, ptr %b, i1 %c) #3 {\n" +
+    selects("%p") +
+    "  br i1 %c, label %live, label %test\n"
+    "live:\n"
+    "  br label %merge\n"
+    "test:\n"
+    "  %tagged = icmp slt ptr %p, null\n"
+    "  br i1 %tagged, label %number, label %object\n"
+    "number:\n"
+    "  br label %merge\n"
+    "object:\n"
+    "  br label %merge\n"
+    "merge:\n"
+    "  %t = phi ptr [ %v3, %live ], [ @two_inst, %number ], "
+      "[ %v3, %object ]\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %p, ptr %b, i1 %c) "
+      "#0 {\n" +
+    selects("%p") +
+    "  call void @helper(ptr %v3, ptr %b, i1 %c)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b, i1 %c) #1 {\n"
+    "entry:\n"
+    "  br label %b0\n" +
+    block_chain(3000) +
+    "  call void @start(ptr @one_inst, ptr %b, i1 %c) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+  EXPECT_FALSE(has_call("caller", "helper"));
+  EXPECT_TRUE(has_call("caller", "one_target"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsKeepsTargetsSmall)
+{
+  // To release start in caller, the pass walks target, up to a number of
+  // instructions. Releasing the calls in target first must not make it too
+  // large for that.
+  const char* user_noinline =
+    "noinline \"pony.checked_only\" \"pony.virtual_target\"=\"vt\" "
+    "\"pony.generated\"";
+  const std::string receiver = "  %r = getelementptr i8, ptr %t, i64 0\n";
+  // Only the second stage evaluates this one.
+  const std::string tagged_receiver =
+    "  %tagged = icmp slt ptr %t, null\n"
+    "  %r = select i1 %tagged, ptr @two_inst, ptr %t\n";
+  std::string pad_calls;
+
+  for(int i = 0; i < 300; i++)
+    pad_calls += "  call void @nop(ptr %b)\n";
+
+  const char* plain = "\"pony.checked_only\" \"pony.generated\"";
+  const std::string loads = padding(300);
+  const std::tuple<const char*, const char*, std::string, std::string, bool>
+    cases[] =
+  {
+    {"#4", "#1", receiver, loads, false},
+    {user_noinline, "#1", receiver, loads, true},
+    {user_noinline, "#1", receiver, pad_calls, true},
+    {user_noinline, plain, receiver, loads, true},
+    {user_noinline, plain, receiver, pad_calls, true},
+    {user_noinline, "#1", tagged_receiver, loads, true},
+  };
+
+  for(const auto& [attr, caller_attrs, start_receiver, body, target_changes] :
+    cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@g_desc = available_externally constant %Desc "
+        "{ ptr null, ptr @target }\n"
+      "@g_inst = available_externally constant %Obj { ptr @g_desc }\n"
+      "define void @nop(ptr %b) noinline \"pony.generated\" {\n"
+      "  ret void\n"
+      "}\n"
+      "define void @pick(ptr %p, ptr %b) #0 {\n" +
+      body +
+      "  %tagged = icmp slt ptr %p, null\n"
+      "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define void @target(ptr %t, ptr %b) " + attr + " {\n"
+      "  call void @pick(ptr @one_inst, ptr %b) #2\n"
+      "  call void @pick(ptr @one_inst, ptr %b) #2\n"
+      "  call void @pick(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+      start_receiver + call_method("r", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) " + caller_attrs + " {\n"
+      "  call void @start(ptr @g_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held(2);
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(!target_changes, has_call("target", "pick")) << attr;
+    EXPECT_FALSE(has_call("caller", "start"))
+      << attr << " " << caller_attrs << start_receiver
+      << body.substr(0, body.find('\n'));
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesThroughRecursion)
+{
+  // target and peer call each other. To release start in caller, the pass walks
+  // both, so the call to forward in peer has to be released first. A change in
+  // target must not hide that release from the analysis of caller.
+  const std::string target =
+    "define void @target(ptr %o) noinline \"pony.checked_only\" "
+      "\"pony.generated\" {\n" +
+    second_stage_change() +
+    "  call void @peer(ptr %o)\n"
+    "  ret void\n"
+    "}\n";
+  const std::string peer =
+    "define void @peer(ptr %b) noinline \"pony.checked_only\" "
+      "\"pony.generated\" {\n"
+    "  call void @forward(ptr @one_inst, ptr %b) #2\n"
+    "  call void @target(ptr %b)\n"
+    "  ret void\n"
+    "}\n";
+  const std::string rest =
+    "define available_externally void @forward(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  call void @target(ptr %b)\n"
+    "  ret void\n"
+    "}\n";
+
+  for(const std::string& callee : {"target", "peer"})
+  {
+    for(const std::string& cycle : {target + peer, peer + target})
+    {
+      std::string ir = std::string(KNOWN_RECEIVER_IR) + cycle + rest +
+        "define internal void @caller(ptr %b) \"pony.checked_only\" "
+          "\"pony.generated\" {\n"
+        "  call void @start(ptr @one_inst, ptr %b) #2\n"
+        "  call void @" + callee + "(ptr %b)\n"
+        "  ret void\n"
+        "}\n";
+      parse(ir.c_str());
+      run_inline_held();
+      EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+      EXPECT_TRUE(has_call("target", "one_target"));
+      EXPECT_FALSE(has_call("peer", "forward"));
+      EXPECT_FALSE(has_call("caller", "start")) << callee << cycle;
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSkipsHelperOfReleasedCall)
+{
+  // The call to pick in target doesn't stop the walk of target for start in
+  // caller, because it comes after a recorded call. The call in helper, which
+  // the pass inlines after pick, must not stop it either. The walk has too few
+  // steps for both target and big.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "@g_desc = available_externally constant %Desc { ptr null, ptr @target }\n"
+    "@g_inst = available_externally constant %Obj { ptr @g_desc }\n"
+    "define void @big(ptr %b) noinline \"pony.generated\" {\n" +
+    padding(300) +
+    "  ret void\n"
+    "}\n"
+    "define void @helper(ptr %t, ptr %b) #3 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  call void @big(ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @pick(ptr %p, ptr %b) #0 {\n"
+    "  %tagged = icmp slt ptr %p, null\n"
+    "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n"
+    "  call void @helper(ptr %t, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %t, ptr %b) noinline \"pony.checked_only\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" {\n" +
+    padding(300) +
+    "  call void @pick(ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) \"pony.checked_only\" "
+      "\"pony.generated\" {\n"
+    "  call void @start(ptr @g_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("target", "pick"));
+  EXPECT_FALSE(has_call("target", "helper"));
+  EXPECT_TRUE(has_call("target", "big"));
+  EXPECT_FALSE(has_call("caller", "start"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsFirstStageStepLimit)
+{
+  // Each value uses the one before it twice, so finding the receiver takes more
+  // steps than the first stage has. Only the second stage finds it.
+  std::string values =
+    "  %a0 = insertvalue { ptr, ptr } poison, ptr @one_inst, 0\n";
+
+  for(int i = 1; i <= 6; i++)
+  {
+    const std::string last = "%a" + std::to_string(i - 1);
+    const std::string n = std::to_string(i);
+    values += "  %e" + n + " = extractvalue { ptr, ptr } " + last + ", 0\n"
+      "  %a" + n + " = insertvalue { ptr, ptr } " + last + ", ptr %e" + n +
+      ", 0\n";
+  }
+
+  for(bool second_stage : {false, true})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) " +
+        (second_stage ? "noinline " : "") +
+        "\"pony.checked_only\" \"pony.generated\" {\n" + values +
+      "  %t = extractvalue { ptr, ptr } %a6, 0\n"
+      "  call void @start(ptr %t, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(!second_stage, has_call("caller", "start"));
+  }
+}
+
+static const char* const USER_NOINLINE =
+  " noinline \"pony.checked_only\" \"pony.generated\" ";
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsAnalyzesSimplifiedCallee)
+{
+  // LLVM can resolve the recorded call in target without the pass. The analysis
+  // of caller has to use that, although the pass has changed target.
+  const std::string calls[] = {
+    "  %h = alloca ptr, align 8\n"
+      "  store ptr @one_inst, ptr %h, align 8\n"
+      "  %t = load ptr, ptr %h, align 8\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\""),
+    // The pass resolves this one first, because the call can keep %n.
+    "  %c = icmp slt ptr @one_inst, null\n"
+      "  %t = select i1 %c, ptr @two_inst, ptr @one_inst\n"
+      "  %d = load ptr, ptr %t, align 8\n"
+      "  %slot = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %fn = load ptr, ptr %slot, align 8\n"
+      "  call void %fn(ptr %t, ptr %n) \"pony.recorded_call\"=\"m\"\n",
+  };
+
+  for(const std::string& call : calls)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @target(ptr %b)" + USER_NOINLINE + "{\n" +
+      second_stage_change() + call +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  call void @target(ptr %b)\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) \"pony.checked_only\" "
+        "\"pony.generated\" {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    llvm::CGSCCPassManager passes;
+    add_inline_held(passes);
+    passes.addPass(
+      llvm::createCGSCCToFunctionPassAdaptor(llvm::InstCombinePass()));
+    run_cgscc(std::move(passes));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_TRUE(has_call("target", "one_target"));
+    EXPECT_FALSE(has_call("caller", "start")) << call;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsKeepsDepthLimit)
+{
+  // With 7 helpers, the call chain from start is one call too long for the
+  // analysis. A change in target must not release start in caller.
+  for(int length : {6, 7})
+  {
+    std::string helpers;
+
+    for(int i = 1; i <= length; i++)
+    {
+      helpers += "define void @h" + std::to_string(i) +
+        "() noinline \"pony.generated\" {\n" +
+        ((i < length) ?
+          "  call void @h" + std::to_string(i + 1) + "()\n" : "") +
+        "  ret void\n"
+        "}\n";
+    }
+
+    std::string ir = std::string(KNOWN_RECEIVER_IR) + helpers +
+      "define void @target()" + USER_NOINLINE + "{\n" +
+      second_stage_change() +
+      "  call void @h1()\n"
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  call void @target()\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) \"pony.checked_only\" "
+        "\"pony.generated\" {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_TRUE(has_call("target", "one_target"));
+    EXPECT_EQ(length == 7, has_call("caller", "start")) << length;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesThroughCheckedCopy)
+{
+  // target calls the imported x, and the analysis walks the checked copy of x.
+  // The pass can change target before it releases the call in the copy.
+  const std::string target =
+    std::string("define void @target(ptr %b)") + USER_NOINLINE + "{\n" +
+    second_stage_change() +
+    "  call void @x(ptr %b)\n"
+    "  ret void\n"
+    "}\n";
+  const std::string copy =
+    "define internal void @x.copy(ptr %b) noinline \"pony.checked_only\" "
+      "\"pony.generated\" !pony.noalloc.checked_copy !0 {\n"
+    "  call void @forward(ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+
+  for(const std::string& order : {target + copy, copy + target})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@llvm.compiler.used = appending global [1 x ptr] [ptr @x.copy], "
+        "section \"llvm.metadata\"\n" + order +
+      "define available_externally void @x(ptr %b) noinline "
+        "\"pony.generated\" {\n"
+      "  call void @forward(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @forward(ptr %t, ptr %b) #0 {\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %t, ptr %b) #0 {\n"
+      "  call void @target(ptr %b)\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) \"pony.checked_only\" "
+        "\"pony.generated\" {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n"
+      "!0 = !{ptr @x}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_TRUE(has_call("target", "one_target"));
+    EXPECT_FALSE(has_call("x.copy", "forward"));
+    EXPECT_FALSE(has_call("caller", "start")) << order;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsRecordsKnownTarget)
+{
+  // LLVM could inline a direct call here, and caller could then become too
+  // large for LLVM to inline. So the call stays indirect until
+  // ResolveCheckedCalls. Only functions that ponyc generated count as targets.
+  for(const char* target : {"one", "foreign"})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define internal void @foreign_target(ptr %t, ptr %b) noinline {\n"
+      "  ret void\n"
+      "}\n"
+      "@foreign_desc = internal constant %Desc "
+        "{ ptr null, ptr @foreign_target }\n"
+      "@foreign_inst = internal constant %Obj { ptr @foreign_desc }\n"
+      "define internal void @caller(ptr %b) \"pony.checked_only\" "
+        "\"pony.generated\" {\n"
+      "  %tagged = icmp slt ptr @one_inst, null\n"
+      "  %t = select i1 %tagged, ptr @two_inst, ptr @" + target + "_inst\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n";
+    const std::string target_fn = std::string(target) + "_target";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("caller", target_fn.c_str())) << target;
+    run<pony::ResolveCheckedCalls>();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(std::string(target) == "one",
+      has_call("caller", target_fn.c_str())) << target;
+
+    for(llvm::Instruction& inst :
+      llvm::instructions(module->getFunction("caller")))
+      EXPECT_EQ(nullptr, inst.getMetadata(PONY_MD_KNOWN_TARGET));
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsRecordsInlinedTarget)
+{
+  // The pass inlines helper because of the first call, which can keep the new
+  // object. It doesn't make the second call direct, but it finds its target.
+  auto call_choice = [](const std::string& n, const std::string& arg)
+  {
+    return "  %d" + n + " = load ptr, ptr %t, align 8\n"
+      "  %slot" + n + " = getelementptr inbounds i8, ptr %d" + n + ", i64 8\n"
+      "  %fn" + n + " = load ptr, ptr %slot" + n + ", align 8\n"
+      "  call void %fn" + n + "(ptr %t, ptr " + arg + ") \"pony.noalloc\"\n";
+  };
+
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @helper(ptr %p, ptr %b) #3 {\n"
+    "  %tagged = icmp slt ptr %p, null\n"
+    "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+    call_choice("1", "%b") + call_choice("2", "null") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller() #1 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  call void @helper(ptr @one_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_second_stage();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(1u, count_calls("caller", "one_target"));
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(2u, count_calls("caller", "one_target"));
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsUsesKnownTarget)
+{
+  // The call in helper keeps the new object of caller only while it's indirect.
+  // LLVM can have deleted the target or made the call direct.
+  const std::tuple<const char*, const char*, const char*> cases[] = {
+    {"%fn", "ptr @target", "target"},
+    {"%fn", "null", nullptr},
+    {"@other", "ptr @target", "other"},
+  };
+
+  for(const auto& [callee, recorded, target] : cases)
+  {
+    std::string ir =
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define internal void @target(ptr %b) noinline \"pony.generated\" {\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @other(ptr %b) noinline \"pony.generated\" {\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @helper(ptr %fn, ptr %b) noinline "
+        "\"pony.generated\" {\n"
+      "  call void " + std::string(callee) + "(ptr %b) "
+        "\"pony.recorded_call\"=\"m\", !pony.known_target !0\n"
+      "  ret void\n"
+      "}\n"
+      "define void @caller(ptr %fn) \"pony.noalloc\" "
+        "\"pony.generated\" {\n"
+      "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  call void @helper(ptr %fn, ptr %b)\n"
+      "  ret void\n"
+      "}\n"
+      "!0 = !{" + recorded + "}\n";
+    parse(ir.c_str());
+    run<pony::ResolveCheckedCalls>();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+    for(const char* name : {"target", "other"})
+      EXPECT_EQ((target != nullptr) && (std::string(name) == target),
+        has_call("helper", name)) << callee << " " << recorded;
+
+    // HeapToStack has to run again only if this pass made the call direct.
+    EXPECT_EQ((target == nullptr) || (std::string(target) == "other"),
+      has_call("caller", "pony_alloc_small")) << callee << " " << recorded;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesCallThatAddsObject)
+{
+  // start creates an object and passes it to read, which stays uninlined. In
+  // caller, HeapToStack can inspect only a copy of read. If it can't, inlining
+  // start would add an allocation to caller. The first stage inlines start
+  // anyway, because a literal argument could make that code unreachable.
+  const std::string empty = "{\n  ret void\n}\n";
+  const std::string recorded =
+    "{\n  call void %f(ptr %b, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n}\n";
+  const std::string object = "  %n = call ptr @pony_alloc_small(ptr null, "
+    "i32 0)\n";
+  const std::string direct = "  call void @read(ptr %n, ptr %b, ptr %b)\n";
+  const std::string indirect =
+    "  %rd = load ptr, ptr %p, align 8\n"
+    "  %rslot = getelementptr inbounds i8, ptr %rd, i64 8\n"
+    "  %rfn = load ptr, ptr %rslot, align 8\n"
+    "  call void %rfn(ptr %n, ptr %b, ptr %b) \"pony.recorded_call\"=\"m\"\n";
+  const std::string delegates =
+    "{\n  call void %f(ptr %n, ptr null, ptr null) \"pony.noalloc\"\n"
+    "  ret void\n}\n";
+  // Only the second stage finds the target of a call on the second receiver.
+  const std::pair<std::string, bool> receivers[] = {
+    {"  %t = getelementptr i8, ptr @one_inst, i64 0\n", true},
+    {"  %tagged = icmp slt ptr %p, null\n"
+      "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n", false},
+  };
+  const std::tuple<std::string, std::string, std::string, bool> cases[] = {
+    {object + direct, empty, "", false},
+    {object + direct, empty, empty, true},
+    // ResolveCheckedCalls doesn't redirect a call to such a copy.
+    {object + direct, empty, recorded, false},
+    // The function that read.copy calls can keep the object.
+    {object + "  call void @read(ptr %n, ptr null, ptr null) "
+      "\"pony.noalloc\"\n", empty, delegates, false},
+    {object + indirect, empty, "", false},
+    {object + indirect, empty, empty, true},
+    // read can keep only a global here.
+    {object + "  store ptr %n, ptr %b, align 8\n"
+      "  call void @read(ptr @one_inst, ptr null, ptr null)\n", empty, "",
+      true},
+    {"  call void @read(ptr %b, ptr %b, ptr %b)\n", empty, "", true},
+    {object + "  call void @plain(ptr %n, ptr %b)\n", empty, "", true},
+    {object + "  call void @plain(ptr %n, ptr %b) noinline\n", empty, "",
+      false},
+    // The call to declared can't be inlined, but it can run declared.copy.
+    {object + "  call void @declared(ptr %n, ptr %b)\n", empty, "", false},
+  };
+
+  for(const auto& [receiver, first_stage] : receivers)
+  {
+    for(const auto& [calls, body, copy, released] : cases)
+    {
+      // HeapToStack inspects a \noalloc\ copy only if it has no such call.
+      const std::string attrs = std::string("noinline \"pony.generated\" ") +
+        ((copy == delegates) ? "" : "\"pony.noalloc\" ");
+      std::string ir = std::string(KNOWN_RECEIVER_IR) +
+        "@read_desc = available_externally constant %Desc "
+          "{ ptr null, ptr @read }\n"
+        "@read_inst = available_externally constant %Obj { ptr @read_desc }\n"
+        "declare void @declared(ptr, ptr) \"pony.generated\"\n"
+        "define internal void @declared.copy(ptr %n, ptr %b) "
+          "\"pony.generated\" !pony.noalloc.checked_copy !{ptr @declared} {\n"
+        "  store ptr %n, ptr %b, align 8\n"
+        "  ret void\n"
+        "}\n"
+        "define void @plain(ptr %n, ptr %b) \"pony.generated\" {\n"
+        "  store ptr %n, ptr %b, align 8\n"
+        "  ret void\n"
+        "}\n"
+        "define available_externally void @read(ptr %n, ptr %f, ptr %b) " +
+          attrs + body +
+        (copy.empty() ? "" :
+          "define internal void @read.copy(ptr %n, ptr %f, ptr %b) " + attrs +
+            "!pony.noalloc.checked_copy !{ptr @read} " + copy) +
+        "define available_externally void @start(ptr %p, ptr %b) #0 {\n" +
+        receiver +
+        call_method("t", "\"pony.recorded_call\"=\"m\"") + calls +
+        "  ret void\n"
+        "}\n"
+        "define internal void @caller(ptr %b) #1 {\n"
+        "  call void @start(ptr @read_inst, ptr %b) #2\n"
+        "  ret void\n"
+        "}\n";
+      parse(ir.c_str());
+      run_inline_held();
+      EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+      EXPECT_EQ(!first_stage && !released, has_call("caller", "start"))
+        << receiver << calls << copy;
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSecondStageKeepsFirstLimit)
+{
+  // The first stage inlines 64 calls. The second stage has its own limit, but
+  // caller doesn't allocate, so it leaves the other calls.
+  std::string calls;
+
+  for(int i = 0; i < 70; i++)
+    calls += "  call void @held(ptr %b)\n";
+
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define available_externally void @held(ptr %b) #4 {\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n" + calls +
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(6u, count_calls("caller", "held"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSecondStageKeepsReleaseLimit)
+{
+  // The first stage leaves some calls to pick because of its limits, and they
+  // don't stop the analysis of start in caller. If the second stage released
+  // them, that analysis would stop at target.
+  const std::string object = "  %n = call ptr @pony_alloc_small(ptr null, "
+    "i32 0)\n";
+  const std::string kept = object +
+    "  store ptr %n, ptr %b, align 8\n";
+  auto repeat = [](int count, const std::string& call)
+  {
+    std::string calls;
+
+    for(int i = 0; i < count; i++)
+      calls += call;
+
+    return calls;
+  };
+  const std::pair<std::string, unsigned> targets[] = {
+    {repeat(70, "  call void @pick(ptr %b) #2\n"), 6},
+    // The second stage inlines the other calls to held, because they can keep
+    // the new object.
+    {object + repeat(70, "  call void @held(ptr %n)\n") +
+      "  call void @pick(ptr %b) #2\n", 1},
+    // pick doesn't keep the new object.
+    {kept + repeat(70, "  call void @pick(ptr %n) #2\n"), 6},
+  };
+
+  for(const auto& [calls, left] : targets)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define available_externally void @held(ptr %b) #4 {\n"
+      "  ret void\n"
+      "}\n"
+      "define void @leaf(ptr %b) noinline \"pony.generated\" {\n"
+      "  ret void\n"
+      "}\n"
+      "define void @pick(ptr %b) #0 {\n"
+      "  call void @leaf(ptr %b) \"pony.recorded_call\"=\"m\"\n"
+      "  ret void\n"
+      "}\n"
+      "define void @target(ptr %b) #1 {\n" + calls +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %t, ptr %b) #0 {\n"
+      "  call void @target(ptr %b)\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) \"pony.checked_only\" "
+        "\"pony.generated\" {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(0u, count_calls("target", "held"));
+    EXPECT_EQ(left, count_calls("target", "pick")) << calls;
+    EXPECT_FALSE(has_call("caller", "start")) << calls;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSecondStageKeepsMarkedCall)
+{
+  // The first stage inlines the calls to small and leaves the call to big. The
+  // analysis of start in caller skips big while the call has its marker, and
+  // has too few steps for both target and big.
+  std::string calls;
+
+  for(int i = 0; i < 64; i++)
+    calls += "  call void @small(ptr %n) #2\n";
+
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "@g_desc = available_externally constant %Desc { ptr null, ptr @target }\n"
+    "@g_inst = available_externally constant %Obj { ptr @g_desc }\n"
+    "define void @small(ptr %n) #0 {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @big(ptr %n, ptr %b) #0 {\n" + padding(400) +
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %t, ptr %b) noinline \"pony.checked_only\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" {\n" +
+    padding(150) +
+    "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n" + calls +
+    "  call void @big(ptr %n, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) \"pony.checked_only\" "
+      "\"pony.generated\" {\n"
+    "  call void @start(ptr @g_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_tr_attr("target", "big"));
+  EXPECT_FALSE(has_call("caller", "start"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSecondStageWaitsForFirst)
+{
+  // Inlining a helper splits the SCC of f and g, so the first stage leaves one
+  // of them for the next run of the passes. If the second stage released the
+  // call to pick there first, the analysis of start in caller would stop at it.
+  const std::string fixed =
+    "define void @pick(ptr %t, ptr %b) #0 {\n"
+    "  call void @one_target(ptr %t, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n";
+  const std::string forwards =
+    "define void @pick(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n";
+  const std::string object =
+    "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n";
+  const std::pair<std::string, std::string> cases[] = {
+    {fixed, "  call void @pick(ptr @one_inst, ptr %b) #2\n"},
+    {forwards, "  call void @pick(ptr @one_inst, ptr %b) #2\n"},
+    {forwards, object + "  call void @pick(ptr @one_inst, ptr %n) #2\n"},
+  };
+
+  for(const auto& [pick, call] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) + pick;
+
+    for(const auto& [name, peer] : {std::pair("f", "g"), std::pair("g", "f")})
+    {
+      const std::string fn = name;
+      ir += "define void @" + fn + "(ptr %b) #1 {\n"
+        "  call void @" + fn + "_helper(ptr %b)\n" + call +
+        "  call void @" + peer + "(ptr %b)\n"
+        "  ret void\n"
+        "}\n"
+        "define void @" + fn + "_helper(ptr %b) #4 {\n"
+        "  call void @" + fn + "(ptr %b)\n"
+        "  ret void\n"
+        "}\n";
+    }
+
+    ir += "define available_externally void @start(ptr %t, ptr %b) #0 {\n"
+      "  call void @f(ptr %b)\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) \"pony.checked_only\" "
+        "\"pony.generated\" {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("caller", "start")) << pick << call;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSecondStageKeepsSizeLimit)
+{
+  // The first stage stops at its limit on the number of inlined instructions.
+  std::string calls;
+
+  for(int i = 0; i < 60; i++)
+    calls += "  call void @pick(ptr %n) #2\n";
+
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @leaf(ptr %b) noinline \"pony.generated\" {\n"
+    "  ret void\n"
+    "}\n"
+    "define void @pick(ptr %b) #0 {\n" + padding(180) +
+    "  call void @leaf(ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store ptr %n, ptr %b, align 8\n" + calls +
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_first_stage();
+  unsigned left = count_calls("caller", "pick");
+  EXPECT_LT(0u, left);
+  EXPECT_GT(60u, left);
+  run_second_stage();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(left, count_calls("caller", "pick"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSecondStageReleasesKeptObjects)
+{
+  // The first stage releases 64 of these calls. The others keep the new object
+  // on the heap, so the second stage releases them, although the analysis of a
+  // caller could go past them.
+  std::string calls;
+
+  for(int i = 0; i < 70; i++)
+    calls += "  call void @start(ptr @one_inst, ptr %n) #2\n";
+
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @start(ptr %p, ptr %b) #0 {\n"
+    "  %tagged = icmp slt ptr %p, null\n"
+    "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+    call_method("t", "\"pony.noalloc\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller() #1 {\n"
+    "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n" + calls +
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+  EXPECT_EQ(70u, count_calls("caller", "one_target"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesFoldedReceiver)
+{
+  // The first stage inlines flag. If caller allocates, InstCombine then folds
+  // the select before the second stage runs, so the rules of the first stage
+  // are enough to release start, even if the first stage used all of its limit.
+  std::string held;
+
+  for(int i = 0; i < 63; i++)
+    held += "  call i1 @flag(ptr %b)\n";
+
+  for(const char* object :
+    {"", "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store ptr null, ptr %n, align 8\n"})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define available_externally i1 @flag(ptr %b) #4 {\n"
+      "  ret i1 false\n"
+      "}\n"
+      "define void @start(ptr %t, ptr %b) #0 {\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n" + object + held +
+      "  %c = call i1 @flag(ptr %b)\n"
+      "  %t = select i1 %c, ptr @two_inst, ptr @one_inst\n"
+      "  call void @start(ptr %t, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("caller", "flag")) << object;
+    EXPECT_FALSE(has_call("caller", "start")) << object;
+    EXPECT_TRUE(has_call("caller", "one_target")) << object;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSplitsSCC)
+{
+  // Inlining helper splits the SCC of caller and helper. HeapToStack has to run
+  // on the part that has caller.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define internal void @exact(ptr %t, ptr %b) noinline "
+      "\"pony.generated\" {\n"
+    "  ret void\n"
+    "}\n"
+    "@exact_desc = internal constant %Desc { ptr null, ptr @exact }\n"
+    "@exact_inst = internal constant %Obj { ptr @exact_desc }\n"
+    "define internal void @helper(ptr %t, ptr %b, i1 %c) "
+      "\"pony.generated\" {\n"
+    "entry:\n" +
+    call_method("t", "\"pony.noalloc\"") +
+    "  br i1 %c, label %again, label %done\n"
+    "again:\n"
+    "  call void @caller(i1 false)\n"
+    "  br label %done\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(i1 %c) #1 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  call void @helper(ptr @exact_inst, ptr %b, i1 %c)\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "helper"));
+  EXPECT_FALSE(has_call("caller", "pony_alloc_small"));
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsRemovesSecondStage)
+{
+  parse(
+    "define void @f() !pony.second_stage !0 {\n"
+    "  call void @f() \"pony.second_stage_call\"\n"
+    "  ret void\n"
+    "}\n"
+    "!0 = !{i32 0}\n");
+  run<pony::ResolveCheckedCalls>();
+  llvm::Function* f = module->getFunction("f");
+  EXPECT_FALSE(f->hasMetadata("pony.second_stage"));
+  const auto& call = llvm::cast<llvm::CallBase>(f->getEntryBlock().front());
+  EXPECT_FALSE(call.hasFnAttr("pony.second_stage_call"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsKeepsReleasedCalleesOut)
+{
+  // To release start in caller, the pass walks target. That walk goes past the
+  // calls to pick and pick2 without going into them. After the pass releases
+  // those calls, the walk must not go into the functions that pick and pick2
+  // call.
+  const char* attrs = "noinline \"pony.checked_only\" "
+    "\"pony.virtual_target\"=\"vt\" \"pony.generated\"";
+  const std::string big_call = "  call void @big(ptr %q, ptr %b)\n";
+  const std::string big_method =
+    "  %bd = load ptr, ptr %q, align 8\n"
+    "  %bslot = getelementptr inbounds i8, ptr %bd, i64 8\n"
+    "  %bfn = load ptr, ptr %bslot, align 8\n"
+    "  call void %bfn(ptr %q, ptr %b) \"pony.noalloc\"\n";
+
+  for(const std::string& call : {big_call, big_method})
+  {
+    for(int visits : {1, 2})
+    {
+      std::string ir = std::string(KNOWN_RECEIVER_IR) +
+        "@g_desc = available_externally constant %Desc "
+          "{ ptr null, ptr @target }\n"
+        "@g_inst = available_externally constant %Obj { ptr @g_desc }\n"
+        "@big_desc = available_externally constant %Desc "
+          "{ ptr null, ptr @big }\n"
+        "@big_inst = available_externally constant %Obj { ptr @big_desc }\n"
+        "define void @big(ptr %q, ptr %b) noinline \"pony.generated\" {\n" +
+        padding(300) +
+        "  ret void\n"
+        "}\n"
+        "define void @pick(ptr %p, ptr %q, ptr %b) #0 {\n" + call +
+        "  %tagged = icmp slt ptr %p, null\n"
+        "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+        call_method("t", "\"pony.recorded_call\"=\"m\"") +
+        "  ret void\n"
+        "}\n"
+        "define void @pick2(ptr %p, ptr %q, ptr %b) #0 {\n"
+        "  call void @big2(ptr %b)\n"
+        "  %tagged = icmp slt ptr %p, null\n"
+        "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+        call_method("t", "\"pony.recorded_call\"=\"m\"") +
+        "  ret void\n"
+        "}\n"
+        "define void @big2(ptr %b) noinline \"pony.generated\" {\n" +
+        padding(300) +
+        "  ret void\n"
+        "}\n"
+        "define void @target(ptr %t, ptr %b) " + attrs + " {\n"
+        "  call void @pick(ptr @one_inst, ptr @big_inst, ptr %b) #2\n"
+        "  call void @pick2(ptr @one_inst, ptr @big_inst, ptr %b) #2\n"
+        "  ret void\n"
+        "}\n"
+        "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+        call_method("t", "\"pony.recorded_call\"=\"m\"") +
+        "  ret void\n"
+        "}\n"
+        "define internal void @caller(ptr %b) #1 {\n"
+        "  call void @start(ptr @g_inst, ptr %b) #2\n"
+        "  ret void\n"
+        "}\n";
+      parse(ir.c_str());
+      run_inline_held(visits);
+      EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+      EXPECT_FALSE(has_call("target", "pick")) << call;
+      EXPECT_FALSE(has_call("target", "pick2")) << call;
+      EXPECT_TRUE(has_call("target", "big")) << call;
+      EXPECT_FALSE(has_call("caller", "start")) << call << visits;
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsKeepsMergedCalleesOut)
+{
+  // LLVM merges the calls to big that came with the two calls to pick. The walk
+  // of target for start in caller still must not go into big.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "@g_desc = available_externally constant %Desc { ptr null, ptr @target }\n"
+    "@g_inst = available_externally constant %Obj { ptr @g_desc }\n"
+    "define void @big(ptr %b) noinline \"pony.generated\" {\n" +
+    padding(300) +
+    "  ret void\n"
+    "}\n"
+    "define void @pick(ptr %p, ptr %b) #0 {\n"
+    "  call void @big(ptr %b)\n"
+    "  %tagged = icmp slt ptr %p, null\n"
+    "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %t, ptr %b) noinline \"pony.checked_only\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" {\n"
+    "  %c = load volatile i1, ptr %b\n"
+    "  br i1 %c, label %left, label %right\n"
+    "left:\n"
+    "  call void @pick(ptr @one_inst, ptr %b) #2\n"
+    "  br label %done\n"
+    "right:\n"
+    "  call void @pick(ptr @one_inst, ptr %b) #2\n"
+    "  br label %done\n"
+    "done:\n" +
+    padding(250) +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @start(ptr @g_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  llvm::CGSCCPassManager passes;
+  add_inline_held(passes);
+  passes.addPass(llvm::createCGSCCToFunctionPassAdaptor(llvm::SimplifyCFGPass(
+    llvm::SimplifyCFGOptions().hoistCommonInsts(true))));
+  run_cgscc(std::move(passes));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("target", "pick"));
+  EXPECT_EQ(1u, count_calls("target", "big"));
+  EXPECT_FALSE(has_call("caller", "start"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesThroughConstantArgument)
+{
+  // The pass inlines forward into target, because that call can keep the new
+  // object on the heap. The analysis of start in middle can resolve the
+  // recorded call in forward itself, so the change must not hold start.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "@g_desc = available_externally constant %Desc { ptr null, ptr @target }\n"
+    "@g_inst = available_externally constant %Obj { ptr @g_desc }\n"
+    "define void @forward(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %t, ptr %o) noinline \"pony.checked_only\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" {\n"
+    "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  call void @forward(ptr @one_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define void @middle(ptr %b) \"pony.checked_only\" \"pony.generated\" {\n"
+    "  call void @start(ptr @g_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @middle(ptr %b)\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("target", "forward"));
+  EXPECT_TRUE(has_call("target", "one_target"));
+  EXPECT_FALSE(has_call("middle", "start"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsFollowsResolvedCalls)
+{
+  // The second stage makes the call to deep in target direct. The analysis of
+  // start in middle has to follow that call. It stops at the call in deep.
+  // HeapToStack doesn't run between the stages here, because InstCombine, which
+  // runs before it, would already have made the call direct.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "@var = external global ptr\n"
+    "@deep_desc = constant %Desc { ptr null, ptr @deep }\n"
+    "@deep_inst = constant %Obj { ptr @deep_desc }\n"
+    "define void @deep(ptr %p, ptr %b) noinline \"pony.generated\" {\n"
+    "  %t = load ptr, ptr @var, align 8\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define void @target()" + USER_NOINLINE + "{\n"
+    "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %null = icmp eq ptr @deep_inst, null\n"
+    "  %t = select i1 %null, ptr @two_inst, ptr @deep_inst\n" +
+    call_method("t", "\"pony.noalloc\"") +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  call void @target()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @middle(ptr %b) \"pony.checked_only\" \"pony.generated\" {\n"
+    "  call void @start(ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @middle(ptr %b)\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  using Pass = pony::InlineHeldCheckedTargets;
+  llvm::CGSCCPassManager passes;
+  passes.addPass(Pass(Pass::Stage::First));
+  passes.addPass(Pass(Pass::Stage::Second));
+  run_cgscc(std::move(passes));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("target", "deep"));
+  EXPECT_TRUE(has_call("middle", "start"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsNestedTupleInserts)
+{
+  // LLVM splits the load of a nested tuple from a local into one insertvalue
+  // for each scalar, some with two indices.
+  const char* unpack[] = {
+    "  %i = extractvalue { { ptr, ptr }, i64 } %p, 0\n"
+      "  %t = extractvalue { ptr, ptr } %i, 0\n"
+      "  %b = extractvalue { ptr, ptr } %i, 1\n",
+    "  %t = extractvalue { { ptr, ptr }, i64 } %p, 0, 0\n"
+      "  %b = extractvalue { { ptr, ptr }, i64 } %p, 0, 1\n",
+  };
+
+  for(const char* extracts : unpack)
+  {
+    for(const char* receiver : {"one", "two"})
+    {
+      std::string ir = std::string(KNOWN_RECEIVER_IR) +
+        "define available_externally void @start({ { ptr, ptr }, i64 } %p) #0 "
+        "{\n" + extracts +
+        call_method("t", "\"pony.recorded_call\"=\"m\"") +
+        "  ret void\n"
+        "}\n"
+        "define internal void @caller(ptr %b) #1 {\n"
+        "  %x = insertvalue { { ptr, ptr }, i64 } poison, ptr @" + receiver +
+          "_inst, 0, 0\n"
+        "  %y = insertvalue { { ptr, ptr }, i64 } %x, ptr %b, 0, 1\n"
+        "  %z = insertvalue { { ptr, ptr }, i64 } %y, i64 100, 1\n"
+        "  call void @start({ { ptr, ptr }, i64 } %z) #2\n"
+        "  ret void\n"
+        "}\n";
+      parse(ir.c_str());
+      run_inline_held();
+      EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+      EXPECT_FALSE(has_call("caller", "start")) << ir;
+      EXPECT_TRUE(has_call("caller",
+        (std::string(receiver) + "_target").c_str())) << ir;
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesPastMarkedCall)
+{
+  // The pass inlines helper into target. After a recorded call, the analysis of
+  // start in middle goes past the marked call in helper, so the change must not
+  // hold start.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "@var = external global ptr\n"
+    "@g_desc = available_externally constant %Desc { ptr null, ptr @target }\n"
+    "@g_inst = available_externally constant %Obj { ptr @g_desc }\n"
+    "define void @helper(ptr %p, ptr %b) #3 {\n"
+    "  %m = load ptr, ptr @var, align 8\n"
+    "  %md = load ptr, ptr %m, align 8\n"
+    "  %mslot = getelementptr inbounds i8, ptr %md, i64 8\n"
+    "  %mfn = load ptr, ptr %mslot, align 8\n"
+    "  call void %mfn(ptr %m, ptr null) #6\n"
+    "  %tagged = icmp slt ptr %p, null\n"
+    "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+    call_method("t", "\"pony.noalloc\"") +
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %t, ptr %o)" + USER_NOINLINE + "{\n"
+    "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  call void @helper(ptr @one_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define void @middle(ptr %b) \"pony.checked_only\" \"pony.generated\" {\n"
+    "  call void @start(ptr @g_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @middle(ptr %b)\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("target", "helper"));
+  EXPECT_FALSE(has_call("middle", "start"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesUnkeptObjects)
+{
+  // None of the calls keeps the new object %o. keep_field keeps another object,
+  // and keep_second keeps the other tuple element. HeapToStack moves %o to the
+  // stack before the second stage, so the second stage must not change target.
+  // Inlining the calls would make target too large for the analysis of start in
+  // caller.
+  const std::string field =
+    "  %f = load ptr, ptr %o, align 8\n"
+    "  call void @keep_field(ptr @one_inst, ptr %f)\n";
+  const std::string tuple =
+    "  %p = insertvalue { ptr, i64 } { ptr poison, i64 1 }, ptr %o, 0\n"
+    "  call void @helper(ptr @one_inst, { ptr, i64 } %p, ptr %b)\n";
+  const std::string other_element =
+    "  %p = insertvalue { ptr, ptr } { ptr poison, ptr @one_inst }, ptr %o, 0\n"
+    "  call void @keep_second(ptr @one_inst, { ptr, ptr } %p, ptr %b)\n";
+
+  const std::string field_of_field =
+    "  %f = load ptr, ptr %o, align 8\n"
+    "  %g = load ptr, ptr %f, align 8\n"
+    "  call void @keep_field(ptr @one_inst, ptr %g)\n";
+  const std::string embedded_field =
+    "  %f = load ptr, ptr %o, align 8\n"
+    "  %g = getelementptr inbounds i8, ptr %f, i64 8\n"
+    "  call void @keep_field(ptr @one_inst, ptr %g)\n";
+  // Only simplification after inlining shows that the argument isn't %o.
+  const std::string other_arm =
+    "  %f = call i64 @zero(ptr %b)\n"
+    "  %g = icmp eq i64 %f, 0\n"
+    "  %p = select i1 %g, ptr %b, ptr %o\n"
+    "  call void @keep_field(ptr @one_inst, ptr %p)\n";
+
+  for(const std::string& call : {field, tuple, other_element, field_of_field,
+    embedded_field, other_arm})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@var = external global ptr\n"
+      "@g_desc = available_externally constant %Desc "
+        "{ ptr null, ptr @target }\n"
+      "@g_inst = available_externally constant %Obj { ptr @g_desc }\n"
+      "define void @helper(ptr %t, { ptr, i64 } %p, ptr %b) #3 {\n" +
+      padding(200) + call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define available_externally i64 @zero(ptr %b) #4 {\n"
+      "  ret i64 0\n"
+      "}\n"
+      "define void @keep_field(ptr %t, ptr %b) #3 {\n" +
+      padding(200) +
+      "  store ptr %b, ptr @var, align 8\n" +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define void @keep_second(ptr %t, { ptr, ptr } %p, ptr %b) #3 {\n" +
+      padding(200) +
+      "  %second = extractvalue { ptr, ptr } %p, 1\n"
+      "  store ptr %second, ptr @var, align 8\n" +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define void @target(ptr %t, ptr %b) noinline \"pony.checked_only\" "
+        "\"pony.virtual_target\"=\"vt\" \"pony.generated\" {\n"
+      "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n";
+    std::string calls;
+
+    for(int i = 0; i < 3; i++)
+    {
+      std::string copy = call;
+
+      for(const char* name : {"%f", "%g", "%p"})
+      {
+        for(size_t at = copy.find(name); at != std::string::npos;
+          at = copy.find(name, at + 3))
+          copy.insert(at + 2, std::to_string(i));
+      }
+
+      calls += copy;
+    }
+
+    ir += calls +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %t, ptr %b) #0 {\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  call void @start(ptr @g_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("target", "one_target")) << call;
+    EXPECT_FALSE(has_call("caller", "start")) << call;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsTupleKeepsObject)
+{
+  // store_element stores the element at path. If that isn't the new object,
+  // HeapToStack has already moved the object to the stack, and the second stage
+  // has nothing to do.
+  const std::string flat = "{ ptr, ptr }";
+  const std::string nested = "{ i64, { ptr, ptr } }";
+  const std::tuple<std::string, std::string, const char*, bool> cases[] = {
+    {flat, "  %p = insertvalue { ptr, ptr } poison, ptr %o, 1\n", "1", true},
+    {flat, "  %p = insertvalue { ptr, ptr } { ptr poison, ptr @one_inst }, "
+      "ptr %o, 0\n", "1", false},
+    {nested, "  %p = insertvalue { i64, { ptr, ptr } } poison, ptr %o, 1, 1\n",
+      "1, 1", true},
+    {nested, "  %p = insertvalue { i64, { ptr, ptr } } { i64 1, { ptr, ptr } "
+      "{ ptr poison, ptr @one_inst } }, ptr %o, 1, 0\n", "1, 1", false},
+    {flat, "  %q = insertvalue { ptr, ptr } poison, ptr %o, 1\n"
+      "  %p = select i1 %c, { ptr, ptr } %q, { ptr, ptr } zeroinitializer\n",
+      "1", true},
+  };
+
+  for(const auto& [type, tuple, path, inlined] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@var = external global ptr\n"
+      "define void @store_element(ptr %t, " + type + " %p, ptr %b) #3 {\n"
+      "  %e = extractvalue " + type + " %p, " + path + "\n"
+      "  store ptr %e, ptr @var, align 8\n" +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b, i1 %c) #1 {\n"
+      "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n" + tuple +
+      "  call void @store_element(ptr @one_inst, " + type + " %p, ptr %b)\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(!inlined, has_call("caller", "store_element")) << tuple;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsTupleOfUnkeptObject)
+{
+  // HeapToStack doesn't run first here. The second stage itself has to see that
+  // read_element keeps no element of the tuple.
+  for(bool stores : {false, true})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@var = external global ptr\n"
+      "define void @read_element(ptr %t, { i64, { ptr, ptr } } %p, ptr %b) "
+        "#3 {\n"
+      "  %e = extractvalue { i64, { ptr, ptr } } %p, 1, 1\n" +
+      (stores ? "  store ptr %e, ptr @var, align 8\n" :
+        "  %x = load volatile i64, ptr %e, align 8\n") +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %p = insertvalue { i64, { ptr, ptr } } poison, ptr %o, 1, 1\n"
+      "  call void @read_element(ptr @one_inst, { i64, { ptr, ptr } } %p, "
+        "ptr %b)\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_second_stage();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(!stores, has_call("caller", "read_element"));
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsConstantInlineNeedsChoice)
+{
+  // helper could keep the new object. Inlining it helps if the target of its
+  // call depends on the constant that caller passes.
+  const std::tuple<const char*, const char*, bool> cases[] = {
+    {"  %r = getelementptr i8, ptr %t, i64 0\n", "ptr @one_inst", true},
+    {"  %r = getelementptr i8, ptr @one_inst, i64 0\n", "ptr @one_inst",
+      false},
+    {"  %tagged = icmp slt ptr %t, null\n"
+      "  %r = select i1 %tagged, ptr @two_inst, ptr @one_inst\n",
+      "ptr @one_inst", true},
+    {"  %tagged = icmp slt ptr %t, null\n"
+      "  %r = select i1 %tagged, ptr @two_inst, ptr @one_inst\n",
+      "ptr %u", false},
+  };
+
+  for(const auto& [receiver, arg, inlined] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define available_externally void @helper(ptr %t, ptr %b) #3 {\n" +
+      receiver + call_method("r", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %u) #1 {\n"
+      "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  call void @helper(" + arg + ", ptr %b)\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(!inlined, has_call("caller", "helper")) << receiver << arg;
+    EXPECT_EQ(inlined, has_call("caller", "one_target")) << receiver << arg;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesObjectsForCopies)
+{
+  // HeapToStack can't inspect an imported function. But ResolveCheckedCalls
+  // redirects the calls to the copies, which don't keep the new object.
+  auto imported = [](const std::string& name, const std::string& body,
+    bool has_copy)
+  {
+    std::string ir = "define available_externally void @" + name +
+      "(ptr %t, ptr %o, ptr %b) #0 " + body;
+
+    if(has_copy)
+      ir += "define internal void @" + name + ".copy(ptr %t, ptr %o, ptr %b) "
+        "#0 !pony.noalloc.checked_copy !{ptr @" + name + "} " + body;
+
+    return ir;
+  };
+
+  for(bool has_copy : {false, true})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      imported("inner", "{\n  ret void\n}\n", has_copy) +
+      imported("helper", "{\n" + call_method("t", "\"pony.noalloc\"") +
+        "  call void @inner(ptr %t, ptr %o, ptr %b)\n"
+        "  ret void\n"
+        "}\n", true) +
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  call void @helper(ptr @one_inst, ptr %o, ptr %b)\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(has_copy, has_call("caller", "helper"));
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsObjectInHolder)
+{
+  // start gets the new object from a field of another new object. HeapToStack
+  // moves the holder to the stack first. The pass then has to inline helper to
+  // move the object.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @helper(ptr %t, ptr %b) #3 {\n" +
+    call_method("t", "\"pony.noalloc\"") +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %h) #0 {\n"
+    "  %f = getelementptr i8, ptr %h, i64 8\n"
+    "  %x = load ptr, ptr %f, align 8\n"
+    "  call void @helper(ptr @one_inst, ptr %x)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller() #1 {\n"
+    "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %h = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %f = getelementptr i8, ptr %h, i64 8\n"
+    "  store ptr %o, ptr %f, align 8\n"
+    "  call void @start(ptr %h) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  // HeapToStack can't inspect an imported function.
+  module->getFunction("one_target")->setLinkage(
+    llvm::GlobalValue::ExternalLinkage);
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "helper"));
+  EXPECT_FALSE(has_call("caller", "pony_alloc_small"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsFloatingPoint)
+{
+  // 0.0 / 0.0 is a NaN. Its sign can be different when the program runs, so
+  // the pass must not use it to choose a receiver.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @start(ptr %p, ptr %b) #0 {\n"
+    "  %tagged = icmp slt ptr %p, null\n"
+    "  %x = select i1 %tagged, double 1.0, double 0.0\n"
+    "  %nan = fdiv double %x, %x\n"
+    "  %bits = bitcast double %nan to i64\n"
+    "  %negative = icmp slt i64 %bits, 0\n"
+    "  %t = select i1 %negative, ptr @two_inst, ptr @one_inst\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @start(ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("caller", "start"));
+  EXPECT_FALSE(has_call("caller", "one_target"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsKeepsIndirectCallersSmall)
+{
+  // The pass releases pick in target. Releasing start in middle too can make
+  // middle too large for LLVM to inline into caller. That doesn't matter if
+  // middle is user-noinline.
+  const std::pair<const char*, bool> cases[] = {
+    {"\"pony.checked_only\" \"pony.generated\"", false},
+    {"#1", true},
+  };
+
+  for(const auto& [attrs, released] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @pick(ptr %p, ptr %b) #0 {\n"
+      "  %tagged = icmp slt ptr %p, null\n"
+      "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define void @target(ptr %b) noinline \"pony.checked_only\" "
+        "\"pony.generated\" {\n"
+      "  call void @pick(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %b) #0 {\n"
+      "  call void @target(ptr %b)\n"
+      "  ret void\n"
+      "}\n"
+      "define void @middle(ptr %b) " + attrs + " {\n"
+      "  call void @start(ptr %b) #2\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  call void @middle(ptr %b)\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held(2);
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("target", "pick")) << attrs;
+    EXPECT_EQ(!released, has_call("middle", "start")) << attrs;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsNoallocStep)
+{
+  // step makes a call on the constant that start passes on.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "@step_desc = available_externally constant %Desc { ptr null, ptr @step }\n"
+    "@step_inst = available_externally constant %Obj { ptr @step_desc }\n"
+    "define available_externally void @step(ptr %t, ptr %b) #0 {\n" +
+    call_method("b", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b, ptr %o) #0 {\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %o) #1 {\n"
+    "  call void @start(ptr @step_inst, ptr @one_inst, ptr %o) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+  EXPECT_FALSE(has_call("caller", "step"));
+  EXPECT_TRUE(has_call("caller", "one_target"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsRecursiveHelpers)
+{
+  // Each helper passes its constant on to a recursive call, which stays. LLVM
+  // can't inline self, because it calls itself.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @self(ptr %t, ptr %b) #3 {\n" +
+    call_method("t", "\"pony.noalloc\"") +
+    "  call void @self(ptr %t, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @even(ptr %t, ptr %b) #3 {\n" +
+    call_method("t", "\"pony.noalloc\"") +
+    "  call void @odd(ptr %t, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @odd(ptr %t, ptr %b) #3 {\n" +
+    call_method("t", "\"pony.noalloc\"") +
+    "  call void @even(ptr %t, ptr %b)\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %ctx) #1 {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @self(ptr @one_inst, ptr %b)\n"
+    "  call void @even(ptr @one_inst, ptr %b)\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(2u, count_calls("caller", "one_target"));
+  EXPECT_EQ(1u, count_calls("caller", "self"));
+  EXPECT_EQ(1u, count_calls("caller", "even"));
+  EXPECT_EQ(0u, count_calls("caller", "odd"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsSelectOfEqualValues)
+{
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @start(ptr %t, ptr %u, ptr %b, i1 %c) #0 {\n"
+    "  %s = select i1 %c, ptr %t, ptr %u\n" +
+    call_method("s", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b, i1 %c) #1 {\n"
+    "  call void @start(ptr @one_inst, ptr @one_inst, ptr %b, i1 %c) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @differs(ptr %b, i1 %c) #1 {\n"
+    "  call void @start(ptr @one_inst, ptr @two_inst, ptr %b, i1 %c) #2\n"
+    "  ret void\n"
+    "}\n"
+    "@keep2 = constant [1 x ptr] [ptr @differs]\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+  EXPECT_TRUE(has_call("caller", "one_target"));
+  EXPECT_TRUE(has_call("differs", "start"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReachableLoop)
+{
+  // latch and head are in a loop, and both are reachable, so the phi can have
+  // either value. The cases list the blocks in a different order.
+  const char* loops[] = {
+    "  br i1 %c, label %head, label %merge\n"
+    "head:\n"
+    "  br i1 %c, label %latch, label %merge\n"
+    "latch:\n"
+    "  br i1 %e, label %head, label %merge\n",
+    "  br i1 %c, label %enter, label %merge\n"
+    "latch:\n"
+    "  br i1 %e, label %head, label %merge\n"
+    "head:\n"
+    "  br i1 %c, label %latch, label %merge\n"
+    "enter:\n"
+    "  br label %head\n",
+  };
+
+  for(const char* loop : loops)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @start(ptr %b, i1 %c, i1 %e) #0 {\n"
+      "entry:\n" +
+      loop +
+      "merge:\n"
+      "  %t = phi ptr [ @one_inst, %head ], [ @two_inst, %latch ], "
+        "[ @one_inst, %entry ]\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b, i1 %c, i1 %e) #1 {\n"
+      "  call void @start(ptr %b, i1 %c, i1 %e) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_TRUE(has_call("caller", "start")) << loop;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsConstantInlineNeedsObject)
+{
+  // The pass inlines helper only if helper could keep the new object.
+  const std::tuple<const char*, const char*, bool> cases[] = {
+    {"ptr", "%b", true},
+    {"ptr captures(none)", "%b", false},
+    {"ptr", "null", false},
+  };
+
+  for(const auto& [param, arg, inlined] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @helper(ptr %t, " + param + " %b) #3 {\n" +
+      call_method("t", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %b) #0 {\n"
+      "  call void @helper(ptr @one_inst, ptr " + arg + ")\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %ctx) #1 {\n"
+      "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  call void @start(ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    // HeapToStack doesn't run between the stages here. It would already have
+    // moved an object that helper can't keep.
+    run_first_stage();
+    run_second_stage();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("caller", "start")) << param << " " << arg;
+    EXPECT_EQ(!inlined, has_call("caller", "helper")) << param << " " << arg;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsFirstStageIgnoresChoices)
+{
+  // The first stage releases start, because it doesn't evaluate the selects. If
+  // it did, held would get a different constant in each call, and the analysis
+  // of start would run out of steps.
+  std::string ir = std::string(KNOWN_RECEIVER_IR) + one_insts(6) +
+    "define available_externally void @held(ptr %t, ptr %b) #4 {\n" +
+    padding(100) +
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @start(ptr %t, ptr %b) #0 {\n"
+    "  %tagged = icmp slt ptr %t, null\n";
+
+  for(int i = 0; i < 6; i++)
+  {
+    std::string n = std::to_string(i);
+    ir += "  %k" + n + " = select i1 %tagged, ptr @two_inst, ptr @inst" + n +
+      "\n  call void @held(ptr %k" + n + ", ptr %b)\n";
+  }
+
+  ir += call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b) #1 {\n"
+    "  call void @start(ptr @one_inst, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+  EXPECT_TRUE(has_call("caller", "one_target"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsKnownInteger)
+{
+  std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define void @start({i1, i64} %c, ptr %b) #0 {\n"
+    "  %first = extractvalue {i1, i64} %c, 0\n"
+    "  %t = select i1 %first, ptr @one_inst, ptr @two_inst\n"
+    "  %second = extractvalue {i1, i64} %c, 1\n"
+    "  store volatile i64 %second, ptr %b\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n"
+    "define internal void @caller(ptr %b, i64 %n) #1 {\n"
+    "  %c = insertvalue {i1, i64} { i1 true, i64 poison }, i64 %n, 1\n"
+    "  call void @start({i1, i64} %c, ptr %b) #2\n"
+    "  ret void\n"
+    "}\n";
+  parse(ir.c_str());
+  run_inline_held();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("caller", "start"));
+  EXPECT_TRUE(has_call("caller", "one_target"));
+
+  // The known element must not replace the whole tuple.
+  llvm::Function* caller = module->getFunction("caller");
+  llvm::Value* stored = nullptr;
+
+  for(llvm::Instruction& inst : llvm::instructions(*caller))
+  {
+    if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+      stored = store->getValueOperand();
+  }
+
+  EXPECT_EQ(caller->getArg(1), stored);
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsKnownSwitch)
+{
+  // LLVM doesn't fold the tag test for a global, so only the pass can resolve
+  // what the switch does. The tag of @one_inst is 0. LLVM would turn a switch
+  // with one case into a branch.
+  const std::pair<const char*, const char*> cases[] = {
+    {"0", "one_target"},
+    {"1", "two_target"},
+  };
+
+  for(const auto& [case_value, target] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define void @start(ptr %r, ptr %b) #0 {\n"
+      "  %tagged = icmp slt ptr %r, null\n"
+      "  %tag = zext i1 %tagged to i32\n"
+      "  switch i32 %tag, label %other [ i32 " + case_value +
+        ", label %match i32 7, label %seven ]\n"
+      "match:\n"
+      "  br label %merge\n"
+      "other:\n"
+      "  br label %merge\n"
+      "seven:\n"
+      "  br label %merge\n"
+      "merge:\n"
+      "  %t = phi ptr [ @one_inst, %match ], [ @two_inst, %other ], "
+        "[ null, %seven ]\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_FALSE(has_call("caller", "start")) << case_value;
+
+    for(const char* other : {"one_target", "two_target"})
+      EXPECT_EQ(std::string(other) == target, has_call("caller", other))
+        << case_value << " " << other;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLongBlockChain)
+{
+  // Finding out that the phi's edge from the chain is dead walks back over the
+  // chain. The walk has to stop at its limit, and then no edge counts as dead.
+  for(int length : {200, 1200})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "define available_externally void @helper(ptr %p, ptr %b) #3 {\n"
+      "entry:\n"
+      "  %c = icmp slt ptr %p, null\n"
+      "  br i1 %c, label %b0, label %merge\n" +
+      block_chain(length) +
+      "  br label %merge\n"
+      "merge:\n"
+      "  %fn = phi ptr [ @one_target, %entry ], [ @two_target, %b" +
+        std::to_string(length) + " ]\n"
+      "  call void %fn(ptr %b, ptr %b) \"pony.noalloc\"\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %ctx) #1 {\n"
+      "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  call void @helper(ptr @one_inst, ptr %b)\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(length == 1200, has_call("caller", "helper"));
+    EXPECT_EQ(length == 200, has_call("caller", "one_target"));
+  }
+}
+
+TEST_F(NoAllocIRTest, ExtractFromInsertIntoConstant)
+{
+  // lib/llvm/patches/simplify-extractvalue-constant-base.diff
+  parse(
+    "@g = external global i8\n"
+    "define void @f(ptr %b) {\n"
+    "  %t = insertvalue {ptr, {ptr, i64}} { ptr @g, {ptr, i64} { ptr @g, "
+      "i64 7 } }, ptr %b, 1, 0\n"
+    "  %u = insertvalue {ptr, {ptr, i64}} %t, ptr %b, 0\n"
+    "  ret void\n"
+    "}\n");
+  llvm::Function* f = module->getFunction("f");
+  llvm::Instruction* tuple = &f->getEntryBlock().front();
+  llvm::SimplifyQuery query(module->getDataLayout());
+
+  EXPECT_EQ(module->getNamedValue("g"),
+    llvm::simplifyExtractValueInst(tuple, {0}, query));
+  EXPECT_EQ(f->getArg(0), llvm::simplifyExtractValueInst(tuple, {1, 0}, query));
+  auto* last = llvm::dyn_cast_or_null<llvm::ConstantInt>(
+    llvm::simplifyExtractValueInst(tuple, {1, 1}, query));
+  ASSERT_NE(nullptr, last);
+  EXPECT_EQ(7u, last->getZExtValue());
+  EXPECT_EQ(nullptr, llvm::simplifyExtractValueInst(tuple, {1}, query));
+
+  // Through both insertvalues.
+  llvm::Value* outer = tuple->user_back();
+  EXPECT_EQ(f->getArg(0), llvm::simplifyExtractValueInst(outer, {0}, query));
+  EXPECT_EQ(f->getArg(0), llvm::simplifyExtractValueInst(outer, {1, 0}, query));
+  EXPECT_EQ(last, llvm::simplifyExtractValueInst(outer, {1, 1}, query));
 }
 
 TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
@@ -10378,7 +13322,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
     "attributes #6 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" }\n";
   parse(budget_ir.c_str());
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_first_stage();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_FALSE(has_call("budget_caller", "tiny_held"));
   EXPECT_TRUE(has_call("budget_caller", "two_step_start"));
@@ -10448,7 +13392,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
     "attributes #6 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" }\n";
   parse(diamond_budget_ir.c_str());
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_first_stage();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_FALSE(has_call("diamond_budget_caller", "tiny_held"));
   EXPECT_TRUE(has_call("diamond_budget_caller", "diamond_held_start"));
@@ -10511,7 +13455,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
     "attributes #6 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" }\n";
   parse(upgrade_budget_ir.c_str());
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_first_stage();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_FALSE(has_call("upgrade_budget_caller", "tiny_held"));
   EXPECT_FALSE(has_call("upgrade_budget_caller", "held_ret_alloc"));
@@ -10591,14 +13535,14 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
     "attributes #6 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" }\n";
   parse(recheck_noninv_ir.c_str());
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_first_stage();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_FALSE(has_call("recheck_noninv_budget_caller", "tiny_held"));
   EXPECT_FALSE(has_call("recheck_noninv_budget_caller", "held_store_alloc"));
   EXPECT_FALSE(has_call("recheck_noninv_budget_caller", "three_step_up"));
 
-  // Optional StripInline calls must not starve a later held inline near the
-  // 64-inline per-function cap.
+  // Optional unmarked calls must not use up the inline limit before a later
+  // held call near the 64-inline per-function cap.
   std::string strip_prio_ir =
     "%Desc = type { ptr, ptr }\n"
     "%Obj = type { ptr }\n"
@@ -10650,7 +13594,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
       "\"pony.noalloc\" }\n"
     "attributes #9 = { noinline \"pony.target_reach_noinline\" }\n";
   parse(strip_prio_ir.c_str());
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_first_stage();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_FALSE(has_call("strip_priority_budget_caller", "tiny_held"));
   EXPECT_FALSE(has_call("strip_priority_budget_caller", "strip_prio_start"));
@@ -10743,7 +13687,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
     "attributes #6 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" }\n";
   parse(hop_cap_budget_ir.c_str());
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_first_stage();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_FALSE(has_call("hop_cap_held_budget_hold", "tiny_held"));
   EXPECT_TRUE(has_call("hop_cap_held_budget_hold", "hc_start"));
@@ -10866,7 +13810,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
     "attributes #6 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" }\n";
   parse(inst_budget_ir.c_str());
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_first_stage();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_TRUE(has_call("inst_cap_single_callee", "huge_callee"));
   EXPECT_TRUE(kept("inst_cap_single_callee", "huge_callee"));
@@ -10999,7 +13943,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
     "attributes #6 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" }\n";
   parse(arg_prio_ir.c_str());
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_first_stage();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_FALSE(has_call("arg_priority_inlines_cap", "tiny_held"));
   EXPECT_FALSE(has_call("arg_priority_inlines_cap", "arg_prio_root"));
@@ -11015,7 +13959,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlineBudgetsAndRecheck)
   EXPECT_TRUE(kept("arg_priority_insts_cap", "clean_tr_big"));
 }
 
-TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsEdgeCasesAndInlinedAllocGuards)
+TEST_P(HeldCheckedTargetsCallerTest, EdgeCasesAndInlinedAllocGuards)
 {
   parse(
     "declare ptr @pony_alloc_small(ptr, i32)\n"
@@ -11199,7 +14143,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsEdgeCasesAndInlinedAllocGuards)
       " ptr @pos_gep_index_after_held_inline, "
       " ptr @neg_verified_after_rec_reuse, ptr @pos_tuple_insert_i64, "
       " ptr @pos_two_hop_tuple_bottom_up, ptr @neg_freeze_partial_tuple, "
-      " ptr @neg_nested_tuple_multi_extract, "
+      " ptr @pos_nested_tuple_multi_extract, "
       " ptr @pos_indirect_tr_three_hop, "
       " ptr @neg_indirect_tr_hop_limit, "
       " ptr @neg_same_fn_tr_history, "
@@ -12238,7 +15182,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsEdgeCasesAndInlinedAllocGuards)
     "  call void @tuple_hop_start({ptr, ptr} %ft) #6\n"
     "  ret void\n"
     "}\n"
-    "define internal void @neg_nested_tuple_multi_extract(ptr %b) #4 {\n"
+    "define internal void @pos_nested_tuple_multi_extract(ptr %b) #4 {\n"
     "  %in0 = insertvalue {ptr, ptr} poison, ptr @clean_inst, 0\n"
     "  %in1 = insertvalue {ptr, ptr} %in0, ptr %b, 1\n"
     "  %out0 = insertvalue {{ptr, ptr}, i64} poison, {ptr, ptr} %in1, 0\n"
@@ -12467,7 +15411,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsEdgeCasesAndInlinedAllocGuards)
     "!1 = !{ptr @root_hist_strip_a}\n"
     "!2 = !{ptr @held_step}\n"
     "!3 = !{}\n");
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_stages();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_TRUE(has_call("plain_ni_held_start", "held_step"));
 
@@ -12573,7 +15517,6 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsEdgeCasesAndInlinedAllocGuards)
     {"neg_rec_tr_cycle", "rec_tr_start"},
     {"neg_five_hop_global_rec", "det_start"},
     {"neg_verified_after_rec_reuse", "verified_reuse_start"},
-    {"neg_nested_tuple_multi_extract", "nested_multi_ext_start"},
     {"neg_indirect_tr_hop_limit", "hop_tr_step1"},
     {"neg_same_fn_tr_history", "hop_tr_step1"},
     {"neg_inner_callsite_history", "inner_hist_start"},
@@ -12605,6 +15548,12 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsEdgeCasesAndInlinedAllocGuards)
     {"neg_strip_unmarked_asm", "zero_rec_unmarked_asm"},
     {"neg_inline_fail_arg_restore", "det_start"},
   };
+
+  // Only the second stage follows the multi-index extract.
+  EXPECT_EQ(!GetParam(),
+    has_call("pos_nested_tuple_multi_extract", "nested_multi_ext_start"));
+  EXPECT_EQ(GetParam(),
+    has_call("pos_nested_tuple_multi_extract", "clean_target"));
 
   for(const auto& [caller, callee] : edge_held_cases)
   {
@@ -12643,7 +15592,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsFallbackWithoutCompilerUsed)
     "attributes #6 = { noinline \"pony.target_reach_noinline\" "
       "\"pony.noalloc\" }\n"
     "!0 = !{ptr @det}\n");
-  run_cgscc<pony::InlineHeldCheckedTargets>();
+  run_inline_held();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_FALSE(has_call("caller", "start"));
 }
@@ -12737,7 +15686,8 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReuseAcrossModules)
       "\"pony.noalloc\" }\n"
     "!0 = !{ptr @det}\n";
 
-  pony::InlineHeldCheckedTargets pass;
+  using Pass = pony::InlineHeldCheckedTargets;
+  Pass pass(Pass::Stage::First);
   pony::InlineHeldCheckedTargets moved(std::move(pass));
   pass = std::move(moved);
   llvm::CGSCCPassManager CGPM;

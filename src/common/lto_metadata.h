@@ -79,6 +79,29 @@
 // calls; otherwise it reverts the target back to this snapshot.
 #define PONY_MD_NOALLOC_UNCHECKED "pony.noalloc.unchecked"
 
+// Function metadata. InlineHeldCheckedTargets puts it on a function in which
+// its second stage released a call (see src/libponylto/noalloc_check.h). The
+// first stage uses it to analyze the function's callers as if the call were
+// still held. The operand is an i32, the number of instructions that the code
+// inlined from such calls, and from the calls in that code, had when it was
+// inlined. LLVM can delete some of them later. Up to that many
+// instructions don't count against the limit of either stage's analysis. In the
+// first stage, these are non-call instructions and calls with
+// PONY_ATTR_SECOND_STAGE_CALL. In the second stage, they are only non-call
+// instructions.
+// ResolveCheckedCalls removes the metadata.
+#define PONY_MD_SECOND_STAGE "pony.second_stage"
+
+// Call metadata. The second stage of InlineHeldCheckedTargets puts it on each
+// indirect call whose target it finds, if ponyc generated the target. The stage
+// makes only some of these calls direct itself. LLVM can inline a direct call,
+// and the function could then become too large to be inlined into a caller that
+// needs that. The operand is the target.
+// ResolveCheckedCalls runs after the inliner. It makes the call direct and
+// removes the metadata. The target can't be found then, because LLVM has
+// already dropped the contents of imported objects.
+#define PONY_MD_KNOWN_TARGET "pony.known_target"
+
 // Call metadata. Marks a constructor call whose receiver the call site
 // created.
 #define PONY_MD_NEWCALL "pony.newcall"

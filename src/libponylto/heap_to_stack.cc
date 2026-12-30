@@ -1,8 +1,10 @@
 #include "heap_to_stack.h"
 #include "copy_stack_roots.h"
 #include "gc_calls.h"
+#include "simplify_allocating_functions.h"
 #include "../common/lto_attributes.h"
 #include "../common/lto_metadata.h"
+#include "../common/new_object_checks.h"
 #include "../common/runtime_names.h"
 
 #include <llvm/IR/Module.h>
@@ -1389,11 +1391,16 @@ static bool isExactInspectableCallee(const Function *callee,
 
 // Inspects an exact-definition callee (and bounded transitive exact callees)
 // to prove that `root_path_id` inside argument `root_arg_i` does not escape,
-// return, leak its address, or reach `ponyint_gc_native_store`.
+// return, leak its address, or reach `ponyint_gc_native_store`. `resolve_body`
+// can return another function to inspect in place of a callee.
 static bool calleeDoesNotCaptureArg(const Function *root_callee,
   unsigned root_arg_i, uint32_t root_path_id,
-  const FunctionType *root_call_type, FunctionEscapeCache &cache)
+  const FunctionType *root_call_type, FunctionEscapeCache &cache,
+  function_ref<const Function*(const Function*)> resolve_body = nullptr)
 {
+  if(resolve_body)
+    root_callee = resolve_body(root_callee);
+
   if(!isExactInspectableCallee(root_callee, root_call_type, root_arg_i))
     return false;
 
@@ -1527,6 +1534,9 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
         if(is_scalar && cb->doesNotCapture(arg_i))
           break;
 
+        if(resolve_body)
+          callee = resolve_body(callee);
+
         if(!isExactInspectableCallee(callee, cb->getFunctionType(), arg_i))
           return fail();
 
@@ -1569,6 +1579,33 @@ static bool readsWithoutUsingAddress(const CallBase &call, unsigned arg_i)
 
   CaptureComponents captured = call.getCaptureInfo(arg_i);
   return !capturesAddress(captured) || capturesAddressIsNullOnly(captured);
+}
+
+// Whether the call lets an address in this argument, at path_id, outlive the
+// call or affect its result.
+static bool callCapturesPath(const CallBase &call, const Function *callee,
+  unsigned arg_i, uint32_t path_id, FunctionEscapeCache &cache,
+  function_ref<const Function*(const Function*)> resolve_body = nullptr)
+{
+  const PathKey &key = cache.path_table.get(path_id);
+
+  if(key.path.empty() &&
+    ((!key.is_offset && readsWithoutUsingAddress(call, arg_i)) ||
+      call.doesNotCapture(arg_i)))
+    return false;
+
+  return !calleeDoesNotCaptureArg(callee, arg_i, path_id,
+    call.getFunctionType(), cache, resolve_body);
+}
+
+bool callCapturesArg(const CallBase &call, const Function *callee,
+  unsigned arg_i, ArrayRef<unsigned> path,
+  function_ref<const Function*(const Function*)> resolve_body)
+{
+  FunctionEscapeCache cache;
+  uint32_t path_id = cache.path_table.intern(
+    PathKey{ElemPath(path.begin(), path.end()), false});
+  return callCapturesPath(call, callee, arg_i, path_id, cache, resolve_body);
 }
 
 static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
@@ -1650,20 +1687,13 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
           return false;
         }
 
-        if(is_scalar)
-        {
-          if(!is_offset && readsWithoutUsingAddress(call, arg_i))
-            break;
+        if(is_scalar && !is_offset &&
+          (inst->getMetadata(PONY_MD_NEWCALL) != nullptr) &&
+          !readsWithoutUsingAddress(call, arg_i))
+          new_calls.insert(inst);
 
-          if(!is_offset && (inst->getMetadata(PONY_MD_NEWCALL) != nullptr))
-            new_calls.insert(inst);
-
-          if(call.doesNotCapture(arg_i))
-            break;
-        }
-
-        if(!calleeDoesNotCaptureArg(callee, arg_i, path_id,
-            call.getFunctionType(), cache))
+        if(callCapturesPath(call, call.getCalledFunction(), arg_i, path_id,
+          cache))
         {
           printTransform(alloc, "captured allocation");
           printTransform(inst, "captured here (call arg)");
@@ -1946,6 +1976,14 @@ bool runHeapToStackOnFunction(Function &f, FunctionAnalysisManager &FAM)
     return false;
 
   return runHeapToStackOnFunctionImpl(f, FAM, nullptr);
+}
+
+void addHeapToStackPasses(CGSCCPassManager &PM)
+{
+  PM.addPass(createCGSCCToFunctionPassAdaptor(SimplifyAllocatingFunctions()));
+  PM.addPass(createCGSCCToFunctionPassAdaptor(
+    RemoveNativeStoreChecksOfNewObjects()));
+  PM.addPass(HeapToStack());
 }
 
 PreservedAnalyses HeapToStack::run(LazyCallGraph::SCC &C,

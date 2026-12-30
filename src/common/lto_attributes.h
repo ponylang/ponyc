@@ -178,6 +178,19 @@
 // \noalloc\ function with a checked copy exposing no calls NoAllocCheck
 // records or rejects, then removes any remaining
 // PONY_ATTR_TARGET_REACH_NOINLINE marker.
+//
+// In a user-noinline function, InlineHeldCheckedTargets also resolves targets
+// through comparisons, branches and arithmetic on constants. See its second
+// stage in src/libponylto/noalloc_check.h.
 #define PONY_ATTR_TARGET_REACH_NOINLINE "pony.target_reach_noinline"
+
+// Call-site attribute. InlineHeldCheckedTargets puts it on each call in code
+// inlined from a call that its second stage released, or from a call that has
+// this attribute. The first stage skips these calls when it analyzes the
+// callers of the function. The second stage works on these calls next, to make
+// them direct or to inline them. This is an attribute and not metadata, because
+// SimplifyCFG drops unknown metadata when it merges identical calls.
+// ResolveCheckedCalls removes it.
+#define PONY_ATTR_SECOND_STAGE_CALL "pony.second_stage_call"
 
 #endif
