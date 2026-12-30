@@ -22538,6 +22538,8 @@ TEST_F(IftypeTest, OpenIftypePreservedAndClosedArrowIsectTransitive)
       &stopped, &opt);
     ASSERT_FALSE(ok);
     ASSERT_TRUE(stopped);
+  }
+}
 
 TEST_F(IftypeTest, GuardThatMentionsThisAgreesAcrossReorderedOpenUnion)
 {

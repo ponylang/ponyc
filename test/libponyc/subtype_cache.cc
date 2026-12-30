@@ -565,7 +565,8 @@ TEST_F(SubtypeCacheTest, DispatchThisReceiverDistinguishes)
   ast_append(this_val, ast_dup(t_val));
 
   subtype_cache_clear();
-  subtype_cache_insert(this_ref, this_ref, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(this_ref, this_ref, 0, true, false,
+    CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(this_ref, this_ref, 0, &out));
@@ -588,7 +589,7 @@ TEST_F(SubtypeCacheTest, DispatchThisKeptDistinguishes)
   ast_append(kept, ast_dup(t_ref));
 
   subtype_cache_clear();
-  subtype_cache_insert(plain, plain, 0, true, CACHE_UNCONDITIONAL);
+  subtype_cache_insert(plain, plain, 0, true, false, CACHE_UNCONDITIONAL);
 
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(plain, plain, 0, &out));
