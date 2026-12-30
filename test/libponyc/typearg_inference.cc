@@ -12467,6 +12467,9 @@ TEST_F(TypeArgInferenceTest, DefaultKept_TypeArgsAgree)
     {"R[U8, String]", "R[U8, U16]"},
     {"Array[R[U8, String]]", "Array[R[U8, U16]]"},
 
+    // ponyc can't tell if these have the same viewpoint origins.
+    {"View[U8, String]", "View[U8, U16]"},
+
     // Each constraint names the Y of the lambda type around it, so ponyc can't
     // tell if these are the same.
     {"Grow[U8, String]", "Grow[U8, U16]"},
@@ -12480,6 +12483,7 @@ TEST_F(TypeArgInferenceTest, DefaultKept_TypeArgsAgree)
   {
     std::string src = std::string(loose_x_types) +
       "type Grow[X, Z] is (None | {[Y: Array[X]](Y): Array[Grow[Y, Z]]})\n"
+      "type View[X, Z] is (None | {[Y](Y, box->X): Array[View[Y, Z]]})\n"
       "primitive Op[P: Any #any]\n"
       "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
       "    z: " Z_TYPE ", w: Array[Y]): (X | None)\n"

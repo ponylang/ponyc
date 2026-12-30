@@ -9291,9 +9291,9 @@ TEST_F(ViewpointOriginTest, NonRegularRecursiveAliasesAndLambdaLocalOrigins)
     type_of("wrap_a"), type_of("wrap_b"), &opt));
   EXPECT_FALSE(viewpoint_erases_declared_unsat_origin(
     type_of("wrap_a"), type_of("wrap_a2"), &opt));
-  EXPECT_FALSE(viewpoint_same_declared_unsat_origins(
+  EXPECT_EQ(GUARD_REL_INDETERMINATE, viewpoint_same_declared_unsat_origins(
     type_of("wrap_a"), type_of("wrap_b"), &opt));
-  EXPECT_TRUE(viewpoint_same_declared_unsat_origins(
+  EXPECT_EQ(GUARD_REL_YES, viewpoint_same_declared_unsat_origins(
     type_of("wrap_a"), type_of("wrap_a2"), &opt));
   EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
     type_of("nested_alias_lam_u"), any_v, &opt));
@@ -9302,14 +9302,17 @@ TEST_F(ViewpointOriginTest, NonRegularRecursiveAliasesAndLambdaLocalOrigins)
   {
     const char* sub;
     const char* super;
+    guard_rel_t same;
   };
 
+  // Wrap and Wrap2 have a type parameter, and the lambda type in each of them
+  // is a generic one. ponyc can't tell which origins such a type has.
   const pair_case_t pairs[] = {
-    {"lam_two", "lam_one"},
-    {"tup_two", "tup_one"},
-    {"lam_nested", "lam_outer"},
-    {"wraps_uv", "wraps_u_only"},
-    {"wraps_uw", "wraps_u_only"},
+    {"lam_two", "lam_one", GUARD_REL_NO},
+    {"tup_two", "tup_one", GUARD_REL_NO},
+    {"lam_nested", "lam_outer", GUARD_REL_NO},
+    {"wraps_uv", "wraps_u_only", GUARD_REL_INDETERMINATE},
+    {"wraps_uw", "wraps_u_only", GUARD_REL_INDETERMINATE},
   };
 
   for(const auto& p : pairs)
@@ -9318,7 +9321,8 @@ TEST_F(ViewpointOriginTest, NonRegularRecursiveAliasesAndLambdaLocalOrigins)
     ast_t* sub_ty = type_of(p.sub);
     ast_t* super_ty = type_of(p.super);
     EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(sub_ty, super_ty, &opt));
-    EXPECT_FALSE(viewpoint_same_declared_unsat_origins(sub_ty, super_ty, &opt));
+    EXPECT_EQ(p.same,
+      viewpoint_same_declared_unsat_origins(sub_ty, super_ty, &opt));
 
     ast_t* joined = type_join(&opt, TK_UNIONTYPE, false, sub_ty, super_ty);
     ASSERT_NE((void*)NULL, joined);
@@ -9639,16 +9643,16 @@ TEST_F(ViewpointOriginTest, SelfUnfoldLambdaAliasArgsAndNonReboundOrigins)
   EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
     type_of("wa_alias_only"), any_v, &opt));
 
-  EXPECT_TRUE(viewpoint_same_declared_unsat_origins(
+  EXPECT_EQ(GUARD_REL_YES, viewpoint_same_declared_unsat_origins(
     type_of("box_bad"), type_of("box_alias_bad"), &opt));
   EXPECT_FALSE(viewpoint_erases_declared_unsat_origin(
     type_of("box_bad"), type_of("box_alias_bad"), &opt));
-  EXPECT_TRUE(viewpoint_same_declared_unsat_origins(
+  EXPECT_EQ(GUARD_REL_YES, viewpoint_same_declared_unsat_origins(
     type_of("u_lr"), type_of("u_rl"), &opt));
   EXPECT_FALSE(viewpoint_erases_declared_unsat_origin(
     type_of("u_lr"), type_of("u_rl"), &opt));
 
-  EXPECT_FALSE(viewpoint_same_declared_unsat_origins(
+  EXPECT_EQ(GUARD_REL_NO, viewpoint_same_declared_unsat_origins(
     type_of("lit_a"), type_of("lit_b"), &opt));
   EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
     type_of("lit_a"), type_of("lit_b"), &opt));

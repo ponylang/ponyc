@@ -6,6 +6,7 @@
 #include "../ast/ast.h"
 #include "../pass/pass.h"
 #include "cap.h"
+#include "guard.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -1093,13 +1094,14 @@ bool viewpoint_erases_declared_unsat_origin(ast_t* before_type,
   ast_t* after_type, pass_opt_t* opt);
 
 /**
- * Symmetric check of viewpoint_erases_declared_unsat_origin: returns true if
- * `a` and `b` carry the same tracked viewpoint origins both overall and
- * outside nominal type arguments and lambda interface signatures (using the
- * same conservative rule for non-identical trees with method type parameters
- * of parameterized lambdas or incomplete alias or lambda walks).
+ * Symmetric check of viewpoint_erases_declared_unsat_origin: whether `a` and
+ * `b` carry the same tracked viewpoint origins both overall and outside nominal
+ * type arguments and lambda interface signatures. GUARD_REL_INDETERMINATE for
+ * what that function treats conservatively as erased: non-identical trees with
+ * method type parameters of parameterized lambdas or incomplete alias or lambda
+ * walks.
  */
-bool viewpoint_same_declared_unsat_origins(ast_t* a, ast_t* b,
+guard_rel_t viewpoint_same_declared_unsat_origins(ast_t* a, ast_t* b,
   pass_opt_t* opt);
 
 /**

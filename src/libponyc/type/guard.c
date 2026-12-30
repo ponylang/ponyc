@@ -6569,9 +6569,12 @@ typedef struct guard_shared_t
   // The newest one that agrees.
   guard_finished_t* finished_agree;
 
-  // The work that is left for finding pairs in `finished` that name type
-  // parameters of lambda types. Many of those can have the same hash. If it's
-  // used up, such pairs are compared again.
+  // The work that is left for guard_renamed_pair, which also uses it for pairs
+  // that turn out not to match. There can be many of those: all type parameters
+  // of lambda types have the same hash, and the constraints of an alias can
+  // grow at each level. If it's used up, a pair that names type parameters of
+  // lambda types is compared again, unless the same pair is already being
+  // compared inside the same lambda types.
   size_t search;
 
   // A list of each guard_binders_t that has `keep` set and whose comparison has
@@ -13492,14 +13495,12 @@ static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
   for(const guard_alias_pair_t* p = with->aliases; p != NULL; p = p->outer)
   {
     // An alias that only passes on type parameters of the same lambda types
-    // gets back to the same tree. Otherwise, guard_renamed_pair uses up `work`
-    // even if the pair doesn't match, because an alias whose type arguments
-    // grow could take very long to reach the limit: its constraints grow too,
-    // and each pair is compared with all those around it.
+    // gets back to the same tree.
     if((p->types.binders == binders) ?
       (guard_same_tree(a, p->types.a, NULL) &&
         guard_same_tree(b, p->types.b, NULL)) :
-      guard_renamed_pair(a, b, binders, &p->types, with, &with->shared->work))
+      ((with->shared->search > 0) && guard_renamed_pair(a, b, binders,
+        &p->types, with, &with->shared->search)))
       return true;
 
     size++;
@@ -15093,11 +15094,8 @@ guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
 {
   guard_rel_t rel = guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
 
-  if((rel == GUARD_REL_YES) &&
-    !viewpoint_same_declared_unsat_origins(a, b, opt))
-    return GUARD_REL_NO;
-
-  return rel;
+  return (rel == GUARD_REL_YES) ?
+    viewpoint_same_declared_unsat_origins(a, b, opt) : rel;
 }
 
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
@@ -15116,8 +15114,10 @@ guard_rel_t guard_equivalent_types_merge_as_written_3val(ast_t* a, ast_t* b,
 
   guard_rel_t agree = guard_types_agree_in(a, b, AGREE_MERGE_EQUIVALENT, opt);
 
+  // If ponyc can't tell whether the viewpoint origins are the same, the two
+  // stay separate types, as in viewpoint_erases_declared_unsat_origin.
   if((agree == GUARD_REL_NO) ||
-    viewpoint_same_declared_unsat_origins(a, b, opt))
+    (viewpoint_same_declared_unsat_origins(a, b, opt) == GUARD_REL_YES))
     return agree;
 
   return GUARD_REL_NO;

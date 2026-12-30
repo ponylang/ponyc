@@ -20146,9 +20146,10 @@ TEST_F(TraitsTest, InheritedIftypeGuardsWithManyTypeParametersInAUnion)
 TEST_F(TraitsTest, InheritedIftypeGuardsWithAliasThatRotatesTypeParameters)
 {
   // R and S get back to the first type arguments after 32 openings. The type
-  // parameters only differ at the end of a chain of constraints. All openings
-  // are inside the same generic lambda type, so comparing them doesn't have to
-  // look at the constraints.
+  // parameters only differ at the end of a chain of constraints, and following
+  // those for every pair of openings is too much work. ponyc doesn't need to:
+  // all openings are inside the same generic lambda type. The T of the second
+  // body also names the type parameter of a new one at each opening.
   const char* types[] = {"U8", "U16", "U32", "U64", "I8", "I16"};
   std::string params;
   std::string args;
@@ -20174,23 +20175,37 @@ TEST_F(TraitsTest, InheritedIftypeGuardsWithAliasThatRotatesTypeParameters)
     }
   }
 
-  std::string src = "class val K[A, B]\n";
+  struct { const char* start; const char* end; } bodies[] =
+  {
+    {"{(X0): Array[", "]}"},
+    {"{[Y](X0): T[Y, ", "]}"}
+  };
 
-  for(std::string alias : {"R", "S"})
-    src += "type " + alias + "[" + declared + "] is (None | {(X0): Array[" +
-      alias + "[" + rotated + "X0]]})\n";
+  for(const auto& body : bodies)
+  {
+    std::string src =
+      "class val K[A, B]\n"
+      "type T[A, B] is (A, Array[B])\n";
 
-  src +=
-    "trait T1\n"
-    "  fun f[A: Any #any](): U8\n"
-    "  fun f[A: Any #any](): U8 iftype A <:\n"
-    "    {[" + params + "Q](Q): R[" + args + "]}\n"
-    "trait T2\n"
-    "  fun f[A: Any #any](): U8\n"
-    "  fun f[A: Any #any](): U8 iftype A <:\n"
-    "    {[" + params + "Q](Q): S[" + args + "]}\n"
-    "trait T3 is (T1 & T2)\n";
-  DO(test_compile(src.c_str(), "traits"));
+    for(std::string alias : {"R", "S"})
+      src += "type " + alias + "[" + declared + "] is (None | " + body.start +
+        alias + "[" + rotated + "X0]" + body.end + ")\n";
+
+    src +=
+      "trait T1\n"
+      "  fun f[A: Any #any](): U8\n"
+      "  fun f[A: Any #any](): U8 iftype A <:\n"
+      "    {[" + params + "Q](Q): R[" + args + "]}\n"
+      "trait T2\n"
+      "  fun f[A: Any #any](): U8\n"
+      "  fun f[A: Any #any](): U8 iftype A <:\n"
+      "    {[" + params + "Q](Q): S[" + args + "]}\n"
+      "trait T3 is (T1 & T2)\n";
+    SCOPED_TRACE(body.start);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "traits"));
+  }
 }
 
 TEST_F(TraitsTest, InheritedIftypeConstraintsWithGenericLambdaInsideItself)
