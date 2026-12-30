@@ -22,10 +22,15 @@
 
 // Whether `t` drops `member` for `other`, neither of which is itself a `t`.
 // With `narrower`, `member` is already known to be a subtype of `other`, or in
-// an intersection, `other` to be a subtype of `member`.
+// an intersection, `other` to be a subtype of `member`. When `indeterminate` is
+// non-NULL, initializes `*indeterminate` to false and sets `*indeterminate` to
+// true if a subtype check stopped before deciding.
 static bool drops_one_member(token_id t, ast_t* member, ast_t* other,
-  bool narrower, pass_opt_t* opt)
+  bool narrower, bool* indeterminate, pass_opt_t* opt)
 {
+  if(indeterminate != NULL)
+    *indeterminate = false;
+
   if(type_same_tree(member, other))
     return true;
 
@@ -34,42 +39,89 @@ static bool drops_one_member(token_id t, ast_t* member, ast_t* other,
   ast_t* sub = is_union ? member : other;
   ast_t* super = is_union ? other : member;
 
-  if(!narrower && !is_subtype_exact_dontcare(sub, super, opt))
-    return false;
+  if(!narrower)
+  {
+    bool stopped = false;
 
-  return !is_subtype_exact_dontcare(super, sub, opt) ||
-    guard_equivalent_types_merge(sub, super, opt);
+    if(!is_subtype_exact_dontcare_noting_guard(sub, super, &stopped, opt))
+    {
+      if(stopped && (indeterminate != NULL))
+        *indeterminate = true;
+
+      return false;
+    }
+  }
+
+  bool rev_stopped = false;
+
+  if(is_subtype_exact_dontcare_noting_guard(super, sub, &rev_stopped, opt))
+    return guard_equivalent_types_merge(sub, super, opt);
+
+  if(rev_stopped)
+  {
+    if(indeterminate != NULL)
+      *indeterminate = true;
+
+    return false;
+  }
+
+  return true;
 }
 
-bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
-  pass_opt_t* opt)
+bool typeexpr_drops_member_noting_indeterminate(token_id t, ast_t* member,
+  ast_t* other, bool* indeterminate, pass_opt_t* opt)
 {
   pony_assert((t == TK_UNIONTYPE) || (t == TK_ISECTTYPE));
+
+  if(indeterminate != NULL)
+    *indeterminate = false;
 
   // If every member is dropped, then the whole type is a subtype of `other`, or
   // a supertype in an intersection. So the members of a type that fails this
   // check don't have to be collected.
   bool is_union = t == TK_UNIONTYPE;
+  bool stopped = false;
 
-  if(!is_subtype_exact_dontcare(is_union ? member : other,
-    is_union ? other : member, opt))
+  if(!is_subtype_exact_dontcare_noting_guard(is_union ? member : other,
+    is_union ? other : member, &stopped, opt))
+  {
+    if(stopped && (indeterminate != NULL))
+      *indeterminate = true;
+
     return false;
+  }
 
   astlist_t* members = NULL;
   astlist_t* others = NULL;
   astlist_t* owned = NULL;
   guard_typeexpr_members(member, t, &members, &owned);
   guard_typeexpr_members(other, t, &others, &owned);
-  bool drops = true;
+  bool definite_false = false;
+  bool any_indet = false;
 
-  for(astlist_t* m = members; drops && (m != NULL); m = astlist_next(m))
+  for(astlist_t* m = members; !definite_false && (m != NULL);
+    m = astlist_next(m))
   {
-    drops = false;
+    bool m_drops = false;
+    bool m_indet = false;
 
-    for(astlist_t* o = others; !drops && (o != NULL); o = astlist_next(o))
+    for(astlist_t* o = others; !m_drops && (o != NULL); o = astlist_next(o))
     {
       bool whole = (astlist_data(m) == member) && (astlist_data(o) == other);
-      drops = drops_one_member(t, astlist_data(m), astlist_data(o), whole, opt);
+      bool o_indet = false;
+      m_drops = drops_one_member(t, astlist_data(m), astlist_data(o), whole,
+        &o_indet, opt);
+
+      if(o_indet)
+        m_indet = true;
+    }
+
+    if(!m_drops)
+    {
+      if(m_indet)
+        any_indet = true;
+      else
+        definite_false = true;
     }
   }
 
@@ -80,7 +132,23 @@ bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
     ast_free_unattached(astlist_data(o));
 
   astlist_free(owned);
-  return drops;
+
+  if(!definite_false && any_indet)
+  {
+    if(indeterminate != NULL)
+      *indeterminate = true;
+
+    return false;
+  }
+
+  return !definite_false;
+}
+
+bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
+  pass_opt_t* opt)
+{
+  return typeexpr_drops_member_noting_indeterminate(t, member, other, NULL,
+    opt);
 }
 
 bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt)
@@ -302,45 +370,63 @@ static bool has_tuple(ast_t* type)
   }
 }
 
-static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append)
+static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append,
+  join_t* join)
 {
   // A tuple joined from `append` and members of `ast`, or NULL.
   ast_t* joined = NULL;
   ast_t* child = ast_child(ast);
+  bool saw_indet = false;
 
   while(child != NULL)
   {
     ast_t* next = ast_sibling(child);
+    bool indet_ac = false;
+    bool indet_ca = false;
 
-    if(typeexpr_drops_member(TK_UNIONTYPE, append, child, opt))
+    if(typeexpr_drops_member_noting_indeterminate(TK_UNIONTYPE, append, child,
+      (join != NULL) ? &indet_ac : NULL, opt))
     {
       ast_free_unattached(joined);
       return;
     }
 
-    if(typeexpr_drops_member(TK_UNIONTYPE, child, append, opt))
+    if(typeexpr_drops_member_noting_indeterminate(TK_UNIONTYPE, child, append,
+      (join != NULL) ? &indet_ca : NULL, opt))
     {
       ast_remove(child);
-    } else if(are_equivalent_tuples(child, append, opt)) {
-      // Code can't use an element of a union of tuples. One tuple has the
-      // values of both, unless an element can't be in a union.
-      ast_t* both = join_tuples(opt, TK_UNIONTYPE, false, false, child,
-        append);
-
-      if(both != NULL)
+    } else {
+      if(are_equivalent_tuples(child, append, opt))
       {
-        // Start again: `both` can be joined with a member that `append`
-        // couldn't be joined with.
-        ast_free_unattached(joined);
-        joined = both;
-        append = both;
-        ast_remove(child);
-        next = ast_child(ast);
+        // Code can't use an element of a union of tuples. One tuple has the
+        // values of both, unless an element can't be in a union.
+        ast_t* both = join_tuples(opt, TK_UNIONTYPE, false, false, child,
+          append);
+
+        if(both != NULL)
+        {
+          // Start again: `both` can be joined with a member that `append`
+          // couldn't be joined with.
+          ast_free_unattached(joined);
+          joined = both;
+          append = both;
+          ast_remove(child);
+          next = ast_child(ast);
+          saw_indet = false;
+          child = next;
+          continue;
+        }
       }
+
+      if(indet_ac || indet_ca)
+        saw_indet = true;
     }
 
     child = next;
   }
+
+  if((join != NULL) && saw_indet)
+    join->conflict = true;
 
   // Dup `append` unless this made it: see type_typeexpr's input-preservation
   // invariant.
@@ -351,31 +437,48 @@ static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
   join_t* join)
 {
   ast_t* child = ast_child(ast);
+  bool saw_indet = false;
 
   while(child != NULL)
   {
     ast_t* next = ast_sibling(child);
+    bool indet_ac = false;
+    bool indet_ca = false;
 
-    if(typeexpr_drops_member(TK_ISECTTYPE, append, child, opt))
+    if(typeexpr_drops_member_noting_indeterminate(TK_ISECTTYPE, append, child,
+      (join != NULL) ? &indet_ac : NULL, opt))
       return;
 
-    if(typeexpr_drops_member(TK_ISECTTYPE, child, append, opt))
+    if(typeexpr_drops_member_noting_indeterminate(TK_ISECTTYPE, child, append,
+      (join != NULL) ? &indet_ca : NULL, opt))
     {
       ast_remove(child);
-    } else if(are_equivalent_tuples(child, append, opt)) {
-      ast_t* joined = join_tuples(opt, TK_ISECTTYPE,
-        (join != NULL) && join->is_param, false, child, append);
+    } else {
+      if(are_equivalent_tuples(child, append, opt))
+      {
+        ast_t* joined = join_tuples(opt, TK_ISECTTYPE,
+          (join != NULL) && join->is_param, false, child, append);
 
-      if(joined != NULL)
-        ast_replace(&child, joined);
-      else if(join != NULL)
-        join->conflict = true;
+        if(joined != NULL)
+          ast_replace(&child, joined);
+        else if(join != NULL)
+          join->conflict = true;
 
-      return;
+        if((join != NULL) && saw_indet)
+          join->conflict = true;
+
+        return;
+      }
+
+      if(indet_ac || indet_ca)
+        saw_indet = true;
     }
 
     child = next;
   }
+
+  if((join != NULL) && saw_indet)
+    join->conflict = true;
 
   // Always dup `append`: see type_typeexpr's input-preservation invariant.
   ast_append(ast, ast_dup(append));
@@ -384,10 +487,10 @@ static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
 // Adds `append` to `ast`, a union or an intersection. If `join` isn't NULL,
 // this is for type_join: a member goes if another one is more specific (see
 // guard_type_is_more_specific). join->conflict is set when that can't be
-// decided for a member, unless another member is more specific than `append`.
-// For an intersection, it is also set when `append` has a tuple that is
-// equivalent to one in `ast` and can't be joined with it. The one in `ast`
-// stays then.
+// decided for a member, or when member subsumption stops as indeterminate,
+// unless another member is more specific than or drops `append`. For an
+// intersection, it is also set when `append` has a tuple that is equivalent to
+// one in `ast` and can't be joined with it. The one in `ast` stays then.
 static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
   bool is_union, join_t* join)
 {
@@ -414,7 +517,7 @@ static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
   }
 
   if(is_union)
-    append_one_to_union(opt, ast, append);
+    append_one_to_union(opt, ast, append, join);
   else
     append_one_to_isect(opt, ast, append, join);
 }
@@ -860,7 +963,7 @@ ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 // Adds each of `types` that isn't equivalent to one of `others`, and that is a
 // subtype of `other`, which has those, to `result`, a union.
 static void add_unmatched(pass_opt_t* opt, ast_t* result, astlist_t* types,
-  astlist_t* others, ast_t* other)
+  astlist_t* others, ast_t* other, join_t* join)
 {
   for(astlist_t* m = types; m != NULL; m = astlist_next(m))
   {
@@ -871,7 +974,7 @@ static void add_unmatched(pass_opt_t* opt, ast_t* result, astlist_t* types,
       matched = types_are_equivalent(type, astlist_data(o), opt);
 
     if(!matched && is_subtype_exact_dontcare(type, other, opt))
-      append_one_to_union(opt, result, type);
+      append_one_to_union(opt, result, type, join);
   }
 }
 
@@ -926,8 +1029,8 @@ static ast_t* intersect_unions(pass_opt_t* opt, bool is_param, ast_t* a,
     }
   }
 
-  add_unmatched(opt, result, a_members, b_members, b);
-  add_unmatched(opt, result, b_members, a_members, a);
+  add_unmatched(opt, result, a_members, b_members, b, &join);
+  add_unmatched(opt, result, b_members, a_members, a, &join);
   bool conflict = join.conflict && !(is_param &&
     is_subtype_exact_dontcare(a, result, opt) &&
     is_subtype_exact_dontcare(b, result, opt));
@@ -957,19 +1060,39 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, bool is_param,
   bool is_union = t == TK_UNIONTYPE;
 
   if(!is_union && (ast_id(a) == TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE) &&
-    (ast_childcount(a) == ast_childcount(b)) &&
-    !typeexpr_drops_member(t, a, b, opt) &&
-    !typeexpr_drops_member(t, b, a, opt))
-    return join_tuples(opt, t, is_param, false, a, b);
+    (ast_childcount(a) == ast_childcount(b)))
+  {
+    bool indet_ab = false;
+    bool indet_ba = false;
+    bool drops_ab = typeexpr_drops_member_noting_indeterminate(t, a, b,
+      &indet_ab, opt);
+    bool drops_ba = !drops_ab && typeexpr_drops_member_noting_indeterminate(t,
+      b, a, &indet_ba, opt);
+
+    if(!drops_ab && !drops_ba)
+    {
+      if(indet_ab || indet_ba)
+        return NULL;
+
+      return join_tuples(opt, t, is_param, false, a, b);
+    }
+  }
 
   // Two equivalent tuples can become a third one.
   if(!has_tuple(a) || !has_tuple(b))
   {
-    if(typeexpr_drops_member(t, b, a, opt))
+    bool indet_ba = false;
+
+    if(typeexpr_drops_member_noting_indeterminate(t, b, a, &indet_ba, opt))
       return ast_dup(a);
 
-    if(typeexpr_drops_member(t, a, b, opt))
+    bool indet_ab = false;
+
+    if(typeexpr_drops_member_noting_indeterminate(t, a, b, &indet_ab, opt))
       return ast_dup(b);
+
+    if(indet_ba || indet_ab)
+      return NULL;
   }
 
   ast_t* joined;

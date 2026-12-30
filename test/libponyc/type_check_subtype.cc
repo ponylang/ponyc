@@ -5,6 +5,7 @@
 #include <type/subtype_cache.h>
 #include <type/alias.h>
 #include <type/assemble.h>
+#include <pass/expr.h>
 #include <type/cap.h>
 #include <type/guard.h>
 #include <type/type_assume.h>
@@ -10645,5 +10646,299 @@ TEST_F(SubTypeTest, ViewpointSubtypeErrorNamesFailingInstanceNotSyntheticTuple)
     const char** frames[] = {frame0, frame0, NULL};
 
     DO(test_expected_error_frames(src, "expr", errs, frames));
+  }
+}
+
+TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
+{
+  const char* defs =
+    "interface Super[A: Any #any]\n"
+    "  fun f(): Super[Array[A] val]\n"
+    "interface Sub[A: Any #any] is Super[A]\n"
+    "  fun f(): Sub[Array[A] val]\n"
+    "interface Extra1\n"
+    "  fun e1()\n"
+    "interface Extra2\n"
+    "  fun e2()\n"
+    "interface Bottom[A: Any #any] is Sub[A]\n"
+    "  fun f(): Sub[Array[A] val]\n"
+    "  fun extra()\n"
+    "class Impl[A: Any #any] is Bottom[A]\n"
+    "  new create() => None\n"
+    "  fun f(): Sub[Array[A] val] => Impl[Array[A] val]\n"
+    "  fun extra() => None\n"
+    "class Impl2[A: Any #any] is Super[A]\n"
+    "  new create() => None\n"
+    "  fun f(): Super[Array[A] val] => Impl2[Array[A] val]\n"
+    "class Foo\n"
+    "  new ref create() => None\n";
+
+  // Direct API checks.
+  {
+    std::string src = std::string(defs) +
+      "type IndetUnion is (Sub[U8] val | Super[U8] val)\n"
+      "type AliasA is (Sub[U8] val | Super[U8] val | Impl[U8] iso^)\n"
+      "class User\n"
+      "  fun f[X: (Super[U8] val | U8 val)](\n"
+      "    s: Sub[U8] val, t: Super[U8] val, u: IndetUnion,\n"
+      "    ub: (IndetUnion | Any box),\n"
+      "    ub_keep: (IndetUnion | Any box | Foo tag),\n"
+      "    ub_surv: (IndetUnion | Foo tag),\n"
+      "    ub_one: (IndetUnion | Impl[U8] iso^),\n"
+      "    ub_one_u: (AliasA | Bottom[U8] iso^),\n"
+      "    ut: ((IndetUnion | Any box), IndetUnion),\n"
+      "    su: (Sub[U8] val | U8 val), tu: (Super[U8] val | U16 val),\n"
+      "    si: (Sub[U8] val & Extra1 val), ti: (Super[U8] val & Extra2 val),\n"
+      "    st: (Sub[U8] val, U8 val), tt: (Super[U8] val, U8 val),\n"
+      "    m_def: (Sub[U8] val | X), other_u: (Super[U8] val | U8 val),\n"
+      "    m_ind: (Sub[U8] val | Impl2[U8] val),\n"
+      "    dropped_u: (Sub[U8] val | Super[U8] val | Any box | Foo tag)) =>\n"
+      "    None\n";
+    DO(test_compile(src.c_str(), "expr"));
+    ast_t* fn = lookup_member("User", "f");
+    ASSERT_NE(fn, (void*)NULL);
+    ast_t* params = ast_childidx(fn, 3);
+    ast_t* sub_t = ast_childidx(ast_childidx(params, 0), 1);
+    ast_t* super_t = ast_childidx(ast_childidx(params, 1), 1);
+    ast_t* u_t = ast_childidx(ast_childidx(params, 2), 1);
+    ast_t* ub_t = ast_childidx(ast_childidx(params, 3), 1);
+    ast_t* ub_keep_t = ast_childidx(ast_childidx(params, 4), 1);
+    ast_t* ub_surv_t = ast_childidx(ast_childidx(params, 5), 1);
+    ast_t* ub_one_t = ast_childidx(ast_childidx(params, 6), 1);
+    ast_t* ub_one_u_t = ast_childidx(ast_childidx(params, 7), 1);
+    ast_t* ut_t = ast_childidx(ast_childidx(params, 8), 1);
+    ast_t* su_t = ast_childidx(ast_childidx(params, 9), 1);
+    ast_t* tu_t = ast_childidx(ast_childidx(params, 10), 1);
+    ast_t* si_t = ast_childidx(ast_childidx(params, 11), 1);
+    ast_t* ti_t = ast_childidx(ast_childidx(params, 12), 1);
+    ast_t* st_t = ast_childidx(ast_childidx(params, 13), 1);
+    ast_t* tt_t = ast_childidx(ast_childidx(params, 14), 1);
+    ast_t* m_def_t = ast_childidx(ast_childidx(params, 15), 1);
+    ast_t* other_u_t = ast_childidx(ast_childidx(params, 16), 1);
+    ast_t* m_ind_t = ast_childidx(ast_childidx(params, 17), 1);
+    ast_t* dropped_u_t = ast_childidx(ast_childidx(params, 18), 1);
+
+    // Sub <: Super is definite true, Super <: Sub is indeterminate: must not
+    // drop Sub, and must report indeterminate.
+    bool indet = false;
+    ASSERT_FALSE(typeexpr_drops_member_noting_indeterminate(TK_UNIONTYPE,
+      sub_t, super_t, &indet, &opt));
+    ASSERT_TRUE(indet);
+
+    indet = false;
+    ASSERT_FALSE(typeexpr_drops_member_noting_indeterminate(TK_ISECTTYPE,
+      super_t, sub_t, &indet, &opt));
+    ASSERT_TRUE(indet);
+
+    // Multi-member 3-valued logic: both m_def <: other_u and m_ind <: super_t
+    // pass the whole-type fast path and enter the multi-member loop.
+    // For m_def vs other_u, Sub is indeterminate and X is definitely not
+    // dropped by any single member of other_u, settling to definite false.
+    ASSERT_EQ(ast_id(m_def_t), TK_UNIONTYPE);
+    ASSERT_EQ(ast_childcount(m_def_t), (size_t)2);
+    indet = false;
+    ASSERT_FALSE(typeexpr_drops_member_noting_indeterminate(TK_UNIONTYPE,
+      m_def_t, other_u_t, &indet, &opt));
+    ASSERT_FALSE(indet);
+
+    // For m_ind vs super_t, Impl2 is dropped by Super and Sub is indeterminate,
+    // settling to indeterminate.
+    ASSERT_EQ(ast_id(m_ind_t), TK_UNIONTYPE);
+    ASSERT_EQ(ast_childcount(m_ind_t), (size_t)2);
+    indet = false;
+    ASSERT_FALSE(typeexpr_drops_member_noting_indeterminate(TK_UNIONTYPE,
+      m_ind_t, super_t, &indet, &opt));
+    ASSERT_TRUE(indet);
+
+    // type_join must report a conflict (NULL) on indeterminate subsumption:
+    // direct, append_one_to_union, append_one_to_isect, and tuple-to-tuple.
+    ASSERT_EQ(type_join(&opt, TK_UNIONTYPE, false, sub_t, super_t),
+      (void*)NULL);
+    ASSERT_EQ(type_join(&opt, TK_ISECTTYPE, false, super_t, sub_t),
+      (void*)NULL);
+    ASSERT_EQ(type_join(&opt, TK_UNIONTYPE, false, su_t, tu_t), (void*)NULL);
+    ASSERT_EQ(type_join(&opt, TK_ISECTTYPE, false, si_t, ti_t), (void*)NULL);
+    ASSERT_EQ(type_join(&opt, TK_ISECTTYPE, false, st_t, tt_t), (void*)NULL);
+
+    // fold_as_value_noting_indeterminate on a parameterless alias and on
+    // ((IndetUnion | Any box), IndetUnion), where element 0 caches IndetUnion
+    // as indeterminate then collapses cleanly to Any box, so element 1 tests
+    // value_folds cache-hit propagation while outer indet is still false.
+    indet = false;
+    ast_t* folded_u = fold_as_value_noting_indeterminate(u_t, &indet, &opt);
+    ASSERT_TRUE(indet);
+    if(folded_u != u_t)
+      ast_free_unattached(folded_u);
+
+    indet = false;
+    ast_t* folded_ut = fold_as_value_noting_indeterminate(ut_t, &indet, &opt);
+    ASSERT_TRUE(indet);
+    if(folded_ut != ut_t)
+      ast_free_unattached(folded_ut);
+
+    // (IndetUnion | Any box) is NOT pre-folded by FOLD_EXACT (val != box),
+    // and collapses to Any box under FOLD_VALUE without leaking indeterminacy.
+    ASSERT_EQ(ast_id(ub_t), TK_UNIONTYPE);
+    indet = false;
+    ast_t* folded_ub = fold_as_value_noting_indeterminate(ub_t, &indet, &opt);
+    ASSERT_FALSE(indet);
+    ASSERT_EQ(ast_id(folded_ub), TK_NOMINAL);
+    if(folded_ub != ub_t)
+      ast_free_unattached(folded_ub);
+
+    // (IndetUnion | Any box | Foo tag) drops IndetUnion under Any box while
+    // leaving 2 members (Any box | Foo tag), without leaking child indet.
+    ASSERT_EQ(ast_id(ub_keep_t), TK_UNIONTYPE);
+    indet = false;
+    ast_t* folded_ubk = fold_as_value_noting_indeterminate(ub_keep_t, &indet,
+      &opt);
+    ASSERT_FALSE(indet);
+    ASSERT_EQ(ast_id(folded_ubk), TK_UNIONTYPE);
+    ASSERT_EQ(ast_childcount(folded_ubk), (size_t)2);
+    if(folded_ubk != ub_keep_t)
+      ast_free_unattached(folded_ubk);
+
+    // (IndetUnion | Foo tag) keeps IndetUnion in place: surviving child
+    // indeterminacy must propagate.
+    ASSERT_EQ(ast_id(ub_surv_t), TK_UNIONTYPE);
+    indet = false;
+    ast_t* folded_ubs = fold_as_value_noting_indeterminate(ub_surv_t, &indet,
+      &opt);
+    ASSERT_TRUE(indet);
+    ASSERT_EQ(ast_id(folded_ubs), TK_UNIONTYPE);
+    ASSERT_EQ(ast_childcount(folded_ubs), (size_t)2);
+    if(folded_ubs != ub_surv_t)
+      ast_free_unattached(folded_ubs);
+
+    // (IndetUnion | Impl[U8] iso^) is not pre-folded by FOLD_EXACT (iso^ !=
+    // val) and collapses to the single survivor IndetUnion under FOLD_VALUE,
+    // preserving IndetUnion's indeterminacy.
+    ASSERT_EQ(ast_id(ub_one_t), TK_UNIONTYPE);
+    indet = false;
+    ast_t* folded_ubo = fold_as_value_noting_indeterminate(ub_one_t, &indet,
+      &opt);
+    ASSERT_TRUE(indet);
+    ASSERT_EQ(ast_id(folded_ubo), TK_TYPEALIASREF);
+    if(folded_ubo != ub_one_t)
+      ast_free_unattached(folded_ubo);
+
+    // (AliasA | Bottom[U8] iso^) folds AliasA to the indeterminate union
+    // (Sub[U8] val | Super[U8] val) and collapses to that single survivor
+    // TK_UNIONTYPE, preserving indeterminacy.
+    ASSERT_EQ(ast_id(ub_one_u_t), TK_UNIONTYPE);
+    indet = false;
+    ast_t* folded_ubou = fold_as_value_noting_indeterminate(ub_one_u_t, &indet,
+      &opt);
+    ASSERT_TRUE(indet);
+    ASSERT_EQ(ast_id(folded_ubou), TK_UNIONTYPE);
+    ASSERT_EQ(ast_childcount(folded_ubou), (size_t)2);
+    if(folded_ubou != ub_one_u_t)
+      ast_free_unattached(folded_ubou);
+
+    // Surviving-member cleanup: (Sub | Super | Any box | Foo tag) drops Sub
+    // and Super under Any box while keeping 2 members (Any box | Foo tag),
+    // with indet == false.
+    ASSERT_EQ(ast_id(dropped_u_t), TK_UNIONTYPE);
+    indet = false;
+    ast_t* folded_du = fold_as_value_noting_indeterminate(dropped_u_t, &indet,
+      &opt);
+    ASSERT_FALSE(indet);
+    ASSERT_EQ(ast_id(folded_du), TK_UNIONTYPE);
+    ASSERT_EQ(ast_childcount(folded_du), (size_t)2);
+    if(folded_du != dropped_u_t)
+      ast_free_unattached(folded_du);
+  }
+
+  // Constructor-recovery target union (Sub | Super) must not silently collapse
+  // to Super; it must report an indeterminate constructor-recovery error.
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(defs) +
+      "class User\n"
+      "  fun test(): (Sub[U8] val | Super[U8] val) =>\n"
+      "    Impl[U8]\n";
+    TEST_ERRORS_1(src.c_str(),
+      "can't determine whether this constructor call recovers: "
+      "a check of its types stopped before it decided");
+  }
+
+  // Constructor-recovery target intersection (Sub & Super) must also report
+  // indeterminate instead of collapsing to Sub.
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(defs) +
+      "class User\n"
+      "  fun test(): (Sub[U8] val & Super[U8] val) =>\n"
+      "    Impl[U8]\n";
+    TEST_ERRORS_1(src.c_str(),
+      "can't determine whether this constructor call recovers: "
+      "a check of its types stopped before it decided");
+  }
+
+  // Same indeterminate alias referenced twice in one target exercises
+  // newref_memo_t cache hits preserving indeterminacy.
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(defs) +
+      "type IndetIsect is (Sub[U8] val & Super[U8] val)\n"
+      "type Both[X: Any #any] is ((IndetIsect & X) & IndetIsect)\n"
+      "class User\n"
+      "  fun bad(): Both[Any val] => Impl[U8]\n";
+    TEST_ERRORS_1(src.c_str(),
+      "can't determine whether this constructor call recovers: "
+      "a check of its types stopped before it decided");
+  }
+
+  // Parameterized collapsing union (not pre-folded by pass_expr) and
+  // collapsing intersection collapse cleanly and recover without error.
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(defs) +
+      "type CollapseU[X: Any #any] is (Sub[U8] val | Super[U8] val | X)\n"
+      "class User\n"
+      "  fun test_u(): CollapseU[Any val] => Impl[U8]\n"
+      "  fun test_i(): (Sub[U8] val & Super[U8] val & Bottom[U8] val) =>\n"
+      "    Impl[U8]\n";
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Valid programs where an indeterminate pair coexists with an unrelated
+  // member (Foo ref), or where all target caps are non-lifting (ref): neither
+  // can collapse to a lifting target, so direct-fit calls must compile.
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(defs) +
+      "class User\n"
+      "  fun test() =>\n"
+      "    let x: (Sub[U8] val | Super[U8] val | Foo ref) = Foo\n"
+      "    let y: ((Sub[U8] val & Super[U8] val) | Foo ref) = Foo\n"
+      "    let r1: (Sub[U8] ref | Super[U8] ref) = Impl[U8]\n"
+      "    let r2: (Sub[U8] ref & Super[U8] ref) = Impl[U8]\n";
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Control-flow union keeps both members (TK_UNIONTYPE of 2 members) instead
+  // of silently dropping Sub[U8] val.
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(defs) +
+      "class User\n"
+      "  fun test(b: Bool, s: Sub[U8] val, t: Super[U8] val): Super[U8] val =>\n"
+      "    if b then s else t end\n";
+    DO(test_compile(src.c_str(), "expr"));
+    ast_t* fn = lookup_member("User", "test");
+    ASSERT_NE(fn, (void*)NULL);
+    ast_t* body = ast_childidx(fn, 7);
+    ast_t* if_expr = ast_child(body);
+    ASSERT_EQ(ast_id(if_expr), TK_IF);
+    ast_t* if_type = ast_type(if_expr);
+    ASSERT_EQ(ast_id(if_type), TK_UNIONTYPE);
+    ASSERT_EQ(ast_childcount(if_type), (size_t)2);
   }
 }

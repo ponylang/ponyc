@@ -75,6 +75,14 @@ bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
   pass_opt_t* opt);
 
 /**
+ * Like typeexpr_drops_member, and when `indeterminate` is non-NULL,
+ * initializes `*indeterminate` to false on entry and sets `*indeterminate` to
+ * true if the result is false because a subtype check stopped as indeterminate.
+ */
+bool typeexpr_drops_member_noting_indeterminate(token_id t, ast_t* member,
+  ast_t* other, bool* indeterminate, pass_opt_t* opt);
+
+/**
  * Returns whether `ast` is a compiler-built constraint type: `ast` is marked
  * `AST_FLAG_SYNTHESIZED` and sits under a `TK_TYPEPARAM`, directly or through
  * unions and intersections.

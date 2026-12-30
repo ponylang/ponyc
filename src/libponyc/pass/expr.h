@@ -143,6 +143,15 @@ bool folds_as_value(ast_t* type, pass_opt_t* opt);
 ast_t* fold_as_value(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Like fold_as_value, and when `indeterminate` is non-NULL, initializes
+ * `*indeterminate` to false on entry and sets `*indeterminate` to true if a
+ * union could not be fully folded because a subtype check stopped as
+ * indeterminate.
+ */
+ast_t* fold_as_value_noting_indeterminate(ast_t* type, bool* indeterminate,
+  pass_opt_t* opt);
+
+/**
  * `type` without the ephemeral members that another member makes redundant:
  * `C val` for `(C iso^ | C val)`. A field, a parameter, a local, a capture or
  * an array element has this type if its stated type is `type`, or if it gets
