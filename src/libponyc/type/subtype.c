@@ -14049,7 +14049,16 @@ static bool has_all_method_names(ast_t* def, ast_t* interface)
     if(ast_id(m) == TK_METHODGROUP)
       m = ast_child(m);
 
-    if(ast_get(def, ast_name(ast_childidx(m, 1))) == NULL)
+    ast_t* found = ast_get_own(def, ast_name(ast_childidx(m, 1)));
+
+    if(found == NULL)
+      return false;
+
+    if(ast_id(found) == TK_METHODGROUP)
+      found = ast_child(found);
+
+    if((found == NULL) || ((ast_id(found) != TK_FUN) &&
+      (ast_id(found) != TK_BE) && (ast_id(found) != TK_NEW)))
       return false;
   }
 
@@ -14132,6 +14141,367 @@ bool defs_rule_out_subtype(ast_t* sub, ast_t* super)
     default:
       return false;
   }
+}
+
+bool nominals_same_def_and_typeargs(ast_t* a, ast_t* b)
+{
+  if((a == NULL) || (b == NULL) ||
+    (ast_id(a) != TK_NOMINAL) || (ast_id(b) != TK_NOMINAL))
+    return false;
+
+  if((ast_data(a) == NULL) || (ast_data(a) != ast_data(b)))
+    return false;
+
+  return type_same_tree_ignore_nominal_names(ast_childidx(a, 2),
+    ast_childidx(b, 2));
+}
+
+bool is_concrete_single_nominal(ast_t* type)
+{
+  if((type == NULL) || (ast_id(type) != TK_NOMINAL) ||
+    (ast_data(type) == NULL) || cap_series_ends_in_view(type) ||
+    is_bare_cap_set(type))
+    return false;
+
+  token_id cap = type_cap(type);
+  return (cap == TK_ISO) || (cap == TK_TRN) || (cap == TK_REF) ||
+    (cap == TK_VAL) || (cap == TK_BOX) || (cap == TK_TAG);
+}
+
+static ast_t* find_strict_typearg(ast_t* ref, ast_t* typeparams,
+  ast_t* typeargs)
+{
+  ast_t* ref_def = (ast_t*)ast_data(ref);
+
+  if(ref_def == NULL)
+    return NULL;
+
+  ref_def = typeparam_root(ref_def);
+
+  if(ref_def == NULL)
+    return NULL;
+
+  ast_t* tp = ast_child(typeparams);
+  ast_t* ta = ast_child(typeargs);
+
+  while((tp != NULL) && (ta != NULL))
+  {
+    if(typeparam_root(tp) == ref_def)
+      return ta;
+
+    tp = ast_sibling(tp);
+    ta = ast_sibling(ta);
+  }
+
+  return NULL;
+}
+
+static bool consume_ast_node_budget(ast_t* ast, size_t* remaining)
+{
+  if(ast == NULL)
+    return true;
+
+  if(*remaining == 0)
+    return false;
+
+  (*remaining)--;
+
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!consume_ast_node_budget(child, remaining))
+      return false;
+  }
+
+  return true;
+}
+
+static bool provides_ast_has_arrow_view_ctx(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if((ast_id(ast) == TK_ARROW) && (ast_arrow_view_ctx(ast) != NULL))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(provides_ast_has_arrow_view_ctx(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Syntactically substitutes `typeparams` with `typeargs` in `*astp` without
+// reducing viewpoints or canonicalizing unused alias arguments. Sets
+// `*budget_hit` when duplication exceeds `*remaining_nodes`.
+static bool strict_subst_provides_ast(ast_t** astp, ast_t* typeparams,
+  ast_t* typeargs, size_t* remaining_nodes, bool* budget_hit)
+{
+  ast_t* ast = *astp;
+
+  if(ast == NULL)
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* typearg = find_strict_typearg(ast, typeparams, typeargs);
+
+      if(typearg == NULL)
+        return true;
+
+      if(!cap_series_empty(ast) || (type_eph(ast) != TK_NONE) ||
+        is_pending_alias_capset(ast))
+        return false;
+
+      if(!consume_ast_node_budget(typearg, remaining_nodes))
+      {
+        *budget_hit = true;
+        return false;
+      }
+
+      bool not_constructable = reify_gets_not_constructable(ast, typearg);
+      ast_t* copy = ast_dup(typearg);
+      ast_replace(astp, copy);
+
+      if(not_constructable)
+        ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
+      else
+        ast_clearflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
+
+      return true;
+    }
+
+    case TK_ARROW:
+      if(ast_arrow_view_ctx(ast) != NULL)
+        return false;
+      break;
+
+    default:
+      break;
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; )
+  {
+    ast_t* next = ast_sibling(child);
+
+    if(!strict_subst_provides_ast(&child, typeparams, typeargs,
+      remaining_nodes, budget_hit))
+      return false;
+
+    child = next;
+  }
+
+  return true;
+}
+
+static bool nominal_strictly_provides(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  if(nominals_same_def_and_typeargs(sub, super))
+    return true;
+
+  pony_assert(!is_bare_cap_set(sub) && !is_bare_cap_set(super));
+  ast_t* sub_def = (ast_t*)ast_data(sub);
+  ast_t* super_def = (ast_t*)ast_data(super);
+  pony_assert((sub_def != NULL) && (super_def != NULL));
+
+  if((ast_id(sub_def) == TK_STRUCT) ||
+    ast_has_annotation(sub_def, "nosupertype", opt->strtab))
+    return false;
+
+  token_id super_id = ast_id(super_def);
+
+  if((super_id != TK_TRAIT) && (super_id != TK_INTERFACE))
+    return false;
+
+  if(super_id == TK_TRAIT)
+  {
+    if((ast_id(sub_def) == TK_INTERFACE) || is_bare_def(sub_def))
+      return false;
+  } else {
+    if(is_bare_def(sub_def) != is_bare_def(super_def))
+      return false;
+
+    if(is_top_type(super, true, NULL))
+      return true;
+  }
+
+  astlist_t* worklist = astlist_push(NULL, sub);
+  astlist_t* visited = astlist_push(NULL, sub);
+  astlist_t* owned = NULL;
+  bool found = false;
+  // Cap both visited provides edges and total allocated AST nodes so deep or
+  // type-argument-doubling provides chains cannot blow up time or memory.
+  size_t steps = 0;
+  const size_t max_steps = 256;
+  size_t remaining_nodes = 4096;
+
+  while(worklist != NULL)
+  {
+    ast_t* cur = NULL;
+    worklist = astlist_pop(worklist, &cur);
+    ast_t* cur_def = (ast_t*)ast_data(cur);
+    AST_GET_CHILDREN(cur_def, id, typeparams, defcap, traits);
+    (void)id;
+    (void)defcap;
+
+    if(ast_id(traits) != TK_PROVIDES)
+      continue;
+
+    ast_t* typeargs = ast_childidx(cur, 2);
+    bool has_tp = ast_id(typeparams) == TK_TYPEPARAMS;
+    bool has_ta = ast_id(typeargs) == TK_TYPEARGS;
+
+    if((has_tp != has_ta) ||
+      (has_tp && (ast_childcount(typeparams) != ast_childcount(typeargs))))
+      continue;
+
+    for(ast_t* entry = ast_child(traits); entry != NULL;
+      entry = ast_sibling(entry))
+    {
+      if(++steps > max_steps)
+        goto done;
+
+      if((ast_id(entry) != TK_NOMINAL) || is_bare_cap_set(entry))
+        continue;
+
+      ast_t* entry_def = (ast_t*)ast_data(entry);
+
+      if(entry_def == NULL)
+        continue;
+
+      token_id entry_id = ast_id(entry_def);
+
+      if(super_id == TK_TRAIT)
+      {
+        // An interface in a provides list does not make its implementer a
+        // subtype of traits listed by that interface.
+        if(entry_id != TK_TRAIT)
+          continue;
+      } else {
+        if((entry_id != TK_TRAIT) && (entry_id != TK_INTERFACE))
+          continue;
+
+        if(is_bare_def(entry_def) != is_bare_def(super_def))
+          continue;
+      }
+
+      ast_t* r_entry = entry;
+
+      if(has_tp)
+      {
+        if(!consume_ast_node_budget(entry, &remaining_nodes))
+          goto done;
+
+        r_entry = ast_dup(entry);
+        bool budget_hit = false;
+
+        if(!strict_subst_provides_ast(&r_entry, typeparams, typeargs,
+          &remaining_nodes, &budget_hit))
+        {
+          ast_free_unattached(r_entry);
+
+          if(budget_hit)
+            goto done;
+
+          continue;
+        }
+
+        owned = astlist_push(owned, r_entry);
+      } else if(provides_ast_has_arrow_view_ctx(entry)) {
+        continue;
+      }
+
+      if(nominals_same_def_and_typeargs(r_entry, super))
+      {
+        found = true;
+        goto done;
+      }
+
+      bool already_seen = false;
+
+      for(astlist_t* p = visited; p != NULL; p = astlist_next(p))
+      {
+        if(nominals_same_def_and_typeargs(astlist_data(p), r_entry))
+        {
+          already_seen = true;
+          break;
+        }
+      }
+
+      if(already_seen)
+        continue;
+
+      visited = astlist_push(visited, r_entry);
+      worklist = astlist_append(worklist, r_entry);
+    }
+  }
+
+done:
+  astlist_free(worklist);
+  astlist_free(visited);
+
+  for(astlist_t* p = owned; p != NULL; p = astlist_next(p))
+    ast_free_unattached(astlist_data(p));
+
+  astlist_free(owned);
+  return found;
+}
+
+bool is_nominal_strictly_sub_by_provides(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  pony_assert(opt != NULL);
+
+  if(!is_concrete_single_nominal(sub) || !is_concrete_single_nominal(super))
+    return false;
+
+  if(type_same_tree_ignore_nominal_names(sub, super))
+    return true;
+
+  token_id sub_cap = type_cap(sub);
+  token_id sub_eph = type_eph(sub);
+  token_id super_cap = type_cap(super);
+  token_id super_eph = type_eph(super);
+
+  if(!is_cap_sub_cap(sub_cap, sub_eph, super_cap, super_eph))
+    return false;
+
+  if(!nominal_strictly_provides(sub, super, opt))
+    return false;
+
+  // At equivalent capability, distinct interfaces can be structural mutual
+  // subtypes; inherited methods are only populated after PASS_TRAITS.
+  if(is_cap_sub_cap(super_cap, super_eph, sub_cap, sub_eph) &&
+    !nominals_same_def_and_typeargs(sub, super))
+  {
+    ast_t* sub_def = (ast_t*)ast_data(sub);
+    ast_t* super_def = (ast_t*)ast_data(super);
+    pony_assert((sub_def != NULL) && (super_def != NULL));
+
+    if(ast_id(sub_def) == TK_INTERFACE)
+    {
+      if(is_top_type(sub, true, NULL))
+        return false;
+
+      pass_id sub_pass = (pass_id)ast_checkflag(sub_def, AST_FLAG_PASS_MASK);
+      pass_id super_pass =
+        (pass_id)ast_checkflag(super_def, AST_FLAG_PASS_MASK);
+
+      if((sub_pass < PASS_TRAITS) || (super_pass < PASS_TRAITS))
+        return false;
+
+      if(has_all_method_names(super_def, sub_def))
+        return false;
+    }
+  }
+
+  return true;
 }
 
 static bool nominal_typeargs_compatible(ast_t* a, ast_t* b, pass_opt_t* opt)

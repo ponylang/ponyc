@@ -766,6 +766,7 @@ static __pony_thread_local size_t unfold_scopes;
 typedef struct same_tree_env_t
 {
   const type_tree_hook_t* hook;
+  bool ignore_nominal_names;
 } same_tree_env_t;
 
 bool type_unresolved_apart(ast_t* a, ast_t* b)
@@ -774,13 +775,17 @@ bool type_unresolved_apart(ast_t* a, ast_t* b)
     (ast_source(a) != ast_source(b));
 }
 
+static bool type_same_tree_impl(ast_t* a, ast_t* b,
+  const type_tree_hook_t* hook, bool ignore_nominal_names);
+
 static bool same_tree_type(ast_t* a, ast_t* b, void* env)
 {
   same_tree_env_t* e = (same_tree_env_t*)env;
-  return type_same_tree_hooked(a, b, e->hook);
+  return type_same_tree_impl(a, b, e->hook, e->ignore_nominal_names);
 }
 
-bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
+static bool type_same_tree_impl(ast_t* a, ast_t* b,
+  const type_tree_hook_t* hook, bool ignore_nominal_names)
 {
   if(ast_id(a) != ast_id(b))
     return false;
@@ -808,6 +813,23 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
     }
 
     case TK_NOMINAL:
+      if(ast_data(a) != ast_data(b))
+        return false;
+
+      if(type_unresolved_apart(a, b))
+        return false;
+
+      if(ignore_nominal_names && (ast_data(a) != NULL))
+      {
+        return type_same_tree_impl(ast_childidx(a, 2), ast_childidx(b, 2),
+            hook, true) &&
+          type_same_tree_impl(ast_childidx(a, 3), ast_childidx(b, 3),
+            hook, true) &&
+          type_same_tree_impl(ast_childidx(a, 4), ast_childidx(b, 4),
+            hook, true);
+      }
+      break;
+
     case TK_TYPEALIASREF:
       if(ast_data(a) != ast_data(b))
         return false;
@@ -818,7 +840,7 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
 
     case TK_ARROW:
     {
-      same_tree_env_t env = {hook};
+      same_tree_env_t env = {hook, ignore_nominal_names};
 
       if(!viewpoint_arrow_same_marks(a, b, same_tree_type, &env))
         return false;
@@ -845,7 +867,7 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
 
   while((ca != NULL) && (cb != NULL))
   {
-    if(!type_same_tree_hooked(ca, cb, hook))
+    if(!type_same_tree_impl(ca, cb, hook, ignore_nominal_names))
       return false;
 
     ca = ast_sibling(ca);
@@ -855,9 +877,19 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
   return (ca == NULL) && (cb == NULL);
 }
 
+bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
+{
+  return type_same_tree_impl(a, b, hook, false);
+}
+
 bool type_same_tree(ast_t* a, ast_t* b)
 {
-  return type_same_tree_hooked(a, b, NULL);
+  return type_same_tree_impl(a, b, NULL, false);
+}
+
+bool type_same_tree_ignore_nominal_names(ast_t* a, ast_t* b)
+{
+  return type_same_tree_impl(a, b, NULL, true);
 }
 
 static unfold_def_t* unfolding_get(ast_t* def)

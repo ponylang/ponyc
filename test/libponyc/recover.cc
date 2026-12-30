@@ -9333,6 +9333,1336 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
   }
 }
 
+TEST_F(RecoverTest, CanAutoRecover_CrossNominalDeclaredUnsatTarget)
+{
+  const char* cases[] = {
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Sub[U->Key ref]\n",
+    // #read keeps undecided B->Impl ref uncompacted through flatten.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: (A & Impl #read)]():\n"
+    "    (Sub[B->Impl ref] iso^ | Base[B->Impl ref] val)\n"
+    "  =>\n"
+    "    Sub[B->Impl ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "trait Mid[X] is Base[X]\n"
+    "class Leaf[X] is Mid[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Leaf[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Leaf[U->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub1[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "class Sub2[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub1[U->Key ref] iso^ | Sub2[U->Key ref] trn^ |\n"
+    "      Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Sub1[U->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] iso^ |\n"
+    "      Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Sub[U->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "class Sub[X] is BaseI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Sub[U->Key ref]\n",
+    // Multi-entry provides, trait-to-interface hop, and supertype-first order.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Other[X]\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "trait MidT[X] is BaseI[X]\n"
+    "class Sub[X] is (Other[X] & MidT[X])\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (BaseI[U->Key ref] val | Sub[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    Sub[U->Key ref]\n",
+    // Diamond provides hierarchy.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "trait Left[X] is Base[X]\n"
+    "trait Right[X] is Base[X]\n"
+    "class Sub[X] is (Left[X] & Right[X])\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Sub[U->Key ref]\n",
+    // SubI adds method `g`, so BaseI is not a subtype of SubI at equal cap.
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "interface SubI[X] is BaseI[X]\n"
+    "  fun g()\n"
+    "class Impl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "  fun g() => None\n"
+    "primitive P\n"
+    "  fun u[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val | BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Impl[U->Key ref]\n"
+    "  fun i[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val & BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Impl[U->Key ref]\n",
+    // Equal-method-set interfaces collapse under strict subcap iso^ <: val.
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "interface SubI[X] is BaseI[X]\n"
+    "class Impl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] iso^ | BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Impl[U->Key ref]\n",
+    // A class collapses to a parameterized empty interface while keeping U.
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Sub[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Empty[U->Key ref] val)\n"
+    "  =>\n"
+    "    Sub[U->Key ref]\n",
+    // Package-qualified nominal typearg matches unqualified provides entry.
+    "use b = \"builtin\"\n"
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[Array[X]]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[b.Array[U->Key ref]] val)\n"
+    "  =>\n"
+    "    Sub[U->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "class Box[X]\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[Box[X]]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[Box[U->Key ref]] val)\n"
+    "  =>\n"
+    "    Sub[U->Key ref]\n",
+    // Aliased cross-nominal union with non-compacting #read origin.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "type SubA[X: Key #read] is Sub[X->Key ref] iso^\n"
+    "type BaseA[X: Key #read] is Base[X->Key ref] val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): (SubA[U] | BaseA[U]) =>\n"
+    "    Sub[U->Key ref]\n",
+    // Aliased non-collapsing sub-union flattens into outer cross-nominal union.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub1[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "class Sub2[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "type Subs[X: Key #read] is\n"
+    "  (Sub1[X->Key ref] iso^ | Sub2[X->Key ref] trn^)\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Subs[U] | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Sub1[U->Key ref]\n",
+    // Viewpoint-opened sub-union flattens into outer cross-nominal union.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub1[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "class Sub2[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[T: Key val, U: (Key #read & Boxed #read)]():\n"
+    "    (T->(Sub1[U->Key ref] ref | Sub2[U->Key ref] ref) |\n"
+    "      Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Sub1[U->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait SuperI[X]\n"
+    "trait SubI[X] is SuperI[X]\n"
+    "class Foo[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val & SuperI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n",
+    // Non-generic intermediate hop with supertype-first intersection order.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base\n"
+    "trait Mid is Base\n"
+    "trait SubI[X] is Mid\n"
+    "class Foo[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Base val & SubI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n",
+    // Aliased non-collapsing sub-intersection flattens into outer intersection.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Super1[X]\n"
+    "trait Super2[X]\n"
+    "trait SubI[X] is (Super1[X] & Super2[X])\n"
+    "class Foo[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "type Supers[X: Key #read] is\n"
+    "  (Super1[X->Key ref] val & Super2[X->Key ref] val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val & Supers[U])\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait SubI[X]\n"
+    "class Foo[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val & Any val)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n",
+    // #read keeps undecided B->Impl ref uncompacted through flatten.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "trait SuperI[X]\n"
+    "trait SubI[X] is SuperI[X]\n"
+    "class Foo[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: (A & Impl #read)]():\n"
+    "    (SubI[B->Impl ref] val & SuperI[B->Impl ref] val)\n"
+    "  =>\n"
+    "    Foo[B->Impl ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait BaseI[X]\n"
+    "trait MidI[X] is BaseI[X]\n"
+    "trait SubI[X] is MidI[X]\n"
+    "class Foo[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    ((SubI[U->Key ref] iso^ & MidI[U->Key ref] iso^) |\n"
+    "      BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n",
+    // Multi-type-parameter provides substitution with reordered arguments.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[A, B]\n"
+    "class Sub[X, Y] is Base[Y, X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[Key val, U->Key ref] iso^ | Base[U->Key ref, Key val] val)\n"
+    "  =>\n"
+    "    Sub[Key val, U->Key ref]\n",
+    // Recovery to iso^, trn^, iso^ & iso^, trn^ & trn^, and strict-subcap
+    // equal-method-set interface union (iso^ | trn^).
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "trait Sub[X] is Base[X]\n"
+    "class Foo[X] is Sub[X]\n"
+    "  new ref create() => None\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "interface SubI[X] is BaseI[X]\n"
+    "class Impl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun to_iso[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n"
+    "  fun to_trn[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] trn^)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n"
+    "  fun isect_iso[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ & Base[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n"
+    "  fun isect_trn[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] trn^ & Base[U->Key ref] trn^)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n"
+    "  fun iface_subcap[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] iso^ | BaseI[U->Key ref] trn^)\n"
+    "  =>\n"
+    "    Impl[U->Key ref]\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+  }
+
+  // A `use g` alias in BaseI's module must not shadow missing method `g`.
+  {
+    const char* other_src =
+      "use g = \"builtin\"\n"
+      "interface BaseI[X]\n"
+      "  fun f(x: X)\n";
+    const char* main_src =
+      "use \"other\"\n"
+      "class Key\n"
+      "class Boxed\n"
+      "interface SubI[X] is BaseI[X]\n"
+      "  fun g()\n"
+      "class Impl[X] is SubI[X]\n"
+      "  new ref create() => None\n"
+      "  fun f(x: X) => None\n"
+      "  fun g() => None\n"
+      "primitive P\n"
+      "  fun i[U: (Key #read & Boxed #read)]():\n"
+      "    (SubI[U->Key ref] val & BaseI[U->Key ref] val)\n"
+      "  =>\n"
+      "    Impl[U->Key ref]\n";
+    TearDown();
+    SetUp();
+    add_module("other", other_src);
+    TEST_COMPILE(main_src);
+  }
+
+  // 9-level dead-end diamonds flanking Win exceed the 256-edge step budget
+  // without visited deduplication (2^9 = 512 paths per flank).
+  {
+    std::string diamond =
+      "class Key\n"
+      "class Boxed\n"
+      "trait Base[X]\n"
+      "trait Win[X] is Base[X]\n"
+      "trait D9[X]\n"
+      "trait E9[X]\n";
+
+    for(int k = 8; k >= 0; k--)
+    {
+      std::string next_d = "D" + std::to_string(k + 1) + "[X]";
+      std::string next_e = "E" + std::to_string(k + 1) + "[X]";
+      diamond += "trait DL" + std::to_string(k) + "[X] is " + next_d + "\n";
+      diamond += "trait DR" + std::to_string(k) + "[X] is " + next_d + "\n";
+      diamond += "trait D" + std::to_string(k) + "[X] is (DL" +
+        std::to_string(k) + "[X] & DR" + std::to_string(k) + "[X])\n";
+      diamond += "trait EL" + std::to_string(k) + "[X] is " + next_e + "\n";
+      diamond += "trait ER" + std::to_string(k) + "[X] is " + next_e + "\n";
+      diamond += "trait E" + std::to_string(k) + "[X] is (EL" +
+        std::to_string(k) + "[X] & ER" + std::to_string(k) + "[X])\n";
+    }
+
+    diamond +=
+      "class Sub[X] is (D0[X] & Win[X] & E0[X])\n"
+      "  new ref create() => None\n"
+      "primitive P\n"
+      "  fun f[U: (Key #read & Boxed #read)]():\n"
+      "    (Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+      "  =>\n"
+      "    Sub[U->Key ref]\n";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(diamond.c_str());
+
+    // BFS finds shallow MidWin -> Base before a 260-hop dead-end chain in
+    // either provides declaration order.
+    for(const char* provides_order : { "(MidWin[X] & E0[X])",
+      "(E0[X] & MidWin[X])" })
+    {
+      std::string bfs_src =
+        "class Key\n"
+        "class Boxed\n"
+        "trait Base[X]\n"
+        "trait MidWin[X] is Base[X]\n"
+        "trait E260[X]\n";
+
+      for(int k = 259; k >= 0; k--)
+      {
+        bfs_src += "trait E" + std::to_string(k) + "[X] is E" +
+          std::to_string(k + 1) + "[X]\n";
+      }
+
+      bfs_src +=
+        std::string("class Sub[X] is ") + provides_order + "\n"
+        "  new ref create() => None\n"
+        "primitive P\n"
+        "  fun f[U: (Key #read & Boxed #read)]():\n"
+        "    (Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+        "  =>\n"
+        "    Sub[U->Key ref]\n";
+
+      TearDown();
+      SetUp();
+      TEST_COMPILE(bfs_src.c_str());
+    }
+  }
+
+  // 20-level union and intersection alias DAGs stay linear.
+  {
+    std::string u_dag =
+      "class Key\n"
+      "class Boxed\n"
+      "trait Base[X]\n"
+      "class S1[X] is Base[X]\n"
+      "  new ref create() => None\n";
+
+    for(int i = 2; i <= 43; i++)
+      u_dag += "class S" + std::to_string(i) + "[X] is Base[X]\n";
+
+    u_dag +=
+      "type A0[X: Key #read] is (S1[X->Key ref] iso^ | S2[X->Key ref] trn^)\n"
+      "type B0[X: Key #read] is (S1[X->Key ref] iso^ | S3[X->Key ref] trn^)\n";
+
+    for(int k = 1; k <= 20; k++)
+    {
+      std::string prev_a = "A" + std::to_string(k - 1) + "[X]";
+      std::string prev_b = "B" + std::to_string(k - 1) + "[X]";
+      u_dag += "type A" + std::to_string(k) + "[X: Key #read] is (" +
+        prev_a + " | " + prev_b + " | S" + std::to_string(2 * k + 2) +
+        "[X->Key ref] trn^)\n";
+      u_dag += "type B" + std::to_string(k) + "[X: Key #read] is (" +
+        prev_a + " | " + prev_b + " | S" + std::to_string(2 * k + 3) +
+        "[X->Key ref] trn^)\n";
+    }
+
+    u_dag +=
+      "primitive P\n"
+      "  fun f[U: (Key #read & Boxed #read)]():\n"
+      "    (A20[U] | Base[U->Key ref] val)\n"
+      "  =>\n"
+      "    S1[U->Key ref]\n";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(u_dag.c_str());
+
+    std::string i_dag =
+      "class Key\n"
+      "class Boxed\n";
+
+    for(int i = 1; i <= 43; i++)
+      i_dag += "trait T" + std::to_string(i) + "[X]\n";
+
+    i_dag += "trait SubI[X] is (T1[X]";
+
+    for(int i = 2; i <= 43; i++)
+      i_dag += " & T" + std::to_string(i) + "[X]";
+
+    i_dag +=
+      ")\n"
+      "class Foo[X] is SubI[X]\n"
+      "  new ref create() => None\n"
+      "type IA0[X: Key #read] is (T1[X->Key ref] val & T2[X->Key ref] val)\n"
+      "type IB0[X: Key #read] is (T1[X->Key ref] val & T3[X->Key ref] val)\n";
+
+    for(int k = 1; k <= 20; k++)
+    {
+      std::string prev_a = "IA" + std::to_string(k - 1) + "[X]";
+      std::string prev_b = "IB" + std::to_string(k - 1) + "[X]";
+      i_dag += "type IA" + std::to_string(k) + "[X: Key #read] is (" +
+        prev_a + " & " + prev_b + " & T" + std::to_string(2 * k + 2) +
+        "[X->Key ref] val)\n";
+      i_dag += "type IB" + std::to_string(k) + "[X: Key #read] is (" +
+        prev_a + " & " + prev_b + " & T" + std::to_string(2 * k + 3) +
+        "[X->Key ref] val)\n";
+    }
+
+    i_dag +=
+      "primitive P\n"
+      "  fun f[U: (Key #read & Boxed #read)]():\n"
+      "    (SubI[U->Key ref] val & IA20[U])\n"
+      "  =>\n"
+      "    Foo[U->Key ref]\n";
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(i_dag.c_str());
+  }
+}
+
+TEST_F(RecoverTest, CantAutoRecover_CrossNominalDeclaredUnsatTarget)
+{
+  const char* cases[] = {
+    // Origin erased via concrete provides typearg.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Evil[X] is Base[Key val]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Evil[U->Key ref] iso^ | Base[Key val] val)\n"
+    "  =>\n"
+    "    BaseImpl[Key val]\n",
+    // Origin U appears in both arms so rejection depends on typearg mismatch.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Boxed ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Boxed ref]\n",
+    // Origin erased via Any in union.
+    "class Key\n"
+    "class Boxed\n"
+    "class Sub[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Any val)\n"
+    "  =>\n"
+    "    Foo\n",
+    // Second unsat origin V erased when collapsing to Base[U->Key ref].
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub2[X, Y] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read), V: (Key #read & Boxed #read)]():\n"
+    "    (Sub2[U->Key ref, V->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+    // Distinct empty interfaces are mutual subtypes.
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty1[X]\n"
+    "interface Empty2[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty1[U->Key ref] val | Empty2[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good\n",
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty1[X]\n"
+    "interface Empty2[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty2[U->Key ref] val | Empty1[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good\n",
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty1[X]\n"
+    "interface Empty2[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty1[U->Key ref] val & Empty2[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good\n",
+    // Empty interface vs Any or differing typeargs stay uncollapsed.
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty[U->Key ref] val | Any val)\n"
+    "  =>\n"
+    "    Good\n",
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty[U->Key ref] val & Any val)\n"
+    "  =>\n"
+    "    Good\n",
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty[U->Key ref] val | Empty[Key val] val)\n"
+    "  =>\n"
+    "    Good\n",
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty[U->Key ref] val & Empty[Key val] val)\n"
+    "  =>\n"
+    "    Good\n",
+    // Structurally identical `SubI is BaseI` at equal cap is a mutual subtype.
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "interface SubI[X] is BaseI[X]\n"
+    "class Impl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val | BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Impl[U->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "interface SubI[X] is BaseI[X]\n"
+    "class Impl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val & BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Impl[U->Key ref]\n",
+    // Structural-only interface (no `is BaseI`) must not collapse.
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "class EvilStruct[X]\n"
+    "  fun f(x: Key val) => None\n"
+    "class BaseIImpl[X] is BaseI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (EvilStruct[U->Key ref] iso^ | BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseIImpl[U->Key ref]\n",
+    // Two interfaces with no `is` relation must not collapse.
+    "class Key\n"
+    "class Boxed\n"
+    "interface I1[X]\n"
+    "  fun f(x: Key val)\n"
+    "interface I2[X]\n"
+    "  fun f(x: X)\n"
+    "class I2Impl[X] is I2[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (I2[U->Key ref] val | I1[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    I2Impl[U->Key ref]\n",
+    // Two interfaces with reversed cap and `is` order must not collapse.
+    "class Key\n"
+    "class Boxed\n"
+    "interface I1[X]\n"
+    "  fun f(x: X)\n"
+    "interface I2[X] is I1[X]\n"
+    "  fun g()\n"
+    "class I2Impl[X] is I2[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "  fun g() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (I2[U->Key ref] val | I1[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    I2Impl[U->Key ref]\n",
+    // Direct interface-to-trait provides does not confer trait subtyping.
+    "class Key\n"
+    "class Boxed\n"
+    "trait BaseT[X]\n"
+    "interface SubI[X] is BaseT[X]\n"
+    "class Good[X] is BaseT[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] iso^ | BaseT[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good[U->Key ref]\n",
+    // An interface in a provides list does not confer trait subtyping.
+    "class Key\n"
+    "class Boxed\n"
+    "trait BaseT[X]\n"
+    "interface MidI[X] is BaseT[X]\n"
+    "class SubC[X] is MidI[X]\n"
+    "class Good[X] is BaseT[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubC[U->Key ref] iso^ | BaseT[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good[U->Key ref]\n",
+    // Modified typeparam in provides must not reduce U->Key ref (unsat).
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X, Y]\n"
+    "class Sub[A, B] is Base[A val, B]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref, U->Key ref] iso^ | Base[Key val, U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Key val, U->Key ref]\n",
+    // Modified typeparam in provides must not reduce B->Impl ref (undecided).
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "trait Base[X, Y]\n"
+    "class Sub[A, B] is Base[A val, B]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: (A & Impl #read)]():\n"
+    "    (Sub[B->Impl ref, B->Impl ref] iso^ |\n"
+    "      Base[Impl val, B->Impl ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Impl val, B->Impl ref]\n",
+    // Capability modifier on a provides typeparam must not be dropped.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[A] is Base[A val]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+    // Ephemerality modifier on a provides typeparam must not be dropped.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X: Any #any*]\n"
+    "class Sub[A: Any #any] is Base[A^]\n"
+    "class BaseImpl[X: Any #any*] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key iso] iso^ | Base[U->Key iso] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key iso]\n",
+    // Unused alias param in provides must not canonicalize to None val (unsat).
+    "class Key\n"
+    "class Boxed\n"
+    "type Ign[Z] is Key val\n"
+    "trait Base[X, Y]\n"
+    "class Sub[A, B] is Base[Ign[A], B]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref, U->Key ref] iso^ |\n"
+    "      Base[Ign[None val], U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Ign[None val], U->Key ref]\n",
+    // Unused alias param in provides must not canonicalize (undecided).
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "type Ign[Z] is Impl val\n"
+    "trait Base[X, Y]\n"
+    "class Sub[A, B] is Base[Ign[A], B]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: (A & Impl #read)]():\n"
+    "    (Sub[B->Impl ref, B->Impl ref] iso^ |\n"
+    "      Base[Ign[None val], B->Impl ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Ign[None val], B->Impl ref]\n",
+    // Non-constructable param in alias provides arg keeps NOT_CONSTRUCTABLE.
+    "class Key\n"
+    "class Boxed\n"
+    "type Id[Z] is Z\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[Id[X]]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[Id[U->Key ref]] val)\n"
+    "  =>\n"
+    "    BaseImpl[Id[U->Key ref]]\n",
+    // Arrow inside provides must not compact unsat val origin alongside V.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X, Y]\n"
+    "class Sub[X: Key #read, Y] is Base[X->Key ref, Y]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val), V: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U, V->Key ref] iso^ | Base[Key val, V->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Key val, V->Key ref]\n",
+    // Arrow inside provides must not compact undecided val origin alongside V.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X, Y]\n"
+    "class SubImpl[X: Impl #read, Y] is Base[X->Impl ref, Y]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl val & GrowTwo[U8] val), B: (A & Impl val),\n"
+    "    V: (Key #read & Boxed #read)]():\n"
+    "    (SubImpl[B, V->Key ref] iso^ | Base[Impl val, V->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Impl val, V->Key ref]\n",
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] ref | Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+    // Non-ephemeral iso is not a subcap of ephemeral iso^.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso | Base[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+    // Non-nominal tuple member prevents collapse.
+    "class Key\n"
+    "class Boxed\n"
+    "class Sub[X]\n"
+    "interface Empty[X]\n"
+    "class Good[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    ((Sub[U->Key ref] iso^, U8) | Empty[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good[U->Key ref]\n",
+    // Non-uniform viewpoint arrow member prevents collapse.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[TRead: Key #read, U: (Key #read & Boxed #read)]():\n"
+    "    (TRead->Sub[U->Key ref] ref | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+    // Empty interface in intersection must not erase unsat origin U.
+    "class Key\n"
+    "class Boxed\n"
+    "trait SubI[X]\n"
+    "interface Empty[X]\n"
+    "class SubIImpl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[Key val] val & Empty[U->Key ref] val)\n"
+    "  =>\n"
+    "    SubIImpl[Key val]\n",
+    // nosupertype class is not a subtype of an empty interface.
+    "class Key\n"
+    "class Boxed\n"
+    "class \\nosupertype\\ NoSup[X]\n"
+    "interface Empty[X]\n"
+    "class Good[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (NoSup[U->Key ref] iso^ | Empty[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good[U->Key ref]\n",
+    // Undecided origin erased via concrete provides typearg.
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "trait Base[X]\n"
+    "class Evil[X] is Base[Impl val]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: (A & Impl #read)]():\n"
+    "    (Evil[B->Impl ref] iso^ | Base[Impl val] val)\n"
+    "  =>\n"
+    "    BaseImpl[Impl val]\n",
+    // Same-def outer nominal cap mismatch (`Base ref` vs `Base val`).
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new box create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] ref | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+    // Non-collapsing inner intersection stays uncollapsed inside outer union.
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "trait TraitA[X] is Base[X]\n"
+    "trait TraitB[X] is Base[X]\n"
+    "class Foo[X] is (TraitA[X] & TraitB[X])\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    ((TraitA[U->Key ref] iso^ & TraitB[U->Key ref] iso^) |\n"
+    "      Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n",
+    // Typearg nominal cap mismatch (`U->Key ref` vs `U->Key box`).
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key box] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key box]\n",
+    // Typearg nominal ephemerality mismatch (`U->Key iso^` vs `U->Key iso`).
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X: Any #any*]\n"
+    "class Sub[X: Any #any*] is Base[X]\n"
+    "class BaseImpl[X: Any #any*] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key iso^] iso^ | Base[U->Key iso] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key iso]\n",
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "function body isn't the result type");
+  }
+
+  // 30-hop type-argument-doubling provides chain hits the node budget without
+  // blowing up memory or time. Stop at flatten because expr-pass subtype
+  // checking expands the same chain without a node budget.
+  {
+    std::string pair_chain =
+      "class Key\n"
+      "class Boxed\n"
+      "class Pair[A, B]\n"
+      "trait T30[X]\n";
+
+    for(int i = 29; i >= 0; i--)
+    {
+      pair_chain += "trait T" + std::to_string(i) + "[X] is T" +
+        std::to_string(i + 1) + "[Pair[X, X]]\n";
+    }
+
+    pair_chain +=
+      "class Sub[X] is T0[X]\n"
+      "primitive P\n"
+      "  fun sub[U: (Key #read & Boxed #read)](): Sub[U->Key ref] iso^ =>\n"
+      "    compile_intrinsic\n"
+      "  fun super[U: (Key #read & Boxed #read)](): T30[U->Key ref] val =>\n"
+      "    compile_intrinsic\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(pair_chain.c_str(), "flatten"));
+
+    ast_t* sub_type = ast_childidx(lookup_member("P", "sub"), 4);
+    ast_t* super_type = ast_childidx(lookup_member("P", "super"), 4);
+    ASSERT_NE((void*)NULL, sub_type);
+    ASSERT_NE((void*)NULL, super_type);
+    ASSERT_FALSE(is_nominal_strictly_sub_by_provides(sub_type, super_type,
+      &opt));
+  }
+
+  // 260-hop non-generic provides chain allocates zero AST nodes and exceeds
+  // the 256-edge step budget.
+  {
+    std::string step_chain = "trait T260\n";
+
+    for(int i = 259; i >= 0; i--)
+    {
+      step_chain += "trait T" + std::to_string(i) + " is T" +
+        std::to_string(i + 1) + "\n";
+    }
+
+    step_chain +=
+      "class Sub is T0\n"
+      "primitive P\n"
+      "  fun sub(): Sub iso^ => compile_intrinsic\n"
+      "  fun super(): T260 val => compile_intrinsic\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(step_chain.c_str(), "flatten"));
+
+    ast_t* sub_type = ast_childidx(lookup_member("P", "sub"), 4);
+    ast_t* super_type = ast_childidx(lookup_member("P", "super"), 4);
+    ASSERT_NE((void*)NULL, sub_type);
+    ASSERT_NE((void*)NULL, super_type);
+    ASSERT_FALSE(is_nominal_strictly_sub_by_provides(sub_type, super_type,
+      &opt));
+  }
+
+  // The type checker rejects invalid intersections and struct/bare unions, and
+  // source syntax cannot construct non-concrete or compacted-viewpoint
+  // nominals or view-context provides entries; build them directly.
+  {
+    const char* api_src =
+      "class Key\n"
+      "class Boxed\n"
+      "trait SuperI[X]\n"
+      "trait SubI[X] is SuperI[X]\n"
+      "class SubClass[X] is SuperI[X]\n"
+      "class NonGenSub is SuperI[Key val]\n"
+      "interface BaseIface[X]\n"
+      "  fun f(x: X)\n"
+      "interface SubIface[X] is BaseIface[X]\n"
+      "  fun g()\n"
+      "trait Marker\n"
+      "interface BaseMG\n"
+      "  fun f[M: Any val](): None\n"
+      "  fun f[M: Any val](): None iftype M <: Marker val\n"
+      "interface SubMG is BaseMG\n"
+      "struct StructType[X]\n"
+      "interface Empty[X]\n"
+      "primitive P\n"
+      "  fun f[T: (Boxed iso | Boxed trn), TRead: Key #read,\n"
+      "    C: #read, U: (Key #read & Boxed #read)](\n"
+      "    sub_val: SubI[U->Key ref] val,\n"
+      "    sub_iso: SubI[U->Key ref] iso,\n"
+      "    sub_iso_eph: SubI[U->Key ref] iso^,\n"
+      "    super_box: SuperI[U->Key ref] box,\n"
+      "    super_val: SuperI[U->Key ref] val,\n"
+      "    sub_cls: SubClass[U->Key ref] val,\n"
+      "    nongen_sub: NonGenSub val,\n"
+      "    base_iface: BaseIface[U->Key ref] val,\n"
+      "    sub_iface: SubIface[U->Key ref] val,\n"
+      "    base_mg: BaseMG val,\n"
+      "    sub_mg: SubMG val,\n"
+      "    st: StructType[U->Key ref] iso^,\n"
+      "    bare_fn: @{(U->Key ref)} val,\n"
+      "    empty_val: Empty[U->Key ref] val,\n"
+      "    tread_sub: TRead->SubClass[U->Key ref] ref,\n"
+      "    c_param: C,\n"
+      "    t_eph: T^,\n"
+      "    pair: (Key ref, U))\n"
+      "  =>\n"
+      "    None\n";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(api_src);
+
+    ast_t* sub_val = type_of("sub_val");
+    ast_t* sub_iso = type_of("sub_iso");
+    ast_t* sub_iso_eph = type_of("sub_iso_eph");
+    ast_t* super_box = type_of("super_box");
+    ast_t* super_val = type_of("super_val");
+    ast_t* sub_cls = type_of("sub_cls");
+    ast_t* nongen_sub = type_of("nongen_sub");
+    ast_t* base_iface = type_of("base_iface");
+    ast_t* sub_iface = type_of("sub_iface");
+    ast_t* base_mg = type_of("base_mg");
+    ast_t* sub_mg = type_of("sub_mg");
+    ast_t* st = type_of("st");
+    ast_t* bare_fn = type_of("bare_fn");
+    ast_t* empty_val = type_of("empty_val");
+    ast_t* tread_sub = type_of("tread_sub");
+    ast_t* c_param = type_of("c_param");
+    ast_t* t_eph = type_of("t_eph");
+    ast_t* pair = type_of("pair");
+    ASSERT_NE((void*)NULL, sub_val);
+    ASSERT_NE((void*)NULL, sub_iso);
+    ASSERT_NE((void*)NULL, sub_iso_eph);
+    ASSERT_NE((void*)NULL, super_box);
+    ASSERT_NE((void*)NULL, super_val);
+    ASSERT_NE((void*)NULL, sub_cls);
+    ASSERT_NE((void*)NULL, nongen_sub);
+    ASSERT_NE((void*)NULL, base_iface);
+    ASSERT_NE((void*)NULL, sub_iface);
+    ASSERT_NE((void*)NULL, base_mg);
+    ASSERT_NE((void*)NULL, sub_mg);
+    ASSERT_NE((void*)NULL, st);
+    ASSERT_NE((void*)NULL, bare_fn);
+    ASSERT_NE((void*)NULL, empty_val);
+    ASSERT_NE((void*)NULL, tread_sub);
+    ASSERT_NE((void*)NULL, c_param);
+    ASSERT_NE((void*)NULL, t_eph);
+    ASSERT_NE((void*)NULL, pair);
+
+    ast_t* upper_sub = viewpoint_upper(tread_sub, &opt);
+    ASSERT_NE((void*)NULL, upper_sub);
+    ASSERT_EQ(TK_NOMINAL, ast_id(upper_sub));
+    ASSERT_TRUE(cap_series_ends_in_view(upper_sub));
+
+    ast_t* sub_read = replace_cap_and_ephemeral(sub_cls, TK_CAP_READ, TK_NONE);
+    ASSERT_NE((void*)NULL, sub_read);
+    ASSERT_EQ(TK_NOMINAL, ast_id(sub_read));
+    ASSERT_EQ(TK_CAP_READ, type_cap(sub_read));
+
+    ast_t* c_constraint = ast_childidx((ast_t*)ast_data(c_param), 1);
+    ASSERT_NE((void*)NULL, c_constraint);
+    ASSERT_TRUE(is_bare_cap_set(c_constraint));
+    ast_t* bare_val = replace_cap_and_ephemeral(c_constraint, TK_VAL, TK_NONE);
+    ASSERT_NE((void*)NULL, bare_val);
+    ASSERT_TRUE(is_bare_cap_set(bare_val));
+
+    struct { const char* name; token_id kind; ast_t* a; ast_t* b; }
+      bad_compounds[] = {
+      { "isect_iso_eph_val", TK_ISECTTYPE, sub_iso_eph, super_val },
+      { "isect_val_box", TK_ISECTTYPE, sub_val, super_box },
+      { "isect_class_trait", TK_ISECTTYPE, sub_cls, super_val },
+      { "union_struct_empty", TK_UNIONTYPE, st, empty_val },
+      { "union_bare_empty", TK_UNIONTYPE, bare_fn, empty_val },
+      { "union_upper_box", TK_UNIONTYPE, upper_sub, super_box },
+      { "union_capset_box", TK_UNIONTYPE, sub_read, super_box },
+      { "union_bare_capset", TK_UNIONTYPE, sub_cls, bare_val },
+    };
+
+    for(const auto& item : bad_compounds)
+    {
+      SCOPED_TRACE(item.name);
+      ast_t* comp = ast_from(item.a, item.kind);
+      ast_append(comp, ast_dup(item.a));
+      ast_append(comp, ast_dup(item.b));
+      ast_t* res = newref_target_type(comp, NULL, &opt);
+      EXPECT_EQ((void*)NULL, res);
+      ast_free_unattached(res);
+      ast_free_unattached(comp);
+    }
+
+    // is_nominal_strictly_sub_by_provides returns false on invalid inputs even
+    // when sub and super are identical.
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(NULL, super_val, &opt));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(super_val, NULL, &opt));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(tread_sub, tread_sub,
+      &opt));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(upper_sub, upper_sub,
+      &opt));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(upper_sub, super_box,
+      &opt));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(sub_read, sub_read,
+      &opt));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(sub_read, super_box,
+      &opt));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(bare_val, bare_val,
+      &opt));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(sub_cls, bare_val, &opt));
+
+    // Pre-PASS_TRAITS interfaces stay uncollapsed at equivalent capability.
+    EXPECT_TRUE(is_nominal_strictly_sub_by_provides(sub_iface, base_iface,
+      &opt));
+
+    // Equal-method-set interfaces with an iftype-guarded TK_METHODGROUP stay
+    // uncollapsed at equivalent capability.
+    ast_t* base_mg_f = ast_get_own((ast_t*)ast_data(base_mg),
+      stringtab(opt.strtab, "f"));
+    ASSERT_NE((void*)NULL, base_mg_f);
+    ASSERT_EQ(TK_METHODGROUP, ast_id(base_mg_f));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(sub_mg, base_mg, &opt));
+    ast_t* sub_iface_pre_def = ast_dup((ast_t*)ast_data(sub_iface));
+    ast_pass_record(sub_iface_pre_def, PASS_FLATTEN);
+    ast_t* sub_iface_pre = ast_dup(sub_iface);
+    ast_setdata(sub_iface_pre, sub_iface_pre_def);
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(sub_iface_pre, base_iface,
+      &opt));
+    ast_t* base_iface_pre_def = ast_dup((ast_t*)ast_data(base_iface));
+    ast_pass_record(base_iface_pre_def, PASS_FLATTEN);
+    ast_t* base_iface_pre = ast_dup(base_iface);
+    ast_setdata(base_iface_pre, base_iface_pre_def);
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(sub_iface, base_iface_pre,
+      &opt));
+    ast_free_unattached(sub_iface_pre);
+    ast_free_unattached(sub_iface_pre_def);
+    ast_free_unattached(base_iface_pre);
+    ast_free_unattached(base_iface_pre_def);
+
+    // Same-def nominals differing only in ephemerality are distinct.
+    EXPECT_FALSE(type_same_tree_ignore_nominal_names(sub_iso, sub_iso_eph));
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(sub_iso, sub_iso_eph,
+      &opt));
+
+    // Unresolved nominals (ast_data == NULL) still compare written names.
+    ast_t* unres_a = ast_dup(sub_val);
+    ast_t* unres_b = ast_dup(super_val);
+    ast_setdata(unres_a, NULL);
+    ast_setdata(unres_b, NULL);
+    EXPECT_FALSE(type_same_tree_ignore_nominal_names(unres_a, unres_b));
+    ast_free_unattached(unres_a);
+    ast_free_unattached(unres_b);
+
+    // A TK_ARROW carrying a view context inside a provides entry is rejected
+    // for both generic and non-generic providers.
+    ast_t* ctx_pair = viewpoint_type(t_eph, pair, &opt);
+    ASSERT_NE((void*)NULL, ctx_pair);
+    ASSERT_EQ(TK_TUPLETYPE, ast_id(ctx_pair));
+    ast_t* ctx_elem = ast_child(ctx_pair);
+    ASSERT_EQ(TK_ARROW, ast_id(ctx_elem));
+    ASSERT_NE((void*)NULL, ast_arrow_view_ctx(ctx_elem));
+
+    ast_t* dup_def = ast_dup((ast_t*)ast_data(sub_cls));
+    ast_t* prov_entry = ast_child(ast_childidx(dup_def, 3));
+    ASSERT_EQ(TK_NOMINAL, ast_id(prov_entry));
+    ast_t* prov_arg = ast_child(ast_childidx(prov_entry, 2));
+    ast_replace(&prov_arg, ast_dup(ctx_elem));
+
+    ast_t* sub_ctx = ast_dup(sub_cls);
+    ast_setdata(sub_ctx, dup_def);
+    ast_t* super_ctx = ast_dup(super_val);
+    ast_t* super_arg = ast_child(ast_childidx(super_ctx, 2));
+    ast_replace(&super_arg, ast_dup(ctx_elem));
+
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(sub_ctx, super_ctx,
+      &opt));
+
+    ast_t* nongen_def = ast_dup((ast_t*)ast_data(nongen_sub));
+    ast_t* nongen_prov = ast_child(ast_childidx(nongen_def, 3));
+    ASSERT_EQ(TK_NOMINAL, ast_id(nongen_prov));
+    ast_t* nongen_arg = ast_child(ast_childidx(nongen_prov, 2));
+    ast_replace(&nongen_arg, ast_dup(ctx_elem));
+
+    ast_t* nongen_ctx = ast_dup(nongen_sub);
+    ast_setdata(nongen_ctx, nongen_def);
+    EXPECT_FALSE(is_nominal_strictly_sub_by_provides(nongen_ctx, super_ctx,
+      &opt));
+
+    ast_free_unattached(nongen_ctx);
+    ast_free_unattached(nongen_def);
+    ast_free_unattached(sub_ctx);
+    ast_free_unattached(super_ctx);
+    ast_free_unattached(dup_def);
+    ast_free_unattached(ctx_pair);
+    ast_free_unattached(bare_val);
+    ast_free_unattached(upper_sub);
+    ast_free_unattached(sub_read);
+  }
+}
+
 TEST_F(RecoverTest, CantAutoRecover_ZeroInstantiationsVacuousTarget)
 {
   const char* g2_targets[] = {

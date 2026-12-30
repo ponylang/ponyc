@@ -112,6 +112,40 @@ bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
 bool defs_rule_out_subtype(ast_t* sub, ast_t* super);
 
 /**
+ * Whether `type` is a resolved, concrete single-capability, non-viewpoint,
+ * non-bare-cap-set TK_NOMINAL type.
+ */
+bool is_concrete_single_nominal(ast_t* type);
+
+/**
+ * Whether `a` and `b` are resolved TK_NOMINAL types with the same definition
+ * and syntactically equal type arguments under
+ * type_same_tree_ignore_nominal_names.
+ */
+bool nominals_same_def_and_typeargs(ast_t* a, ast_t* b);
+
+/**
+ * Whether `sub` is a subtype of `super` by identity or explicit provides
+ * without structural subtyping or viewpoint reduction. Both `sub` and `super`
+ * must satisfy is_concrete_single_nominal; otherwise returns false. Returns
+ * true when `sub` and `super` are equal under
+ * type_same_tree_ignore_nominal_names, or when `sub`'s capability is a
+ * subcapability of `super`'s and one of these holds:
+ * - `sub` and `super` have the same definition and syntactically equal type
+ *   arguments;
+ * - `super` is an empty interface and `sub` is a compatible non-struct,
+ *   non-nosupertype type; or
+ * - `sub`'s explicit nominal provides chain reaches `super` with matching
+ *   syntactically substituted type arguments (returns false if the bounded
+ *   search exceeds its internal step or AST-node limit).
+ * Even when one of those holds, returns false when `sub` is an interface
+ * distinct from `super` at equivalent capability unless both are past
+ * PASS_TRAITS and `super` lacks a method name of `sub`.
+ */
+bool is_nominal_strictly_sub_by_provides(ast_t* sub, ast_t* super,
+  pass_opt_t* opt);
+
+/**
  * Like is_subtype_noting_guard, but tells the reasons apart. When the result is
  * false, `*expansive` is set to whether the recursion-divergence guard stopped
  * part of the check, and `*other` to whether anything else that
