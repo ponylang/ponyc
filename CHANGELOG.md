@@ -845,6 +845,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report indeterminate subtype checks when collapsing union and intersection members ([PR #9579](https://github.com/ponylang/ponyc/pull/9579))
 - Fix `--thin-lto` rejecting `\noalloc\` methods that forward objects through uninlined methods ([PR #9580](https://github.com/ponylang/ponyc/pull/9580))
 - Reject invalid alias intersections in viewpoint-adapted default type arguments ([PR #9575](https://github.com/ponylang/ponyc/pull/9575))
+- Fix false complexity errors for recursive type aliases with lambda types and viewpoints ([PR #9585](https://github.com/ponylang/ponyc/pull/9585))
 
 ### Added
 
