@@ -235,8 +235,270 @@ static ast_t* captured_through_this(pass_opt_t* opt, ast_t* type)
   return ast_dup(type);
 }
 
+static bool contains_this(ast_t* ast, bool enclosing_only)
+{
+  if(ast == NULL)
+    return false;
+
+  switch(ast_id(ast))
+  {
+    case TK_CAPENTRY:
+    case TK_VIEWMODS:
+      return false;
+
+    case TK_THISTYPE:
+      return !enclosing_only || ast_checkflag(ast, AST_FLAG_ENCLOSING_THIS);
+
+    default:
+      break;
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(contains_this(child, enclosing_only))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* simplify_this_with_mode(ast_t* type, bool enclosing_only,
+  pass_opt_t* opt)
+{
+  bool saved_comparing = opt->check.comparing_methods;
+
+  if(enclosing_only)
+    opt->check.comparing_methods = true;
+
+  ast_t* simp = viewpoint_simplify_in_type(type, opt);
+  opt->check.comparing_methods = saved_comparing;
+  return simp;
+}
+
+#define DEAD_THIS_ALIAS_UNFOLD_BUDGET 64
+
+static ast_t* drop_dead_this_aliases_impl(ast_t* type, bool enclosing_only,
+  size_t* budget, pass_opt_t* opt);
+
+static ast_t* drop_dead_this_aliases_children(ast_t* type, bool enclosing_only,
+  size_t* budget, pass_opt_t* opt)
+{
+  ast_t* copy = NULL;
+  ast_t* dst = NULL;
+  size_t idx = 0;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child), idx++)
+  {
+    ast_t* simp = drop_dead_this_aliases_impl(child, enclosing_only, budget,
+      opt);
+
+    if(simp != child)
+    {
+      if(copy == NULL)
+      {
+        copy = ast_dup(type);
+        dst = ast_childidx(copy, idx);
+      }
+
+      ast_t* slot = dst;
+      ast_replace(&slot, simp);
+      dst = ast_sibling(slot);
+    } else if(dst != NULL) {
+      dst = ast_sibling(dst);
+    }
+  }
+
+  return (copy != NULL) ? copy : type;
+}
+
+static bool alias_retains_unmodified_this_arg(ast_t* ref, bool enclosing_only)
+{
+  if((type_cap(ref) != TK_NONE) || (type_eph(ref) != TK_NONE))
+    return false;
+
+  ast_t* typeargs = ast_childidx(ref, 1);
+
+  if(ast_id(typeargs) != TK_TYPEARGS)
+    return false;
+
+  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(!contains_this(arg, enclosing_only))
+      continue;
+
+    alias_paths_t paths = 0;
+    bool ref_modified = false;
+
+    if(typealias_typearg_paths(typeargs, arg, &paths, &ref_modified) &&
+      !ref_modified &&
+      (alias_paths_without(paths,
+        ALIAS_PATH_MODIFIED | ALIAS_PATH_ARROW_LEFT) != 0))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* try_drop_alias_this(ast_t* cur, bool enclosing_only,
+  size_t* budget, pass_opt_t* opt)
+{
+  if(*budget == 0)
+    return NULL;
+
+  ast_t* def = (ast_t*)ast_data(cur);
+
+  if((def == NULL) || (ast_id(def) != TK_TYPE) ||
+    typealias_is_recursive(def) ||
+    !contains_this(ast_childidx(cur, 1), enclosing_only) ||
+    alias_retains_unmodified_this_arg(cur, enclosing_only))
+    return NULL;
+
+  (*budget)--;
+  unfold_scope_begin();
+  ast_t* unfolded = typealias_unfold_keep_recursive(cur);
+  ast_t* result = NULL;
+
+  if((unfolded != NULL) && !is_typecheck_error(unfolded))
+  {
+    ast_t* simp = simplify_this_with_mode(unfolded, enclosing_only, opt);
+
+    if(simp != unfolded)
+    {
+      ast_free_unattached(unfolded);
+      unfolded = simp;
+    }
+
+    ast_t* rec = drop_dead_this_aliases_impl(unfolded, enclosing_only, budget,
+      opt);
+
+    if(rec != unfolded)
+    {
+      ast_free_unattached(unfolded);
+      unfolded = rec;
+    }
+
+    if(!contains_this(unfolded, enclosing_only))
+    {
+      result = unfolded;
+      unfolded = NULL;
+    }
+  }
+
+  ast_free_unattached(unfolded);
+  unfold_scope_end();
+  return result;
+}
+
+// Unfolds non-recursive type aliases whose `this->` arguments are discarded or
+// simplified away, avoiding dead `$This` parameters on anonymous types.
+// Returns `type` unchanged if nothing changed, or a new AST owned by the
+// caller.
+static ast_t* drop_dead_this_aliases_impl(ast_t* type, bool enclosing_only,
+  size_t* budget, pass_opt_t* opt)
+{
+  if((type == NULL) || !contains_this(type, enclosing_only))
+    return type;
+
+  switch(ast_id(type))
+  {
+    case TK_CAPENTRY:
+    case TK_VIEWMODS:
+    case TK_VIEWCTX:
+      return type;
+
+    case TK_ISECTTYPE:
+    {
+      bool saved_isect = opt->check.in_isect_norm;
+      bool set_isect = !saved_isect &&
+        viewpoint_entity_has_restricted_this(opt);
+
+      if(set_isect)
+        opt->check.in_isect_norm = true;
+
+      ast_t* res = drop_dead_this_aliases_children(type, enclosing_only,
+        budget, opt);
+
+      if(set_isect)
+        opt->check.in_isect_norm = saved_isect;
+
+      return res;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      bool saved_isect = opt->check.in_isect_norm;
+      bool set_isect = !saved_isect &&
+        viewpoint_entity_has_restricted_this(opt) &&
+        typealias_contains_isect(type);
+
+      if(set_isect)
+        opt->check.in_isect_norm = true;
+
+      ast_t* cur = drop_dead_this_aliases_children(type, enclosing_only,
+        budget, opt);
+      ast_t* dropped = try_drop_alias_this(cur, enclosing_only, budget, opt);
+
+      if(set_isect)
+        opt->check.in_isect_norm = saved_isect;
+
+      if(dropped != NULL)
+      {
+        if(cur != type)
+          ast_free_unattached(cur);
+
+        return dropped;
+      }
+
+      return cur;
+    }
+
+    case TK_ARROW:
+    {
+      ast_t* cur = drop_dead_this_aliases_children(type, enclosing_only,
+        budget, opt);
+
+      if(cur != type)
+      {
+        ast_t* simp = simplify_this_with_mode(cur, enclosing_only, opt);
+
+        if(simp != cur)
+        {
+          if(!contains_this(simp, enclosing_only))
+          {
+            ast_free_unattached(cur);
+            return simp;
+          }
+
+          ast_free_unattached(simp);
+        }
+      }
+
+      return cur;
+    }
+
+    default:
+      return drop_dead_this_aliases_children(type, enclosing_only, budget, opt);
+  }
+}
+
+static ast_t* drop_dead_this_aliases(ast_t* type, bool enclosing_only,
+  pass_opt_t* opt)
+{
+  size_t budget = DEAD_THIS_ALIAS_UNFOLD_BUDGET;
+  return drop_dead_this_aliases_impl(type, enclosing_only, &budget, opt);
+}
+
 static void simplify_this_viewpoints(ast_t** typep, pass_opt_t* opt)
 {
+  ast_t* cleaned = drop_dead_this_aliases(*typep, false, opt);
+
+  if(cleaned != *typep)
+  {
+    ast_free_unattached(*typep);
+    *typep = cleaned;
+  }
+
   if(!viewpoint_may_simplify_in_scope(opt))
     return;
 
@@ -368,6 +630,10 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
 
         ast_t* result = captured_alias(opt, adapted);
         ast_free_unattached(adapted);
+
+        if((result != NULL) && !is_typecheck_error(result))
+          simplify_this_viewpoints(&result, opt);
+
         return result;
       }
       // A literal-owned earlier field takes the general path below.
@@ -408,6 +674,9 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
         if(result == NULL)
           return NULL;
       }
+
+      if((result != NULL) && !is_typecheck_error(result))
+        simplify_this_viewpoints(&result, opt);
 
       return result;
     }
@@ -1423,7 +1692,11 @@ static bool name_lambda_typeparams(ast_t** astp, ast_t* def_args,
 static void infer_lambda_type(ast_t** astp, ast_t* type, ast_t* def_args,
   ast_t* t_params, pass_opt_t* opt)
 {
-  ast_t* copy = sanitise_type(type, opt);
+  ast_t* cleaned = drop_dead_this_aliases(type, true, opt);
+  ast_t* copy = sanitise_type(cleaned, opt);
+
+  if(cleaned != type)
+    ast_free_unattached(cleaned);
 
   if((def_args == NULL) || name_lambda_typeparams(&copy, def_args, t_params))
     ast_replace(astp, copy);

@@ -2061,3 +2061,200 @@ TEST_F(EnclosingThisTest, EnclosingThisFlagDoesNotLeakIntoEnclosingMethod)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(EnclosingThisTest, TransparentAliasDiscardingThisDoesNotAddThisParam)
+{
+  const char* src =
+    "type AlwaysVal[X] is String val\n"
+    "type WrapAlways[X] is AlwaysVal[X]\n"
+    "type First[A: Any #any*, B] is A\n"
+    "type ConstVal[X] is val->X\n"
+    "type ForceVal[X] is X val\n"
+    "type ArrowLeft[X: String #read] is X->String val\n"
+    "type ArrowLeftRef[X: String #read] is X->String ref\n"
+    "type Id[X: Any #any*] is X\n"
+    "type RecWrap[X] is (None | X | Array[RecWrap[X]])\n"
+    "type Dag0[X] is (X, X)\n"
+    "type Dag1[X] is (Dag0[X], Dag0[X])\n"
+    "type Dag2[X] is (Dag1[X], Dag1[X])\n"
+    "type Dag3[X] is (Dag2[X], Dag2[X])\n"
+    "type Dag4[X] is (Dag3[X], Dag3[X])\n"
+    "type Dag5[X] is (Dag4[X], Dag4[X])\n"
+    "type Dag6[X] is (Dag5[X], Dag5[X])\n"
+    "type Dag7[X] is (Dag6[X], Dag6[X])\n"
+    "type Dag8[X] is (Dag7[X], Dag7[X])\n"
+    "type Dag9[X] is (Dag8[X], Dag8[X])\n"
+    "type Dag10[X] is (Dag9[X], Dag9[X])\n"
+    "type Dag11[X] is (Dag10[X], Dag10[X])\n"
+    "type Dag12[X] is (Dag11[X], Dag11[X])\n"
+    "type Dag13[X] is (Dag12[X], Dag12[X])\n"
+    "type Dag14[X] is (Dag13[X], Dag13[X])\n"
+    "type Dag15[X] is (Dag14[X], Dag14[X])\n"
+    "type Dag16[X] is (Dag15[X], Dag15[X])\n"
+    "type Dag17[X] is (Dag16[X], Dag16[X])\n"
+    "type Dag18[X] is (Dag17[X], Dag17[X])\n"
+    "type Dag19[X] is (Dag18[X], Dag18[X])\n"
+    "type Dag20[X] is (Dag19[X], Dag19[X])\n"
+    "interface Iface[T]\n"
+    "  fun val apply(): T\n"
+    "interface OwnTrn[T: String trn]\n"
+    "  fun box apply(x: Id[T^->this->String ref]!)\n"
+    "interface OwnAndOuter[T: String trn, U]\n"
+    "  fun box apply(x: First[Id[T^->this->String ref]!, U])\n"
+    "class FieldHolder[T]\n"
+    "  let _f: T\n"
+    "  new create(f': T) => _f = consume f'\n"
+    "  fun box check_field() =>\n"
+    "    iftype T <: Array[AlwaysVal[this->String ref]] val then\n"
+    "      let f_cap_field = {() => _f} val\n"
+    "      None\n"
+    "    end\n"
+    "primitive OwnPrim\n"
+    "  fun box check_own() =>\n"
+    "    let f_own: OwnTrn[String trn] ref = {box(x_own) => None} ref\n"
+    "    let f_own_outer: OwnAndOuter[String trn, this->String iso] ref =\n"
+    "      {box(x_own_outer) => None} ref\n"
+    "    None\n"
+    "class C\n"
+    "  fun box check_all(\n"
+    "    v: AlwaysVal[this->String ref],\n"
+    "    id_ref: Id[this->String ref])\n"
+    "  =>\n"
+    "    let f_ret: {(): AlwaysVal[this->String ref]} val = {() => \"ok\"}\n"
+    "    let f_param: {(AlwaysVal[this->String ref]): None} val =\n"
+    "      {(x) => None}\n"
+    "    let f_wrap: {(): WrapAlways[this->String ref]} val = {() => \"ok\"}\n"
+    "    let f_first: {(): First[String val, this->String ref]} val =\n"
+    "      {() => \"ok\"}\n"
+    "    let f_const: {(): ConstVal[this->String ref]} val = {() => \"ok\"}\n"
+    "    let f_force: {(): ForceVal[this->String ref]} val = {() => \"ok\"}\n"
+    "    let f_capmod: {(): Id[this->String ref] val} val = {() => \"ok\"}\n"
+    "    let f_ephmod: {(): Id[this->String iso]!} val = {() => \"ok\"}\n"
+    "    let f_alhs: {(): ArrowLeft[this->String ref]} val = {() => \"ok\"}\n"
+    "    let f_arr: {(): Array[AlwaysVal[this->String ref]]} val =\n"
+    "      {() => Array[String val]}\n"
+    "    let f_rec: {(): RecWrap[AlwaysVal[this->String ref]]} val =\n"
+    "      {() => None}\n"
+    "    let f_arrow: {(): this->AlwaysVal[this->String ref]} val =\n"
+    "      {() => \"ok\"}\n"
+    "    let f_iface: Iface[AlwaysVal[this->String ref]] val =\n"
+    "      {val() => \"ok\"}\n"
+    "    let f_cap_imp = {() => v} val\n"
+    "    let f_cap_exp = {()(v) => v} val\n"
+    "    let f_cap_rec = recover val {() => id_ref} val end\n"
+    "    let f_need_inf: {(): Id[this->String ref] ?} val = {()? => error}\n"
+    "    let f_rollback: {(): ArrowLeftRef[this->String ref] ?} val =\n"
+    "      {()? => error}\n"
+    "    let f_dag: {(): Dag20[this->String ref] ?} val =\n"
+    "      {()? => error}\n"
+    "    let f_dag_eph: {(): Dag20[this->String ref]! ?} val =\n"
+    "      {()? => error}\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
+
+  auto lambda_rhs_type = [&](const char* entity, const char* method,
+    const char* var_name) -> ast_t* {
+    ast_t* body = ast_childidx(lookup_member(entity, method), 7);
+    for(ast_t* st = ast_child(body); st != NULL; st = ast_sibling(st))
+    {
+      if(ast_id(st) == TK_ASSIGN)
+      {
+        ast_t* lhs = ast_child(st);
+        if((ast_id(lhs) == TK_LET) &&
+          (strcmp(ast_name(ast_child(lhs)), var_name) == 0))
+          return ast_type(ast_sibling(lhs));
+      }
+    }
+    return NULL;
+  };
+
+  const char* no_this_vars[] = {
+    "f_ret", "f_param", "f_wrap", "f_first", "f_const", "f_force",
+    "f_capmod", "f_alhs", "f_arr", "f_rec", "f_arrow",
+    "f_iface", "f_cap_imp", "f_cap_exp", "f_cap_rec"
+  };
+
+  for(const char* name : no_this_vars)
+  {
+    ast_t* t = lambda_rhs_type("C", "check_all", name);
+    ASSERT_NE((void*)NULL, t) << name;
+    ASSERT_FALSE(type_contains_any_this(t)) << name;
+  }
+
+  ASSERT_FALSE(type_contains_any_this(type_of("f_cap_field")));
+  ASSERT_TRUE(type_contains_any_this(type_of("x_own")));
+  ASSERT_TRUE(type_contains_any_this(type_of("x_own_outer")));
+  ast_t* f_own_outer_rhs = lambda_rhs_type("OwnPrim", "check_own",
+    "f_own_outer");
+  ASSERT_NE((void*)NULL, f_own_outer_rhs);
+  ASSERT_FALSE(type_contains_any_this(f_own_outer_rhs));
+
+  const char* keeps_this_vars[] = {
+    "f_ephmod", "f_need_inf", "f_rollback", "f_dag", "f_dag_eph"
+  };
+
+  for(const char* name : keeps_this_vars)
+  {
+    ast_t* t = lambda_rhs_type("C", "check_all", name);
+    ASSERT_NE((void*)NULL, t) << name;
+    ASSERT_TRUE(type_contains_any_this(t)) << name;
+  }
+}
+
+TEST_F(EnclosingThisTest, PrimitiveFunBoxIsectAliasKeepsRefThisRange)
+{
+  const char* src =
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "type RecIsect[X] is (None | (X & I2 box) | Array[RecIsect[X]])\n"
+    "primitive Prim\n"
+    "  fun box f() =>\n"
+    "    let g: {(): RecIsect[this->I1 ref]} val = {() => None}\n"
+    "    None\n";
+
+  const char* errs[] = {
+    "this->I1 ref and I2 box can't be members of the same intersection type: "
+    "every member must have the same capability and ephemerality",
+    "outer this->I1 ref and I2 box can't be members of the same intersection "
+    "type: every member must have the same capability and ephemerality",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+
+  restart();
+  const char* cap_isect_src =
+    "interface I1\n"
+    "  fun i1()\n"
+    "interface I2\n"
+    "  fun i2()\n"
+    "type Id[X: Any #any*] is X\n"
+    "type WrapIsect[X: Any #any*] is (X & I2 val)\n"
+    "primitive Prim\n"
+    "  fun box f[T: String trn](\n"
+    "    a: (Id[T^->this->I1 ref]! & I2 val),\n"
+    "    b: WrapIsect[Id[T^->this->I1 ref]!])\n"
+    "  =>\n"
+    "    let la = {() => a} box\n"
+    "    let lb = {() => b} box\n"
+    "    None\n";
+
+  const char* cap_errs[] = {
+    "(T trn ^->this->I1 ref)! and I2 val can't be members of the same "
+    "intersection type: every member must have the same capability and "
+    "ephemerality",
+    "(T trn ^->this->I1 ref)! and I2 val can't be members of the same "
+    "intersection type: every member must have the same capability and "
+    "ephemerality",
+    "((T trn ^->outer this->I1 ref)!)! and I2 val can't be members of the same "
+    "intersection type: every member must have the same capability and "
+    "ephemerality",
+    "((T trn ^->outer this->I1 ref)!)! and I2 val can't be members of the same "
+    "intersection type: every member must have the same capability and "
+    "ephemerality",
+    NULL
+  };
+  DO(test_expected_errors(cap_isect_src, "verify", cap_errs));
+}
