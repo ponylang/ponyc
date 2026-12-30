@@ -161,7 +161,8 @@ static void mark_copied_arrows(ast_t* type)
 }
 
 // Fill in the default type arguments that `typeargs` doesn't have.
-static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs)
+static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs,
+  bool defer_arrows)
 {
   ast_t* missing = ast_childidx(typeparams, ast_childcount(typeargs));
 
@@ -189,7 +190,11 @@ static bool fill_defaults(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs)
 
   size_t written = ast_childcount(typeargs);
 
-  if(!reify_defaults(typeparams, typeargs, true, opt))
+  bool ok = defer_arrows ?
+    reify_defaults_defer_arrows(typeparams, typeargs, true, opt) :
+    reify_defaults(typeparams, typeargs, true, opt);
+
+  if(!ok)
     return false;
 
   // A default is a copy of its definition's default, which can be past name
@@ -235,7 +240,8 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
 
   size_t written_args = ast_childcount(typeargs);
 
-  if(!fill_defaults(opt, typeparams, typeargs))
+  // Defer alias viewpoints even when expr is true; expr_nominal checks them.
+  if(!fill_defaults(opt, typeparams, typeargs, true))
     return false;
 
   if(!names_typeargs(opt, typeargs))
@@ -402,7 +408,7 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
 
 // A default type argument is a copy of its definition's default, which can be
 // marked as past later passes than the type it is added to, as in a literal's
-// class made during the expr pass. Mark the defaults that reify_defaults added
+// class made during the expr pass. Mark the defaults that fill_defaults added
 // after the first `written` type arguments as past name resolution only, so
 // the later passes visit them.
 static void reset_added_defaults(ast_t* typeargs, size_t written)
@@ -464,7 +470,8 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
 
   size_t written = ast_childcount(typeargs);
 
-  if(!fill_defaults(opt, typeparams, typeargs))
+  // Defer alias viewpoints only when PASS_FLATTEN will still run (!expr).
+  if(!fill_defaults(opt, typeparams, typeargs, !expr))
     return false;
 
   if(!names_typeargs(opt, typeargs))

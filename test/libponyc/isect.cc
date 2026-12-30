@@ -5118,5 +5118,141 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "  Array[R[AliasOf[X^]]])\n"
     "class User\n  fun f(x: R[C iso^]) => None\n" MAIN);
 
+  // Default type arguments with viewpoints over alias intersections are not
+  // reduced before intersection checking in object literals, lambdas, or
+  // expression-position alias references.
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Both[C, C]] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Both[C, C]] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    {(x: WithDef[C ref]) => None}\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type Wrap[A: Any #any] is A\n"
+    "type WithDef[A: Any #any, B: Any #any = Wrap[A->Both[C, C]]] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = Holder[A->Both[C, C]]] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Both[C, C], D: Any #any = B]\n"
+    "  is D\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Both[C, C]] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    WithDef[C ref].create()\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Holder[A->Both[C, C]]] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = box->Holder[A->Both[C, C]]] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Both[C, C],\n"
+    "  D: Any #any = B->I1] is D\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->(Both[C, C] | I1)] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->(Both[C, C], I1)] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->(C & C)] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = box->(A->Both[C, C])] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  INVALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Both[C, C],\n"
+    "  D: Any #any = box->Holder[B]] is D\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref]) => None\n"
+    "    end\n" MAIN,
+    KIND("C ref", "a class"));
+  VALID(DEF_DEFS
+    "type WithDef[A: Any #any, B: Any #any = A->Both[I1, I2]] is B\n"
+    "type WithCon[A: Any #any, B: C ref = A->C] is B\n"
+    "class User\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: WithDef[C ref], y: WithCon[C ref]) => None\n"
+    "    end\n"
+    "    WithCon[C ref].create()\n" MAIN);
+  VALID(DEF_DEFS
+    "class Foo[A: C iso, B: Any #any = A->C ref, D: Any #any = box->B]\n"
+    "  fun get(x: D): D => x\n"
+    "class User\n"
+    "  fun f(x: Foo[C iso], y: C tag): C tag => x.get(y)\n" MAIN);
+  INVALID(DEF_DEFS
+    "class Foo[A: C iso, B: Any #any = A->C ref, D: Any #any = box->B]\n"
+    "  fun get(x: D): D => x\n"
+    "class User\n"
+    "  fun f(x: Foo[C iso], y: C tag): C val => x.get(y)\n" MAIN,
+    "function body isn't the result type");
+
 #undef DEF_DEFS
 }
