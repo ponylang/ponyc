@@ -11,7 +11,6 @@
 #include <llvm/IR/GCStrategy.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/IntrinsicInst.h>
-#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Module.h>
 #include <llvm/MC/MCContext.h>
 #include <llvm/MC/MCSectionELF.h>
@@ -225,12 +224,7 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
     // start a collection, directly or through the calls it makes, so the call
     // needs no map.
     auto* identity = dyn_cast<CallInst>(call->getArgOperand(last));
-    if(identity == nullptr || !identity->isInlineAsm() ||
-      identity->arg_size() != 1)
-      continue;
-    auto* asm_fn = cast<InlineAsm>(identity->getCalledOperand());
-    if(!asm_fn->getAsmString().empty() ||
-      asm_fn->getConstraintString() != "=r,0")
+    if(identity == nullptr || !pony::isGcRecord(*identity))
       continue;
     auto* frame = dyn_cast<AllocaInst>(identity->getArgOperand(0));
     auto* type = frame == nullptr ? nullptr :

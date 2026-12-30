@@ -2441,7 +2441,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     " !pony.gc.borrow !0\n"
     "  %fslot = getelementptr i8, ptr %frame, i64 16\n"
     "  store ptr %root, ptr %fslot\n"
-    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+    PONY_ATTR_GC_RECORD "\"\n"
     "  call void @collect.gc(ptr %rec)\n"
     "  ret void\n"
     "}\n"
@@ -2614,7 +2615,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
     " !pony.gc.borrow !0\n"
     "  store ptr %root, ptr %frame\n"
-    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+    PONY_ATTR_GC_RECORD "\"\n"
     "  tail call void @collect.gc(ptr %rec)\n"
     "  ret void\n"
     "}\n";
@@ -2628,7 +2630,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
     " !pony.gc.borrow !0\n"
     "  store ptr %root, ptr %frame\n"
-    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+    PONY_ATTR_GC_RECORD "\"\n"
     "  musttail call void @collect.gc(ptr %rec)\n"
     "  ret void\n"
     "}\n"
@@ -2716,7 +2719,21 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
     " !pony.gc.borrow !0\n"
     "  store ptr %root, ptr %frame\n"
-    "  %rec = call ptr asm sideeffect \"\", \"=r,0\"(ptr %frame)\n"
+    "  %rec = call ptr asm sideeffect \"\", \"=r,0\"(ptr %frame) \""
+    PONY_ATTR_GC_RECORD "\"\n"
+    "  call void @collect.gc(ptr %rec)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_untagged_record() {\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
     "  call void @collect.gc(ptr %rec)\n"
     "  ret void\n"
     "}\n"
@@ -2833,6 +2850,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "slot_borrow_frame_loaded", "slot_borrow_frame_non_gc_call",
     "slot_borrow_frame_non_generated_gc", "slot_borrow_frame_wrong_arg_pos",
     "slot_borrow_frame_addr_stored", "slot_borrow_sideeffect_record",
+    "slot_borrow_untagged_record",
     "slot_borrow_finish_arg0", "slot_borrow_stored_global",
     "slot_borrow_unused", "slot_borrow_musttail_collecting",
     "slot_borrow_chained_gc_frame_escapes"
@@ -7614,6 +7632,30 @@ TEST_F(CodegenOptimisationTest, SixParameterCopyRequestsANativeFrameMap)
   EXPECT_TRUE(from_copy);
 }
 
+TEST_F(CodegenOptimisationTest, CallerFrameTagsGcRecordInlineAsm)
+{
+  std::string src = frame_map_source(3);
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+  auto copies = functions_named("Main$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  unsigned frame_kind = frame_metadata_kind();
+  size_t tagged_records = 0;
+  for(auto* user : copies[0]->users())
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(user);
+    if(call == nullptr || !call->hasMetadata(frame_kind))
+      continue;
+    auto* record = llvm::dyn_cast<llvm::CallInst>(
+      call->getArgOperand(call->arg_size() - 1));
+    ASSERT_NE(nullptr, record);
+    EXPECT_TRUE(pony::isGcRecord(*record));
+    EXPECT_TRUE(record->getAttributes().hasFnAttr(PONY_ATTR_GC_RECORD));
+    tagged_records++;
+  }
+  EXPECT_EQ(2u, tagged_records);
+}
+
 TEST_F(CodegenOptimisationTest, SevenParameterCopyRequestsNoNativeFrameMap)
 {
   std::string src = frame_map_source(4);
@@ -7747,6 +7789,138 @@ TEST_F(CodegenOptimisationTest, SixParameterRecursiveCallGetsANativeFrameMap)
         call->getOperandBundle("deopt").has_value())
         mapped++;
   EXPECT_EQ(1u, mapped);
+}
+
+TEST_F(CodegenOptimisationTest, RedirectedCallEliminatesDeadFrameAfterPostLink)
+{
+  struct RedirectCase
+  {
+    const char* name;
+    const char* src;
+    const char* callee_part;
+    Modules modules;
+    bool expect_pre_link_alloc;
+  };
+  const RedirectCase cases[] = {
+    {"early_redirect",
+      "class _Box\n"
+      "  var x: U64 = 0\n"
+      "actor Main\n"
+      "  var saved: (_Box | None) = None\n"
+      "  var out: U64 = 0\n"
+      "  new create(env: Env) => run(3, true)\n"
+      "  be run(n: U64, flag: Bool) =>\n"
+      "    let keep: _Box = _Box\n"
+      "    let r = if flag then fib(n) else fib(n + 1) end\n"
+      "    saved = keep\n"
+      "    out = r\n"
+      "  fun \\noinline\\ fib(n: U64): U64 =>\n"
+      "    if n < 2 then n else fib(n - 1) + fib(n - 2) end",
+      "fib", Modules::main, false},
+    // Late redirect needs Modules::all so None$val_create_o in step's
+    // while-else branch is defined and provably allocation-free.
+    {"late_redirect",
+      "class _Box\n"
+      "  var x: U64 = 0\n"
+      "  new create(v: U64) => x = v\n"
+      "actor Main\n"
+      "  var saved: (_Box | None) = None\n"
+      "  var out: U64 = 0\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    let keep: _Box = _Box(n)\n"
+      "    let r = step(n)\n"
+      "    saved = keep\n"
+      "    out = r\n"
+      "  fun \\noinline\\ ref step(n: U64): U64 =>\n"
+      "    let tmp = _Box(n)\n"
+      "    var i: U64 = 0\n"
+      "    var s: U64 = 0\n"
+      "    while i < n do\n"
+      "      s = s + tmp.x\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    s",
+      "_step_", Modules::all, true},
+  };
+  for(const RedirectCase& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    auto prepare = [&](llvm::Module& m)
+    {
+      bool saw_record = false;
+      bool saw_tracer = false;
+      bool callee_allocates = false;
+      for(auto& f : m)
+      {
+        if(f.getName().contains("gc_trace_frame"))
+        {
+          // optimise() promotes every function to external linkage; restore
+          // the private linkage that gengc.c emits for gc_trace_frame helpers.
+          f.setLinkage(llvm::GlobalValue::PrivateLinkage);
+          saw_tracer = true;
+        }
+        if(f.getName().starts_with("Main$tag_run") &&
+          !f.getName().ends_with("__send"))
+        {
+          for(auto& bb : f)
+            for(auto& inst : bb)
+              if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+                saw_record |= pony::isGcRecord(*call);
+        }
+        if(c.expect_pre_link_alloc &&
+          f.getName().contains(c.callee_part) &&
+          !f.getName().ends_with(".gc"))
+        {
+          for(auto& bb : f)
+            for(auto& inst : bb)
+              if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+                if(auto* callee = call->getCalledFunction())
+                  callee_allocates |= pony::isAllocationFunction(callee);
+        }
+      }
+      EXPECT_TRUE(saw_record);
+      EXPECT_TRUE(saw_tracer);
+      if(c.expect_pre_link_alloc)
+        EXPECT_TRUE(callee_allocates);
+    };
+    DO(post_link(c.src, [&](llvm::Module& m, Lto)
+    {
+      llvm::Function* run = nullptr;
+      for(auto& f : m)
+      {
+        EXPECT_FALSE(f.getName().contains("gc_trace_frame"))
+          << f.getName().str();
+        if(f.getName().starts_with("Main$tag_run") &&
+          !f.getName().ends_with("__send"))
+        {
+          ASSERT_EQ(nullptr, run);
+          run = &f;
+        }
+      }
+      ASSERT_NE(nullptr, run);
+      bool saw_ordinary_callee = false;
+      for(auto& bb : *run)
+      {
+        for(auto& inst : bb)
+        {
+          EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+          if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+          {
+            EXPECT_FALSE(pony::isGcRecord(*call));
+            if(auto* callee = call->getCalledFunction())
+            {
+              EXPECT_FALSE(callee->getName().ends_with(".gc"))
+                << callee->getName().str();
+              if(callee->getName().contains(c.callee_part))
+                saw_ordinary_callee = true;
+            }
+          }
+        }
+      }
+      EXPECT_TRUE(saw_ordinary_callee);
+    }, RootCopies::made, c.modules, prepare));
+  }
 }
 
 #endif

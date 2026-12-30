@@ -37,6 +37,12 @@
 // verifying that a local GC frame alloca does not escape.
 #define PONY_ATTR_GC_COLLECTING "pony.gc.collecting"
 
+// Call-site attribute. Marks a GC frame record call: the non-side-effecting
+// identity inline asm that caller_frame (src/libponyc/codegen/gengc.c) wraps a
+// GC frame pointer in. A call-site attribute rather than metadata because LLVM
+// strips unknown metadata when SimplifyCFG hoists identical calls.
+#define PONY_ATTR_GC_RECORD "pony.gc.record"
+
 // Marks a call to a recursive collecting copy, or to a dispatch that calls at
 // least one, whose caller doesn't poll after the call, because the copy or the
 // dispatch does. OptimizeGcCalls (src/libponylto/gc_calls.cc) must not send a

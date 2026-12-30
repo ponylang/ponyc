@@ -836,7 +836,8 @@ TEST_F(GcCalls, NativeMapRequiresTheActualTracerAndAnUnaliasedRecord)
 {
   for(const std::string mode : {"mapped", "different tracer", "escaped",
     "stack arguments", "aggregate return", "aggregate caller",
-    "poison parent", "six arguments", "seven arguments"})
+    "poison parent", "untagged record", "sideeffect record",
+    "six arguments", "seven arguments"})
   {
     SCOPED_TRACE(mode);
     bool mapped = mode == "mapped" || mode == "six arguments";
@@ -860,6 +861,13 @@ TEST_F(GcCalls, NativeMapRequiresTheActualTracerAndAnUnaliasedRecord)
     std::string tracer = mode == "different tracer" ? "@other" : "@trace";
     std::string escape = mode == "escaped" ?
       "call void @escape(ptr %frame)\n" : "";
+    std::string record_asm = mode == "untagged record" ?
+      "%id = call ptr asm \"\", \"=r,0\"(ptr %frame)\n" :
+      mode == "sideeffect record" ?
+      "%id = call ptr asm sideeffect \"\", \"=r,0\"(ptr %frame) \""
+        PONY_ATTR_GC_RECORD "\"\n" :
+      "%id = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+        PONY_ATTR_GC_RECORD "\"\n";
     ASSERT_NO_FATAL_FAILURE(parse(
       "target triple = \"x86_64-unknown-linux-gnu\"\n"
       "%F = type { ptr, ptr, ptr }\n"
@@ -873,8 +881,7 @@ TEST_F(GcCalls, NativeMapRequiresTheActualTracerAndAnUnaliasedRecord)
       "%frame = alloca %F\n%t = getelementptr %F, ptr %frame, i32 0, i32 1\n"
       "%r = getelementptr %F, ptr %frame, i32 0, i32 2\n"
       "store ptr %parent, ptr %frame\nstore ptr " + tracer + ", ptr %t\n"
-      "store ptr %root, ptr %r\n" + escape +
-      "%id = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
+      "store ptr %root, ptr %r\n" + escape + record_asm +
       "%x = call " + type + " @collect(ptr %root" + extra_args + ", ptr " +
       (mode == "poison parent" ? "poison" : "%id") + "), "
       "!" PONY_MD_GC_FRAME " !1\n" + ret + "\n}", "ptr @plain, ptr @collect"));
@@ -891,5 +898,1083 @@ TEST_F(GcCalls, NativeMapRequiresTheActualTracerAndAnUnaliasedRecord)
     ASSERT_NE(nullptr, call);
     EXPECT_EQ(mapped, call->getOperandBundle("deopt").has_value());
   }
+}
+
+TEST_F(GcCalls, RedirectCleansUpDeadFrameRecordWithIdentityAsm)
+{
+  for(bool early : {false, true})
+  {
+    for(bool vectorized : {false, true})
+    {
+      SCOPED_TRACE(std::string(early ? "early" : "late") + "/" +
+        (vectorized ? "vector" : "scalar"));
+      std::string header_stores = vectorized ?
+        "  store <2 x ptr> <ptr null, ptr @trace>, ptr %frame\n" :
+        "  %t = getelementptr %F, ptr %frame, i32 0, i32 1\n"
+        "  store ptr null, ptr %frame\n"
+        "  store ptr @trace, ptr %t\n";
+      ASSERT_NO_FATAL_FAILURE(parse(
+        "%F = type { ptr, ptr, ptr }\n"
+        "declare void @llvm.lifetime.start.p0(ptr)\n"
+        "declare void @llvm.lifetime.end.p0(ptr)\n"
+        "define private void @trace(ptr %ctx, ptr %f) { ret void }\n"
+        "define i64 @work(i64 %n) { ret i64 %n }\n"
+        "define i64 @collect(i64 %n, ptr %parent) { ret i64 %n }\n"
+        "define i64 @caller(ptr %slot, i64 %n) {\n"
+        "  %frame = alloca %F, align 8\n"
+        "  call void @llvm.lifetime.start.p0(ptr %frame)\n" +
+        header_stores +
+        "  %r = getelementptr %F, ptr %frame, i32 0, i32 2\n"
+        "  %root = load ptr, ptr %slot\n"
+        "  %borrowed = call ptr asm sideeffect \"\", \"=r,0\"(ptr %root), !"
+          PONY_MD_GC_BORROW " !0\n"
+        "  store ptr %borrowed, ptr %r\n"
+        "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+          PONY_ATTR_GC_RECORD "\"\n"
+        "  %res = call i64 @collect(i64 %n, ptr %rec), !"
+          PONY_MD_GC_FRAME " !1\n"
+        "  call void @llvm.lifetime.end.p0(ptr %frame)\n"
+        "  ret i64 %res\n"
+        "}\n"
+        "!1 = !{ptr @trace, i32 3}\n"
+        "!llvm.module.flags = !{!2}\n"
+        "!2 = !{i32 7, !\"" PONY_MODULE_FLAG_MIDBEHAVIOR_GC "\", i32 1}\n"));
+      llvm::ModuleAnalysisManager analyses;
+      auto preserved = pony::OptimizeGcCalls(early).run(*module, analyses);
+      EXPECT_FALSE(preserved.areAllPreserved());
+      ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+      auto* caller = module->getFunction("caller");
+      ASSERT_NE(nullptr, caller);
+      bool saw_work = false;
+      for(auto& inst : caller->getEntryBlock())
+      {
+        EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+        EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+        EXPECT_FALSE(llvm::isa<llvm::LoadInst>(&inst));
+        EXPECT_FALSE(llvm::isa<llvm::LifetimeIntrinsic>(&inst));
+        if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        {
+          EXPECT_FALSE(call->isInlineAsm());
+          if(call->getCalledFunction() == module->getFunction("work"))
+            saw_work = true;
+        }
+      }
+      EXPECT_TRUE(saw_work);
+      EXPECT_EQ(nullptr, module->getFunction("trace"));
+    }
+  }
+}
+
+TEST_F(GcCalls, RedirectCleansUpDeadFrameRecordWithoutIdentityAsm)
+{
+  for(bool early : {false, true})
+  {
+    SCOPED_TRACE(early ? "early" : "late");
+    ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+      %F = type { ptr, ptr, ptr }
+      declare void @llvm.lifetime.start.p0(ptr)
+      declare void @llvm.lifetime.end.p0(ptr)
+      define private void @trace(ptr %ctx, ptr %f) { ret void }
+      define { i64, i64 } @work(i64 %n) {
+        %a = insertvalue { i64, i64 } poison, i64 %n, 0
+        %b = insertvalue { i64, i64 } %a, i64 %n, 1
+        ret { i64, i64 } %b
+      }
+      define { i64, i64 } @collect(i64 %n, ptr %parent) {
+        %a = insertvalue { i64, i64 } poison, i64 %n, 0
+        %b = insertvalue { i64, i64 } %a, i64 %n, 1
+        ret { i64, i64 } %b
+      }
+      define { i64, i64 } @caller(ptr %root, i64 %n) {
+        %frame = alloca %F, align 8
+        call void @llvm.lifetime.start.p0(ptr %frame)
+        %t = getelementptr %F, ptr %frame, i32 0, i32 1
+        %r = getelementptr %F, ptr %frame, i32 0, i32 2
+        store ptr null, ptr %frame
+        store ptr @trace, ptr %t
+        store ptr %root, ptr %r
+        %res = call { i64, i64 } @collect(i64 %n, ptr %frame)
+        call void @llvm.lifetime.end.p0(ptr %frame)
+        ret { i64, i64 } %res
+      }
+    )", early));
+    auto* caller = module->getFunction("caller");
+    ASSERT_NE(nullptr, caller);
+    bool saw_work = false;
+    for(auto& inst : caller->getEntryBlock())
+    {
+      EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::LifetimeIntrinsic>(&inst));
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        saw_work |= call->getCalledFunction() == module->getFunction("work");
+    }
+    EXPECT_TRUE(saw_work);
+    EXPECT_EQ(nullptr, module->getFunction("trace"));
+  }
+}
+
+TEST_F(GcCalls, UnusedGcRecordFromInliningOrDaeIsCleanedUp)
+{
+  for(bool early : {false, true})
+  {
+    SCOPED_TRACE(early ? "early" : "late");
+    ASSERT_NO_FATAL_FAILURE(parse(R"(
+      %F = type { ptr, ptr, ptr }
+      define private void @trace(ptr %ctx, ptr %f) { ret void }
+      define void @caller(ptr %root) {
+        %frame = alloca %F, align 8
+        %t = getelementptr %F, ptr %frame, i32 0, i32 1
+        %r = getelementptr %F, ptr %frame, i32 0, i32 2
+        store ptr null, ptr %frame
+        store ptr @trace, ptr %t
+        store ptr %root, ptr %r
+        %rec = call ptr asm "", "=r,0"(ptr %frame) ")" PONY_ATTR_GC_RECORD R"("
+        ret void
+      }
+    )", ""));
+    llvm::ModuleAnalysisManager analyses;
+    auto preserved = pony::OptimizeGcCalls(early).run(*module, analyses);
+    EXPECT_FALSE(preserved.areAllPreserved());
+    ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    auto* caller = module->getFunction("caller");
+    ASSERT_NE(nullptr, caller);
+    EXPECT_EQ(1u, caller->getEntryBlock().size());
+    EXPECT_EQ(nullptr, module->getFunction("trace"));
+  }
+}
+
+TEST_F(GcCalls, NestedDeadGcFramesCollapseTransitively)
+{
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr, ptr }
+    define private void @trace_outer(ptr %ctx, ptr %f) { ret void }
+    define private void @trace_inner(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(ptr %root1, ptr %root2) {
+      %outer = alloca %F, align 8
+      %ot = getelementptr %F, ptr %outer, i32 0, i32 1
+      %or = getelementptr %F, ptr %outer, i32 0, i32 2
+      store ptr null, ptr %outer
+      store ptr @trace_outer, ptr %ot
+      store ptr %root1, ptr %or
+      %orec = call ptr asm "", "=r,0"(ptr %outer) ")" PONY_ATTR_GC_RECORD R"("
+      %inner = alloca %F, align 8
+      %it = getelementptr %F, ptr %inner, i32 0, i32 1
+      %ir = getelementptr %F, ptr %inner, i32 0, i32 2
+      store ptr %orec, ptr %inner
+      store ptr @trace_inner, ptr %it
+      store ptr %root2, ptr %ir
+      %irec = call ptr asm "", "=r,0"(ptr %inner) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %irec)
+      ret void
+    }
+  )", false));
+  auto* caller = module->getFunction("caller");
+  ASSERT_NE(nullptr, caller);
+  for(auto& inst : caller->getEntryBlock())
+  {
+    EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      EXPECT_FALSE(call->isInlineAsm());
+  }
+  EXPECT_EQ(nullptr, module->getFunction("trace_outer"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_inner"));
+}
+
+TEST_F(GcCalls, DeadFrameCleanupKeepsUntaggedInlineAsm)
+{
+  ASSERT_NO_FATAL_FAILURE(parse(R"(
+    %F = type { ptr, ptr }
+    define void @caller() {
+      %frame = alloca %F, align 8
+      store ptr null, ptr %frame
+      %untagged = call ptr asm "", "=r,0"(ptr %frame)
+      %bundled = call ptr asm "", "=r,0"(ptr %frame) ")"
+        PONY_ATTR_GC_RECORD R"(" [ "deopt"() ]
+      ret void
+    }
+  )", ""));
+  llvm::ModuleAnalysisManager analyses;
+  auto preserved = pony::OptimizeGcCalls(false).run(*module, analyses);
+  EXPECT_TRUE(preserved.areAllPreserved());
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  unsigned asms = 0;
+  bool saw_store = false;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    saw_store |= llvm::isa<llvm::StoreInst>(&inst);
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      asms += call->isInlineAsm();
+  }
+  EXPECT_EQ(2u, asms);
+  EXPECT_TRUE(saw_store);
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(ptr %p) {
+      %f1 = alloca %F, align 8
+      store ptr null, ptr %f1
+      %untagged = call ptr asm "", "=r,0"(ptr %f1)
+      call void @collect(ptr %untagged)
+      %f2 = alloca %F, align 8
+      %side = call ptr asm sideeffect "", "=r,0"(ptr %p)
+      store ptr %side, ptr %f2
+      %rec = call ptr asm "", "=r,0"(ptr %f2) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %rec)
+      ret void
+    }
+  )", true));
+  unsigned allocas = 0;
+  asms = 0;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    allocas += llvm::isa<llvm::AllocaInst>(&inst);
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+    {
+      EXPECT_FALSE(pony::isGcRecord(*call));
+      asms += call->isInlineAsm();
+    }
+  }
+  EXPECT_EQ(1u, allocas);
+  EXPECT_EQ(2u, asms);
+}
+
+TEST_F(GcCalls, DeadFrameCleanupRespectsOptNone)
+{
+  ASSERT_NO_FATAL_FAILURE(parse(R"(
+    %F = type { ptr, ptr }
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @caller() noinline optnone {
+      %frame = alloca %F, align 8
+      %t = getelementptr %F, ptr %frame, i32 0, i32 1
+      store ptr null, ptr %frame
+      store ptr @trace, ptr %t
+      %rec = call ptr asm "", "=r,0"(ptr %frame) ")" PONY_ATTR_GC_RECORD R"("
+      ret void
+    }
+  )", ""));
+  llvm::ModuleAnalysisManager analyses;
+  auto preserved = pony::OptimizeGcCalls(false).run(*module, analyses);
+  EXPECT_TRUE(preserved.areAllPreserved());
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_NE(nullptr, module->getFunction("trace"));
+  bool saw_asm = false;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      saw_asm |= call->isInlineAsm();
+  EXPECT_TRUE(saw_asm);
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr }
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller() noinline optnone {
+      %frame = alloca %F, align 8
+      %t = getelementptr %F, ptr %frame, i32 0, i32 1
+      store ptr null, ptr %frame
+      store ptr @trace, ptr %t
+      %rec = call ptr asm "", "=r,0"(ptr %frame) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %rec)
+      ret void
+    }
+  )", false));
+  EXPECT_NE(nullptr, module->getFunction("trace"));
+  unsigned allocas = 0;
+  unsigned asms = 0;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    allocas += llvm::isa<llvm::AllocaInst>(&inst);
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      asms += call->isInlineAsm();
+  }
+  EXPECT_EQ(1u, allocas);
+  EXPECT_EQ(1u, asms);
+}
+
+TEST_F(GcCalls, DeadFrameCleanupPreservesSharedFrameWithLiveCaller)
+{
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr, ptr }
+    declare void @other_collect(ptr)
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(ptr %root) {
+      %frame = alloca %F, align 8
+      %t = getelementptr %F, ptr %frame, i32 0, i32 1
+      %r = getelementptr %F, ptr %frame, i32 0, i32 2
+      store ptr null, ptr %frame
+      store ptr @trace, ptr %t
+      store ptr %root, ptr %r
+      %rec1 = call ptr asm "", "=r,0"(ptr %frame) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %rec1)
+      %rec2 = call ptr asm "", "=r,0"(ptr %frame) ")" PONY_ATTR_GC_RECORD R"("
+      call void @other_collect(ptr %rec2)
+      ret void
+    }
+  )", false));
+  auto* caller = module->getFunction("caller");
+  unsigned allocas = 0;
+  unsigned stores = 0;
+  unsigned asms = 0;
+  for(auto& inst : caller->getEntryBlock())
+  {
+    allocas += llvm::isa<llvm::AllocaInst>(&inst);
+    stores += llvm::isa<llvm::StoreInst>(&inst);
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      asms += call->isInlineAsm();
+  }
+  EXPECT_EQ(1u, allocas);
+  EXPECT_EQ(3u, stores);
+  EXPECT_EQ(1u, asms);
+  EXPECT_NE(nullptr, module->getFunction("trace"));
+}
+
+TEST_F(GcCalls, DeadFrameCleanupPreservesNonWriteOnlyAllocasAndMultiLevelGeps)
+{
+  struct BlockingCase
+  {
+    const char* name;
+    const char* extra;
+    unsigned expected_allocas;
+  };
+  const BlockingCase cases[] = {
+    {"load", "%v = load ptr, ptr %r\nstore ptr %v, ptr %out\n", 1u},
+    {"escape_store", "store ptr %frame, ptr %out\n", 1u},
+    {"poison_dest_store", "store ptr %frame, ptr poison\n", 1u},
+    {"volatile_store", "store volatile ptr null, ptr %frame\n", 1u},
+    {"atomic_store",
+      "store atomic ptr null, ptr %frame monotonic, align 8\n", 1u},
+    {"live_dest_alloca",
+      "%inner = alloca ptr, align 8\n"
+      "store ptr %frame, ptr %inner\n"
+      "call void @live_use(ptr %inner)\n", 2u},
+    {"memcpy_source",
+      "call void @llvm.memcpy.p0.p0.i64("
+      "ptr %out, ptr %frame, i64 8, i1 false)\n", 1u},
+    {"volatile_memcpy",
+      "call void @llvm.memcpy.p0.p0.i64("
+      "ptr %frame, ptr %out, i64 8, i1 true)\n", 1u},
+    {"bundled_memcpy",
+      "call void @llvm.memcpy.p0.p0.i64("
+      "ptr %frame, ptr %out, i64 8, i1 false) [ \"deopt\"() ]\n", 1u},
+    {"select_memcpy",
+      "%sel = select i1 %c, ptr %frame, ptr %out\n"
+      "call void @llvm.memcpy.p0.p0.i64("
+      "ptr %sel, ptr %root, i64 8, i1 false)\n", 1u},
+    {"bundled_lifetime",
+      "call void @llvm.lifetime.start.p0(ptr %frame) [ \"deopt\"() ]\n", 1u},
+  };
+  for(const BlockingCase& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      std::string(
+        "%F = type { ptr, ptr, ptr }\n"
+        "declare void @live_use(ptr)\n"
+        "declare void @llvm.lifetime.start.p0(ptr)\n"
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
+        "define private void @trace(ptr %ctx, ptr %f) { ret void }\n"
+        "define void @work() { ret void }\n"
+        "define void @collect(ptr %parent) { ret void }\n"
+        "define void @caller(i1 %c, ptr %root, ptr %out) {\n"
+        "  %frame = alloca %F, align 8\n"
+        "  %t = getelementptr %F, ptr %frame, i32 0, i32 1\n"
+        "  %r = getelementptr %F, ptr %frame, i32 0, i32 2\n"
+        "  store ptr null, ptr %frame\n"
+        "  store ptr @trace, ptr %t\n"
+        "  store ptr %root, ptr %r\n") +
+      c.extra +
+      "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  call void @collect(ptr %rec)\n"
+      "  ret void\n}\n", false));
+    unsigned allocas = 0;
+    for(auto& inst : module->getFunction("caller")->getEntryBlock())
+    {
+      allocas += llvm::isa<llvm::AllocaInst>(&inst);
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        EXPECT_FALSE(pony::isGcRecord(*call));
+    }
+    EXPECT_EQ(c.expected_allocas, allocas);
+    EXPECT_NE(nullptr, module->getFunction("trace"));
+  }
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    define void @work() { ret void }
+    define void @collect(ptr swifterror %parent) { ret void }
+    define void @caller() {
+      %se = alloca swifterror ptr, align 8
+      store ptr null, ptr %se
+      call void @collect(ptr swifterror %se)
+      ret void
+    }
+  )", false));
+  unsigned swifterror_allocas = 0;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+    swifterror_allocas += llvm::isa<llvm::AllocaInst>(&inst);
+  EXPECT_EQ(1u, swifterror_allocas);
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, { ptr, ptr } }
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(ptr %root) {
+      %frame = alloca %F, align 8
+      %as = addrspacecast ptr %frame to ptr addrspace(1)
+      %back = addrspacecast ptr addrspace(1) %as to ptr
+      %inner = getelementptr %F, ptr %back, i32 0, i32 1
+      %t = getelementptr { ptr, ptr }, ptr %inner, i32 0, i32 0
+      %r = getelementptr { ptr, ptr }, ptr %inner, i32 0, i32 1
+      store ptr null, ptr %back
+      store ptr @trace, ptr %t
+      store ptr %root, ptr %r
+      call void @collect(ptr %back)
+      ret void
+    }
+  )", false));
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::GetElementPtrInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::AddrSpaceCastInst>(&inst));
+  }
+  EXPECT_EQ(nullptr, module->getFunction("trace"));
+}
+
+TEST_F(GcCalls, DeadFrameCleanupErasesPhiAndSelectSunkFrames)
+{
+  // SimplifyCFG sinks identical frame stores (including field 0) behind
+  // PHINodes into a join block.
+  for(bool with_record : {false, true})
+  {
+    SCOPED_TRACE(with_record ? "with_record" : "bare");
+    std::string pass_frame = with_record ?
+      "  %rec = call ptr asm \"\", \"=r,0\"(ptr %f.sink) \""
+        PONY_ATTR_GC_RECORD "\"\n"
+      "  call void @collect(ptr %rec)\n" :
+      "  call void @collect(ptr %f.sink)\n";
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      "%F = type { ptr, ptr, ptr }\n"
+      "define private void @trace(ptr %ctx, ptr %f) { ret void }\n"
+      "define void @work() { ret void }\n"
+      "define void @collect(ptr %parent) { ret void }\n"
+      "define void @caller(i1 %cond, ptr %root) {\n"
+      "entry:\n"
+      "  %f1 = alloca %F, align 8\n"
+      "  %f2 = alloca %F, align 8\n"
+      "  br i1 %cond, label %then, label %else\n"
+      "then:\n"
+      "  %t1 = getelementptr %F, ptr %f1, i32 0, i32 1\n"
+      "  %r1 = getelementptr %F, ptr %f1, i32 0, i32 2\n"
+      "  br label %join\n"
+      "else:\n"
+      "  %t2 = getelementptr %F, ptr %f2, i32 0, i32 1\n"
+      "  %r2 = getelementptr %F, ptr %f2, i32 0, i32 2\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %t.sink = phi ptr [ %t1, %then ], [ %t2, %else ]\n"
+      "  %r.sink = phi ptr [ %r1, %then ], [ %r2, %else ]\n"
+      "  %f.sink = phi ptr [ %f1, %then ], [ %f2, %else ]\n"
+      "  store ptr null, ptr %f.sink\n"
+      "  store ptr @trace, ptr %t.sink\n"
+      "  store ptr %root, ptr %r.sink\n" +
+      pass_frame +
+      "  ret void\n}\n", false));
+    for(auto& bb : *module->getFunction("caller"))
+    {
+      for(auto& inst : bb)
+      {
+        EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+        EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+        EXPECT_FALSE(llvm::isa<llvm::PHINode>(&inst));
+      }
+    }
+    EXPECT_EQ(nullptr, module->getFunction("trace"));
+  }
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr }
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(i1 %cond) {
+      %f1 = alloca %F, align 8
+      %f2 = alloca %F, align 8
+      %sel = select i1 %cond, ptr %f1, ptr %f2
+      %t = getelementptr %F, ptr %sel, i32 0, i32 1
+      store ptr null, ptr %sel
+      store ptr @trace, ptr %t
+      %rec = call ptr asm "", "=r,0"(ptr %sel) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %rec)
+      ret void
+    }
+  )", false));
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::SelectInst>(&inst));
+  }
+  EXPECT_EQ(nullptr, module->getFunction("trace"));
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr }
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(i1 %cond) {
+    entry:
+      %f = alloca %F, align 8
+      br label %loop
+    loop:
+      %cur = phi ptr [ %f, %entry ], [ %next, %loop ]
+      %t = getelementptr %F, ptr %cur, i32 0, i32 1
+      store ptr null, ptr %cur
+      store ptr @trace, ptr %t
+      %next = select i1 %cond, ptr %cur, ptr poison
+      br i1 %cond, label %loop, label %exit
+    exit:
+      call void @collect(ptr %cur)
+      ret void
+    }
+  )", false));
+  for(auto& bb : *module->getFunction("caller"))
+  {
+    for(auto& inst : bb)
+    {
+      EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::PHINode>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::SelectInst>(&inst));
+    }
+  }
+  EXPECT_EQ(nullptr, module->getFunction("trace"));
+
+  ASSERT_NO_FATAL_FAILURE(parse(R"(
+    %F = type { ptr, ptr }
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @caller(i1 %cond) {
+    entry:
+      %f1 = alloca %F, align 8
+      %f2 = alloca %F, align 8
+      br i1 %cond, label %then, label %else
+    then:
+      %t1 = getelementptr %F, ptr %f1, i32 0, i32 1
+      store ptr null, ptr %f1
+      store ptr @trace, ptr %t1
+      %rec1 = call ptr asm "", "=r,0"(ptr %f1) ")" PONY_ATTR_GC_RECORD R"("
+      br label %join
+    else:
+      %t2 = getelementptr %F, ptr %f2, i32 0, i32 1
+      store ptr null, ptr %f2
+      store ptr @trace, ptr %t2
+      %rec2 = call ptr asm "", "=r,0"(ptr %f2) ")" PONY_ATTR_GC_RECORD R"("
+      br label %join
+    join:
+      %unused = phi ptr [ %rec1, %then ], [ %rec2, %else ]
+      ret void
+    }
+  )", ""));
+  llvm::ModuleAnalysisManager analyses;
+  auto preserved = pony::OptimizeGcCalls(false).run(*module, analyses);
+  EXPECT_FALSE(preserved.areAllPreserved());
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  for(auto& bb : *module->getFunction("caller"))
+  {
+    for(auto& inst : bb)
+    {
+      EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::PHINode>(&inst));
+    }
+  }
+  EXPECT_EQ(nullptr, module->getFunction("trace"));
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr }
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(i1 %cond, ptr %ext) {
+      %f1 = alloca %F, align 8
+      %sel = select i1 %cond, ptr %f1, ptr %ext
+      store ptr @trace, ptr %sel
+      call void @collect(ptr %f1)
+      ret void
+    }
+  )", false));
+  unsigned allocas = 0;
+  unsigned stores = 0;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    allocas += llvm::isa<llvm::AllocaInst>(&inst);
+    stores += llvm::isa<llvm::StoreInst>(&inst);
+  }
+  EXPECT_EQ(1u, allocas);
+  EXPECT_EQ(1u, stores);
+  EXPECT_NE(nullptr, module->getFunction("trace"));
+
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr }
+    declare void @live_use(ptr)
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(i1 %cond) {
+      %dead = alloca %F, align 8
+      %live = alloca %F, align 8
+      %sel = select i1 %cond, ptr %dead, ptr %live
+      store ptr @trace, ptr %sel
+      call void @collect(ptr %dead)
+      call void @live_use(ptr %live)
+      ret void
+    }
+  )", false));
+  allocas = 0;
+  stores = 0;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    allocas += llvm::isa<llvm::AllocaInst>(&inst);
+    stores += llvm::isa<llvm::StoreInst>(&inst);
+  }
+  EXPECT_EQ(2u, allocas);
+  EXPECT_EQ(1u, stores);
+  EXPECT_NE(nullptr, module->getFunction("trace"));
+}
+
+TEST_F(GcCalls, DeadFrameCleanupRemovesMemcpyFromPrivateConstantGlobals)
+{
+  ASSERT_NO_FATAL_FAILURE(parse(R"(
+    %F = type { ptr, ptr, ptr }
+    declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+    define private void @trace_dead(ptr %ctx, ptr %f) { ret void }
+    define private void @trace_pinned(ptr %ctx, ptr %f) { ret void }
+    define private void @trace_section(ptr %ctx, ptr %f) section "keep_fn" {
+      ret void
+    }
+    define private void @trace_ba(ptr %ctx, ptr %f) {
+    entry:
+      br label %target
+    target:
+      ret void
+    }
+    define void @trace_external(ptr %ctx, ptr %f) { ret void }
+    @inner_const = private constant { ptr, ptr } { ptr null, ptr @trace_dead }
+    @outer_const = private constant { i64, ptr } { i64 0, ptr @inner_const }
+    @pinned_const = private constant { ptr, ptr }
+      { ptr null, ptr @trace_pinned }, section "keep_sec"
+    @md_const = private constant { ptr, ptr } { ptr null, ptr null }
+    @shared_const = private constant { ptr, ptr } { ptr null, ptr null }
+    @mutable_global = private global { ptr, ptr } { ptr null, ptr null }
+    @ba_holder = global ptr blockaddress(@trace_ba, %target)
+    declare void @live_const_use(ptr)
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller() {
+      %f1 = alloca %F, align 8
+      call void @llvm.memcpy.p0.p0.i64(ptr %f1,
+        ptr getelementptr ({ i64, ptr }, ptr @outer_const, i32 0, i32 1),
+        i64 8, i1 false)
+      %r1 = call ptr asm "", "=r,0"(ptr %f1) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %r1)
+      %f2 = alloca %F, align 8
+      call void @llvm.memcpy.p0.p0.i64(ptr %f2, ptr @pinned_const,
+        i64 16, i1 false)
+      %r2 = call ptr asm "", "=r,0"(ptr %f2) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %r2)
+      %f3 = alloca %F, align 8
+      call void @llvm.memcpy.p0.p0.i64(ptr %f3, ptr @mutable_global,
+        i64 16, i1 false)
+      %t3 = getelementptr %F, ptr %f3, i32 0, i32 1
+      store ptr @trace_external, ptr %t3
+      %r3 = call ptr asm "", "=r,0"(ptr %f3) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %r3)
+      %f4 = alloca %F, align 8
+      call void @llvm.memcpy.p0.p0.i64(ptr %f4, ptr @md_const,
+        i64 16, i1 false)
+      %t4 = getelementptr %F, ptr %f4, i32 0, i32 1
+      store ptr @trace_section, ptr %t4
+      %p4 = getelementptr %F, ptr %f4, i32 0, i32 2
+      store ptr @trace_ba, ptr %p4
+      %r4 = call ptr asm "", "=r,0"(ptr %f4) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %r4)
+      %f5 = alloca %F, align 8
+      call void @llvm.memcpy.p0.p0.i64(ptr %f5, ptr @shared_const,
+        i64 16, i1 false)
+      %r5 = call ptr asm "", "=r,0"(ptr %f5) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %r5)
+      call void @live_const_use(ptr @shared_const)
+      ret void
+    }
+    !keep = !{!1}
+    !1 = !{ptr @md_const}
+  )"));
+  auto* caller = module->getFunction("caller");
+  ASSERT_NE(nullptr, caller);
+  bool saw_const_expr_memcpy = false;
+  for(auto& inst : caller->getEntryBlock())
+  {
+    if(auto* mti = llvm::dyn_cast<llvm::MemTransferInst>(&inst))
+    {
+      if(llvm::isa<llvm::ConstantExpr>(mti->getRawSource()))
+        saw_const_expr_memcpy = true;
+    }
+  }
+  ASSERT_TRUE(saw_const_expr_memcpy);
+  llvm::ModuleAnalysisManager analyses;
+  pony::OptimizeGcCalls(false).run(*module, analyses);
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(nullptr, module->getNamedGlobal("outer_const"));
+  EXPECT_EQ(nullptr, module->getNamedGlobal("inner_const"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_dead"));
+  EXPECT_NE(nullptr, module->getNamedGlobal("pinned_const"));
+  EXPECT_NE(nullptr, module->getFunction("trace_pinned"));
+  EXPECT_NE(nullptr, module->getNamedGlobal("md_const"));
+  EXPECT_NE(nullptr, module->getNamedGlobal("shared_const"));
+  EXPECT_NE(nullptr, module->getNamedGlobal("mutable_global"));
+  EXPECT_NE(nullptr, module->getFunction("trace_external"));
+  EXPECT_NE(nullptr, module->getFunction("trace_section"));
+  EXPECT_NE(nullptr, module->getFunction("trace_ba"));
+  for(auto& inst : caller->getEntryBlock())
+  {
+    EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::MemIntrinsic>(&inst));
+  }
+}
+
+TEST_F(GcCalls, DeadFrameCleanupRemovesChainedMergeFunctionsThunks)
+{
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr }
+    @trace_const = private constant i64 42
+    declare void @sink(ptr)
+    define private void @trace_target(ptr %ctx, ptr %f) {
+      call void @sink(ptr @trace_const)
+      ret void
+    }
+    define private void @trace_thunk(ptr %ctx, ptr %f) {
+      tail call void @trace_target(ptr %ctx, ptr %f)
+      ret void
+    }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller() {
+      %frame = alloca %F, align 8
+      %t = getelementptr %F, ptr %frame, i32 0, i32 1
+      store ptr null, ptr %frame
+      store ptr @trace_thunk, ptr %t
+      %rec = call ptr asm "", "=r,0"(ptr %frame) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %rec)
+      ret void
+    }
+  )", false));
+  EXPECT_EQ(nullptr, module->getFunction("trace_thunk"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_target"));
+  EXPECT_EQ(nullptr, module->getNamedGlobal("trace_const"));
+}
+
+TEST_F(GcCalls, DeadFrameCleanupKeepsTraceFunctionStillUsedByLiveFrame)
+{
+  ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
+    %F = type { ptr, ptr }
+    declare void @other_collect(ptr)
+    define private void @trace(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller() {
+      %dead = alloca %F, align 8
+      %dt = getelementptr %F, ptr %dead, i32 0, i32 1
+      store ptr null, ptr %dead
+      store ptr @trace, ptr %dt
+      %drec = call ptr asm "", "=r,0"(ptr %dead) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr %drec)
+      %live = alloca %F, align 8
+      %lt = getelementptr %F, ptr %live, i32 0, i32 1
+      store ptr null, ptr %live
+      store ptr @trace, ptr %lt
+      %lrec = call ptr asm "", "=r,0"(ptr %live) ")" PONY_ATTR_GC_RECORD R"("
+      call void @other_collect(ptr %lrec)
+      ret void
+    }
+  )", false));
+  EXPECT_NE(nullptr, module->getFunction("trace"));
+  unsigned allocas = 0;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+    allocas += llvm::isa<llvm::AllocaInst>(&inst);
+  EXPECT_EQ(1u, allocas);
+}
+
+TEST_F(GcCalls, DeadFrameCleanupErasesCyclicGcRecordAndLinkedSelectFrames)
+{
+  ASSERT_NO_FATAL_FAILURE(parse(R"(
+    %F = type { ptr, ptr }
+    define private void @trace_cyc(ptr %ctx, ptr %f) { ret void }
+    define private void @trace_link(ptr %ctx, ptr %f) { ret void }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(i1 %cond) {
+    entry:
+      %f = alloca %F, align 8
+      %t = getelementptr %F, ptr %f, i32 0, i32 1
+      store ptr null, ptr %f
+      store ptr @trace_cyc, ptr %t
+      %rec0 = call ptr asm "", "=r,0"(ptr %f) ")" PONY_ATTR_GC_RECORD R"("
+      %rec1 = call ptr asm "", "=r,0"(ptr %rec0) ")" PONY_ATTR_GC_RECORD R"("
+      %outer = alloca %F, align 8
+      %inner = alloca %F, align 8
+      store ptr null, ptr %outer
+      store ptr %outer, ptr %inner
+      %sel = select i1 %cond, ptr %outer, ptr %inner
+      %ts = getelementptr %F, ptr %sel, i32 0, i32 1
+      store ptr @trace_link, ptr %ts
+      call void @collect(ptr %sel)
+      br label %loop
+    loop:
+      %cur = phi ptr [ %rec1, %entry ], [ %next, %loop ]
+      %next = select i1 %cond, ptr %cur, ptr poison
+      br i1 %cond, label %loop, label %exit
+    exit:
+      ret void
+    }
+  )"));
+  llvm::ModuleAnalysisManager analyses;
+  pony::OptimizeGcCalls(false).run(*module, analyses);
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(nullptr, module->getFunction("trace_cyc"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_link"));
+  auto* caller = module->getFunction("caller");
+  ASSERT_NE(nullptr, caller);
+  for(auto& bb : *caller)
+  {
+    for(auto& inst : bb)
+    {
+      EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::StoreInst>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::PHINode>(&inst));
+      EXPECT_FALSE(llvm::isa<llvm::SelectInst>(&inst));
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        EXPECT_FALSE(call->isInlineAsm());
+    }
+  }
+}
+
+TEST_F(GcCalls, DeadFrameCleanupHandlesLateUnusedBorrowAndRequeuesRejected)
+{
+  ASSERT_NO_FATAL_FAILURE(parse(
+    "%F = type { ptr, ptr }\n"
+    "define private void @trace_a(ptr %ctx, ptr %f) { ret void }\n"
+    "define private void @trace_b(ptr %ctx, ptr %f) { ret void }\n"
+    "define void @work() { ret void }\n"
+    "define void @collect(ptr %parent) { ret void }\n"
+    "define void @caller(i1 %c, ptr %slot) {\n"
+    "  %f = alloca %F, align 8\n"
+    "  %t = getelementptr %F, ptr %f, i32 0, i32 1\n"
+    "  %tr = select i1 %c, ptr @trace_a, ptr @trace_b\n"
+    "  store ptr null, ptr %f\n"
+    "  store ptr %tr, ptr %t\n"
+    "  %dead_root = load ptr, ptr %slot\n"
+    "  %unused_borrow = call ptr asm sideeffect \"\", \"=r,0\"("
+      "ptr %dead_root), !" PONY_MD_GC_BORROW " !0\n"
+    "  %unused_frame_borrow = call ptr asm sideeffect \"\", \"=r,0\"("
+      "ptr %f), !" PONY_MD_GC_BORROW " !0\n"
+    "  ret void\n"
+    "}\n"
+    "!llvm.module.flags = !{!1}\n"
+    "!1 = !{i32 7, !\"" PONY_MODULE_FLAG_MIDBEHAVIOR_GC "\", i32 1}\n"));
+  llvm::ModuleAnalysisManager analyses;
+  pony::OptimizeGcCalls(false).run(*module, analyses);
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(nullptr, module->getFunction("trace_a"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_b"));
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::LoadInst>(&inst));
+    EXPECT_FALSE(llvm::isa<llvm::SelectInst>(&inst));
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      EXPECT_FALSE(call->isInlineAsm());
+  }
+
+  for(bool outer_first : {true, false})
+  {
+    SCOPED_TRACE(outer_first ? "outer_first" : "inner_first");
+    std::string calls = outer_first ?
+      "  call void @collect(ptr %outer)\n"
+      "  call void @collect(ptr %inner)\n" :
+      "  call void @collect(ptr %inner)\n"
+      "  call void @collect(ptr %outer)\n";
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      "%F = type { i64, ptr }\n"
+      "define private void @trace_o(ptr %ctx, ptr %f) { ret void }\n"
+      "define private void @trace_i(ptr %ctx, ptr %f) { ret void }\n"
+      "define void @work() { ret void }\n"
+      "define void @collect(ptr %parent) { ret void }\n"
+      "define void @caller() {\n"
+      "  %outer = alloca %F, align 8\n"
+      "  %to = getelementptr %F, ptr %outer, i32 0, i32 1\n"
+      "  store i64 0, ptr %outer\n"
+      "  store ptr @trace_o, ptr %to\n"
+      "  %inner = alloca %F, align 8\n"
+      "  %ti = getelementptr %F, ptr %inner, i32 0, i32 1\n"
+      "  %oi = ptrtoint ptr %outer to i64\n"
+      "  store i64 %oi, ptr %inner\n"
+      "  store ptr @trace_i, ptr %ti\n" +
+      calls +
+      "  ret void\n"
+      "}\n", false));
+    EXPECT_EQ(nullptr, module->getFunction("trace_o"));
+    EXPECT_EQ(nullptr, module->getFunction("trace_i"));
+    for(auto& inst : module->getFunction("caller")->getEntryBlock())
+      EXPECT_FALSE(llvm::isa<llvm::AllocaInst>(&inst));
+  }
+}
+
+TEST_F(GcCalls, DeadFrameCleanupRespectsModuleBoundaryAndBundledCalls)
+{
+  ASSERT_NO_FATAL_FAILURE(parse(
+    "%F = type { ptr, ptr }\n"
+    "define void @work() { ret void }\n"
+    "define void @collect(ptr %parent) { ret void }\n"
+    "define void @caller(ptr %p) {\n"
+    "  %f1 = alloca %F, align 8\n"
+    "  store ptr null, ptr %f1\n"
+    "  %brec = call ptr asm \"\", \"=r,0\"(ptr %f1) \""
+      PONY_ATTR_GC_RECORD "\" [ \"deopt\"() ]\n"
+    "  call void @collect(ptr %brec)\n"
+    "  %bborrow = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p) "
+      "[ \"deopt\"() ], !" PONY_MD_GC_BORROW " !0\n"
+    "  ret void\n"
+    "}\n"
+    "!llvm.module.flags = !{!1}\n"
+    "!1 = !{i32 7, !\"" PONY_MODULE_FLAG_MIDBEHAVIOR_GC "\", i32 1}\n"));
+  llvm::SMDiagnostic err;
+  auto other = llvm::parseAssemblyString(R"(
+    %F = type { ptr, ptr }
+    define void @other_caller() {
+      %f = alloca %F, align 8
+      store ptr null, ptr %f
+      %rec = call ptr asm "", "=r,0"(ptr %f) ")" PONY_ATTR_GC_RECORD R"("
+      ret void
+    }
+  )", err, ctx);
+  ASSERT_NE(nullptr, other);
+
+  llvm::ModuleAnalysisManager analyses;
+  pony::OptimizeGcCalls(false).run(*module, analyses);
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  ASSERT_FALSE(llvm::verifyModule(*other, &llvm::errs()));
+
+  unsigned asms = 0;
+  unsigned allocas = 0;
+  for(auto& inst : module->getFunction("caller")->getEntryBlock())
+  {
+    allocas += llvm::isa<llvm::AllocaInst>(&inst);
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+    {
+      EXPECT_FALSE(pony::isGcRecord(*call));
+      asms += call->isInlineAsm();
+    }
+  }
+  EXPECT_EQ(1u, allocas);
+  EXPECT_EQ(2u, asms);
+
+  unsigned other_asms = 0;
+  unsigned other_allocas = 0;
+  for(auto& inst : other->getFunction("other_caller")->getEntryBlock())
+  {
+    other_allocas += llvm::isa<llvm::AllocaInst>(&inst);
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      other_asms += call->isInlineAsm();
+  }
+  EXPECT_EQ(1u, other_allocas);
+  EXPECT_EQ(1u, other_asms);
+}
+
+TEST_F(GcCalls, DeadFrameCleanupHandlesMixedParentCyclesWritesAndConstFrames)
+{
+  ASSERT_NO_FATAL_FAILURE(parse(R"(
+    %F = type { ptr, ptr }
+    declare void @other_collect(ptr)
+    define private void @trace_cyc(ptr %ctx, ptr %f) { ret void }
+    define private void @trace_const(ptr %ctx, ptr %f) { ret void }
+    define private void @trace_live(ptr %ctx, ptr %f) { ret void }
+    define private void @trace_written(ptr %ctx, ptr %f) { ret void }
+    @const_frame = private constant %F { ptr null, ptr @trace_const }
+    define void @work() { ret void }
+    define void @collect(ptr %parent) { ret void }
+    define void @caller(i1 %cond, ptr %parent) {
+    entry:
+      %fcyc = alloca %F, align 8
+      %tcyc = getelementptr %F, ptr %fcyc, i32 0, i32 1
+      store ptr null, ptr %fcyc
+      store ptr @trace_cyc, ptr %tcyc
+      %rcyc = call ptr asm "", "=r,0"(ptr %fcyc) ")" PONY_ATTR_GC_RECORD R"("
+      %flive = alloca %F, align 8
+      %tlive = getelementptr %F, ptr %flive, i32 0, i32 1
+      store ptr null, ptr %flive
+      store ptr @trace_live, ptr %tlive
+      call void @other_collect(ptr %flive)
+      %fwr = alloca %F, align 8
+      %twr = getelementptr %F, ptr %fwr, i32 0, i32 1
+      store ptr null, ptr %fwr
+      store ptr @trace_written, ptr %twr
+      %rwr = call ptr asm "", "=r,0"(ptr %fwr) ")" PONY_ATTR_GC_RECORD R"("
+      call void @collect(ptr @const_frame)
+      br i1 %cond, label %then, label %else
+    then:
+      %rlive = call ptr asm "", "=r,0"(ptr %flive) ")" PONY_ATTR_GC_RECORD R"("
+      br label %join
+    else:
+      br label %join
+    join:
+      %unused_phi = phi ptr [ %rlive, %then ], [ %parent, %else ]
+      %wr_phi = phi ptr [ %rwr, %then ], [ %parent, %else ]
+      %wr_gep = getelementptr %F, ptr %wr_phi, i32 0, i32 1
+      store ptr null, ptr %wr_gep
+      br label %loop
+    loop:
+      %cur = phi ptr [ %parent, %join ], [ %next, %loop ]
+      %next = select i1 %cond, ptr %rcyc, ptr %cur
+      call void @collect(ptr %next)
+      br i1 %cond, label %loop, label %exit
+    exit:
+      ret void
+    }
+  )"));
+  llvm::ModuleAnalysisManager analyses;
+  pony::OptimizeGcCalls(false).run(*module, analyses);
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(nullptr, module->getFunction("trace_cyc"));
+  EXPECT_EQ(nullptr, module->getFunction("trace_const"));
+  EXPECT_EQ(nullptr, module->getNamedGlobal("const_frame"));
+  EXPECT_NE(nullptr, module->getFunction("trace_live"));
+  EXPECT_NE(nullptr, module->getFunction("trace_written"));
+  auto* caller = module->getFunction("caller");
+  ASSERT_NE(nullptr, caller);
+  unsigned allocas = 0;
+  unsigned phis = 0;
+  unsigned records = 0;
+  for(auto& bb : *caller)
+  {
+    for(auto& inst : bb)
+    {
+      allocas += llvm::isa<llvm::AllocaInst>(&inst);
+      phis += llvm::isa<llvm::PHINode>(&inst);
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        records += pony::isGcRecord(*call);
+    }
+  }
+  EXPECT_EQ(2u, allocas);
+  EXPECT_EQ(1u, phis);
+  EXPECT_EQ(1u, records);
 }
 }

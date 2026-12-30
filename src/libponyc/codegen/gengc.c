@@ -1649,7 +1649,12 @@ static LLVMValueRef caller_frame(compile_t* c, LLVMValueRef parent,
     LLVMTypeRef fn = LLVMFunctionType(c->ptr, &c->ptr, 1, false);
     LLVMValueRef identity = LLVMGetInlineAsm(fn, "", 0, "=r,0", 4,
       false, false, LLVMInlineAsmDialectATT, false);
-    return LLVMBuildCall2(c->builder, fn, identity, &frame, 1, "gc_record");
+    LLVMValueRef record = LLVMBuildCall2(c->builder, fn, identity, &frame, 1,
+      "gc_record");
+    LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+      PONY_ATTR_GC_RECORD, sizeof(PONY_ATTR_GC_RECORD) - 1, "", 0);
+    LLVMAddCallSiteAttribute(record, LLVMAttributeFunctionIndex, attr);
+    return record;
   }
   return frame;
 }

@@ -797,6 +797,23 @@ TEST_F(UnswitchPolledLoopsTest, GivesACopyToALoopWhosePollBorrowsARoot)
   expect_copy_without_poll();
 }
 
+TEST_F(UnswitchPolledLoopsTest, GivesACopyToALoopWithATaggedGcRecord)
+{
+  ASSERT_NO_FATAL_FAILURE(unswitch(hash_loop(
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %root) \""
+      PONY_ATTR_GC_RECORD "\"\n"
+    "  call void @gc_finish_roots(ptr %marking, ptr %rec)\n")));
+  expect_copy_without_poll();
+
+  ASSERT_NO_FATAL_FAILURE(unswitch(hash_loop(
+    "  %rec = call ptr asm \"\", \"=r,0\"(ptr %root)\n"
+    "  call void @gc_finish_roots(ptr %marking, ptr %rec)\n")));
+  std::vector<PolledLoop> loops = loops_of();
+  ASSERT_EQ(1u, loops.size());
+  EXPECT_TRUE(loops[0].polls());
+  EXPECT_FALSE(tag_left());
+}
+
 // A function @f with two loops, one after the other. The first loop polls and
 // makes no other call, so the pass tags it, and the group runs on @f. Then the
 // block `between` branches to `second`. `second` holds the second loop, which

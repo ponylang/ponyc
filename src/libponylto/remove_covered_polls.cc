@@ -12,6 +12,7 @@
 #include <llvm/ADT/DepthFirstIterator.h>
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/SetVector.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Analysis/InstructionSimplify.h>
 #include <llvm/Analysis/TargetLibraryInfo.h>
@@ -20,6 +21,7 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/ValueHandle.h>
 #include <llvm/Transforms/Utils/Local.h>
 
 using namespace llvm;
@@ -245,6 +247,7 @@ private:
   std::set<HeapFields> known;
   // The coverage at the return of each function with an exact definition.
   DenseMap<const Function*, Coverage> summaries;
+  SmallVector<WeakTrackingVH, 8> dead_frame_seeds;
 
   bool find_polls();
   Coverage after(const Instruction& inst, Coverage state,
@@ -415,6 +418,7 @@ bool Polls::remove(Function& f, ArrayRef<Instruction*> polls)
     return false;
   LLVMContext& context = module.getContext();
   SmallVector<Instruction*, 4> calls;
+  SmallVector<WeakTrackingVH, 8> pending_seeds;
   for(Instruction* poll : polls)
   {
     if(auto* branch = dyn_cast<CondBrInst>(poll))
@@ -431,12 +435,88 @@ bool Polls::remove(Function& f, ArrayRef<Instruction*> polls)
   }
   for(Instruction* call : calls)
   {
+    auto* cb = cast<CallBase>(call);
+    if(cb->arg_size() >= 2)
+    {
+      Value* frame = cb->getArgOperand(1);
+      if(isa<Instruction>(frame) || isa<Constant>(frame))
+        pending_seeds.push_back(frame);
+    }
     replaceAndRecursivelySimplify(call,
       ConstantPointerNull::get(cast<PointerType>(call->getType())));
     call->eraseFromParent();
   }
   for(BasicBlock& block : f)
-    ConstantFoldTerminator(&block, true);
+  {
+    // Snapshot successor PHI inputs before ConstantFoldTerminator strips
+    // pruned predecessor edges from those PHIs.
+    SmallPtrSet<BasicBlock*, 4> seen_succs;
+    SmallVector<std::pair<BasicBlock*, SmallVector<WeakTrackingVH, 4>>, 4>
+      phi_inputs;
+    for(BasicBlock* succ : successors(&block))
+    {
+      if(!seen_succs.insert(succ).second || succ->phis().empty())
+        continue;
+      SmallVector<WeakTrackingVH, 4> vals;
+      for(PHINode& phi : succ->phis())
+        vals.push_back(phi.getIncomingValueForBlock(&block));
+      phi_inputs.emplace_back(succ, std::move(vals));
+    }
+    if(ConstantFoldTerminator(&block, true))
+    {
+      SmallPtrSet<BasicBlock*, 4> remaining(
+        succ_begin(&block), succ_end(&block));
+      for(auto& [succ, vals] : phi_inputs)
+      {
+        if(remaining.contains(succ))
+          continue;
+        for(const WeakTrackingVH& vh : vals)
+        {
+          Value* v = vh;
+          if(isa_and_nonnull<Instruction>(v) || isa_and_nonnull<Constant>(v))
+            pending_seeds.push_back(v);
+        }
+      }
+    }
+  }
+  // Collect dead-frame seeds from removed polls, pruned PHI edges, and
+  // unreachable blocks before removeUnreachableBlocks deletes those blocks.
+  SmallPtrSet<BasicBlock*, 16> reachable;
+  for(BasicBlock* bb : depth_first(&f.getEntryBlock()))
+    reachable.insert(bb);
+  SmallPtrSet<Value*, 32> seeded;
+  auto seed_value = [&](Value* v) {
+    if(v == nullptr || !seeded.insert(v).second)
+      return;
+    if(auto* op_inst = dyn_cast<Instruction>(v))
+    {
+      if(reachable.contains(op_inst->getParent()))
+        dead_frame_seeds.push_back(op_inst);
+    }
+    else if(auto* c = dyn_cast<Constant>(v))
+    {
+      dead_frame_seeds.push_back(c);
+    }
+  };
+  for(const WeakTrackingVH& seed : pending_seeds)
+    seed_value(seed);
+  for(BasicBlock& bb : f)
+  {
+    if(reachable.contains(&bb))
+      continue;
+    for(Instruction& inst : bb)
+    {
+      for(Value* op : inst.operands())
+        seed_value(op);
+    }
+    for(BasicBlock* succ : successors(&bb))
+    {
+      if(!reachable.contains(succ))
+        continue;
+      for(PHINode& phi : succ->phis())
+        seed_value(phi.getIncomingValueForBlock(&bb));
+    }
+  }
   removeUnreachableBlocks(f);
   return true;
 }
@@ -482,6 +562,8 @@ bool Polls::run()
     if(!f.isDeclaration() && !f.hasOptNone())
       changed |= remove(f, walk(f).covered_polls);
   }
+  if(changed)
+    pony::cleanupDeadGcFrames(module, dead_frame_seeds);
   return changed;
 }
 
