@@ -7925,6 +7925,200 @@ TEST_F(CodegenOptimisationTest, RedirectedCallEliminatesDeadFrameAfterPostLink)
 
 #endif
 
+TEST_F(CodegenOptimisationTest, MergeFunctionsPreservesGcPairsAndRedirects)
+{
+  struct MergeRedirectCase
+  {
+    const char* name;
+    const char* src;
+    size_t min_pairs;
+    size_t min_merged_thunks;
+  };
+  const MergeRedirectCase cases[] = {
+    {"acc_and_holder",
+      "interface val Addable[A: Addable[A] val]\n"
+      "  fun add(a: A): A\n"
+      "class Acc[A: Addable[A] val]\n"
+      "  let _x: A\n"
+      "  new create(x: A) => _x = x\n"
+      "  fun \\noinline\\ pair(n: U64): (A, A) =>\n"
+      "    var a = _x\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      a = a + _x\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    (a, _x)\n"
+      "class Holder[A: Any val]\n"
+      "  let _x: A\n"
+      "  new create(x: A) => _x = x\n"
+      "  fun \\noinline\\ get(n: U64): A =>\n"
+      "    var i: U64 = 0\n"
+      "    var r = _x\n"
+      "    while i < n do\n"
+      "      r = _x\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    r\n"
+      "actor Main\n"
+      "  var _u: U64 = 0\n"
+      "  var _s: I64 = 0\n"
+      "  var _h: String = \"\"\n"
+      "  var _l: USize = 0\n"
+      "  new create(env: Env) => go(3)\n"
+      "  be go(n: U64) =>\n"
+      "    let u = Acc[U64](3).pair(n)\n"
+      "    let s = Acc[I64](5).pair(n)\n"
+      "    let h = Holder[String](\"x\").get(n)\n"
+      "    let l = Holder[USize](7).get(n)\n"
+      "    _u = u._1\n"
+      "    _s = s._1\n"
+      "    _h = h\n"
+      "    _l = l",
+      4u, 2u},
+    {"distinct_gc_copies_and_param_attrs",
+      "primitive PairOps\n"
+      "  fun \\noinline\\ pair_u(n: U64): (U64, U64) =>\n"
+      "    var a: U64 = 3\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      a = a + 3\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    (a, 3)\n"
+      "  fun \\noinline\\ pair_i(n: U64): (I64, I64) =>\n"
+      "    var a: I64 = 3\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      a = a + 3\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    (a, 3)\n"
+      "  fun \\noinline\\ id_str(n: U64, x: String, y: String): String =>\n"
+      "    var r = x\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      r = if (i and 1) == 0 then x else y end\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    r\n"
+      "  fun \\noinline\\ id_usize(n: U64, x: USize, y: USize): USize =>\n"
+      "    var r = x\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      r = if (i and 1) == 0 then x else y end\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    r\n"
+      "actor Main\n"
+      "  var _u: U64 = 0\n"
+      "  var _s: I64 = 0\n"
+      "  var _h: String = \"\"\n"
+      "  var _l: USize = 0\n"
+      "  new create(env: Env) => go(3)\n"
+      "  be go(n: U64) =>\n"
+      "    let u = PairOps.pair_u(n)\n"
+      "    let s = PairOps.pair_i(n)\n"
+      "    let h = PairOps.id_str(n, \"x\", \"y\")\n"
+      "    let l = PairOps.id_usize(n, 7, 9)\n"
+      "    _u = u._1\n"
+      "    _s = s._1\n"
+      "    _h = h\n"
+      "    _l = l",
+      4u, 1u},
+  };
+  for(const MergeRedirectCase& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    auto prepare = [&](llvm::Module& m)
+    {
+      size_t pair_count = 0;
+      size_t merged_thunks = 0;
+      llvm::SmallPtrSet<llvm::Function*, 8> seen_copies;
+      for(auto& global : m.globals())
+      {
+        if(global.getMetadata(PONY_MD_GC_PAIRS) == nullptr ||
+          !global.hasInitializer())
+          continue;
+        auto* pairs = llvm::dyn_cast<llvm::ConstantArray>(
+          global.getInitializer());
+        ASSERT_NE(nullptr, pairs);
+        for(unsigned i = 0; i + 1 < pairs->getNumOperands(); i += 2)
+        {
+          auto* ordinary = llvm::dyn_cast<llvm::Function>(
+            pairs->getOperand(i));
+          auto* collecting = llvm::dyn_cast<llvm::Function>(
+            pairs->getOperand(i + 1));
+          ASSERT_NE(nullptr, ordinary);
+          ASSERT_NE(nullptr, collecting);
+          EXPECT_TRUE(seen_copies.insert(collecting).second)
+            << collecting->getName().str();
+          EXPECT_FALSE(collecting->hasFnAttribute(PONY_ATTR_GC_ORIGINAL));
+          EXPECT_EQ(ordinary->arg_size() + 1, collecting->arg_size());
+          EXPECT_EQ(ordinary->getReturnType(), collecting->getReturnType())
+            << ordinary->getName().str() << " vs "
+            << collecting->getName().str();
+          for(unsigned a = 0; a < ordinary->arg_size(); a++)
+            EXPECT_EQ(ordinary->getArg(a)->getType(),
+              collecting->getArg(a)->getType());
+          if(ordinary->size() == 1)
+          {
+            for(auto& inst : ordinary->getEntryBlock())
+            {
+              if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+              {
+                if(call->isTailCall())
+                {
+                  merged_thunks++;
+                  break;
+                }
+              }
+            }
+          }
+          pair_count++;
+        }
+      }
+      EXPECT_GE(pair_count, c.min_pairs);
+      EXPECT_GE(merged_thunks, c.min_merged_thunks);
+    };
+    DO(post_link(c.src, [](llvm::Module& m, Lto)
+    {
+      llvm::Function* go = nullptr;
+      for(auto& f : m)
+      {
+        if(f.getName().starts_with("Main$tag_go") &&
+          !f.getName().ends_with("__send"))
+        {
+          ASSERT_EQ(nullptr, go);
+          go = &f;
+        }
+      }
+      ASSERT_NE(nullptr, go);
+      size_t ordinary_calls = 0;
+      for(auto& bb : *go)
+      {
+        for(auto& inst : bb)
+        {
+          if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+          {
+            auto* callee = llvm::dyn_cast<llvm::Function>(
+              call->getCalledOperand());
+            if(callee == nullptr)
+              continue;
+            EXPECT_FALSE(callee->getName().ends_with(".gc"))
+              << callee->getName().str();
+            if(callee->getName().contains("_pair_") ||
+              callee->getName().contains("_get_") ||
+              callee->getName().contains("_id_"))
+              ordinary_calls++;
+          }
+        }
+      }
+      EXPECT_EQ(4u, ordinary_calls);
+    }, RootCopies::made, Modules::all, prepare));
+  }
+}
+
 TEST_F(CodegenOptimisationTest, OnlyFieldlessActorConstructorsPoll)
 {
   const char* src =

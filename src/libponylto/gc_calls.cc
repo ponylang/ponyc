@@ -15,6 +15,7 @@
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/InlineAsm.h>
+#include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/Utils/Local.h>
 
@@ -544,11 +545,81 @@ static bool can_write_gc_state(const Function& f, const Value* address,
   return !isa<AllocaInst>(getUnderlyingObject(address));
 }
 
+// Whether MergeFunctions (FunctionComparator::cmpTypes) compares `a` and `b`
+// as equivalent.
+static bool compatible_merged_type(Type* a, Type* b, const DataLayout& dl)
+{
+  if(a == b)
+    return true;
+  if(auto* pa = dyn_cast<PointerType>(a))
+  {
+    return pa->getAddressSpace() == 0 &&
+      b->isIntegerTy(dl.getPointerSizeInBits(0));
+  }
+  if(auto* pb = dyn_cast<PointerType>(b))
+  {
+    return pb->getAddressSpace() == 0 &&
+      a->isIntegerTy(dl.getPointerSizeInBits(0));
+  }
+  if(auto* sa = dyn_cast<StructType>(a))
+  {
+    auto* sb = dyn_cast<StructType>(b);
+    if(sb == nullptr || sa->isOpaque() || sb->isOpaque() ||
+      sa->isPacked() != sb->isPacked() ||
+      sa->getNumElements() != sb->getNumElements())
+      return false;
+    for(unsigned i = 0; i < sa->getNumElements(); i++)
+    {
+      if(!compatible_merged_type(sa->getElementType(i), sb->getElementType(i),
+        dl))
+        return false;
+    }
+    return true;
+  }
+  if(auto* aa = dyn_cast<ArrayType>(a))
+  {
+    auto* ab = dyn_cast<ArrayType>(b);
+    return ab != nullptr && aa->getNumElements() == ab->getNumElements() &&
+      compatible_merged_type(aa->getElementType(), ab->getElementType(), dl);
+  }
+  if(auto* va = dyn_cast<VectorType>(a))
+  {
+    auto* vb = dyn_cast<VectorType>(b);
+    return vb != nullptr && va->getElementCount() == vb->getElementCount() &&
+      compatible_merged_type(va->getElementType(), vb->getElementType(), dl);
+  }
+  return false;
+}
+
+// Resolves a direct call whose call-site FunctionType differs from its
+// defined callee's FunctionType because MergeFunctions rewrote the callee to
+// an ABI-equivalent survivor.
+static Function* merged_direct_callee(const CallBase& call,
+  const DataLayout& dl)
+{
+  auto* callee = dyn_cast<Function>(call.getCalledOperand());
+  if(callee == nullptr || callee->isDeclaration() || callee->isInterposable() ||
+    callee->isIntrinsic() || call.getFunctionType()->isVarArg() ||
+    callee->isVarArg() || call.arg_size() != callee->arg_size() ||
+    call.getCallingConv() != callee->getCallingConv())
+    return nullptr;
+  if(!compatible_merged_type(call.getType(), callee->getReturnType(), dl))
+    return nullptr;
+  for(unsigned i = 0; i < call.arg_size(); i++)
+  {
+    if(!compatible_merged_type(call.getArgOperand(i)->getType(),
+      callee->getArg(i)->getType(), dl))
+      return nullptr;
+  }
+  return callee;
+}
+
 static bool can_allocate(Function* root, bool early,
   SmallPtrSetImpl<Function*>& allocation_free)
 {
   if(allocation_free.contains(root))
     return false;
+  const DataLayout& dl = root->getParent()->getDataLayout();
   SmallPtrSet<Function*, 32> seen;
   SmallVector<Function*, 16> work{root};
   while(!work.empty())
@@ -574,7 +645,13 @@ static bool can_allocate(Function* root, bool early,
         }
         Function* callee = call->getCalledFunction();
         if(callee == nullptr)
-          return true;
+        {
+          callee = merged_direct_callee(*call, dl);
+          if(callee == nullptr)
+            return true;
+          work.push_back(callee);
+          continue;
+        }
         // ponyint_gc_native_store and ponyint_gc_native_alias can write an
         // actor flag, so they count here. NoAllocCheck (noalloc_check.cc)
         // skips them because they don't allocate.
@@ -631,18 +708,115 @@ struct MeaninglessArgument
   bool poisoned;
 };
 
+struct UnusedParamTargets
+{
+  SmallVector<std::pair<Function*, unsigned>, 2> params;
+  SmallVector<std::pair<CallBase*, unsigned>, 2> call_args;
+  SmallVector<Value*, 2> metadata_values;
+};
+
+struct UnusedParamCacheEntry
+{
+  enum class State
+  {
+    Unchecked,
+    Used,
+    Unused
+  };
+  State state = State::Unchecked;
+  UnusedParamTargets targets;
+};
+
+static bool has_non_strippable_abi_attr(const AttributeList& attrs,
+  unsigned arg_no)
+{
+  return attrs.hasParamAttr(arg_no, Attribute::ByRef) ||
+    attrs.hasParamAttr(arg_no, Attribute::ByVal) ||
+    attrs.hasParamAttr(arg_no, Attribute::InAlloca) ||
+    attrs.hasParamAttr(arg_no, Attribute::Preallocated) ||
+    attrs.hasParamAttr(arg_no, Attribute::StructRet) ||
+    attrs.hasParamAttr(arg_no, Attribute::SwiftError);
+}
+
+// Proves that `param` is never read, directly or through forwarding calls such
+// as MergeFunctions thunks, and collects every parameter and forwarding call
+// argument whose UB-implying attributes must be dropped on redirect.
+static bool collect_unused_param_targets(Argument& param, const DataLayout& dl,
+  UnusedParamTargets& targets)
+{
+  Function* root_fn = param.getParent();
+  if(!root_fn->hasExactDefinition() || root_fn->isInterposable() ||
+    has_non_strippable_abi_attr(root_fn->getAttributes(), param.getArgNo()))
+    return false;
+  if(param.use_empty())
+  {
+    targets.params.push_back({root_fn, param.getArgNo()});
+    if(param.isUsedByMetadata())
+      targets.metadata_values.push_back(&param);
+    return true;
+  }
+
+  SmallPtrSet<Value*, 16> visited{&param};
+  SmallVector<Value*, 8> work{&param};
+  while(!work.empty())
+  {
+    Value* v = work.pop_back_val();
+    if(auto* arg = dyn_cast<Argument>(v))
+      targets.params.push_back({arg->getParent(), arg->getArgNo()});
+    if(v->isUsedByMetadata())
+      targets.metadata_values.push_back(v);
+
+    for(const Use& u : v->uses())
+    {
+      auto* user = dyn_cast<Instruction>(u.getUser());
+      if(user == nullptr)
+        return false;
+      if(isa<PtrToIntInst>(user) || isa<IntToPtrInst>(user) ||
+        isa<BitCastInst>(user) || isa<ExtractValueInst>(user) ||
+        isa<InsertValueInst>(user))
+      {
+        if(visited.insert(user).second)
+          work.push_back(user);
+        continue;
+      }
+      auto* call = dyn_cast<CallBase>(user);
+      if(call == nullptr || !call->isArgOperand(&u) || call->isMustTailCall())
+        return false;
+      unsigned arg_no = call->getArgOperandNo(&u);
+      Function* callee = call->getCalledFunction();
+      if(callee == nullptr)
+        callee = merged_direct_callee(*call, dl);
+      if(callee == nullptr || !callee->hasExactDefinition() ||
+        callee->isInterposable() || callee->isIntrinsic() ||
+        call->getFunctionType()->isVarArg() || callee->isVarArg() ||
+        call->getCallingConv() != callee->getCallingConv() ||
+        arg_no >= callee->arg_size() ||
+        has_non_strippable_abi_attr(call->getAttributes(), arg_no) ||
+        has_non_strippable_abi_attr(callee->getAttributes(), arg_no))
+        return false;
+      targets.call_args.push_back({call, arg_no});
+      Argument* callee_arg = callee->getArg(arg_no);
+      if(visited.insert(callee_arg).second)
+        work.push_back(callee_arg);
+    }
+  }
+  return true;
+}
+
 // A call's argument for a parameter is meaningless when it is poison or undef,
 // also inside an aggregate constant, or when the collecting copy doesn't use
 // that parameter: once the copy doesn't use a parameter, LLVM may pass any
 // value there, and dead-argument elimination passes poison. Returns
 // std::nullopt when the call gives a meaningless argument to a parameter the
-// ordinary method uses; the call can't be redirected. Otherwise returns a list,
-// possibly empty, with one entry for each parameter the ordinary method doesn't
-// use whose argument is meaningless: the parameter's index, and whether the
-// argument is poison or undef (poisoned) or a real value the copy ignores.
+// ordinary method reads (directly or through a forwarding call); the call can't
+// be redirected. Otherwise returns a list, possibly empty, with one entry for
+// each parameter the ordinary method doesn't read whose argument is
+// meaningless: the parameter's index, and whether the argument is poison or
+// undef (poisoned) or a real value the copy ignores.
 static std::optional<SmallVector<MeaninglessArgument, 2>>
 attributes_to_drop_on_redirect(CallInst& call, Function& collecting,
-  Function& ordinary)
+  Function& ordinary, const DataLayout& dl,
+  SmallVectorImpl<UnusedParamCacheEntry>& cached_unused)
 {
   SmallVector<MeaninglessArgument, 2> meaningless_unused;
   for(Argument& param : ordinary.args())
@@ -651,7 +825,21 @@ attributes_to_drop_on_redirect(CallInst& call, Function& collecting,
     bool poisoned = passes_poison_or_undef(call, i);
     if(!poisoned && !collecting.getArg(i)->use_empty())
       continue;
-    if(!param.use_empty())
+    UnusedParamCacheEntry& entry = cached_unused[i];
+    if(entry.state == UnusedParamCacheEntry::State::Unchecked)
+    {
+      UnusedParamTargets targets;
+      if(collect_unused_param_targets(param, dl, targets))
+      {
+        entry.state = UnusedParamCacheEntry::State::Unused;
+        entry.targets = std::move(targets);
+      }
+      else
+      {
+        entry.state = UnusedParamCacheEntry::State::Used;
+      }
+    }
+    if(entry.state != UnusedParamCacheEntry::State::Unused)
       return std::nullopt;
     meaningless_unused.push_back({i, poisoned});
   }
@@ -679,24 +867,27 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
   if(can_allocate(ordinary, early, allocation_free))
     return false;
 
+  const DataLayout& dl = ordinary->getParent()->getDataLayout();
   SmallVector<CallInst*, 8> calls;
-  // strip marks each parameter the ordinary method doesn't use that some
+  // strip marks each parameter the ordinary method doesn't read that some
   // redirected call gives a meaningless argument. poisoned marks each parameter
   // that some redirected call passes poison or undef for.
   SmallVector<bool, 8> strip(ordinary->arg_size(), false);
   SmallVector<bool, 8> poisoned(ordinary->arg_size(), false);
+  SmallVector<UnusedParamCacheEntry, 8> cached_unused(ordinary->arg_size());
   // Read the mark from the call's own attributes. CallBase::hasFnAttr also
   // reads the called function's attributes, and every recursive copy has this
   // one.
-  for(User* user : collecting.users())
+  for(Use& use : collecting.uses())
   {
-    auto* call = dyn_cast<CallInst>(user);
-    if(call == nullptr || call->getCalledFunction() != &collecting ||
+    auto* call = dyn_cast<CallInst>(use.getUser());
+    if(call == nullptr || !call->isCallee(&use) ||
+      call->getCalledFunction() != &collecting ||
       call->hasOperandBundles() || call->isMustTailCall() ||
       call->getAttributes().hasFnAttr(PONY_ATTR_GC_NEEDS_POLL))
       continue;
-    auto meaningless_unused =
-      attributes_to_drop_on_redirect(*call, collecting, *ordinary);
+    auto meaningless_unused = attributes_to_drop_on_redirect(*call, collecting,
+      *ordinary, dl, cached_unused);
     if(!meaningless_unused.has_value())
       continue;
     for(const MeaninglessArgument& argument : *meaningless_unused)
@@ -715,18 +906,28 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
     unsigned i = param.getArgNo();
     if(!strip[i])
       continue;
-    assert(param.use_empty());
+    assert(cached_unused[i].state == UnusedParamCacheEntry::State::Unused);
     // Remove the attributes that make a meaningless argument undefined
-    // behavior, once, before redirecting any call. The ordinary method doesn't
-    // use the parameters in strip, so removing the attributes can't change what
-    // it does for its other callers. Point debug records that refer to a
-    // parameter in poisoned at poison, as dead-argument elimination does: a
-    // redirected call's argument there has no defined value. When the calls
-    // pass only real values the copy ignores, leave the debug records alone,
-    // because those values are still the arguments.
-    ordinary->removeParamAttrs(i, ub_implying);
-    if(poisoned[i] && param.isUsedByMetadata())
-      param.replaceAllUsesWith(PoisonValue::get(param.getType()));
+    // behavior, once, before redirecting any call, across the ordinary method
+    // and any forwarding thunk chain it calls. Nothing in that chain reads the
+    // parameter, so removing the attributes can't change what those functions
+    // do for other callers. Point debug records that refer to a parameter in
+    // poisoned at poison, as dead-argument elimination does: a redirected
+    // call's argument there has no defined value. When the calls pass only
+    // real values the copy ignores, leave the debug records alone, because
+    // those values are still the arguments.
+    for(auto [fn, idx] : cached_unused[i].targets.params)
+      fn->removeParamAttrs(idx, ub_implying);
+    for(auto [fwd_call, arg_no] : cached_unused[i].targets.call_args)
+      fwd_call->removeParamAttrs(arg_no, ub_implying);
+    if(poisoned[i])
+    {
+      for(Value* v : cached_unused[i].targets.metadata_values)
+      {
+        if(v->isUsedByMetadata())
+          ValueAsMetadata::handleRAUW(v, PoisonValue::get(v->getType()));
+      }
+    }
   }
 
   for(CallInst* call : calls)

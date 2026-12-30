@@ -48,9 +48,9 @@
 // dispatch does. OptimizeGcCalls (src/libponylto/gc_calls.cc) must not send a
 // marked call to the ordinary method, which doesn't poll.
 //
-// Every recursive collecting copy has the attribute too. LLVM can merge two
-// equal copies and turn one into a function that only calls the other. That
-// call gets the attributes of the function it calls, so it has the mark.
+// Every recursive collecting copy also carries the attribute on the function
+// itself so codegen can mark calls inside a collecting dispatch without
+// re-scanning for recursion.
 #define PONY_ATTR_GC_NEEDS_POLL "pony.gc.needs_poll"
 
 // Marks a call from a collecting copy to itself, to another copy in the same

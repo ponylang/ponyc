@@ -11,7 +11,8 @@
 #define PONY_MD_MSGSEND "pony.msgsend"
 
 // Function attribute. Marks a collecting copy of a method. The value is the
-// name of the method.
+// name of the method. Kept through MergeFunctionsPass so collecting copies of
+// different methods do not merge before keep_gc_entry_pairs runs.
 #define PONY_ATTR_GC_ORIGINAL "pony-gc-original"
 
 PONY_EXTERN_C_BEGIN
