@@ -1396,6 +1396,8 @@ bool codegen_gen_test(compile_t* c, ast_t* program, pass_opt_t* opt,
 
 void codegen_dispose_modules(compile_t* c)
 {
+  gc_helpers_destroy(&c->gc_helpers);
+
   if(c->per_module_count > 0)
   {
     per_module_state_t* cur = &c->per_module_states[c->current_module_index];
@@ -1495,6 +1497,7 @@ void codegen_cleanup(compile_t* c)
   shadow_map_destroy(&c->shadow_map);
   callback_map_destroy(&c->c_callbacks);
 
+  gc_helpers_destroy(&c->gc_helpers);
   holder_traces_destroy(&c->holder_traces);
   pony_assert(c->held_report_alloc == 0);
 }

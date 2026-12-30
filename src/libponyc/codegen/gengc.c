@@ -6,6 +6,7 @@
 #include "gentype.h"
 #include "genfun.h"
 #include "genopt.h"
+#include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/mem/pool.h"
 #include "../../common/lto_attributes.h"
 #include "../../common/lto_metadata.h"
@@ -691,6 +692,135 @@ static void trace_value(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
   gentrace(c, ctx, value, type);
 }
 
+typedef enum
+{
+  GC_HELPER_TRACE_FRAME,
+  GC_HELPER_FINISH_ROOTS
+} gc_helper_kind_t;
+
+typedef struct gc_helper_root_t
+{
+  LLVMTypeRef slot_type;
+  LLVMTypeRef use_type;
+  ast_t* type;
+} gc_helper_root_t;
+
+struct gc_helper_t
+{
+  compile_t* c;
+  LLVMModuleRef module;
+  gc_helper_kind_t kind;
+  size_t count;
+  gc_helper_root_t* roots;
+  LLVMValueRef fun;
+};
+
+static size_t gc_helper_hash(gc_helper_t* h)
+{
+  size_t hash = ponyint_hash_ptr(h->module);
+  hash = (hash * 31) + (size_t)h->kind;
+  hash = (hash * 31) + h->count;
+
+  for(size_t i = 0; i < h->count; i++)
+  {
+    hash = (hash * 31) + ponyint_hash_ptr(h->roots[i].slot_type);
+    hash = (hash * 31) + ponyint_hash_ptr(h->roots[i].use_type);
+    hash = (hash * 31) + gentrace_type_hash(h->c, h->roots[i].type);
+  }
+
+  return hash;
+}
+
+static bool gc_helper_cmp(gc_helper_t* a, gc_helper_t* b)
+{
+  if((a->module != b->module) || (a->kind != b->kind) || (a->count != b->count))
+    return false;
+
+  for(size_t i = 0; i < a->count; i++)
+  {
+    if((a->roots[i].slot_type != b->roots[i].slot_type) ||
+      (a->roots[i].use_type != b->roots[i].use_type) ||
+      !gentrace_type_same(a->c, a->roots[i].type, b->roots[i].type))
+      return false;
+  }
+
+  return true;
+}
+
+static void gc_helper_free(gc_helper_t* h)
+{
+  for(size_t i = 0; i < h->count; i++)
+    ast_free_unattached(h->roots[i].type);
+
+  ponyint_pool_free_size(h->count * sizeof(gc_helper_root_t), h->roots);
+  POOL_FREE(gc_helper_t, h);
+}
+
+DEFINE_HASHMAP(gc_helpers, gc_helpers_t, gc_helper_t, gc_helper_hash,
+  gc_helper_cmp, gc_helper_free);
+
+#define GC_HELPER_STACK_ROOTS 16
+
+static gc_helper_root_t* fill_gc_helper_roots(compile_t* c, stack_root_t* roots,
+  size_t count, gc_helper_root_t* stack_buf)
+{
+  pony_assert(count > 0);
+  gc_helper_root_t* buf = (count <= GC_HELPER_STACK_ROOTS) ? stack_buf :
+    (gc_helper_root_t*)ponyint_pool_alloc_size(
+      count * sizeof(gc_helper_root_t));
+  size_t i = 0;
+
+  for(stack_root_t* r = roots; r != NULL; r = r->next, i++)
+  {
+    reach_type_t* t = reach_type(c->reach, r->type, c->opt);
+    pony_assert(t != NULL);
+    compile_type_t* ct = (compile_type_t*)t->c_type;
+    buf[i].slot_type = LLVMGetAllocatedType(r->slot);
+    buf[i].use_type = ct->use_type;
+    buf[i].type = r->type;
+  }
+
+  return buf;
+}
+
+static void free_gc_helper_lookup_roots(gc_helper_root_t* buf,
+  gc_helper_root_t* stack_buf, size_t count)
+{
+  if(buf != stack_buf)
+    ponyint_pool_free_size(count * sizeof(gc_helper_root_t), buf);
+}
+
+static LLVMValueRef find_gc_helper(compile_t* c, gc_helper_kind_t kind,
+  gc_helper_root_t* lookup_roots, size_t count, size_t* index)
+{
+  gc_helper_t key = {c, c->module, kind, count, lookup_roots, NULL};
+  *index = HASHMAP_UNKNOWN;
+  gc_helper_t* entry = gc_helpers_get(&c->gc_helpers, &key, index);
+  return (entry != NULL) ? entry->fun : NULL;
+}
+
+static void cache_gc_helper(compile_t* c, gc_helper_kind_t kind,
+  gc_helper_root_t* lookup_roots, size_t count, size_t index, LLVMValueRef fun)
+{
+  gc_helper_t* entry = POOL_ALLOC(gc_helper_t);
+  entry->c = c;
+  entry->module = c->module;
+  entry->kind = kind;
+  entry->count = count;
+  entry->roots = (gc_helper_root_t*)ponyint_pool_alloc_size(
+    count * sizeof(gc_helper_root_t));
+  entry->fun = fun;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    entry->roots[i].slot_type = lookup_roots[i].slot_type;
+    entry->roots[i].use_type = lookup_roots[i].use_type;
+    entry->roots[i].type = ast_dup(lookup_roots[i].type);
+  }
+
+  gc_helpers_putindex(&c->gc_helpers, entry, index);
+}
+
 static void finish_with_roots(compile_t* c, LLVMValueRef trace_ctx,
   stack_root_t* roots)
 {
@@ -703,6 +833,7 @@ static void finish_with_roots(compile_t* c, LLVMValueRef trace_ctx,
   unsigned n = 1;
   for(stack_root_t* r = roots; r != NULL; r = r->next)
     n++;
+  size_t root_count = n - 1;
   size_t bytes = n * sizeof(LLVMTypeRef);
   LLVMTypeRef* params = (LLVMTypeRef*)ponyint_pool_alloc_size(bytes);
   size_t args_size = n * sizeof(LLVMValueRef);
@@ -717,42 +848,56 @@ static void finish_with_roots(compile_t* c, LLVMValueRef trace_ctx,
       LLVMBuildLoad2(c->builder, params[i], r->slot, ""));
   }
   LLVMTypeRef type = LLVMFunctionType(c->void_type, params, n, false);
-  LLVMValueRef fun = LLVMAddFunction(c->module, "gc_finish_roots", type);
-  LLVMSetLinkage(fun, LLVMPrivateLinkage);
-  // libponylto finds the function by this attribute, not by its name, because
-  // LLVM can rename it: it numbers each gc_finish_roots after the first in a
-  // module, and ThinLTO renames one that it promotes. An attribute rather than
-  // metadata: ThinLTO keeps a function's attributes, but not its metadata, on
-  // the declaration it imports into another module.
-  LLVMAttributeRef finish = LLVMCreateStringAttribute(c->context,
-    PONY_ATTR_GC_FINISH_ROOTS, sizeof(PONY_ATTR_GC_FINISH_ROOTS) - 1, "", 0);
-  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, finish);
-  LLVM_DECLARE_ATTRIBUTEREF(cold, cold, 0);
-  LLVM_DECLARE_ATTRIBUTEREF(noinline_attr, noinline, 0);
-  LLVM_DECLARE_ATTRIBUTEREF(scoped, captures, 0);
-  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, cold);
-  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, noinline_attr);
-  LLVMBasicBlockRef caller = LLVMGetInsertBlock(c->builder);
-  LLVMMetadataRef location = LLVMGetCurrentDebugLocation2(c->builder);
-  LLVMSetCurrentDebugLocation2(c->builder, NULL);
-  codegen_startfun(c, fun, NULL, NULL, NULL, false);
-  LLVMValueRef marking = LLVMGetParam(fun, 0);
-  i = 1;
-  for(stack_root_t* r = roots; r != NULL; r = r->next, i++)
+  gc_helper_root_t stack_roots[GC_HELPER_STACK_ROOTS];
+  gc_helper_root_t* lookup_roots = fill_gc_helper_roots(c, roots, root_count,
+    stack_roots);
+  size_t index = HASHMAP_UNKNOWN;
+  LLVMValueRef fun = find_gc_helper(c, GC_HELPER_FINISH_ROOTS, lookup_roots,
+    root_count, &index);
+  if(fun == NULL)
   {
-    // The runtime keeps no reference to a root after ponyint_gc_finish returns
-    // (the comment above ponyint_gc_finish in src/libponyrt/gc/marklocal.c). If
-    // it kept one, captures(none) (`scoped`) would let LLVM reuse the root's
-    // stack slot while the runtime still refers to it.
-    if(params[i] == c->ptr)
-      LLVMAddAttributeAtIndex(fun, i + 1, scoped);
-    trace_value(c, marking, LLVMGetParam(fun, i), r->type);
+    fun = LLVMAddFunction(c->module, "gc_finish_roots", type);
+    LLVMSetLinkage(fun, LLVMPrivateLinkage);
+    LLVMSetUnnamedAddress(fun, LLVMGlobalUnnamedAddr);
+    cache_gc_helper(c, GC_HELPER_FINISH_ROOTS, lookup_roots, root_count, index,
+      fun);
+    // libponylto finds the function by this attribute, not by its name, because
+    // LLVM can rename it: it numbers each gc_finish_roots after the first in a
+    // module, and ThinLTO renames one that it promotes. An attribute rather
+    // than metadata: ThinLTO keeps a function's attributes, but not its
+    // metadata, on the declaration it imports into another module.
+    LLVMAttributeRef finish = LLVMCreateStringAttribute(c->context,
+      PONY_ATTR_GC_FINISH_ROOTS, sizeof(PONY_ATTR_GC_FINISH_ROOTS) - 1, "", 0);
+    LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, finish);
+    LLVM_DECLARE_ATTRIBUTEREF(cold, cold, 0);
+    LLVM_DECLARE_ATTRIBUTEREF(noinline_attr, noinline, 0);
+    LLVM_DECLARE_ATTRIBUTEREF(scoped, captures, 0);
+    LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, cold);
+    LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, noinline_attr);
+    LLVMBasicBlockRef caller = LLVMGetInsertBlock(c->builder);
+    LLVMMetadataRef location = LLVMGetCurrentDebugLocation2(c->builder);
+    LLVMSetCurrentDebugLocation2(c->builder, NULL);
+    codegen_startfun(c, fun, NULL, NULL, NULL, false);
+    LLVMValueRef marking = LLVMGetParam(fun, 0);
+    i = 1;
+    for(stack_root_t* r = roots; r != NULL; r = r->next, i++)
+    {
+      // The runtime keeps no reference to a root after ponyint_gc_finish
+      // returns (the comment above ponyint_gc_finish in
+      // src/libponyrt/gc/marklocal.c). If it kept one, captures(none)
+      // (`scoped`) would let LLVM reuse the root's stack slot while the
+      // runtime still refers to it.
+      if(params[i] == c->ptr)
+        LLVMAddAttributeAtIndex(fun, i + 1, scoped);
+      trace_value(c, marking, LLVMGetParam(fun, i), r->type);
+    }
+    gencall_runtime(c, "ponyint_gc_finish", &marking, 1, "");
+    LLVMBuildRetVoid(c->builder);
+    codegen_finishfun(c);
+    LLVMPositionBuilderAtEnd(c->builder, caller);
+    LLVMSetCurrentDebugLocation2(c->builder, location);
   }
-  gencall_runtime(c, "ponyint_gc_finish", &marking, 1, "");
-  LLVMBuildRetVoid(c->builder);
-  codegen_finishfun(c);
-  LLVMPositionBuilderAtEnd(c->builder, caller);
-  LLVMSetCurrentDebugLocation2(c->builder, location);
+  free_gc_helper_lookup_roots(lookup_roots, stack_roots, root_count);
   LLVMBuildCall2(c->builder, type, fun, args, n, "");
   ponyint_pool_free_size(args_size, args);
   ponyint_pool_free_size(bytes, params);
@@ -1602,13 +1747,40 @@ static LLVMValueRef caller_frame(compile_t* c, LLVMValueRef parent,
     fields[index++] = LLVMGetAllocatedType(r->slot);
   LLVMTypeRef type = LLVMStructTypeInContext(c->context, fields, n, false);
   ponyint_pool_free_size(bytes, fields);
-  LLVMBasicBlockRef caller = LLVMGetInsertBlock(c->builder);
-  LLVMMetadataRef location = LLVMGetCurrentDebugLocation2(c->builder);
+  size_t root_count = n - 2;
   LLVMValueRef frame = entry_alloca(c, type, "gc_frame");
   *storage = frame;
-  LLVMValueRef trace = LLVMAddFunction(c->module, "gc_trace_frame",
-    c->trace_fn);
-  LLVMSetLinkage(trace, LLVMPrivateLinkage);
+  gc_helper_root_t stack_roots[GC_HELPER_STACK_ROOTS];
+  gc_helper_root_t* lookup_roots = fill_gc_helper_roots(c, roots, root_count,
+    stack_roots);
+  size_t helper_index = HASHMAP_UNKNOWN;
+  LLVMValueRef trace = find_gc_helper(c, GC_HELPER_TRACE_FRAME, lookup_roots,
+    root_count, &helper_index);
+  if(trace == NULL)
+  {
+    LLVMBasicBlockRef caller = LLVMGetInsertBlock(c->builder);
+    LLVMMetadataRef location = LLVMGetCurrentDebugLocation2(c->builder);
+    trace = LLVMAddFunction(c->module, "gc_trace_frame", c->trace_fn);
+    LLVMSetLinkage(trace, LLVMPrivateLinkage);
+    LLVMSetUnnamedAddress(trace, LLVMGlobalUnnamedAddr);
+    cache_gc_helper(c, GC_HELPER_TRACE_FRAME, lookup_roots, root_count,
+      helper_index, trace);
+    codegen_startfun(c, trace, NULL, NULL, NULL, false);
+    LLVMValueRef ctx = LLVMGetParam(trace, 0);
+    LLVMValueRef record = LLVMGetParam(trace, 1);
+    index = 2;
+    for(stack_root_t* r = roots; r != NULL; r = r->next)
+    {
+      LLVMValueRef field = frame_slot(c, type, record, index++);
+      trace_value(c, ctx, LLVMBuildLoad2(c->builder,
+        LLVMGetAllocatedType(r->slot), field, ""), r->type);
+    }
+    LLVMBuildRetVoid(c->builder);
+    codegen_finishfun(c);
+    LLVMPositionBuilderAtEnd(c->builder, caller);
+    LLVMSetCurrentDebugLocation2(c->builder, location);
+  }
+  free_gc_helper_lookup_roots(lookup_roots, stack_roots, root_count);
   if(c->opt->release && target_is_linux(c->opt->triple) &&
     target_is_x86(c->opt->triple) && !target_is_ilp32(c->opt->triple) &&
     native_signature(target) && native_signature(codegen_fun(c)))
@@ -1617,21 +1789,6 @@ static LLVMValueRef caller_frame(compile_t* c, LLVMValueRef parent,
       LLVMValueAsMetadata(LLVMConstInt(c->i32, n, false))};
     *layout = LLVMMDNodeInContext2(c->context, fields_md, 2);
   }
-  codegen_startfun(c, trace, NULL, NULL, NULL, false);
-  LLVMValueRef ctx = LLVMGetParam(trace, 0);
-  LLVMValueRef record = LLVMGetParam(trace, 1);
-  index = 2;
-  for(stack_root_t* r = roots; r != NULL; r = r->next)
-  {
-    LLVMValueRef field = frame_slot(c, type, record, index++);
-    trace_value(c, ctx, LLVMBuildLoad2(c->builder,
-      LLVMGetAllocatedType(r->slot), field, ""), r->type);
-  }
-  LLVMBuildRetVoid(c->builder);
-  codegen_finishfun(c);
-
-  LLVMPositionBuilderAtEnd(c->builder, caller);
-  LLVMSetCurrentDebugLocation2(c->builder, location);
   gencall_lifetime_start(c, frame);
   LLVMBuildStore(c->builder, parent, frame_slot(c, type, frame, 0));
   LLVMBuildStore(c->builder, trace, frame_slot(c, type, frame, 1));

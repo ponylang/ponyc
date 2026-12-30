@@ -3,6 +3,11 @@
 #include "../common/lto_attributes.h"
 #include "../common/lto_metadata.h"
 
+#include <climits>
+#include <utility>
+
+#include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/SetVector.h>
 #include <llvm/BinaryFormat/ELF.h>
 #include <llvm/CodeGen/AsmPrinter.h>
 #include <llvm/CodeGen/GCMetadataPrinter.h>
@@ -161,7 +166,7 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
     return false;
 
   SmallVector<CallInst*> sites;
-  SmallVector<GlobalValue*> traces;
+  SmallSetVector<GlobalValue*, 16> traces;
   SmallPtrSet<Function*, 16> changed;
   for(Function& caller : module)
   {
@@ -185,6 +190,26 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
     return false;
   auto& fam = mam.getResult<FunctionAnalysisManagerModuleProxy>(module)
     .getManager();
+  // Key by (trace, fields) rather than MDNode* because MergeFunctions RAUW can
+  // turn colliding uniqued MDTuples into distinct nodes with distinct pointers.
+  DenseMap<std::pair<Function*, unsigned>, unsigned> layout_ids;
+  if(NamedMDNode* existing = module.getNamedMetadata(layouts_name))
+  {
+    for(unsigned i = 0; i < existing->getNumOperands(); i++)
+    {
+      MDNode* op = existing->getOperand(i);
+      if(op->getNumOperands() < 2)
+        continue;
+      auto* existing_trace =
+        mdconst::dyn_extract_or_null<Function>(op->getOperand(0));
+      auto* existing_fields =
+        mdconst::dyn_extract_or_null<ConstantInt>(op->getOperand(1));
+      if(existing_trace != nullptr && existing_fields != nullptr &&
+        existing_fields->getValue().ule(UINT_MAX))
+        layout_ids.try_emplace(
+          {existing_trace, (unsigned)existing_fields->getZExtValue()}, i + 1);
+    }
+  }
   for(CallInst* call : sites)
   {
     Function* callee = call->getCalledFunction();
@@ -262,10 +287,16 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
     // The token denotes the physical frame containing this return address.
     mapped->setTailCallKind(CallInst::TCK_NoTail);
     mapped->setMetadata(PONY_MD_GC_FRAME, nullptr);
-    auto* layouts = module.getOrInsertNamedMetadata(layouts_name);
-    layouts->addOperand(layout);
+    unsigned fields = type->getNumElements();
+    auto [it, inserted] = layout_ids.try_emplace({trace, fields}, 0);
+    if(inserted)
+    {
+      auto* layouts = module.getOrInsertNamedMetadata(layouts_name);
+      layouts->addOperand(layout);
+      it->second = layouts->getNumOperands();
+    }
     mapped->addFnAttr(Attribute::get(module.getContext(), "statepoint-id",
-      std::to_string(layouts->getNumOperands())));
+      std::to_string(it->second)));
     mapped->removeParamAttr(last, Attribute::Alignment);
     mapped->removeParamAttr(last, Attribute::Dereferenceable);
     mapped->removeParamAttr(last, Attribute::DereferenceableOrNull);
@@ -275,13 +306,13 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
       identity->eraseFromParent();
     caller->setGC(strategy_name);
     caller->setUWTableKind(UWTableKind::Async);
-    traces.push_back(trace);
+    traces.insert(trace);
     changed.insert(caller);
   }
 
   if(changed.empty())
     return false;
-  appendToCompilerUsed(module, traces);
+  appendToCompilerUsed(module, traces.getArrayRef());
   for(Function* f : changed)
   {
     fam.invalidate(*f, PreservedAnalyses::none());

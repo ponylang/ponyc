@@ -1126,6 +1126,92 @@ static bool keys_unordered(compile_t* c)
   return !takes_fallback(c);
 }
 
+size_t gentrace_type_hash(compile_t* c, ast_t* holder)
+{
+  holder_info_t info;
+  holder_info_init(c, &info, holder);
+  bool unordered = keys_unordered(c);
+  size_t h = ponyint_hash_size((size_t)info.method);
+
+  if(info.method == TRACE_TUPLE)
+  {
+    bool stored = type_stored_union(info.type) != NULL;
+    h = (h * 31) + (size_t)stored;
+
+    if(!stored)
+    {
+      for(ast_t* child = ast_child(info.type); child != NULL;
+        child = ast_sibling(child))
+        h = (h * 31) + gentrace_type_hash(c, child);
+
+      holder_info_free(&info);
+      return h;
+    }
+  }
+
+  h = (h * 31) + holder_type_hash(info.type, unordered);
+  h = (h * 31) + holder_type_hash(info.members, unordered);
+  holder_info_free(&info);
+  return h;
+}
+
+bool gentrace_type_same(compile_t* c, ast_t* a, ast_t* b)
+{
+  holder_info_t a_info;
+  holder_info_t b_info;
+  holder_info_init(c, &a_info, a);
+  holder_info_init(c, &b_info, b);
+  // Member order can change what trace_type returns for a union, so the two
+  // results must match too.
+  bool same = (a_info.method == b_info.method);
+
+  if(same && (a_info.method == TRACE_TUPLE))
+  {
+    bool a_stored = type_stored_union(a_info.type) != NULL;
+    bool b_stored = type_stored_union(b_info.type) != NULL;
+
+    if(a_stored != b_stored)
+    {
+      same = false;
+    }
+    else if(!a_stored)
+    {
+      ast_t* ca = ast_child(a_info.type);
+      ast_t* cb = ast_child(b_info.type);
+
+      while((ca != NULL) && (cb != NULL))
+      {
+        if(!gentrace_type_same(c, ca, cb))
+        {
+          same = false;
+          break;
+        }
+
+        ca = ast_sibling(ca);
+        cb = ast_sibling(cb);
+      }
+
+      if((ca != NULL) || (cb != NULL))
+        same = false;
+
+      holder_info_free(&a_info);
+      holder_info_free(&b_info);
+      return same;
+    }
+  }
+
+  if(same)
+  {
+    bool unordered = keys_unordered(c);
+    same = holder_type_same(a_info.type, b_info.type, unordered) &&
+      holder_type_same(a_info.members, b_info.members, unordered);
+  }
+
+  holder_info_free(&a_info);
+  holder_info_free(&b_info);
+  return same;
+}
+
 bool gentrace_params_agree(compile_t* c, reach_method_t* a, reach_method_t* b)
 {
   if(a->param_count != b->param_count)
@@ -1133,20 +1219,7 @@ bool gentrace_params_agree(compile_t* c, reach_method_t* a, reach_method_t* b)
 
   for(size_t i = 0; i < a->param_count; i++)
   {
-    holder_info_t a_info;
-    holder_info_t b_info;
-    holder_info_init(c, &a_info, a->params[i].ast);
-    holder_info_init(c, &b_info, b->params[i].ast);
-    // Member order can change what trace_type returns for a union, and the
-    // send traces with a's result while the receive traces with b's, so the
-    // two results must agree too.
-    bool same = (a_info.method == b_info.method) &&
-      holder_type_same(a_info.type, b_info.type, keys_unordered(c)) &&
-      holder_type_same(a_info.members, b_info.members, keys_unordered(c));
-    holder_info_free(&a_info);
-    holder_info_free(&b_info);
-
-    if(!same)
+    if(!gentrace_type_same(c, a->params[i].ast, b->params[i].ast))
       return false;
   }
 

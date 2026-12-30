@@ -9309,6 +9309,95 @@ TEST_F(CodegenOptimisationTest, ThinLtoSplitEmitsRedirectedCrossPackageGcCall)
   EXPECT_TRUE(checked_summer);
 }
 
+TEST_F(CodegenOptimisationTest, SharedGcTraceFrameStaysSinglePostLink)
+{
+  const char* src =
+    "class Bar\n"
+    "  let y: U64 = 1\n"
+    "class Foo\n"
+    "  var x: U64 = 0\n"
+    "  var last: (Foo | None) = None\n"
+    "  fun \\noinline\\ ref work(other: Foo, s: Bar val, n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    var acc: U64 = 0\n"
+    "    while i < n do\n"
+    "      let t: Foo = Foo\n"
+    "      t.x = i\n"
+    "      last = t\n"
+    "      acc = acc + x + other.x + t.x + s.y\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    acc\n"
+    "actor Main\n"
+    "  var out: U64 = 0\n"
+    "  new create(env: Env) => run()\n"
+    "  be run() =>\n"
+    "    let a: Foo = Foo\n"
+    "    let b: Foo = Foo\n"
+    "    let s: Bar val = recover val Bar end\n"
+    "    a.work(b, s, 1)\n"
+    "    a.work(b, s, 2)\n"
+    "    a.work(b, s, 3)\n"
+    "    a.work(b, s, 4)\n"
+    "    out = a.x + b.x + s.y\n";
+
+  auto prepare = [&](llvm::Module& m)
+  {
+    size_t tracers = 0;
+    for(auto& fn : m)
+    {
+      if(!fn.isDeclaration() && fn.getName().contains("gc_trace_frame"))
+      {
+        fn.setLinkage(llvm::GlobalValue::PrivateLinkage);
+        tracers++;
+      }
+    }
+    EXPECT_EQ(1u, tracers);
+  };
+
+  DO(post_link(src, [&](llvm::Module& m, Lto)
+  {
+    size_t tracers = 0;
+    for(auto& fn : m)
+      if(!fn.isDeclaration() && fn.getName().contains("gc_trace_frame"))
+        tracers++;
+    EXPECT_EQ(1u, tracers);
+
+    llvm::Function* run = nullptr;
+    for(auto& fn : m)
+      if(!fn.isDeclaration() && fn.getName().starts_with("Main$tag_run") &&
+        !fn.getName().ends_with("__send"))
+        run = &fn;
+    ASSERT_NE(nullptr, run);
+
+    size_t gc_calls = 0;
+    size_t mapped_calls = 0;
+    for(auto& bb : *run)
+      for(auto& inst : bb)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(auto* callee = call->getCalledFunction())
+            if(callee->getName().contains("_work_") &&
+              callee->getName().ends_with(".gc"))
+            {
+              gc_calls++;
+              if(call->getOperandBundle("deopt").has_value() &&
+                call->getFnAttr("statepoint-id").getValueAsString() == "1")
+                mapped_calls++;
+            }
+    EXPECT_EQ(4u, gc_calls);
+
+    if(target_is_linux(opt.triple) && target_is_x86(opt.triple) &&
+      !target_is_ilp32(opt.triple))
+    {
+      EXPECT_TRUE(run->hasGC());
+      EXPECT_EQ(4u, mapped_calls);
+      auto* layouts = m.getNamedMetadata("pony.gc.layouts");
+      ASSERT_NE(nullptr, layouts);
+      EXPECT_EQ(1u, layouts->getNumOperands());
+    }
+  }, RootCopies::made, Modules::all, prepare));
+}
+
 // The stack slots in `fn` that a volatile store of the type descriptor named
 // `descriptor` writes into. Codegen writes an object's type descriptor with a
 // volatile store, which no pass removes, so these are the slots of the objects

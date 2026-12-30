@@ -112,6 +112,9 @@ DECLARE_HASHMAP(callback_map, callback_map_t, callback_entry_t);
 typedef struct holder_trace_t holder_trace_t;
 DECLARE_HASHMAP(holder_traces, holder_traces_t, holder_trace_t);
 
+typedef struct gc_helper_t gc_helper_t;
+DECLARE_HASHMAP(gc_helpers, gc_helpers_t, gc_helper_t);
+
 typedef struct per_module_state_t
 {
   LLVMModuleRef module;
@@ -333,6 +336,10 @@ typedef struct compile_t
   holder_traces_t holder_traces;
   holder_trace_t* holder_trace_first;
   holder_trace_t* holder_trace_last;
+
+  // Generated mid-behavior GC helpers (gc_trace_frame and gc_finish_roots),
+  // cached per module.
+  gc_helpers_t gc_helpers;
 
   // The bodies of the generated trace functions exist, and no generated trace
   // function can be added.

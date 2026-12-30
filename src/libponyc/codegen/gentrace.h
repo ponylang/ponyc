@@ -30,12 +30,22 @@ void gentrace_prototype(compile_t* c, reach_type_t* t);
 void gentrace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   reach_type_t* t, int mutability);
 
-/** Whether each pair of the two methods' parameter types is the same holder
- * type, which makes their parameters trace the same way. Types that differ
- * only in how they were written, such as with and without a package name,
- * count as the same. Outside the fallback (gentrace.c, takes_fallback),
- * so do types whose union or intersection members are in another order, if
- * trace_type gives both the same result.
+/** Hashes `holder` so any two holder types gentrace_type_same accepts get the
+ * same hash.
+ */
+size_t gentrace_type_hash(compile_t* c, ast_t* holder);
+
+/** Whether `a` and `b` are the same holder type, so gentrace traces them the
+ * same way. Types that differ only in how they were written, such as with and
+ * without a package name, count as the same. Outside the fallback
+ * (gentrace.c, takes_fallback), so do types whose union or intersection
+ * members are in another order, if trace_type gives the same result for both
+ * types (and for each element of a plain tuple).
+ */
+bool gentrace_type_same(compile_t* c, ast_t* a, ast_t* b);
+
+/** Whether each pair of the two methods' parameter types satisfies
+ * gentrace_type_same, which makes their parameters trace the same way.
  */
 bool gentrace_params_agree(compile_t* c, reach_method_t* a, reach_method_t* b);
 
