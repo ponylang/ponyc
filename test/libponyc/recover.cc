@@ -11374,7 +11374,7 @@ TEST_F(RecoverTest, CanAutoRecover_ConstructableTypeParamCtor)
       "    u_ref_tag: (A ref | A tag),\n"
       "    u_canon_ref: (B | B ref),\n"
       "    t_iso: A iso^, t_trn: A trn^, t_val: A val,\n"
-      "    b_iso: B iso^, b_trn: B trn^, b_val: B val)\n"
+      "    b_iso: B iso^, b_val: B val)\n"
       "  =>\n"
       "    let c_a = A.create()\n"
       "    let c_b = B.create()\n"
@@ -11417,7 +11417,6 @@ TEST_F(RecoverTest, CanAutoRecover_ConstructableTypeParamCtor)
     ast_t* t_trn = type_of("t_trn");
     ast_t* t_val = type_of("t_val");
     ast_t* b_iso = type_of("b_iso");
-    ast_t* b_trn = type_of("b_trn");
     ast_t* b_val = type_of("b_val");
     ast_t* orig_a = ast_dup(ast_type(call_a));
     ast_t* orig_b = ast_dup(ast_type(call_b));
