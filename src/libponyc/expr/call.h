@@ -91,28 +91,103 @@ ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call);
 
 /**
  * Returns `dest_type` normalized to a single TK_NOMINAL with a single concrete
- * capability for constructor recovery, or NULL if `dest_type` does not qualify.
- * Unfolds type aliases, distributes viewpoints over compound right-hand sides,
- * and normalizes valid intersections and unions. Evaluates type parameters
- * under narrowed constraints when satisfiable, or under declared constraints
- * when narrowed constraints leave zero valid instantiations or cannot be
- * decided. Simplifies viewpoints when every instantiation has readable origins
- * and yields the same single concrete capability and ephemerality, returning
- * NULL when a viewpoint's declared constraints are unsatisfiable or undecided.
- * `pos` is the expression AST used for enclosing `iftype` and guard
- * reachability checks, or NULL when none applies. The caller frees the result
- * with ast_free_unattached.
+ * capability, or a single TK_TYPEPARAMREF with a single concrete capability in
+ * `{iso, trn, val}`, for constructor recovery, or NULL if `dest_type` does not
+ * qualify. Unfolds type aliases, distributes viewpoints over compound
+ * right-hand sides, and normalizes valid intersections and unions. Evaluates
+ * type parameters under narrowed constraints when satisfiable, or under
+ * declared constraints when narrowed constraints leave zero valid
+ * instantiations or cannot be decided. Simplifies viewpoints when every
+ * instantiation has readable origins and yields the same single concrete
+ * capability and ephemerality, returning NULL when a viewpoint's declared
+ * constraints are unsatisfiable or undecided. For a normalized TK_TYPEPARAMREF
+ * without an explicit concrete capability, resolves a single base capability
+ * in `{iso, trn, val}` from its declared constraints or satisfiable active
+ * constraints at `pos` (see typeparam_single_cap_target) and the active
+ * `this->` capability range. `pos` is the expression AST used for enclosing
+ * `iftype` and guard reachability checks, or NULL when none applies. The
+ * caller frees the result with ast_free_unattached.
  */
 ast_t* newref_target_type(ast_t* dest_type, ast_t* pos, pass_opt_t* opt);
 
 /**
- * The type of `value`, a constructor call (directly or at the end of a TK_SEQ
- * chain) whose capability (`ref`, `trn`, or `box`) can lift to the capability
- * of `dest_type` (normalized with `newref_target_type` at `value`), recovered
- * to that target capability. NULL if `value` isn't such a call or can't be
- * recovered. The caller frees the result with ast_free_unattached.
+ * Whether `target` can possibly normalize to a TK_TYPEPARAMREF without an
+ * explicit concrete capability (and therefore produce an indeterminate
+ * target-capability check).
  */
-ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, pass_opt_t* opt);
+bool newref_target_may_be_indeterminate(ast_t* target);
+
+/**
+ * Whether `value` is a direct constructor call (itself or at the end of a
+ * TK_SEQ chain).
+ */
+bool is_newref_call_value(ast_t* value);
+
+typedef enum
+{
+  NEWREF_TARGET_UNCHECKED = 0,
+  NEWREF_TARGET_DECIDED,
+  NEWREF_TARGET_INDETERMINATE
+} newref_target_state_t;
+
+/**
+ * Reusable cache for normalized constructor-recovery targets across sibling
+ * expressions sharing `(dest_type, target_pos)`. Initialize to
+ * `{ NEWREF_TARGET_UNCHECKED, NULL }` and release with
+ * `newref_target_cache_free`.
+ */
+typedef struct newref_target_cache_t
+{
+  newref_target_state_t state;
+  ast_t* resolved;
+} newref_target_cache_t;
+
+/**
+ * Frees any cached resolved target stored in `cache` and resets it to
+ * NEWREF_TARGET_UNCHECKED.
+ */
+void newref_target_cache_free(newref_target_cache_t* cache);
+
+/**
+ * The type of `value`, a direct constructor call on a concrete type or
+ * constructable type parameter (itself or at the end of a TK_SEQ chain)
+ * whose capability lifts to the capability of `dest_type` (normalized with
+ * `newref_target_type` at `target_pos`), recovered to that target capability.
+ * NULL if `value` isn't such a call or can't be recovered. If checking a
+ * TK_TYPEPARAMREF target for a single concrete capability is indeterminate,
+ * returns NULL, and when `report_indet` is true also reports a compile error
+ * and sets `*had_error` (when non-NULL) to true. When `cache` is non-NULL,
+ * caches the normalized target and indeterminacy outcome across calls sharing
+ * `(dest_type, target_pos)`. The caller frees the result with
+ * ast_free_unattached.
+ */
+ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
+  ast_t* value, bool report_indet, bool* had_error,
+  newref_target_cache_t* cache, pass_opt_t* opt);
+
+/**
+ * Like recovered_newref_type_cached with `target_pos == value`,
+ * `report_indet == true`, and no cache.
+ */
+ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, bool* had_error,
+  pass_opt_t* opt);
+
+/**
+ * Like recovered_newref_type_cached with `report_indet == false` and no cache.
+ */
+ast_t* recovered_newref_type_try_at(ast_t* dest_type, ast_t* target_pos,
+  ast_t* value, pass_opt_t* opt);
+
+/**
+ * Checks whether `value` is a direct constructor call whose capability can
+ * lift and whose target capability check against `dest_type` at `target_pos`
+ * is indeterminate. If so, reports the compile error at `value` and returns
+ * true. When `cache` is non-NULL, caches the normalized target and
+ * indeterminacy outcome across sibling calls sharing
+ * `(dest_type, target_pos)`.
+ */
+bool newref_value_is_indeterminate(ast_t* dest_type, ast_t* target_pos,
+  ast_t* value, newref_target_cache_t* cache, pass_opt_t* opt);
 
 /**
  * Whether a value of type `type` can go to `target`. With `bare_arg`, `target`

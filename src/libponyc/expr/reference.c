@@ -228,15 +228,24 @@ bool expr_param(pass_opt_t* opt, ast_t* ast)
       errorframe_report(&err2, opt->check.errors);
       ok = false;
     }
-    else if(!is_subtype(init_type, type, &err, opt) &&
-      !control_or_newref_fits(opt, init, type, &err))
+    else
     {
-      ast_error_frame(&err2, init,
-        "default argument is not a subtype of the parameter type");
-      suggest_consume(opt, init, type, &err);
-      errorframe_append(&err2, &err);
-      errorframe_report(&err2, opt->check.errors);
-      ok = false;
+      control_value_fit_t fit_res = control_or_newref_fits(opt, init,
+        &init_type, type, NULL, false, &err);
+
+      if(fit_res == CONTROL_VALUE_FIT_ERROR)
+      {
+        ok = false;
+      }
+      else if(fit_res == CONTROL_VALUE_FIT_NO)
+      {
+        ast_error_frame(&err2, init,
+          "default argument is not a subtype of the parameter type");
+        suggest_consume(opt, init, type, &err);
+        errorframe_append(&err2, &err);
+        errorframe_report(&err2, opt->check.errors);
+        ok = false;
+      }
     }
 
     ast_free_unattached(type);
@@ -2878,28 +2887,27 @@ static bool check_return_type(pass_opt_t* opt, ast_t* ast)
   if(ast_id(body_type) == TK_COMPILE_INTRINSIC)
     return true;
 
-  bool ok = true;
-
   errorframe_t info = NULL;
-  if(!is_subtype(body_type, type, &info, opt))
-  {
-    ast_t* last = ast_childlast(body);
-    ok = control_or_newref_fits(opt, body, type, &info);
+  control_value_fit_t fit_res = control_or_newref_fits(opt, body, &body_type,
+    type, NULL, false, &info);
 
-    if(!ok)
-    {
-      errorframe_t frame = NULL;
-      ast_error_frame(&frame, last, "function body isn't the result type");
-      ast_error_frame(&frame, type, "function return type: %s",
-        ast_print_type(type, opt->strtab));
-      ast_error_frame(&frame, body_type, "function body type: %s",
-        ast_print_type(body_type, opt->strtab));
-      suggest_consume(opt, body, type, &info);
-      errorframe_append(&frame, &info);
-      errorframe_report(&frame, opt->check.errors);
-    }
-  }
-  return ok;
+  if(fit_res == CONTROL_VALUE_FIT_OK)
+    return true;
+
+  if(fit_res == CONTROL_VALUE_FIT_ERROR)
+    return false;
+
+  ast_t* last = ast_childlast(body);
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, last, "function body isn't the result type");
+  ast_error_frame(&frame, type, "function return type: %s",
+    ast_print_type(type, opt->strtab));
+  ast_error_frame(&frame, body_type, "function body type: %s",
+    ast_print_type(body_type, opt->strtab));
+  suggest_consume(opt, body, type, &info);
+  errorframe_append(&frame, &info);
+  errorframe_report(&frame, opt->check.errors);
+  return false;
 }
 
 bool expr_fun(pass_opt_t* opt, ast_t* ast)

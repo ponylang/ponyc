@@ -5,6 +5,7 @@
 #include "lambda.h"
 #include "literal.h"
 #include "operator.h"
+#include "reference.h"
 #include "../ast/astbuild.h"
 #include "../ast/frame.h"
 #include "../ast/id.h"
@@ -822,7 +823,8 @@ static ast_t* only_fit(pass_opt_t* opt, ast_t* control, ast_t* types,
 
   for(ast_t* t = ast_child(types); t != NULL; t = ast_sibling(t))
   {
-    if(!iftype_fits(opt, control, t, CONTROL_FIT_NORMAL, NULL))
+    if(iftype_fits_ex(opt, control, t, CONTROL_FIT_NORMAL, true, NULL) !=
+      CONTROL_VALUE_FIT_OK)
       continue;
 
     *fits = true;
@@ -1050,8 +1052,9 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static bool control_branches_check_fit(pass_opt_t* opt, ast_t* control,
-  ast_t* target, control_fit_t fit, bool retype, ast_t* outer,
+static bool control_branches_check_fit_cached(pass_opt_t* opt, ast_t* control,
+  ast_t* target, control_fit_t fit, bool retype, bool try_only,
+  bool* had_error, ast_t* outer, newref_target_cache_t* shared_cache,
   errorframe_t* errorf);
 
 ast_t* iftype_of_value(ast_t* value)
@@ -1133,7 +1136,8 @@ static ast_t* value_outer(ast_t* control, ast_t* outer)
 // Whether `value`, a branch's value of type `type`, fits `target`. `value` is
 // NULL for a part of a branch's value. `outer` is from value_outer.
 static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
-  ast_t* target, control_fit_t fit, ast_t* outer, errorframe_t* errorf)
+  ast_t* target, control_fit_t fit, ast_t* outer, bool try_only,
+  bool* had_error, newref_target_cache_t* target_cache, errorframe_t* errorf)
 {
   if(fit == CONTROL_FIT_FFI)
     return ffi_void_star_param(target, type, opt) ||
@@ -1141,15 +1145,45 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
 
   bool recover = (fit == CONTROL_FIT_NORMAL) || (fit == CONTROL_FIT_BARE);
   bool bare = (fit == CONTROL_FIT_BARE) || (fit == CONTROL_FIT_BARE_MEMBER);
-  ast_t* recovered = (recover && (value != NULL)) ?
-    recovered_newref_type(target, value, opt) : NULL;
-  ast_t* inside = (recovered != NULL) ? recovered : type;
-  ast_t* outside = type_at_outer(opt, inside, value, outer);
-  bool fits = (outside != NULL) &&
-    value_type_fits(outside, target, bare, errorf, opt);
+  ast_t* recovered = NULL;
 
-  if(outside != inside)
-    ast_free_unattached(outside);
+  if(recover && (value != NULL))
+  {
+    ast_t* target_pos = (outer != NULL) ? outer : value;
+    bool indet_err = false;
+    recovered = recovered_newref_type_cached(target, target_pos, value,
+      !try_only, &indet_err, target_cache, opt);
+
+    if(!try_only && indet_err)
+    {
+      if(had_error != NULL)
+        *had_error = true;
+
+      return false;
+    }
+  }
+
+  bool fits = false;
+
+  if(recovered != NULL)
+  {
+    ast_t* rec_outside = type_at_outer(opt, recovered, value, outer);
+    fits = (rec_outside != NULL) &&
+      value_type_fits(rec_outside, target, bare, NULL, opt);
+
+    if(rec_outside != recovered)
+      ast_free_unattached(rec_outside);
+  }
+
+  if(!fits)
+  {
+    ast_t* outside = type_at_outer(opt, type, value, outer);
+    fits = (outside != NULL) &&
+      value_type_fits(outside, target, bare, errorf, opt);
+
+    if(outside != type)
+      ast_free_unattached(outside);
+  }
 
   ast_free_unattached(recovered);
   return fits;
@@ -1184,8 +1218,13 @@ static bool branch_is_ignored(pass_opt_t* opt, ast_t* branch)
 // already reported. If not, adds to `errorf` why, at the value that doesn't
 // fit. When `retype` is true, a nested control expression at the end of the
 // branch that fits is given `target` as its type. `outer` is from value_outer.
+static bool control_check_newref_indeterminate_cached(pass_opt_t* opt,
+  ast_t* control, ast_t* target, ast_t* outer,
+  newref_target_cache_t* shared_cache);
+
 static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
-  control_fit_t fit, bool retype, ast_t* outer, errorframe_t* errorf)
+  control_fit_t fit, bool retype, bool try_only, bool* had_error, ast_t* outer,
+  newref_target_cache_t* target_cache, errorframe_t* errorf)
 {
   if(branch_is_ignored(opt, branch))
     return true;
@@ -1219,10 +1258,37 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
   // if the type of the iftype isn't a tuple.
   bool check_branches = (fit == CONTROL_FIT_FFI) ? (inner != NULL) :
     ((outer == NULL) && iftype_used_declared_target(branch));
+  bool local_err = false;
 
   if(!check_branches && branch_value_fits(opt, value, branch_type, target, fit,
-    outer, (errorf != NULL) ? &info : NULL))
+    outer, try_only, &local_err, target_cache,
+    (errorf != NULL) ? &info : NULL))
+  {
+    if(!try_only && (inner != NULL) &&
+      ((fit == CONTROL_FIT_NORMAL) || (fit == CONTROL_FIT_BARE)) &&
+      !control_check_newref_indeterminate_cached(opt, inner, target, outer,
+        (outer != NULL) ? target_cache : NULL))
+    {
+      errorframe_discard(&info);
+
+      if(had_error != NULL)
+        *had_error = true;
+
+      return false;
+    }
+
     return true;
+  }
+
+  if(local_err)
+  {
+    errorframe_discard(&info);
+
+    if(had_error != NULL)
+      *had_error = true;
+
+    return false;
+  }
 
   if(inner == NULL)
   {
@@ -1237,7 +1303,8 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
       ast_t* consumed = consumed_value_type(opt, value, NULL);
 
       if((consumed != NULL) &&
-        branch_value_fits(opt, value, consumed, target, fit, outer, NULL))
+        branch_value_fits(opt, value, consumed, target, fit, outer, true, NULL,
+          target_cache, NULL))
         ast_error_frame(&info, value, EPHEMERAL_CAP_HINT);
 
       ast_free_unattached(consumed);
@@ -1252,8 +1319,8 @@ static bool branch_check_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   errorframe_discard(&info);
 
-  if(!control_branches_check_fit(opt, inner, target, fit, retype, outer,
-    errorf))
+  if(!control_branches_check_fit_cached(opt, inner, target, fit, retype,
+    try_only, had_error, outer, (outer != NULL) ? target_cache : NULL, errorf))
     return false;
 
   if(retype)
@@ -1267,7 +1334,10 @@ typedef struct branch_fit_ctx_t
   ast_t* target;
   control_fit_t fit;
   bool retype;
+  bool try_only;
+  bool had_error;
   ast_t* outer;
+  newref_target_cache_t* target_cache;
   errorframe_t* errorf;
 } branch_fit_ctx_t;
 
@@ -1292,8 +1362,11 @@ static bool fit_branch_cb(pass_opt_t* opt, ast_t* branch,
   branch_fit_ctx_t* ctx = (branch_fit_ctx_t*)raw_ctx;
 
   ast_t* target = branch_target(ctx->target, narrowing_store, ctx->outer);
+  newref_target_cache_t* cache =
+    ((target == ctx->target) && (ctx->outer != NULL)) ?
+      ctx->target_cache : NULL;
   bool ok = branch_check_fit(opt, branch, target, ctx->fit, ctx->retype,
-    ctx->outer, ctx->errorf);
+    ctx->try_only, &ctx->had_error, ctx->outer, cache, ctx->errorf);
 
   if(target != ctx->target)
     ast_free_unattached(target);
@@ -1305,28 +1378,130 @@ static bool fit_branch_cb(pass_opt_t* opt, ast_t* branch,
 // `control` fits `target`, a declared type. If value_outer gives NULL for an
 // iftype, its then branch is checked against `target` with the condition's
 // narrowings. `outer` is the parameter of value_outer for `control`.
-static bool control_branches_check_fit(pass_opt_t* opt, ast_t* control,
-  ast_t* target, control_fit_t fit, bool retype, ast_t* outer,
+static bool control_branches_check_fit_cached(pass_opt_t* opt, ast_t* control,
+  ast_t* target, control_fit_t fit, bool retype, bool try_only,
+  bool* had_error, ast_t* outer, newref_target_cache_t* shared_cache,
   errorframe_t* errorf)
 {
-  branch_fit_ctx_t ctx = { target, fit, retype, value_outer(control, outer),
-    errorf };
-  return for_each_control_branch(opt, control, fit_branch_cb, &ctx);
+  ast_t* eff_outer = value_outer(control, outer);
+  newref_target_cache_t local_cache = { NEWREF_TARGET_UNCHECKED, NULL };
+  newref_target_cache_t* cache = (shared_cache != NULL) ? shared_cache :
+    ((eff_outer != NULL) ? &local_cache : NULL);
+  branch_fit_ctx_t ctx = { target, fit, retype, try_only, false, eff_outer,
+    cache, errorf };
+  bool ok = for_each_control_branch(opt, control, fit_branch_cb, &ctx);
+  newref_target_cache_free(&local_cache);
+
+  if(ctx.had_error && (had_error != NULL))
+    *had_error = true;
+
+  return ok;
 }
 
-static bool control_check_fit(pass_opt_t* opt, ast_t* value, ast_t* control,
-  ast_t* target, control_fit_t fit, bool retype, errorframe_t* errorf)
+typedef struct newref_indet_ctx_t
+{
+  ast_t* target;
+  ast_t* outer;
+  newref_target_cache_t* target_cache;
+} newref_indet_ctx_t;
+
+static bool newref_indet_branch_cb(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* raw_ctx)
+{
+  if(branch_is_ignored(opt, branch))
+    return true;
+
+  newref_indet_ctx_t* ctx = (newref_indet_ctx_t*)raw_ctx;
+  ast_t* target = branch_target(ctx->target, narrowing_store, ctx->outer);
+  bool shared_scope = (target == ctx->target) && (ctx->outer != NULL);
+  newref_target_cache_t* cache = shared_scope ? ctx->target_cache : NULL;
+  ast_t* inner = control_of_value(branch, opt);
+  bool ok = true;
+
+  if(inner != NULL)
+  {
+    ok = control_check_newref_indeterminate_cached(opt, inner, target,
+      ctx->outer, cache);
+  } else {
+    ast_t* value = branch_value(branch);
+
+    if(value != NULL)
+    {
+      ast_t* target_pos = (ctx->outer != NULL) ? ctx->outer : value;
+
+      if(newref_value_is_indeterminate(target, target_pos, value, cache, opt))
+        ok = false;
+    }
+  }
+
+  if(target != ctx->target)
+    ast_free_unattached(target);
+
+  return ok;
+}
+
+static bool control_check_newref_indeterminate_cached(pass_opt_t* opt,
+  ast_t* control, ast_t* target, ast_t* outer,
+  newref_target_cache_t* shared_cache)
+{
+  if((control == NULL) || (target == NULL) ||
+    !newref_target_may_be_indeterminate(target))
+    return true;
+
+  ast_t* eff_outer = value_outer(control, outer);
+  newref_target_cache_t local_cache = { NEWREF_TARGET_UNCHECKED, NULL };
+  newref_target_cache_t* cache = (shared_cache != NULL) ? shared_cache :
+    ((eff_outer != NULL) ? &local_cache : NULL);
+  newref_indet_ctx_t ctx = { target, eff_outer, cache };
+  bool ok = for_each_control_branch(opt, control, newref_indet_branch_cb,
+    &ctx);
+  newref_target_cache_free(&local_cache);
+  return ok;
+}
+
+bool control_check_newref_indeterminate_in(pass_opt_t* opt, ast_t* control,
+  ast_t* target, ast_t* outer)
+{
+  return control_check_newref_indeterminate_cached(opt, control, target, outer,
+    NULL);
+}
+
+bool control_check_newref_indeterminate(pass_opt_t* opt, ast_t* value,
+  ast_t* target)
+{
+  if((value == NULL) || (target == NULL) ||
+    !newref_target_may_be_indeterminate(target))
+    return true;
+
+  ast_t* control = control_of_value(value, opt);
+  return control_check_newref_indeterminate_in(opt, control, target, NULL);
+}
+
+static control_value_fit_t control_check_fit(pass_opt_t* opt, ast_t* value,
+  ast_t* control, ast_t* target, control_fit_t fit, bool retype,
+  bool try_only, errorframe_t* errorf)
 {
   if(control == NULL)
-    return false;
+    return CONTROL_VALUE_FIT_NO;
 
   errorframe_t branches = NULL;
   bool is_iftype = (ast_id(control) == TK_IFTYPE_SET);
+  bool local_err = false;
+  newref_target_cache_t cache = { NEWREF_TARGET_UNCHECKED, NULL };
+  newref_target_cache_t* shared_cache = is_iftype ? NULL : &cache;
 
   // Validate all branches before mutating any nested control node's type.
-  if(!control_branches_check_fit(opt, control, target, fit, false, NULL,
-    &branches))
+  if(!control_branches_check_fit_cached(opt, control, target, fit, false,
+    try_only, &local_err, NULL, shared_cache, &branches))
   {
+    newref_target_cache_free(&cache);
+
+    if(local_err)
+    {
+      errorframe_discard(&branches);
+      return CONTROL_VALUE_FIT_ERROR;
+    }
+
     if((errorf != NULL) && (is_iftype || (*errorf == NULL)))
     {
       errorframe_discard(errorf);
@@ -1335,7 +1510,7 @@ static bool control_check_fit(pass_opt_t* opt, ast_t* value, ast_t* control,
       errorframe_discard(&branches);
     }
 
-    return false;
+    return CONTROL_VALUE_FIT_NO;
   }
 
   if(errorf != NULL)
@@ -1343,29 +1518,45 @@ static bool control_check_fit(pass_opt_t* opt, ast_t* value, ast_t* control,
 
   if(retype)
   {
-    bool retyped = control_branches_check_fit(opt, control, target, fit, true,
-      NULL, NULL);
+    bool retyped = control_branches_check_fit_cached(opt, control, target, fit,
+      true, true, NULL, NULL, shared_cache, NULL);
     pony_assert(retyped);
     (void)retyped;
     retype_path(opt, value, control, target, fit);
   }
 
-  return true;
+  newref_target_cache_free(&cache);
+  return CONTROL_VALUE_FIT_OK;
+}
+
+control_value_fit_t control_retype_to_fit_ex(pass_opt_t* opt, ast_t* value,
+  ast_t* target, control_fit_t fit, bool try_only, errorframe_t* errorf)
+{
+  ast_t* control = (fit == CONTROL_FIT_FFI) ?
+    iftype_of_value(value) : control_of_value(value, opt);
+  return control_check_fit(opt, value, control, target, fit, true, try_only,
+    errorf);
 }
 
 bool control_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   control_fit_t fit, errorframe_t* errorf)
 {
-  ast_t* control = (fit == CONTROL_FIT_FFI) ?
-    iftype_of_value(value) : control_of_value(value, opt);
-  return control_check_fit(opt, value, control, target, fit, true, errorf);
+  return control_retype_to_fit_ex(opt, value, target, fit, false, errorf) ==
+    CONTROL_VALUE_FIT_OK;
 }
 
-bool iftype_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
-  control_fit_t fit, errorframe_t* errorf)
+control_value_fit_t iftype_fits_ex(pass_opt_t* opt, ast_t* value,
+  ast_t* target, control_fit_t fit, bool try_only, errorframe_t* errorf)
 {
   return control_check_fit(opt, value, iftype_of_value(value), target, fit,
-    false, errorf);
+    false, try_only, errorf);
+}
+
+static bool iftype_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
+  control_fit_t fit, errorframe_t* errorf)
+{
+  return iftype_fits_ex(opt, value, target, fit, false, errorf) ==
+    CONTROL_VALUE_FIT_OK;
 }
 
 typedef struct check_branches_ctx_t
@@ -1648,22 +1839,128 @@ void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
   ast_free_unattached(consumed);
 }
 
-bool control_or_newref_fits(pass_opt_t* opt, ast_t* value, ast_t* target,
-  errorframe_t* errorf)
+control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
+  ast_t* value, ast_t** value_type, ast_t* target, ast_t* unnarrowed_target,
+  ast_t* target_pos, bool check_complete_this,
+  newref_target_cache_t* target_cache, errorframe_t* errorf)
 {
-  ast_t* recovered = recovered_newref_type(target, value, opt);
-  bool ok = (recovered != NULL) && is_subtype(recovered, target, NULL, opt);
-  ast_free_unattached(recovered);
+  ast_t* direct_target = (unnarrowed_target != NULL) ?
+    unnarrowed_target : target;
+  ast_t* pos = (target_pos != NULL) ? target_pos : value;
+  bool fits = is_subtype(*value_type, direct_target, errorf, opt);
 
-  if(ok)
+  if(!fits && (unnarrowed_target != NULL) &&
+    is_subtype(*value_type, target, NULL, opt))
   {
     if(errorf != NULL)
       errorframe_discard(errorf);
 
-    return true;
+    fits = true;
   }
 
-  return control_retype_to_fit(opt, value, target, CONTROL_FIT_NORMAL, errorf);
+  if(fits)
+  {
+    if(newref_value_is_indeterminate(target, pos, value, target_cache, opt) ||
+      !control_check_newref_indeterminate(opt, value, target))
+    {
+      if(errorf != NULL)
+        errorframe_discard(errorf);
+
+      return CONTROL_VALUE_FIT_ERROR;
+    }
+
+    if(errorf != NULL)
+      errorframe_discard(errorf);
+
+    return CONTROL_VALUE_FIT_OK;
+  }
+
+  bool indet_err = false;
+  ast_t* recovered = recovered_newref_type_cached(target, pos, value, true,
+    &indet_err, target_cache, opt);
+
+  if(indet_err)
+  {
+    if(errorf != NULL)
+      errorframe_discard(errorf);
+
+    return CONTROL_VALUE_FIT_ERROR;
+  }
+
+  if((recovered != NULL) && is_subtype(recovered, target, NULL, opt))
+  {
+    ast_free_unattached(recovered);
+
+    if(errorf != NULL)
+      errorframe_discard(errorf);
+
+    return CONTROL_VALUE_FIT_OK;
+  }
+
+  ast_free_unattached(recovered);
+
+  if(check_complete_this && assume_complete_this(opt, value))
+  {
+    if(errorf != NULL)
+      errorframe_discard(errorf);
+
+    *value_type = ast_type(value);
+    fits = is_subtype(*value_type, direct_target, errorf, opt);
+
+    if(!fits && (unnarrowed_target != NULL) &&
+      is_subtype(*value_type, target, NULL, opt))
+    {
+      if(errorf != NULL)
+        errorframe_discard(errorf);
+
+      fits = true;
+    }
+
+    if(fits)
+    {
+      if(!control_check_newref_indeterminate(opt, value, target))
+      {
+        if(errorf != NULL)
+          errorframe_discard(errorf);
+
+        return CONTROL_VALUE_FIT_ERROR;
+      }
+
+      if(errorf != NULL)
+        errorframe_discard(errorf);
+
+      return CONTROL_VALUE_FIT_OK;
+    }
+  }
+
+  control_value_fit_t retype_res = control_retype_to_fit_ex(opt, value, target,
+    CONTROL_FIT_NORMAL, false, errorf);
+
+  if(retype_res == CONTROL_VALUE_FIT_OK)
+  {
+    if(errorf != NULL)
+      errorframe_discard(errorf);
+
+    return CONTROL_VALUE_FIT_OK;
+  }
+
+  if(retype_res == CONTROL_VALUE_FIT_ERROR)
+  {
+    if(errorf != NULL)
+      errorframe_discard(errorf);
+
+    return CONTROL_VALUE_FIT_ERROR;
+  }
+
+  return CONTROL_VALUE_FIT_NO;
+}
+
+control_value_fit_t control_or_newref_fits(pass_opt_t* opt, ast_t* value,
+  ast_t** value_type, ast_t* target, ast_t* unnarrowed_target,
+  bool check_complete_this, errorframe_t* errorf)
+{
+  return control_or_newref_fits_cached(opt, value, value_type, target,
+    unnarrowed_target, NULL, check_complete_this, NULL, errorf);
 }
 
 // Whether `value`, an iftype (possibly in sequences), or an iftype in any
@@ -1765,12 +2062,13 @@ ast_t* iftype_taken_branch_value(deferred_reification_t* reify, ast_t* value,
 typedef struct branch_pass_ctx_t
 {
   ast_t* target;
+  ast_t* outer;
   value_type_check_t check;
   ast_t* context;
 } branch_pass_ctx_t;
 
 static bool branch_types_pass(pass_opt_t* opt, ast_t* control, ast_t* target,
-  value_type_check_t check, ast_t* context);
+  ast_t* outer, value_type_check_t check, ast_t* context);
 
 // The type that a constructor call in a value for `target` can recover to.
 // Returns NULL if `target` is NULL. The caller frees the result if it isn't
@@ -1784,11 +2082,12 @@ static ast_t* recovery_target(ast_t* target, pass_opt_t* opt)
 // type is `type`, unless it's a constructor call that recovers for `target`.
 // In that case, only the recovered type counts.
 static bool plain_value_passes(pass_opt_t* opt, ast_t* value, ast_t* type,
-  ast_t* target, value_type_check_t check, ast_t* context)
+  ast_t* target, ast_t* outer, value_type_check_t check, ast_t* context)
 {
   ast_t* consumed = recovery_target(target, opt);
+  ast_t* target_pos = (outer != NULL) ? outer : value;
   ast_t* recovered = (consumed != NULL) ?
-    recovered_newref_type(consumed, value, opt) : NULL;
+    recovered_newref_type_try_at(consumed, target_pos, value, opt) : NULL;
   bool ok = check(context, target, (recovered != NULL) ? recovered : type,
     opt);
   ast_free_unattached(recovered);
@@ -1811,7 +2110,7 @@ static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch,
   ast_t* inner = control_of_value(branch, opt);
 
   if(inner != NULL)
-    return branch_types_pass(opt, inner, ctx->target, ctx->check,
+    return branch_types_pass(opt, inner, ctx->target, ctx->outer, ctx->check,
       ctx->context);
 
   ast_t* value = branch_value(branch);
@@ -1820,8 +2119,8 @@ static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch,
   if(is_typecheck_error(type))
     return false;
 
-  return plain_value_passes(opt, value, type, ctx->target, ctx->check,
-    ctx->context);
+  return plain_value_passes(opt, value, type, ctx->target, ctx->outer,
+    ctx->check, ctx->context);
 }
 
 // Whether the type of each non-jumping value-producing branch (and loop break
@@ -1829,14 +2128,15 @@ static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch,
 // is as for value_type_safe. The narrowings of an iftype in `control` don't
 // count for it: the value of `control` fits it without them.
 static bool branch_types_pass(pass_opt_t* opt, ast_t* control, ast_t* target,
-  value_type_check_t check, ast_t* context)
+  ast_t* outer, value_type_check_t check, ast_t* context)
 {
-  branch_pass_ctx_t ctx = { target, check, context };
+  branch_pass_ctx_t ctx = { target, value_outer(control, outer), check,
+    context };
   return for_each_control_branch(opt, control, pass_branch_cb, &ctx);
 }
 
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
-  ast_t* target, bool* recovered_any);
+  ast_t* target, bool try_only, bool* recovered_any, bool* had_error);
 
 // Whether the branches of `control` form a valid type, and it passes `check`.
 // The type that `control` has can be the declared type instead, if only the
@@ -1846,7 +2146,8 @@ static bool own_type_passes(pass_opt_t* opt, ast_t* control, ast_t* target,
 {
   ast_t* consumed = recovery_target(target, opt);
   bool recovered_any;
-  ast_t* own = post_recovery_type(opt, control, consumed, &recovered_any);
+  ast_t* own = post_recovery_type(opt, control, consumed, true, &recovered_any,
+    NULL);
   bool ok = (own != NULL) && control_type_members_ok(opt, control, own,
     false) && check(context, target, own, opt);
   ast_free_unattached(own);
@@ -1892,7 +2193,7 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   ast_t* control = control_of_value(value, opt);
 
   if(control == NULL)
-    return plain_value_passes(opt, value, type, target, check, context);
+    return plain_value_passes(opt, value, type, target, NULL, check, context);
 
   // Every value that fits `target` is safe, such as for a local, a field of a
   // ref, or a field with a sendable type. Checking the branches would reject a
@@ -1907,12 +2208,12 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   // field can get the B ref as one.
   if(ast_id(control) == TK_IFTYPE_SET)
   {
-    branch_pass_ctx_t ctx = { target, check, context };
+    branch_pass_ctx_t ctx = { target, NULL, check, context };
     return for_each_control_branch(opt, control, iftype_branch_safe_cb, &ctx);
   }
 
   return own_type_passes(opt, control, target, check, context) ||
-    branch_types_pass(opt, control, target, check, context);
+    branch_types_pass(opt, control, target, NULL, check, context);
 }
 
 bool tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
@@ -2363,11 +2664,15 @@ static members_fit_t iftype_fits_members(pass_opt_t* opt, ast_t* control,
 typedef struct post_recovery_ctx_t
 {
   ast_t* control;
+  ast_t* outer;
   ast_t* target;
   bool consume;
+  bool try_only;
   ast_t* result;
   bool recovered_any;
   bool consumed_any;
+  bool had_error;
+  newref_target_cache_t target_cache;
 } post_recovery_ctx_t;
 
 static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
@@ -2382,8 +2687,14 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
   ast_t* inner = control_of_value(branch, opt);
 
   if(inner != NULL)
-    return for_each_control_branch(opt, inner, collect_post_recovery_branch,
+  {
+    ast_t* saved_outer = ctx->outer;
+    ctx->outer = value_outer(inner, saved_outer);
+    bool ok = for_each_control_branch(opt, inner, collect_post_recovery_branch,
       ctx);
+    ctx->outer = saved_outer;
+    return ok;
+  }
 
   ast_t* branch_type = ast_type(branch);
 
@@ -2391,8 +2702,24 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
     return false;
 
   ast_t* value = branch_value(branch);
-  ast_t* recovered = (ctx->target != NULL) ?
-    recovered_newref_type(ctx->target, value, opt) : NULL;
+  ast_t* recovered = NULL;
+
+  if(ctx->target != NULL)
+  {
+    ast_t* target_pos = (ctx->outer != NULL) ? ctx->outer : value;
+    newref_target_cache_t* cache = (ctx->outer == ctx->control) ?
+      &ctx->target_cache : NULL;
+    bool indet_err = false;
+    recovered = recovered_newref_type_cached(ctx->target, target_pos, value,
+      !ctx->try_only, &indet_err, cache, opt);
+
+    if(!ctx->try_only && indet_err)
+    {
+      ctx->had_error = true;
+      return false;
+    }
+  }
+
   ast_t* consumed = ctx->consume ?
     consumed_value_type(opt, value, NULL) : NULL;
   pony_assert((recovered == NULL) || (consumed == NULL));
@@ -2421,17 +2748,28 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
 // of the types that its values have outside of `control` and the iftypes in
 // it. If `target` is NULL, no leaf recovers. Sets `*recovered_any` when at
 // least one leaf recovered. Ignores a branch that has no type because an error
-// is already reported. Returns NULL if no branch produces a value or if any
-// other branch has no such type. The caller frees the result with
-// ast_free_unattached.
+// is already reported. When `try_only` is false and a constructor-call leaf
+// has an indeterminate target, reports a compile error, sets `*had_error`
+// (when non-NULL) to true, and returns NULL. Returns NULL if no branch
+// produces a value or if any other branch has no such type. The caller frees
+// the result with ast_free_unattached.
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
-  ast_t* target, bool* recovered_any)
+  ast_t* target, bool try_only, bool* recovered_any, bool* had_error)
 {
-  post_recovery_ctx_t ctx = { control, target, false, NULL, false, false };
+  post_recovery_ctx_t ctx = {
+    control, value_outer(control, NULL), target, false, try_only, NULL, false,
+    false, false, { NEWREF_TARGET_UNCHECKED, NULL }
+  };
 
-  if(!for_each_control_branch(opt, control, collect_post_recovery_branch,
-    &ctx))
+  bool ok = for_each_control_branch(opt, control, collect_post_recovery_branch,
+    &ctx);
+  newref_target_cache_free(&ctx.target_cache);
+
+  if(!ok)
   {
+    if(ctx.had_error && (had_error != NULL))
+      *had_error = true;
+
     ast_free_unattached(ctx.result);
     return NULL;
   }
@@ -2444,10 +2782,16 @@ static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
 static ast_t* consumed_control_type(pass_opt_t* opt, ast_t* control,
   ast_t* target)
 {
-  post_recovery_ctx_t ctx = { control, target, true, NULL, false, false };
+  post_recovery_ctx_t ctx = {
+    control, value_outer(control, NULL), target, true, true, NULL, false,
+    false, false, { NEWREF_TARGET_UNCHECKED, NULL }
+  };
 
-  if(for_each_control_branch(opt, control, collect_post_recovery_branch,
-    &ctx) && ctx.consumed_any)
+  bool ok = for_each_control_branch(opt, control, collect_post_recovery_branch,
+    &ctx);
+  newref_target_cache_free(&ctx.target_cache);
+
+  if(ok && ctx.consumed_any)
     return ctx.result;
 
   ast_free_unattached(ctx.result);
@@ -2601,14 +2945,15 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   }
 
   ast_t* call = NULL;
+  antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
   ast_t* target = (ast_id(control) == TK_IFTYPE_SET) ?
-    control_declared_target(opt, control, false, false, &call, NULL, NULL) :
+    control_declared_target(opt, control, false, false, &call, &call_target,
+      NULL) :
     NULL;
 
   // Whether `control` is an iftype with only sequences and other iftypes
   // between it and a declared type.
   bool by_branch = (target != NULL);
-  antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
 
   if(!by_branch && (control_of_value(control, opt) == control) &&
     (kind == UNION_MEMBER_STRUCT) && !other)
@@ -2638,19 +2983,28 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   control_fit_t fit = fit_for_taker(opt, call);
   ast_t* post = NULL;
   bool ok = false;
+  bool try_only = (call_target >= ANTECEDENT_TARGET_UNINFERRED);
+  bool had_error = false;
 
   if(by_branch)
   {
-    ok = control_retype_to_fit(opt, control, target, fit, &why);
+    control_value_fit_t fit_res = control_retype_to_fit_ex(opt, control,
+      target, fit, try_only, &why);
 
-    if(ok)
+    if(fit_res == CONTROL_VALUE_FIT_OK)
+    {
+      ok = true;
       iftype_mark_declared_target(control);
+    } else if(fit_res == CONTROL_VALUE_FIT_ERROR) {
+      had_error = true;
+    }
   } else {
     // A declared type doesn't let this expression form a struct union, but the
     // union can go away when the constructor calls in its branches are
     // recovered for that type.
     bool recovered_any = false;
-    post = post_recovery_type(opt, control, target, &recovered_any);
+    post = post_recovery_type(opt, control, target, try_only, &recovered_any,
+      &had_error);
 
     if(recovered_any && (post != NULL))
     {
@@ -2673,11 +3027,18 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
   if(ok)
     return true;
 
+  if(had_error)
+  {
+    errorframe_discard(&why);
+    ast_free_unattached(post);
+    return false;
+  }
+
   // Until the call has its type arguments, `target` leaves out the methods that
   // name a type parameter in this parameter. The constructor calls can still be
   // recovered for the types that those take. control_finish_arg checks this
   // again.
-  if(call_target == ANTECEDENT_TARGET_UNINFERRED)
+  if(call_target >= ANTECEDENT_TARGET_UNINFERRED)
   {
     errorframe_discard(&why);
     ast_free_unattached(post);
@@ -2735,8 +3096,8 @@ bool control_finish_arg(pass_opt_t* opt, ast_t* arg)
 // matching part of `target` has no declared type. `*too_large` is then as for
 // typeparam_write_outside of the part of `type` that has no type.
 static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
-  ast_t* value, ast_t* target, control_fit_t fit, errorframe_t* errorf,
-  const char** too_large)
+  ast_t* value, ast_t* target, control_fit_t fit, bool try_only,
+  bool* had_error, errorframe_t* errorf, const char** too_large)
 {
   *too_large = NULL;
   ast_t* written = typeparam_write_outside(type, owner, too_large, opt);
@@ -2751,8 +3112,8 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
     if(unfolded == NULL)
       return NULL;
 
-    written = write_as_declared(opt, type, owner, value, unfolded, fit, errorf,
-      too_large);
+    written = write_as_declared(opt, type, owner, value, unfolded, fit,
+      try_only, had_error, errorf, too_large);
     ast_free_unattached(unfolded);
     return written;
   }
@@ -2766,7 +3127,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
       return NULL;
 
     written = write_as_declared(opt, unfolded, owner, value, target, fit,
-      errorf, too_large);
+      try_only, had_error, errorf, too_large);
     ast_free_unattached(unfolded);
     return written;
   }
@@ -2777,7 +3138,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
       child = ast_sibling(child))
     {
       ast_t* part = write_as_declared(opt, child, owner, NULL, target, fit,
-        errorf, too_large);
+        try_only, had_error, errorf, too_large);
 
       if(part == NULL)
       {
@@ -2799,8 +3160,8 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
     for(ast_t* child = ast_child(target); child != NULL;
       child = ast_sibling(child))
     {
-      written = write_as_declared(opt, type, owner, value, child, fit, NULL,
-        &member_too_large);
+      written = write_as_declared(opt, type, owner, value, child, fit, true,
+        NULL, NULL, &member_too_large);
 
       if(written != NULL)
         return written;
@@ -2816,7 +3177,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
     for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
     {
       ast_t* part = write_as_declared(opt, elem, owner, NULL, elem_target, fit,
-        errorf, too_large);
+        try_only, had_error, errorf, too_large);
 
       if(part == NULL)
       {
@@ -2838,7 +3199,8 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
   ast_t* narrowed = branch_target(target, typeparam_narrowing_store(owner),
     NULL);
 
-  if(branch_value_fits(opt, value, type, narrowed, fit, NULL, errorf))
+  if(branch_value_fits(opt, value, type, narrowed, fit, NULL, try_only,
+    had_error, NULL, errorf))
     written = ast_dup(target);
 
   if(narrowed != target)
@@ -2892,6 +3254,7 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
   {
     ast_t* leaf = branch_value(value);
     control_fit_t fit = fit_for_member(opt, call);
+    bool try_only = !report || (call_target >= ANTECEDENT_TARGET_UNINFERRED);
     bool ok = true;
 
     for(ast_t* m = ast_child(members); ok && (m != NULL); m = ast_sibling(m))
@@ -2900,8 +3263,10 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
       ast_t* narrowed = branch_target(m, typeparam_narrowing_store(owner),
         NULL);
       errorframe_t* errorf = report ? &why : NULL;
-      ok = branch_value_fits(opt, leaf, type, narrowed, fit, NULL, errorf) ||
-        iftype_fits(opt, leaf, narrowed, fit, errorf);
+      ok = branch_value_fits(opt, leaf, type, narrowed, fit, NULL, try_only,
+          NULL, NULL, errorf) ||
+        (iftype_fits_ex(opt, leaf, narrowed, fit, try_only, errorf) ==
+          CONTROL_VALUE_FIT_OK);
 
       if(narrowed != m)
         ast_free_unattached(narrowed);
@@ -2923,8 +3288,18 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
 
   if(target != NULL)
   {
+    bool try_only = !report || (call_target >= ANTECEDENT_TARGET_UNINFERRED);
+    bool had_error = false;
     written = write_as_declared(opt, type, owner, branch_value(value), target,
-      fit_for_taker(opt, call), report ? &why : NULL, &too_large);
+      fit_for_taker(opt, call), try_only, &had_error, report ? &why : NULL,
+      &too_large);
+
+    if(had_error)
+    {
+      errorframe_discard(&why);
+      ast_free_unattached(target);
+      return NULL;
+    }
 
     if((written == NULL) && (too_large != NULL) && (why != NULL))
     {
@@ -3943,38 +4318,48 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
     {
       errorframe_t info = NULL;
 
-      if(!is_subtype(body_type, type, &info, opt))
+      if(!newref_target_may_be_indeterminate(type) &&
+        is_subtype(body_type, type, NULL, opt))
+        break;
+
+      bool needs_narrow = is_newref_call_value(body) ||
+        (control_of_value(body, opt) != NULL);
+
+      if(!needs_narrow && is_subtype(body_type, type, &info, opt))
+        break;
+
+      ast_t* narrowed = ast_dup(type);
+      control_narrow_by_enclosing_iftypes(narrowed, ast,
+        opt->check.frame->method_body);
+
+      control_value_fit_t fit_res = needs_narrow ?
+        control_or_newref_fits(opt, body, &body_type, narrowed, type, false,
+          &info) :
+        (is_subtype(body_type, narrowed, NULL, opt) ?
+          CONTROL_VALUE_FIT_OK : CONTROL_VALUE_FIT_NO);
+
+      if((fit_res == CONTROL_VALUE_FIT_OK) && !needs_narrow)
+        errorframe_discard(&info);
+
+      if(fit_res == CONTROL_VALUE_FIT_ERROR)
       {
-        ast_t* narrowed = ast_dup(type);
-        control_narrow_by_enclosing_iftypes(narrowed, ast,
-          opt->check.frame->method_body);
-
-        bool narrowed_ok = is_subtype(body_type, narrowed, NULL, opt);
-
-        if(narrowed_ok)
-          errorframe_discard(&info);
-
-        if(!narrowed_ok)
-          narrowed_ok = control_or_newref_fits(opt, body, narrowed, &info);
-
-        if(!narrowed_ok)
-        {
-          errorframe_t frame = NULL;
-          ast_t* last = ast_childlast(body);
-          ast_error_frame(&frame, last,
-            "returned value isn't the return type");
-          ast_error_frame(&frame, type, "function return type: %s",
-            ast_print_type(type, opt->strtab));
-          ast_error_frame(&frame, body_type, "returned value type: %s",
-            ast_print_type(body_type, opt->strtab));
-          suggest_consume(opt, body, narrowed, &info);
-          errorframe_append(&frame, &info);
-          errorframe_report(&frame, opt->check.errors);
-          ok = false;
-        }
-
-        ast_free_unattached(narrowed);
+        ok = false;
+      } else if(fit_res == CONTROL_VALUE_FIT_NO) {
+        errorframe_t frame = NULL;
+        ast_t* last = ast_childlast(body);
+        ast_error_frame(&frame, last, "returned value isn't the return type");
+        ast_error_frame(&frame, type, "function return type: %s",
+          ast_print_type(type, opt->strtab));
+        ast_error_frame(&frame, body_type, "returned value type: %s",
+          ast_print_type(body_type, opt->strtab));
+        suggest_consume(opt, body, narrowed, &info);
+        errorframe_append(&frame, &info);
+        errorframe_report(&frame, opt->check.errors);
+        ok = false;
       }
+
+      ast_free_unattached(narrowed);
+      break;
     }
   }
 

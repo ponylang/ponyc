@@ -724,6 +724,32 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
 capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
   bool cache_deps, capset_status_t* status);
 
+/**
+ * Like guard_constraint_unsatisfiable, returning GUARD_REL_YES if `constraint`
+ * is provably unsatisfiable, GUARD_REL_NO if not, or GUARD_REL_INDETERMINATE
+ * if the check stopped before deciding.
+ */
+guard_rel_t guard_constraint_unsatisfiable_rel(ast_t* constraint,
+  pass_opt_t* opt);
+
+/**
+ * Like guard_never_runs, returning GUARD_REL_YES if the enclosing guard and
+ * iftype clauses for `a` (and `b`) never hold, GUARD_REL_NO if they may hold,
+ * or GUARD_REL_INDETERMINATE if the check stopped before deciding.
+ */
+guard_rel_t guard_never_runs_rel(ast_t* at, ast_t* a, ast_t* b,
+  pass_opt_t* opt);
+
+/**
+ * Computes lower and upper bounds on the satisfiable capabilities of `tp` over
+ * its forward constraint graph, preserving `opt->check.undecided_caps`.
+ * `*out_certain` receives capabilities proven satisfiable, `*out_possible`
+ * receives proven or undecided capabilities, and `*out_sat_indet` is true when
+ * satisfiability of `tp` itself could not be decided.
+ */
+void guard_constraint_capset_bounds(ast_t* tp, capset_t* out_certain,
+  capset_t* out_possible, bool* out_sat_indet, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif

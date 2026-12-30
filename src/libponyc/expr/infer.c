@@ -2962,7 +2962,10 @@ static bool newref_fits_trial(infer_call_t* call, ast_t* typeparam,
 
   ast_t* wp = required_trial_type(call, trial, param_type, narrow_from,
     narrow_stop, opt);
-  ast_t* recovered = (wp != NULL) ? recovered_newref_type(wp, expr, opt) : NULL;
+  ast_t* target_pos = (outer != NULL) ?
+    outer : ((narrow_from != NULL) ? narrow_from : expr);
+  ast_t* recovered = (wp != NULL) ?
+    recovered_newref_type_try_at(wp, target_pos, expr, opt) : NULL;
   bool fits = (recovered != NULL) && arg_fits_trial_leaving(call, typeparam,
     trial, param_type, expr, recovered, outer, narrow_from, narrow_stop, opt);
   ast_free_unattached(recovered);

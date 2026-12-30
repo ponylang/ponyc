@@ -675,8 +675,41 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
 
+typedef struct decl_tp_map_t viewpoint_decl_map_t;
+
 typedef bool (*viewpoint_typeparam_filter_t)(ast_t* ref, void* env);
 typedef ast_t* (*viewpoint_declared_type_t)(ast_t* decl_type, void* env);
+typedef ast_t* (*viewpoint_declared_type_ex_t)(ast_t* decl_type,
+  const viewpoint_decl_map_t* map, void* env);
+
+/**
+ * Whether `ref`, a TK_TYPEPARAMREF, carries an absorbed `!` alias over a
+ * `#any*` or `#send*` default capability on its bound TK_TYPEPARAM definition.
+ */
+bool viewpoint_typeparam_has_absorbed_star_alias(ast_t* ref);
+
+/**
+ * Rebinds `ref`, a TK_TYPEPARAMREF, to TK_TYPEPARAM `def`, updating its
+ * capability when it was not explicitly written and preserving any `!`
+ * absorbed into a `#any*` or `#send*` default capability.
+ */
+void viewpoint_rebind_typeparamref(ast_t* ref, ast_t* def);
+
+/**
+ * Returns the declared TK_TYPEPARAM definition underlying `def` (unwrapping
+ * `iftype` narrowings and resolving non-temporary definitions to their root),
+ * or NULL when `def` is NULL.
+ */
+ast_t* viewpoint_declared_typeparam_def(ast_t* def);
+
+/**
+ * Returns the original TK_TYPEPARAM definition mapped to `def` inside a
+ * `viewpoint_with_declared_typeparams_ex` callback (handling both declared
+ * definitions and temporary synthesized-guard unwrappings), or `def` if `def`
+ * was not rewritten in `map` or mapped ambiguously from multiple distinct
+ * non-synthesized definitions.
+ */
+ast_t* viewpoint_decl_map_orig(const viewpoint_decl_map_t* map, ast_t* def);
 
 /**
  * Copies `type` with narrowed and guarded-object-literal type parameters
@@ -699,6 +732,15 @@ typedef ast_t* (*viewpoint_declared_type_t)(ast_t* decl_type, void* env);
 ast_t* viewpoint_with_declared_typeparams(ast_t* type,
   viewpoint_typeparam_filter_t filter, void* filter_env,
   viewpoint_declared_type_t fn, void* fn_env);
+
+/**
+ * Like viewpoint_with_declared_typeparams, passing the rewrite map to `fn` so
+ * `fn` can query `viewpoint_decl_map_orig` before rewritten definitions are
+ * restored.
+ */
+ast_t* viewpoint_with_declared_typeparams_ex(ast_t* type,
+  viewpoint_typeparam_filter_t filter, void* filter_env,
+  viewpoint_declared_type_ex_t fn, void* fn_env);
 
 /**
  * Whether two arrows are the same type apart from their whole-type `!` and `^`

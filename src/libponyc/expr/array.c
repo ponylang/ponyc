@@ -1,4 +1,5 @@
 #include "array.h"
+#include "call.h"
 #include "control.h"
 #include "infer.h"
 #include "literal.h"
@@ -1266,10 +1267,16 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
     return false;
   }
 
+  ast_t* w_type = told_type ?
+    consume_type(type, TK_NONE, false, NULL, opt) : NULL;
+  newref_target_cache_t target_cache = { NEWREF_TARGET_UNCHECKED, NULL };
+
   for(ast_t* ele = ast_child(elements); ele != NULL; ele = ast_sibling(ele))
   {
     if(!element_has_type(opt, ele))
     {
+      newref_target_cache_free(&target_cache);
+      ast_free_unattached(w_type);
       ast_free_unattached(type);
       return false;
     }
@@ -1280,10 +1287,13 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
     {
       // Don't need to free type here on exit
       if(!coerce_literals(&ele, type, opt))
+      {
+        newref_target_cache_free(&target_cache);
+        ast_free_unattached(w_type);
         return false;
+      }
 
       c_type = ast_type(ele); // May have changed due to literals
-      ast_t* w_type = consume_type(type, TK_NONE, false, NULL, opt);
 
       errorframe_t info = NULL;
       errorframe_t frame = NULL;
@@ -1294,19 +1304,21 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
           ast_print_type(type, opt->strtab));
         errorframe_append(&frame, &info);
         errorframe_report(&frame, opt->check.errors);
+        newref_target_cache_free(&target_cache);
         return false;
       }
 
-      bool fits = is_subtype(c_type, w_type, &info, opt);
+      control_value_fit_t fit_res = control_or_newref_fits_cached(opt, ele,
+        &c_type, w_type, NULL, elements, true, &target_cache, &info);
 
-      if(!fits && assume_complete_this(opt, ele))
+      if(fit_res == CONTROL_VALUE_FIT_ERROR)
       {
-        errorframe_discard(&info);
-        c_type = ast_type(ele);
-        fits = is_subtype(c_type, w_type, &info, opt);
+        newref_target_cache_free(&target_cache);
+        ast_free_unattached(w_type);
+        return false;
       }
 
-      if(!fits && !control_or_newref_fits(opt, ele, w_type, &info))
+      if(fit_res == CONTROL_VALUE_FIT_NO)
       {
         ast_error_frame(&frame, ele,
           "array element not a subtype of specified array type");
@@ -1340,11 +1352,10 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
         }
 
         errorframe_report(&frame, opt->check.errors);
+        newref_target_cache_free(&target_cache);
         ast_free_unattached(w_type);
         return false;
       }
-
-      ast_free_unattached(w_type);
     }
     else
     {
@@ -1383,6 +1394,9 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
         ast_free_unattached(c_type);
     }
   }
+
+  newref_target_cache_free(&target_cache);
+  ast_free_unattached(w_type);
 
   if(!told_type && (ast_id(type) == TK_UNIONTYPE))
   {
