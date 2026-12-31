@@ -19,6 +19,7 @@ primitive \nodoc\ _UnitActionTests is TestList
     let hold: Array[String] val =
       [ "Test timed out without completing"
         "Complete(true) called"
+        "Action completed: unit"
         "never completed:"
         "Property action never completed: hold"
         "timer fired"]
@@ -29,6 +30,12 @@ primitive \nodoc\ _UnitActionTests is TestList
         _UnitWaivedPropertyTimer,
         ["visit A"],
         hold))
+    test(
+      _CheckSampleRun(
+        "unit_action_late_failure",
+        _UnitLateFailure,
+        ["visit A"],
+        ["Action failed: unit"]))
     test(_CheckSampleRun("unit_action_replaced", _UnitReplaced, both, late))
     test(_CheckSampleRun("unit_action_late", _UnitLate, both))
     test(_CheckSampleRun("unit_action_explicit", _UnitExplicit, both))
@@ -52,6 +59,9 @@ primitive \nodoc\ _UnitPending is TestList
 
 primitive \nodoc\ _UnitReplaced is TestList
   fun tag tests(test: PonyTest) => test(_UnitAction(_UnitReplaced))
+
+primitive \nodoc\ _UnitLateFailure is TestList
+  fun tag tests(test: PonyTest) => test(_UnitAction(_UnitLateFailure))
 
 primitive \nodoc\ _UnitLate is TestList
   fun tag tests(test: PonyTest) => test(_UnitAction(_UnitLate))
@@ -83,7 +93,7 @@ primitive \nodoc\ _UnitWaivedPropertyTimer is TestList
 type _UnitActionCase is
   ( _UnitPending | _UnitReplaced | _UnitLate | _UnitExplicit | _UnitDone
   | _UnitFailed | _UnitOnly | _UnitNext | _OnlyPropertyTimer
-  | _UnitWaived | _UnitWaivedPropertyTimer )
+  | _UnitWaived | _UnitWaivedPropertyTimer | _UnitLateFailure )
 
 class \nodoc\ iso _UnitAction is UnitTest
   let _case: _UnitActionCase
@@ -121,6 +131,9 @@ class \nodoc\ iso _UnitAction is UnitTest
       | _UnitExplicit | _UnitLate =>
         h.expect_action("second")
         h.complete(true)
+      | _UnitLateFailure =>
+        h.complete(true)
+        h.fail_action("unit")
       | _UnitDone => h.complete_action("unit")
       | _UnitFailed => ph.complete(false)
       | _UnitWaived | _UnitWaivedPropertyTimer =>
@@ -132,6 +145,7 @@ class \nodoc\ iso _UnitAction is UnitTest
     })?
     if (which is _UnitWaived) or (which is _UnitWaivedPropertyTimer) then
       h.complete(true)
+      h.complete_action("unit")
       h.expect_action("late")
       return
     end
