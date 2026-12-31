@@ -1527,3 +1527,83 @@ primitive MP37Run
     out.push(name, "generic: " + MP37P.in_generic[U8]((7, 7)))
     out.push(name, "generic: " + MP37P.in_generic[U8]((7, 8)))
     out.push(name, "generic: " + MP37P.in_generic[String](("x", 7)))
+
+type MP38E is (String | U8)
+
+trait MP38T1
+trait MP38T2
+class MP38C is (MP38T1 & MP38T2)
+
+type MP38N is (MP38C ref | U8)
+
+primitive MP38P
+  fun first(x: (MP38E, MP38E, MP38E, MP38E, MP38E, MP38E, MP38E, MP38E, MP38E)):
+    String
+  =>
+    match \exhaustive\ x
+    | (let s: String, _, _, _, _, _, _, _, _) => s
+    | (let n: U8, _, _, _, _, _, _, _, _) => n.string()
+    end
+
+  fun one_after_the_other(
+    x: (Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool)): String
+  =>
+    match \exhaustive\ x
+    | (true, _, _, _, _, _, _, _, _, _) => "first"
+    | (_, _, _, _, _, _, _, _, _, true) => "last"
+    | (_, _, _, _, true, _, _, _, _, _) => "middle"
+    | (false, _, _, _, false, _, _, _, _, false) => "none"
+    end
+
+  fun nested[A: (String | U8)](
+    x: (Bool, (A, A, A, A, A, A, A, A, A, A))): String
+  =>
+    match \exhaustive\ x
+    | (_, (_, _, _, _, _, _, _, _, _, let s: String)) => s
+    | (true, (_, _, _, _, _, _, _, _, _, let n: U8)) => "true " + n.string()
+    | (false, (_, _, _, _, _, _, _, _, _, let n: U8)) => "false " + n.string()
+    end
+
+  fun whole(
+    x: ((MP38N, MP38N, MP38N, MP38N, MP38N, MP38N, MP38N, MP38N), U8)): String
+  =>
+    match x
+    | let y: (((Any box, Any box, Any box, Any box, Any box, Any box, Any box,
+      MP38T1 box), U8) | ((Any box, Any box, Any box, Any box, Any box, Any box,
+      Any box, MP38T2 iso), U8) | U8)
+    =>
+      match y
+      | (_, let n: U8) => "object " + n.string()
+      else
+        "another"
+      end
+    else
+      "number"
+    end
+
+primitive MP38Run
+  fun apply(out: _SyncOut) =>
+    let name = "match-tuple-with-many-unions"
+    let n: U8 = 1
+    out.push(name, "first: " + MP38P.first(("a", n, n, n, n, n, n, n, "b")))
+    out.push(name, "first: " + MP38P.first((2, "a", n, n, n, n, n, n, "b")))
+    let f = false
+    let t = true
+    out.push(name, "one: " +
+      MP38P.one_after_the_other((t, f, f, f, t, f, f, f, f, t)))
+    out.push(name, "one: " +
+      MP38P.one_after_the_other((f, t, f, f, t, f, f, f, f, t)))
+    out.push(name, "one: " +
+      MP38P.one_after_the_other((f, t, f, f, t, f, f, f, f, f)))
+    out.push(name, "one: " +
+      MP38P.one_after_the_other((f, t, t, t, f, t, t, t, t, f)))
+    out.push(name, "nested: " +
+      MP38P.nested[U8]((true, (n, n, n, n, n, n, n, n, n, 3))))
+    out.push(name, "nested: " +
+      MP38P.nested[U8]((false, (n, n, n, n, n, n, n, n, n, 4))))
+    let s = "s"
+    out.push(name, "nested: " +
+      MP38P.nested[String]((true, (s, s, s, s, s, s, s, s, s, "last"))))
+    let c: MP38C ref = MP38C
+    out.push(name, "whole: " + MP38P.whole(((n, c, n, n, n, n, n, c), 5)))
+    out.push(name, "whole: " + MP38P.whole(((c, c, n, n, n, n, n, n), 5)))

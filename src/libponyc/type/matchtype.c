@@ -2102,26 +2102,263 @@ static member_check_t type_check(union_check_t* u, ast_t* type, bool in_bound,
   return r;
 }
 
-bool matchtype_element_can_matter(ast_t* tuple, size_t index, ast_t* pattern,
-  pass_opt_t* opt)
+static bool is_bool_value(ast_t* type)
+{
+  return (ast_id(type) == TK_BOOL_TRUE) || (ast_id(type) == TK_BOOL_FALSE);
+}
+
+void matchtype_restore_bool(ast_t* type)
+{
+  if(is_bool_value(type))
+    ast_setid(type, TK_NOMINAL);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    matchtype_restore_bool(child);
+}
+
+static bool has_bool_value(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_bool_value(child))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return is_bool_value(type);
+  }
+}
+
+// TK_BOOL_TRUE or TK_BOOL_FALSE if only that value of Bool can have the type
+// `type`, or TK_NONE. An alternative of a type parameter is an intersection
+// with that value in it.
+static token_id only_bool_value(ast_t* type)
+{
+  if(is_bool_value(type))
+    return ast_id(type);
+
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(is_bool_value(child))
+        return ast_id(child);
+    }
+  }
+
+  return TK_NONE;
+}
+
+// Whether every value of `element` fits `member`, for an element of a tuple and
+// the same element of a tuple pattern.
+static bool holds_element(ast_t* element, ast_t* member, pass_opt_t* opt)
+{
+  // is_subtype gives the same results for these, but it's much slower.
+  if(ast_id(member) == TK_DONTCARETYPE)
+    return true;
+
+  if(is_bool_value(element) && is_bool_value(member))
+    return ast_id(element) == ast_id(member);
+
+  return is_subtype(element, member, NULL, opt);
+}
+
+// Whether could_overlap finds that `a` and `b` can share a value. Either type
+// can have the two values of Bool as separate types.
+static bool overlaps(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  // could_overlap doesn't know the values of Bool.
+  token_id bool_a = only_bool_value(a);
+  token_id bool_b = only_bool_value(b);
+
+  if((bool_a != TK_NONE) && (bool_b != TK_NONE) && (bool_a != bool_b))
+    return false;
+
+  ast_t* whole_a = has_bool_value(a) ? ast_dup(a) : NULL;
+  ast_t* whole_b = has_bool_value(b) ? ast_dup(b) : NULL;
+
+  if(whole_a != NULL)
+    matchtype_restore_bool(whole_a);
+
+  if(whole_b != NULL)
+    matchtype_restore_bool(whole_b);
+
+  overlap_t overlap = could_overlap((whole_a != NULL) ? whole_a : a,
+    (whole_b != NULL) ? whole_b : b, opt);
+  ast_free_unattached(whole_a);
+  ast_free_unattached(whole_b);
+  return overlap != OVERLAP_NO;
+}
+
+bool matchtype_may_have_values(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_BOOL_TRUE:
+    case TK_BOOL_FALSE:
+      return true;
+
+    default:
+      return overlaps(type, type, opt);
+  }
+}
+
+// Whether `type` has no values, or a member of it (for a union) or an element
+// of it (for a tuple) has none.
+static bool has_part_without_values(ast_t* type, pass_opt_t* opt)
+{
+  if((ast_id(type) == TK_UNIONTYPE) || (ast_id(type) == TK_TUPLETYPE))
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(has_part_without_values(child, opt))
+        return true;
+    }
+  }
+
+  return !matchtype_may_have_values(type, opt);
+}
+
+// Whether `a`, a type in a tuple, and `b`, the type in the same place of a
+// pattern, can share a value. A type without values shares none with any type,
+// but the cases still have to cover it, and this pattern can be the one that
+// does. So this is also true if a part of `a` has no values.
+static bool may_share_value(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return overlaps(a, b, opt) || has_part_without_values(a, opt);
+}
+
+takes_t matchtype_takes(ast_t* tuple, ast_t* member, pass_opt_t* opt)
+{
+  pony_assert(ast_id(tuple) == TK_TUPLETYPE);
+
+  if(ast_id(member) != TK_TUPLETYPE)
+    return is_subtype(tuple, member, NULL, opt) ? TAKES_ALL :
+      may_share_value(tuple, member, opt) ? TAKES_SOME : TAKES_NONE;
+
+  if(ast_childcount(member) != ast_childcount(tuple))
+    return TAKES_NONE;
+
+  takes_t result = TAKES_ALL;
+  ast_t* m = ast_child(member);
+
+  for(ast_t* e = ast_child(tuple); e != NULL;
+    e = ast_sibling(e), m = ast_sibling(m))
+  {
+    takes_t takes;
+
+    // An element that the member holds whole can't rule the member out, so only
+    // the others need the slower overlap check.
+    if((ast_id(e) == TK_TUPLETYPE) && (ast_id(m) == TK_TUPLETYPE))
+      takes = matchtype_takes(e, m, opt);
+    else
+      takes = holds_element(e, m, opt) ? TAKES_ALL :
+        may_share_value(e, m, opt) ? TAKES_SOME : TAKES_NONE;
+
+    if(takes == TAKES_NONE)
+      return TAKES_NONE;
+
+    if(takes == TAKES_SOME)
+      result = TAKES_SOME;
+  }
+
+  return result;
+}
+
+static ast_t* find_leaf(ast_t* tuple, ast_t* candidates,
+  can_split_fn can_split, void* arg, pass_opt_t* opt);
+
+ast_t* matchtype_leaf_to_split(ast_t* tuple, ast_t* pattern,
+  can_split_fn can_split, void* arg, pass_opt_t* opt)
 {
   pony_assert(ast_id(tuple) == TK_TUPLETYPE);
   pony_assert(ast_id(pattern) == TK_UNIONTYPE);
-  ast_t* element = ast_childidx(tuple, index);
+  ast_t* members = type_union_members(pattern);
+  ast_t* candidates = ast_from(pattern, TK_UNIONTYPE);
+  ast_t* member;
 
-  for(ast_t* member = ast_child(pattern); member != NULL;
-    member = ast_sibling(member))
+  while((member = ast_pop(members)) != NULL)
   {
-    bool holds_element = (ast_id(member) == TK_TUPLETYPE) &&
-      (ast_childcount(member) == ast_childcount(tuple)) &&
-      is_subtype(element, ast_childidx(member, index), NULL, opt);
-
-    if(!holds_element &&
-      (could_overlap(tuple, member, opt) != OVERLAP_NO))
-      return true;
+    if(matchtype_takes(tuple, member, opt) != TAKES_NONE)
+      ast_append(candidates, member);
+    else
+      ast_free_unattached(member);
   }
 
-  return false;
+  ast_free_unattached(members);
+  ast_t* leaf = find_leaf(tuple, candidates, can_split, arg, opt);
+  ast_free_unattached(candidates);
+  return leaf;
+}
+
+// The search of matchtype_leaf_to_split. `candidates` has the members of the
+// pattern that can match the tuple, with no aliases or unions among them.
+static ast_t* find_leaf(ast_t* tuple, ast_t* candidates,
+  can_split_fn can_split, void* arg, pass_opt_t* opt)
+{
+  size_t index = 0;
+
+  for(ast_t* child = ast_child(tuple); child != NULL;
+    child = ast_sibling(child), index++)
+  {
+    if(ast_id(child) == TK_TYPEALIASREF)
+    {
+      ast_t* unfolded = typealias_unfold(child);
+
+      if(unfolded != NULL)
+        ast_replace(&child, unfolded);
+    }
+
+    // What the members have for this element, without those that hold all of
+    // it. Only a nested tuple needs more than one of them.
+    ast_t* rest = NULL;
+    bool nested = ast_id(child) == TK_TUPLETYPE;
+
+    for(ast_t* member = ast_child(candidates);
+      (member != NULL) && (nested || (rest == NULL));
+      member = ast_sibling(member))
+    {
+      ast_t* part = (ast_id(member) == TK_TUPLETYPE) ?
+        ast_childidx(member, index) : member;
+
+      if((part != member) && holds_element(child, part, opt))
+        continue;
+
+      if(rest == NULL)
+        rest = ast_from(candidates, TK_UNIONTYPE);
+
+      ast_append(rest, ast_dup(part));
+    }
+
+    if(rest == NULL)
+      continue;
+
+    ast_t* leaf = NULL;
+
+    if(nested)
+      leaf = matchtype_leaf_to_split(child, rest, can_split, arg, opt);
+    else if((can_split != NULL) ? can_split(child, arg, opt) :
+      (ast_id(child) == TK_UNIONTYPE))
+      leaf = child;
+
+    ast_free_unattached(rest);
+
+    if(leaf != NULL)
+      return leaf;
+  }
+
+  return NULL;
 }
 
 member_check_t matchtype_check_members(ast_t* operand, ast_t* pattern,
@@ -2296,33 +2533,15 @@ static element_t element_to_split(ast_t* type, ast_t** elem, ast_t** opened,
 }
 
 // Finds the union in the tuple `type` to take apart first when it's matched
-// against the union `pattern`: the first one in an element that can matter, or
+// against the union `pattern`: the first one that can change the result, or
 // else the first one. The order doesn't change the result of a walk that visits
-// every alternative, but the number of alternatives is limited.
+// every alternative, but the number of alternatives is limited. The caller owns
+// `type`, and no element in it is an alias.
 static ast_t* union_to_split(ast_t* type, ast_t* pattern, ast_t* first,
   pass_opt_t* opt)
 {
-  size_t index = 0;
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child), index++)
-  {
-    ast_t* found = NULL;
-    ast_t* opened = NULL;
-
-    if(ast_id(child) == TK_UNIONTYPE)
-      found = child;
-    else if(ast_id(child) == TK_TUPLETYPE)
-      element_to_split(child, &found, &opened, opt);
-
-    pony_assert(opened == NULL);
-
-    if((found != NULL) &&
-      matchtype_element_can_matter(type, index, pattern, opt))
-      return found;
-  }
-
-  return first;
+  ast_t* found = matchtype_leaf_to_split(type, pattern, NULL, NULL, opt);
+  return (found != NULL) ? found : first;
 }
 
 // Whether walk_alternatives can take `operand` apart, or reports that it

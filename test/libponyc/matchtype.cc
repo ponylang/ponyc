@@ -17,9 +17,22 @@
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 
+// A match, and the start of the error that it gives, or "" for none.
+typedef struct match_answer_t
+{
+  std::string params;
+  std::string operand;
+  std::vector<std::string> cases;
+  std::string error;
+  bool undecided; // The error says that the check stopped at a limit.
+} match_answer_t;
+
 class MatchTypeTest : public PassTest
 {
 protected:
+  void check_matches(const std::string& defs,
+    const std::vector<match_answer_t>& matches);
+
   virtual void TearDown()
   {
     overlap_set_work_limit(0);
@@ -349,51 +362,681 @@ TEST_F(MatchTypeTest, TupleOfUnionsMatchedByElementsWithMissingCombination)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-// The cases split the first element into true and false, so the check needs
-// the tuple's combinations. Eight Bools give 256, which is the limit for one
-// tuple. The other member of the union doesn't count against it.
-TEST_F(MatchTypeTest, ExhaustivenessLimitIsPerTuple)
-{
-  const char* src =
-    "type B8 is\n"
-    "  (Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool)\n"
-    "\n"
-    "primitive P\n"
-    "  fun f(x: (B8 | None)): U8 =>\n"
-    "    match x\n"
-    "    | (true,\n"
-    "      let b2: Bool, let b3: Bool, let b4: Bool, let b5: Bool,\n"
-    "      let b6: Bool, let b7: Bool, let b8: Bool) => 1\n"
-    "    | (false,\n"
-    "      let b2: Bool, let b3: Bool, let b4: Bool, let b5: Bool,\n"
-    "      let b6: Bool, let b7: Bool, let b8: Bool) => 2\n"
-    "    | None => 3\n"
-    "    end";
+static const char* not_exhaustive = "match marked \\exhaustive\\ is not";
+static const char* unreachable_case = "match contains unreachable cases";
+static const char* unreachable_else = "match is exhaustive, the else clause is";
 
-  DO(test_compile(src, "expr"));
+// Compiles all of `matches` in one program and compares the error of each one.
+// At least one must give an error. The last case can be an else clause.
+void MatchTypeTest::check_matches(const std::string& defs,
+  const std::vector<match_answer_t>& matches)
+{
+  std::string src = defs + "class P\n";
+  size_t line = std::count(src.begin(), src.end(), '\n');
+  std::vector<size_t> ends;
+
+  for(size_t i = 0; i < matches.size(); i++)
+  {
+    const match_answer_t& m = matches[i];
+    std::string text = "  fun f" + std::to_string(i) + m.params + "(x: " +
+      m.operand + "): U8 =>\n    match \\exhaustive\\ consume x\n";
+
+    for(const std::string& c : m.cases)
+      text += (c == "else") ? "    else 1\n" : ("    | " + c + " => 1\n");
+
+    text += "    end\n";
+    line += std::count(text.begin(), text.end(), '\n');
+    ends.push_back(line);
+    src += text;
+  }
+
+  DO(test_error(src.c_str(), "expr"));
+  std::vector<std::string> found(matches.size());
+  std::vector<bool> undecided(matches.size());
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    size_t i = std::lower_bound(ends.begin(), ends.end(), e->line) -
+      ends.begin();
+    ASSERT_LT(i, matches.size()) << e->msg;
+    ASSERT_EQ("", found[i]) << e->msg;
+    found[i] = e->msg;
+    undecided[i] = (e->frame != NULL) &&
+      (strstr(e->frame->msg, "the compiler can't tell if the cases") != NULL);
+  }
+
+  for(size_t i = 0; i < matches.size(); i++)
+  {
+    std::string text;
+
+    for(const std::string& c : matches[i].cases)
+      text += "\n  | " + c;
+
+    SCOPED_TRACE(matches[i].params + " " + matches[i].operand + text);
+
+    if(matches[i].error.empty())
+      EXPECT_EQ("", found[i]);
+    else
+      EXPECT_EQ(0, (int)found[i].find(matches[i].error)) << found[i];
+
+    EXPECT_EQ(matches[i].undecided, (bool)undecided[i]);
+  }
 }
 
+// A tuple of `n` elements. The element at `at` is `one`, and the rest are
+// `other`. The result is put in a pair, after `outer`, `nesting` times.
+static std::string tuple_with(size_t n, size_t at, const std::string& one,
+  const std::string& other, int nesting, const std::string& outer)
+{
+  std::string result = "(";
+
+  for(size_t i = 0; i < n; i++)
+    result += ((i == 0) ? "" : ", ") + ((i == at) ? one : other);
+
+  result += ")";
+
+  for(int i = 0; i < nesting; i++)
+    result = "(" + outer + ", " + result + ")";
+
+  return result;
+}
+
+static const char* cover_defs =
+  "trait val Tr\n"
+  "trait val Tr2\n"
+  "class val A\n"
+  "class val B is Tr\n"
+  "class val D is (Tr & Tr2)\n"
+  "primitive N1\n"
+  "primitive N2\n"
+  "primitive N3\n"
+  "class val G[X: Any val]\n"
+  "type E is (N1 | N2)\n"
+  "type BA is (Bool | A)\n"
+  "type Pairs is ((A, A) | (A, B) | (B, A) | (B, B))\n"
+  "type AX is (A, (A | B))\n"
+  "type M1 is (E, E, E, E, E, E, E, E, E, N1)\n";
+
+// The number of combinations of the types in the elements doesn't matter when
+// the cases only look at some of the elements.
+TEST_F(MatchTypeTest, MatchOnLargeTupleIsExhaustive)
+{
+  struct
+  {
+    const char* element;
+    std::vector<std::string> patterns;
+    const char* part; // The last pattern, without some of its values.
+  } const kinds[] = {
+    {"(A | B | D)", {"let a: A", "let t: Tr"}, "let b: B"},
+    {"E", {"N1", "N2"}, "N1"},
+    {"Bool", {"true", "false"}, "true"},
+    {"BA", {"let a: A", "true", "false"}, "true"},
+    {"(E | (E, Bool))", {"(_, true)", "(_, false)", "let e: E"}, "let e: N1"}
+  };
+
+  std::vector<match_answer_t> matches;
+
+  for(const auto& kind : kinds)
+  {
+    for(size_t n : {9, 12, 22})
+    {
+      for(size_t at : {(size_t)0, n / 2, n - 1})
+      {
+        for(int nesting = 0; nesting < 3; nesting++)
+        {
+          match_answer_t m = {"", tuple_with(n, at, kind.element, kind.element,
+            nesting, "Bool"), {}, ""};
+
+          for(const std::string& p : kind.patterns)
+            m.cases.push_back(tuple_with(n, at, p, "_", nesting, "_"));
+
+          matches.push_back(m);
+          std::string all = tuple_with(n, at, "_", "_", nesting, "_");
+          m.cases.push_back(all);
+          m.error = unreachable_case;
+          matches.push_back(m);
+          m.cases.back() = "else";
+          m.error = unreachable_else;
+          matches.push_back(m);
+          m.cases.resize(kind.patterns.size());
+          m.cases.back() = tuple_with(n, at, kind.part, "_", nesting, "_");
+          m.error = not_exhaustive;
+          matches.push_back(m);
+        }
+      }
+    }
+  }
+
+  DO(check_matches(cover_defs, matches));
+}
+
+// Each case takes a part of what the earlier ones leave.
+TEST_F(MatchTypeTest, MatchOnLargeTupleOneElementAfterTheOther)
+{
+  for(size_t n : {9, 22})
+  {
+    std::vector<std::string> cases;
+
+    for(size_t i = 0; i <= n; i++)
+    {
+      std::string pattern = "(";
+
+      for(size_t j = 0; j < n; j++)
+        pattern += std::string((j == 0) ? "" : ", ") +
+          ((j < i) ? "false" : (j == i) ? "true" : "_");
+
+      cases.push_back(pattern + ")");
+    }
+
+    std::string operand = tuple_with(n, 0, "Bool", "Bool", 0, "");
+    std::vector<match_answer_t> matches = {{"", operand, cases, ""}};
+
+    for(size_t missing : {(size_t)0, n / 2, n})
+    {
+      std::vector<std::string> some = cases;
+      some.erase(some.begin() + missing);
+      matches.push_back({"", operand, some, not_exhaustive});
+    }
+
+    DO(check_matches(cover_defs, matches));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(MatchTypeTest, MatchOnLargeTupleWithTypeParametersIsExhaustive)
+{
+  const char* tr = "[T: ((A | B | D) & Tr), V: (N1 | N2)]";
+  const char* two = "[T: ((A | B) & Tr), V: (N1 | N2)]";
+  std::vector<match_answer_t> matches;
+
+  for(size_t n : {8, 9, 22})
+  {
+    for(size_t at : {(size_t)0, n - 1})
+    {
+      for(int nesting = 0; nesting < 2; nesting++)
+      {
+        for(const char* t : {"T", "(T | None)", "(T, G[T])"})
+        {
+          std::string type = t;
+          std::string before = (type == "(T, G[T])") ? "(" : "";
+          std::string after = before.empty() ? "" : ", _)";
+          match_answer_t m = {"[T: (U8 | A)]",
+            tuple_with(n, at, t, t, nesting, "Bool"),
+            {tuple_with(n, at, before + "let u: U8" + after, "_", nesting, "_"),
+              tuple_with(n, at, before + "let a: A" + after, "_", nesting, "_")},
+            ""};
+
+          if(type == "(T | None)")
+            m.cases.push_back(tuple_with(n, at, "None", "_", nesting, "_"));
+
+          matches.push_back(m);
+          m.cases.pop_back();
+          m.error = not_exhaustive;
+          matches.push_back(m);
+        }
+      }
+    }
+  }
+
+  std::string operand = tuple_with(10, 9, "E", "T", 0, "");
+  matches.insert(matches.end(), {
+    // The cases have the whole constraint for most elements.
+    {"[T: BA]", operand, {tuple_with(10, 9, "N1", "let _: BA", 0, ""),
+      tuple_with(10, 9, "N2", "let _: BA", 0, "")}, ""},
+    // A case names the type parameter.
+    {"[T: (U8 | A)]", operand,
+      {tuple_with(10, 9, "N1", "let _: T", 0, ""),
+        tuple_with(10, 0, "let u: U8", "_", 0, ""),
+        tuple_with(10, 0, "let a: A", "_", 0, "")}, ""},
+    {"[T: (U8 | A), V: (U8 | A)]", "(T, V)", {"(let u: U8, let v: V)",
+      "(let t: T, let v: U8)", "(let a: A, let b: A)"}, ""},
+    {"[T: (U8 | A), V: (U8 | A)]", "(T, V)", {"(let a: A, let b: A)",
+      "(let t: T, let v: U8)", "(let u: U8, let v: V)"}, ""},
+    // A viewpoint of a type parameter.
+    {"[T: (U8 | A)]", tuple_with(10, 9, "this->T", "E", 0, ""),
+      {tuple_with(10, 9, "let u: U8", "_", 0, ""),
+        tuple_with(10, 9, "let a: A", "_", 0, "")}, ""},
+    {"[T: (U8 | A)]", tuple_with(10, 9, "this->T", "E", 0, ""),
+      {tuple_with(10, 9, "let u: U8", "_", 0, "")}, not_exhaustive},
+    // Tuples of different sizes.
+    {"[T: Bool]", "(T, E)", {"(true, _)", "(false, _)"}, ""},
+    {"[T: BA]", "(T, E)", {"(true, _)", "(false, _)", "(let a: A, _)"}, ""},
+    {"[T: BA]", "(T, E)", {"(true, _)", "(let a: A, _)"}, not_exhaustive},
+    {"[T: (U8 | A)]", "((T, E, E) | (T, E))", {"(let u: U8, _)",
+      "(let a: A, _)", "(let u: U8, _, _)", "(let a: A, _, _)"}, ""},
+    // The first case differs only in an element that can't be split.
+    {"[T: (U8 | A)]", "((Tr, T), U8)", {"((let b: B, _), _)",
+      "((_, let u: U8), _)", "((_, let a: A), _)"}, ""},
+    // No value is both an A and a Tr, so no case has to take one, although
+    // it's one of the alternatives of T. The order of the cases doesn't change
+    // that.
+    {tr, "(T, V)", {"(let c: B, _)", "(let c: D, _)"}, ""},
+    {tr, "(T, V)", {"(let c: B, _)"}, not_exhaustive},
+    {tr, "((T, N1) | (A, N2))", {"let p: ((A, N1) | (A, N2))", "(let c: B, _)",
+      "(let c: D, _)"}, ""},
+    {tr, "((T, N1) | (A, N2))", {"(let c: B, _)",
+      "let p: ((A, N1) | (A, N2))", "(let c: D, _)"}, ""},
+    {tr, "(T, V)", {"(let c: B, N1)", "(let c: B, N2)", "(let c: Tr, N1)",
+      "(let c: Tr, N2)"}, ""},
+    {tr, "((U8, T, U8), V)", {"((_, let c: B, _), N1)",
+      "((_, let c: B, _), N2)", "((_, let c: Tr, _), N1)",
+      "((_, let c: Tr, _), N2)"}, ""},
+    // T has no values at all. The cases are still checked as for other types.
+    {"[T: ((A | N1) & Tr)]", "(T, E)", {"(_, N1)", "(_, N2)"}, ""},
+    {"[T: ((A | N1) & Tr)]", "(T, E)", {"(_, N1)"}, not_exhaustive},
+    {"[T: ((A | N1) & Tr)]", "((T | B), E)", {"(let t: T, _)",
+      "(let b: B, _)"}, ""},
+    {"[T: ((A | N1) & Tr)]", "((T | B), E)", {"(let b: B, _)",
+      "(let t: T, _)"}, ""},
+    {"[T: ((A | N1) & Tr)]", "((((T, E) | B), E), E)",
+      {"(((let t: T, _), _), _)", "((let b: B, _), _)"}, ""},
+    {"[T: ((A | N1) & Tr)]", "(((T, E) | U8), E)", {"(let u: U8, _)",
+      "((_, N1), _)", "((_, N2), _)"}, ""},
+    // The first element matters only once the second one is split.
+    {tr, "((V, T) | (V, A))", {"(_, let c: B)", "(_, let c: D)",
+      "(N1, let c: A)", "(N2, let c: A)"}, ""},
+    {"[T: ((A | B | D) & Tr)]", "((E, T) | (E, A))", {"(_, let c: B)",
+      "(_, let c: D)", "(N1, let c: A)", "(N2, let c: A)"}, ""},
+    // T is always a B here, so nothing is left for the last case.
+    {two, "(T, V)", {"(let c: B, N1)", "(let c: B, N2)", "(_, _)"},
+      unreachable_case},
+    {two, "(V, T)", {"(N1, let c: B)", "(N2, let c: B)", "(_, _)"},
+      unreachable_case}
+  });
+
+  DO(check_matches(cover_defs, matches));
+}
+
+TEST_F(MatchTypeTest, MatchOnTupleWithAliasPatternsIsExhaustive)
+{
+  std::vector<match_answer_t> matches = {
+    {"", "((A | B), (A | B))", {"let p: (Pairs | N1)"}, ""},
+    {"", "((A | B), (A | B))", {"let p: (AX | N1)", "(let b: B, _)"}, ""},
+    {"", "((A | B), (A | B))", {"let p: (AX | N1)"}, not_exhaustive},
+    {"", tuple_with(10, 0, "E", "E", 0, ""),
+      {"let p: (M1 | N1)", tuple_with(10, 9, "N2", "_", 0, "")}, ""},
+    {"", tuple_with(10, 0, "E", "E", 0, ""), {"let p: (M1 | N1)"},
+      not_exhaustive}
+  };
+
+  DO(check_matches(cover_defs, matches));
+}
+
+// A table can have more combinations than the limit on pieces. Each combination
+// has a case.
+TEST_F(MatchTypeTest, MatchOnLargeTableIsExhaustive)
+{
+  std::string defs, types = "(", most = "(";
+
+  for(int i = 0; i < 300; i++)
+  {
+    std::string name = "P" + std::to_string(i);
+    defs += "primitive " + name + "\n";
+    types += ((i == 0) ? "" : " | ") + name;
+
+    if(i > 0)
+      most += ((i == 1) ? "" : " | ") + name;
+  }
+
+  types += ")";
+  most += ")";
+  std::string traits = "(";
+  std::vector<std::string> trait_cases;
+
+  for(int i = 0; i < 300; i++)
+  {
+    std::string name = "Tr" + std::to_string(i);
+    defs += "trait val " + name + "\n";
+    traits += ((i == 0) ? "" : " | ") + name;
+    trait_cases.push_back("(let t: " + name + ", _)");
+  }
+
+  traits += ")";
+  std::string few = "(P0 | P1 | P2 | P3 | P4 | P5 | P6 | P7 | P8 | P9 | P10 | "
+    "P11 | P12 | P13 | P14 | P15 | P16 | P17 | P18 | P19)";
+  std::vector<std::string> table, sorted_by_second;
+
+  for(int i = 0; i < 20; i++)
+  {
+    for(int j = 0; j < 20; j++)
+    {
+      table.push_back("(P" + std::to_string(i) + ", P" + std::to_string(j) +
+        ")");
+      sorted_by_second.push_back("(P" + std::to_string(j) + ", P" +
+        std::to_string(i) + ")");
+    }
+  }
+
+  std::vector<std::string> missing = table;
+  missing.erase(missing.begin() + 210);
+  std::string params = "[A: " + few + ", B: " + few + "]";
+
+  DO(check_matches(defs, {
+    {"", "(" + few + ", " + few + ")", table, ""},
+    {"", "(" + few + ", " + few + ")", sorted_by_second, ""},
+    {"", "(" + few + ", " + few + ")", missing, not_exhaustive},
+    {params, "(A, B)", table, ""},
+    {params, "(A, B)", sorted_by_second, ""},
+    {params, "(A, B)", missing, not_exhaustive},
+    {"", "(" + types + ", Bool)", {"(P0, _)", "(let p: " + most + ", _)"}, ""},
+    {"", "(" + types + ", Bool)", {"(let p: " + most + ", _)"}, not_exhaustive},
+    // The case takes a part of each of the types in `most`.
+    {"", "(" + types + ", Bool)", {"(let p: " + most + ", true)",
+      "(let p: " + most + ", false)", "(P0, _)"}, ""},
+    {"", "(" + types + ", Bool)", {"(let p: " + most + ", true)",
+      "(P0, _)"}, not_exhaustive},
+    // Each of the two unions stays in few pieces. One piece for each type would
+    // be too many.
+    {"", "(" + types + ", " + types + ", Bool)", {"(let p: " + most +
+      ", let q: " + most + ", true)", "(P0, _, _)", "(_, P0, _)",
+      "(_, _, false)"}, ""},
+    // A value can have more than one of these traits.
+    {"", "(" + traits + ", Bool)", trait_cases, ""},
+    {"", "(" + traits + ", Bool)", {trait_cases.begin(), trait_cases.end() - 1},
+      not_exhaustive}
+  }));
+}
+
+// Cases for a tuple of the type `own` and then `first` + `second` Bools. One
+// case takes the values where all of the first Bools are false, and one those
+// where all of the second ones are. Together they leave a piece for each pair
+// of a first and a second Bool. Each of the other cases takes the values where
+// one of the second Bools is true. With `largest_first`, those come first.
+static std::vector<std::string> cases_with_pieces(const std::string& own,
+  size_t first, size_t second, bool largest_first)
+{
+  size_t n = first + second;
+  std::vector<std::string> narrow(2, "(" + own), wide;
+
+  for(size_t i = 0; i < n; i++)
+  {
+    narrow[0] += (i < first) ? ", false" : ", _";
+    narrow[1] += (i < first) ? ", _" : ", false";
+
+    if(i >= first)
+    {
+      std::string one = "(" + own;
+
+      for(size_t j = 0; j < n; j++)
+        one += (j == i) ? ", true" : ", _";
+
+      wide.push_back(one + ")");
+    }
+  }
+
+  narrow[0] += ")";
+  narrow[1] += ")";
+  std::vector<std::string> result = largest_first ? wide : narrow;
+  const std::vector<std::string>& last = largest_first ? narrow : wide;
+  result.insert(result.end(), last.begin(), last.end());
+  return result;
+}
+
+// The case takes all of the tuple, but only after the union in each element is
+// split. That is too much work for 20 elements.
+TEST_F(MatchTypeTest, ExhaustivenessLimitsTheWorkForACase)
+{
+  auto tuple = [](size_t n, const std::string& element) {
+    return tuple_with(n, 0, element, element, 0, "");
+  };
+
+  const char* element = "((N1 | N2), N3)";
+  const char* pattern = "let _: ((N1, N3) | (N2, N3))";
+
+  DO(check_matches(cover_defs, {
+    {"", tuple(10, element), {tuple(10, pattern)}, ""},
+    {"", tuple(20, element), {tuple(20, pattern)}, not_exhaustive, true}
+  }));
+}
+
+// Without the annotation, the match gets an implicit else None.
 TEST_F(MatchTypeTest, ExhaustivenessOverTheLimitIsNotExhaustive)
 {
-  const char* src =
-    "type B9 is\n"
-    "  (Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool)\n"
-    "\n"
-    "primitive P\n"
-    "  fun f(x: B9): U8 =>\n"
-    "    match x\n"
-    "    | (true,\n"
-    "      let b2: Bool, let b3: Bool, let b4: Bool, let b5: Bool,\n"
-    "      let b6: Bool, let b7: Bool, let b8: Bool, let b9: Bool) => 1\n"
-    "    | (false,\n"
-    "      let b2: Bool, let b3: Bool, let b4: Bool, let b5: Bool,\n"
-    "      let b6: Bool, let b7: Bool, let b8: Bool, let b9: Bool) => 2\n"
-    "    end";
+  std::string src = "primitive N1\nprimitive P\n  fun f(x: (N1";
+
+  for(size_t i = 0; i < 46; i++)
+    src += ", Bool";
+
+  src += ")): U8 =>\n    match x\n";
+
+  for(const std::string& c : cases_with_pieces("N1", 19, 27, false))
+    src += "    | " + c + " => 1\n";
+
+  src += "    end";
 
   const char* errs[] = {
     "function body isn't the result type",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+// Cases for a tuple of N1 and then 16 + 31 + 20 Bools. The first two leave 496
+// pieces, one for each pair of a true Bool in the first and in the second group
+// with only false ones before it. The third case takes a part of the piece for
+// the pair `first` and `second`, and that leaves 20 pieces of it. The other
+// cases take each piece.
+static std::vector<std::string> cases_that_split_one_piece(size_t first,
+  size_t second)
+{
+  auto repeat = [](const char* text, size_t n) {
+    std::string result;
+
+    while(n-- > 0)
+      result += text;
+
+    return result;
+  };
+
+  // `n` Bools: `at` false ones, a true one if there is space for it, and the
+  // rest can be anything.
+  auto group = [&](size_t n, size_t at) {
+    return repeat(", false", at) +
+      ((at < n) ? (", true" + repeat(", _", n - at - 1)) : "");
+  };
+
+  const std::string open = "(N1";
+  const std::string any = repeat(", _", 20) + ")";
+  std::vector<std::string> cases = {
+    open + group(16, 16) + repeat(", _", 31) + any,
+    open + repeat(", _", 16) + group(31, 31) + any,
+    open + group(16, first) + group(31, second) + group(20, 20) + ")"
+  };
+
+  for(size_t i = 0; i < 16; i++)
+  {
+    for(size_t j = 0; j < 31; j++)
+    {
+      if((i != first) || (j != second))
+        cases.push_back(open + group(16, i) + group(31, j) + any);
+    }
+  }
+
+  for(size_t i = 0; i < 20; i++)
+    cases.push_back(open + group(16, first) + group(31, second) +
+      group(20, i) + ")");
+
+  return cases;
+}
+
+// The cases can leave as many pieces of each tuple as the limit in match.c
+// allows.
+TEST_F(MatchTypeTest, ExhaustivenessLimitIsPerTuple)
+{
+  auto tuple = [](const std::string& own, size_t n) {
+    std::string result = "(" + own;
+
+    for(size_t i = 0; i < n; i++)
+      result += ", Bool";
+
+    return result + ")";
+  };
+
+  std::vector<std::string> both = cases_with_pieces("N1", 16, 32, false);
+  std::vector<std::string> more = cases_with_pieces("N2", 16, 32, false);
+  both.insert(both.end(), more.begin(), more.end());
+
+  // 16 * 32 is the limit, and 19 * 27 is one more.
+  std::vector<std::string> over = cases_with_pieces("N1", 19, 27, false);
+  std::string all = "(N1";
+
+  for(size_t i = 0; i < 46; i++)
+    all += ", _";
+
+  std::vector<std::string> over_then_all = over;
+  over_then_all.push_back(all + ")");
+  std::vector<std::string> over_then_else = over_then_all;
+  over_then_else.push_back("else");
+
+  std::vector<std::string> over_or_else = over;
+  over_or_else.push_back("else");
+  std::vector<std::string> one_more = cases_with_pieces("N1", 16, 32, false);
+  std::string n3 = "(N3", params;
+
+  for(size_t i = 0; i < 48; i++)
+  {
+    n3 += ", _";
+    params += ", T";
+  }
+
+  one_more.push_back(n3 + ")");
+
+  // The constraint of a type parameter with too many alternatives.
+  std::string defs = cover_defs, x = "(X0", y = "(Y0";
+
+  for(int i = 0; i < 33; i++)
+  {
+    std::string n = std::to_string(i);
+    defs += "trait val X" + n + "\ntrait val Y" + n + "\n";
+    x += (i == 0) ? "" : (" | X" + n);
+    y += (i == 0) ? "" : (" | Y" + n);
+  }
+
+  DO(check_matches(defs, {
+    {"[T: (" + x + ") & " + y + "))]", "(T, E)", {"(let t: X0, _)", "(_, N1)"},
+      not_exhaustive, true},
+    {"", "(" + tuple("N1", 48) + " | " + tuple("N2", 48) + ")", both, ""},
+    {"", tuple("N1", 46), over, not_exhaustive, true},
+    {"", tuple("N1", 46), over_or_else, ""},
+    // The same as the first one with one more piece, for the N3.
+    {"", tuple("(N1 | N3)", 48), one_more, not_exhaustive, true},
+    // The two values of Bool are different types for a type parameter too.
+    {"[T: Bool]", "(N1" + params + ")", cases_with_pieces("N1", 16, 32, false),
+      ""},
+    // The pieces that a case leaves as they are count too, in any order.
+    {"", tuple("N1", 67), cases_that_split_one_piece(0, 0), not_exhaustive,
+      true},
+    {"", tuple("N1", 67), cases_that_split_one_piece(15, 14), not_exhaustive,
+      true},
+    // Another order needs fewer pieces.
+    {"", tuple("N1", 46), cases_with_pieces("N1", 19, 27, true), ""},
+    // A case can take all of the pieces that were too many.
+    {"", tuple("N1", 46), over_then_all, ""},
+    {"", tuple("N1", 46), over_then_else, unreachable_else},
+    // Another member of the operand has no case, whatever the limit.
+    {"", "(" + tuple("N1", 46) + " | N2)", over, not_exhaustive, false},
+    {"", "(" + tuple("N1", 46) + " | (N2, N3))", over, not_exhaustive, false}
+  }));
+}
+
+// In the last match, the guard of the first case gets the iso as a ref, and a
+// later case can bind the same object as an iso. That's an error.
+TEST_F(MatchTypeTest, MatchOnLargeTupleOfIsos)
+{
+  const char* defs =
+    "class C\n"
+    "class D\n"
+    "primitive Keep\n"
+    "  fun apply(c: C ref): Bool => true\n";
+  std::string operand = tuple_with(9, 0, "(C iso | D iso)", "(C iso | D iso)", 0,
+    "");
+  std::string c = tuple_with(9, 0, "let c: C iso", "_", 0, "");
+  std::string d = tuple_with(9, 0, "let d: D iso", "_", 0, "");
+  std::string keep = tuple_with(9, 0, "let r: C ref", "_", 0, "") +
+    " if Keep(r)";
+
+  DO(check_matches(defs, {
+    {"", operand, {c, d}, ""},
+    {"", operand, {c}, not_exhaustive},
+    {"", operand, {keep, c, d},
+      "this case can bind an element of the match operand as C iso"}
+  }));
+}
+
+// Compares the check with a list of all values. It tries every two cases, and
+// every three cases whose elements are N3, _ or E.
+TEST_F(MatchTypeTest, ExhaustivenessOfSmallTuplesAgreesWithAllValues)
+{
+  const char* patterns[] = {"N1", "N2", "N3", "_", "let _: E"};
+  const int values[] = {1, 2, 4, 7, 3}; // A bit for each of N1, N2 and N3.
+  const int count = 25; // The number of patterns for the two elements.
+  std::vector<match_answer_t> matches;
+
+  auto pattern = [&](int c, bool nested) {
+    std::string first = patterns[c / 5];
+    std::string second = patterns[c % 5];
+    return nested ? "((" + first + ", _), " + second + ")" :
+      "(" + first + ", " + second + ")";
+  };
+
+  // The values that a case takes, with a bit for each of the nine.
+  auto takes = [&](int c) {
+    int result = 0;
+
+    for(int v = 0; v < 9; v++)
+    {
+      if(((values[c / 5] >> (v / 3)) & 1) && ((values[c % 5] >> (v % 3)) & 1))
+        result |= 1 << v;
+    }
+
+    return result;
+  };
+
+  auto add = [&](const std::vector<int>& chosen, bool nested) {
+    const char* element = "(N1 | N2 | N3)";
+    match_answer_t m = {"", nested ?
+      "((" + std::string(element) + ", " + element + "), " + element + ")" :
+      "(" + std::string(element) + ", " + element + ")", {}, not_exhaustive};
+    int taken = 0;
+
+    for(size_t i = 0; i < chosen.size(); i++)
+    {
+      m.cases.push_back(pattern(chosen[i], nested));
+      bool before = taken == 511;
+      taken |= takes(chosen[i]);
+
+      if(before)
+        m.error = unreachable_case;
+      else if(taken == 511)
+        m.error = "";
+    }
+
+    matches.push_back(m);
+  };
+
+  // N3, _ and E.
+  auto choice = [](int c) { return ((c / 3) + 2) * 5 + (c % 3) + 2; };
+
+  for(int a = 0; a < count; a++)
+  {
+    for(int b = 0; b < count; b++)
+    {
+      add({a, b}, true);
+      add({a, b}, false);
+    }
+  }
+
+  for(int a = 0; a < 9; a++)
+  {
+    for(int b = 0; b < 9; b++)
+    {
+      for(int c = 0; c < 9; c++)
+        add({choice(a), choice(b), choice(c)}, ((a + b + c) % 2) == 0);
+    }
+  }
+
+  DO(check_matches(cover_defs, matches));
 }
 
 TEST_F(MatchTypeTest,
@@ -8519,10 +9162,12 @@ TEST_F(MatchTypeTest, CaptureOfLargeTupleSplitsTheElementThatMatters)
   {
     for(int at : {0, n / 2, n - 1})
     {
-      for(int variant = 0; variant < 4; variant++)
+      for(int variant = 0; variant < 16; variant++)
       {
         bool covered = (variant & 1) == 0;
         bool nested = (variant & 2) != 0;
+        bool inner = (variant & 4) != 0;
+        bool alias = (variant & 8) != 0;
         std::string operand, cover, unique;
 
         auto element = [&](const char* type) {
@@ -8539,11 +9184,29 @@ TEST_F(MatchTypeTest, CaptureOfLargeTupleSplitsTheElementThatMatters)
           unique += sep + ((i != at) ? "Any box" : element("T2 iso"));
         }
 
-        std::string src = "trait T1\ntrait T2\nclass C is (T1 & T2)\n"
+        std::string src = "trait T1\ntrait T2\nclass C is (T1 & T2)\n";
+
+        // The large tuple can be an element of another one, an alias, or both.
+        for(auto& t : {std::make_pair(&operand, "Operand"),
+          std::make_pair(&cover, "Cover"), std::make_pair(&unique, "Unique")})
+        {
+          *t.first += ")";
+
+          if(alias)
+          {
+            src += "type " + std::string(t.second) + " is " + *t.first + "\n";
+            *t.first = t.second;
+          }
+
+          if(inner)
+            *t.first = "(((U32 | U64), " + *t.first + "), U16)";
+        }
+
+        src +=
           "primitive P\n"
-          "  fun f(x: " + operand + ")) =>\n"
+          "  fun f(x: " + operand + ") =>\n"
           "    match x\n"
-          "    | let y: (" + cover + ") | " + unique + ") | U8) => None\n"
+          "    | let y: (" + cover + " | " + unique + " | U8) => None\n"
           "    end";
         SCOPED_TRACE(src);
 
@@ -8559,6 +9222,61 @@ TEST_F(MatchTypeTest, CaptureOfLargeTupleSplitsTheElementThatMatters)
       }
     }
   }
+}
+
+// The first member differs from the operand only in an element that can't be
+// split. The element that matters is one that the other members differ in.
+TEST_F(MatchTypeTest, CaptureOfNestedTupleLooksAtEachMember)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "class C is (T1 & T2)\n"
+    "class D is T3\n"
+    "type E is (C ref | U8)\n"
+    "primitive P\n"
+    "  fun f(x: (((T3 box, E, E, E, E, E, E, E, E, E), U8) | None)) =>\n"
+    "    match x\n"
+    "    | let y: (\n"
+    "      ((D box, Any box, Any box, Any box, Any box, Any box, Any box,\n"
+    "        Any box, Any box, Any box), U8) |\n"
+    "      ((Any box, Any box, Any box, Any box, Any box, Any box, Any box,\n"
+    "        Any box, Any box, T1 box), U8) |\n"
+    "      ((Any box, Any box, Any box, Any box, Any box, Any box, Any box,\n"
+    "        Any box, Any box, T2 iso), U8) | U8) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// The target of an `as` can have an alias of a union with tuples of different
+// sizes.
+TEST_F(MatchTypeTest, AsWithAliasOfTuplesOfDifferentSizes)
+{
+  const char* defs =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "class D\n"
+    "class E\n"
+    "class F\n"
+    "type Pairs is ((C, C) | (A box, C, B) | (A box, C, C))\n"
+    "type Pair is (C, C)\n"
+    "primitive P\n";
+
+  std::string valid = std::string(defs) +
+    "  fun f(x: ((A box, C, (B | C)) | (C, C) | None)) ? =>\n"
+    "    x as ((A ref, C, (B | C)) | Pairs)\n";
+  TEST_COMPILE(valid.c_str());
+  TearDown();
+  SetUp();
+
+  // No member of the target can match the first tuple.
+  std::string invalid = std::string(defs) +
+    "  fun f(x: ((A box, C, (E | F)) | (C, C))) ? =>\n"
+    "    x as ((A ref, D, (E | F)) | Pair)\n";
+  TEST_ERRORS_1(invalid.c_str(), "this capture violates capabilities");
 }
 
 // One split isn't enough here: T1 box covers T2 iso only for each type of the

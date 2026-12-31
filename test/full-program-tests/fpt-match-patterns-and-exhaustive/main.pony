@@ -37,4 +37,5 @@ actor Main
     MP34Run(out)
     MP35Run(out)
     MP37Run(out)
+    MP38Run(out)
     out.print_all(env.out)
