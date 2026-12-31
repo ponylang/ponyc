@@ -272,10 +272,14 @@ after all samples run.
 
 ### Regression persistence
 
-When a property test fails, the failing input's choice sequence is
-saved to `.ponytest/<property-name>.choices`. On the next
-run, the saved regression replays first: if it still fails, the test
-fails immediately; if it passes, the saved regression is cleared.
+For a named property, PonyTest saves the choices that produced a
+failing input in `.ponytest/` by default. It needs at least one
+recorded choice. Inline properties have no name and skip persistence.
+
+On the next run, PonyTest replays saved inputs first. It skips any
+replay it identifies as stale. If a replay fails, PonyTest stops
+testing that property and keeps all its saved inputs. Otherwise it
+clears them after the last replay.
 
 Set `PONYTEST_NO_DB=1` to disable persistence entirely, or
 `PONYTEST_DB_DIR=path` to change the storage directory.
