@@ -16,7 +16,7 @@ For user documentation — installation and editor configuration — see the [po
 | **[Hover][spec-hover]** | Additional information is shown for: entities, methods, fields, local variables and references. |
 | **[Signature Help][spec-signature-help]** | Parameter hints are shown when the cursor is inside a call expression, with the active parameter highlighted. Includes the method's docstring when present. Requires the file to be saved — signature help is not available while the file has unsaved edits. |
 | **[Go To Definition][spec-definition]** | For most language constructs, you can go from a reference to its definition. |
-| **[Go to Implementation][spec-implementation]** | Find the bodies of a trait or interface method in the compiled workspace. The search follows explicit `is` clauses, including indirect ones. It lists each inherited default once. If you change which body a type inherits, save a `.pony` file in each dependent package so `pony-lsp` recompiles it. This includes changes to `is` clauses, overrides, signatures and guards. |
+| **[Go to Implementation][spec-implementation]** | Find the bodies of a trait or interface method in the compiled workspace. The search follows `is` clauses, including indirect ones. For an interface, it also finds types that have its methods without an `is` clause, except structs and lambdas. A generic type or interface matches if some type arguments make it match. Each inherited default is listed once. See [Missing implementations](#missing-implementations). |
 | **[Go To Declaration][spec-declaration]** | Navigate from a reference to the declaration site of a symbol. |
 | **[Go To Type Definition][spec-type-definition]** | Navigate to the type definition of the symbol under the cursor. |
 | **[Document Symbols][spec-document-symbols]** | pony-lsp provides a list of available symbols for each opened document. |
@@ -50,6 +50,12 @@ For user documentation — installation and editor configuration — see the [po
 [spec-call-hierarchy]: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_prepareCallHierarchy
 
 New features are actively being added. Contributions are welcome — we are happy to provide help and guidance.
+
+### Missing implementations
+
+Go to Implementation uses the last compilation of each package. If you change which body a type inherits, save a `.pony` file in each dependent package so `pony-lsp` recompiles it. This includes changes to `is` clauses, overrides, signatures and guards.
+
+To match a type that has no `is` clause for the interface, `pony-lsp` needs a compiled program that has both types. If their packages don't use each other, open a file in a package that uses both. After you change a package in that program, save a `.pony` file in the package that uses both. A match can also be missing if the compiler can't find type arguments that work. The search doesn't look for types that match a lambda type.
 
 ## Settings
 

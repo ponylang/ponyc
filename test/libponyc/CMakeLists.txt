@@ -57,6 +57,7 @@ add_executable(libponyc.tests
     iftype.cc
     inherited_literal.cc
     inherited_literal_compile.cc
+    implements.cc
     inline_remaining_alloc.cc
     isect.cc
     isect_call.cc

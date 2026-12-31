@@ -72,6 +72,79 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
         _step({(c) => c.finish() }, [])
         _step({(c) => c.implementation("a/main.pony", 3) }, ["empty"])
       ])
+    let gives_u32 = "class Match\n  fun value(): U32 => 1\n"
+    let gives_string = "class Match\n  fun value(): String => \"\"\n"
+    let wants_u32 = "interface Wants\n  fun value(): U32\n"
+    let wants_string = "interface Wants\n  fun value(): String\n"
+    let user = "use \"../a\"\nuse \"../b\"\nclass User\n"
+    let user_again: String = user + "class Again\n"
+    _test(
+      test,
+      "implementation/structural",
+      [ _step({(c) => c.write("a/main.pony", wants_u32) }, [])
+        _step({(c) => c.write("b/main.pony", gives_u32) }, [])
+        _step({(c) => c.write("c/main.pony", user) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        // No compiled program has both types yet.
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["empty"])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["b/main.pony:1"])
+        // The program of `c` still has the old interface.
+        _step({(c) => c.save("a/main.pony", wants_string) }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["empty"])
+        _step({(c) => c.save("b/main.pony", gives_string) }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["empty"])
+        _step({(c) => c.save("c/main.pony", user_again) }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["b/main.pony:1"])
+        // The program of `c` doesn't have the new file of `b`.
+        _step({(c) => c.write("b/more.pony", "primitive More\n") }, [])
+        _step({(c) => c.save("b/main.pony", gives_string) }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["empty"])
+        _step({(c) => c.save("c/main.pony", user) }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["b/main.pony:1"])
+        // It still has the file that `b` no longer has.
+        _step({(c) => c.delete("b/more.pony") }, [])
+        _step({(c) => c.save("b/main.pony", gives_string) }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["empty"])
+      ])
+    let gives_default = "trait Gives\n  fun value(): U32 => 1\n"
+    let gives_other = "trait Gives\n  fun value(): String => \"\"\n"
+    let inherits: String =
+      "use \"../a\"\nuse \"../b\"\nclass Match is Gives\n"
+    let inherits_again: String = inherits + "class Again\n"
+    _test(
+      test,
+      "implementation/structural_inherited",
+      [ _step({(c) => c.write("a/main.pony", wants_u32) }, [])
+        _step({(c) => c.write("b/main.pony", gives_other) }, [])
+        _step({(c) => c.write("c/main.pony", inherits) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["empty"])
+        _step({(c) => c.save("b/main.pony", gives_default) }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("c/main.pony", inherits_again) }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["b/main.pony:1"])
+        // `Match` and `Wants` haven't changed, but what `Match` inherits has.
+        _step({(c) => c.save("b/main.pony", gives_other) }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.implementation("a/main.pony", 1) }, ["empty"])
+      ])
     let middle: String =
       "use \"../a\"\ntrait Mid is Left\n" +
         "trait Other is Left\n  fun value(): U32 => 2\n"
