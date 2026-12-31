@@ -2141,6 +2141,13 @@ static void joined_method_find_signatures(joined_method_t* joined,
   deferred_reification_t* method = joined->method;
   joined->signature = deferred_reify_method_def_apart(method, method->ast,
     whole, opt);
+
+  if(method->others == NULL)
+  {
+    joined->own = ast_dup(joined->signature);
+    return;
+  }
+
   joined->own = deferred_reify_own_def(method, whole, opt);
 
   for(deferred_other_t* o = method->others; o != NULL; o = o->next)
