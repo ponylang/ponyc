@@ -6,6 +6,9 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Accept a match on a type parameter that is constrained by another one ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
+- Accept a union of one concrete type as a type argument that has to be concrete ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
+- Fix slow compilation of programs with type aliases that use each other many times ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
 - Fix capability checks on unions with redundant members ([PR #9634](https://github.com/ponylang/ponyc/pull/9634))
 - Fix non-transitive interface subtyping that could call the wrong method or crash ([PR #9599](https://github.com/ponylang/ponyc/pull/9599))
 - Merge `this` capability for `fun box` calls on generic unions and type parameters ([PR #9605](https://github.com/ponylang/ponyc/pull/9605))
@@ -889,6 +892,9 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Keep all members of a union that you write ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
+- Report an error if `ponyc` can't decide on the type of an expression ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
+- Reject an object literal that provides a type alias for a union ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
 - Reject types that are only ephemeral for some type arguments ([PR #9634](https://github.com/ponylang/ponyc/pull/9634))
 - Use all distinct types in a union to infer lambdas and array literals ([PR #9634](https://github.com/ponylang/ponyc/pull/9634))
 - Keep all members of a type alias when inferring type arguments ([PR #9634](https://github.com/ponylang/ponyc/pull/9634))
