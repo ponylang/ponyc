@@ -178,6 +178,10 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
       | StepReject =>
         _engine.reset_rnd()
         _consecutive_rejections = _consecutive_rejections + 1
+        if _failed_at_step isnt None then
+          _pass = false
+          return
+        end
         if _consecutive_rejections > _params.max_generator_retries then
           _engine.report_health_checks(_logger)
           _pass = false
@@ -189,10 +193,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
           return
         end
         _current_sample = _current_sample + 1
-        if _current_sample >= _params.num_samples then
-          return
-        end
-        run_sample(h)
+        // The runner gives the next attempt its own sample ID.
         return
       | StepFail =>
         _step_errored = true
@@ -223,6 +224,8 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     | None =>
       _sample_repr_str = ""
     end
+
+  fun sample_rejected(): Bool => _consecutive_rejections > 0
 
   fun ref last_sample_passed(): Bool => _pass
 
@@ -374,7 +377,9 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
   fun ref is_shrinking(): Bool => _shrinking
 
   fun ref sample_repr(): String =>
-    if _shrinking then
+    if sample_rejected() then
+      _format_sample_repr(_failed_at_step)
+    elseif _shrinking then
       _shrink_failed_repr
     else
       _sample_repr_str

@@ -55,7 +55,10 @@ class val PropertyHelper
     Call with different labels to track multiple independent
     objectives. To minimize, negate the score.
 
-    A NaN score fails the property. Infinite scores order normally.
+    A NaN score on a generated sample fails the property.
+    Infinite scores order normally.
+    If a stateful property rejects a generated sample with `StepReject`,
+    PonyTest discards the scores from that sample, including NaN.
     """
     _h._property_target(score, label, _sample_id)
 

@@ -8,15 +8,18 @@ actor \nodoc\ _SampleReporter is TestReporter
   let _h: TestHelper
   let _visits: Array[String] val
   let _errors: Array[String] val
+  let _forbidden: String
 
   new create(
     h: TestHelper,
     visits: Array[String] val,
-    errors: Array[String] val = recover val Array[String] end)
+    errors: Array[String] val = recover val Array[String] end,
+    forbidden: String = "")
   =>
     _h = h
     _visits = visits
     _errors = errors
+    _forbidden = forbidden
 
   be test_started(name: String) => None
   be test_complete(result: TestResult) => None
@@ -33,6 +36,9 @@ actor \nodoc\ _SampleReporter is TestReporter
       _h.assert_array_eq[String](_visits, visits, log)
       for msg in _errors.values() do
         _h.assert_eq[USize](1, log.count(msg), msg + "\n" + log)
+      end
+      if _forbidden.size() > 0 then
+        _h.assert_false(log.contains(_forbidden), log)
       end
       let timeout = "Test timed out without completing"
       _h.assert_eq[Bool](
@@ -461,23 +467,26 @@ class \nodoc\ iso _CheckSampleRun is UnitTest
   let _list: TestList tag
   let _visits: Array[String] val
   let _errors: Array[String] val
+  let _forbidden: String
 
   new iso create(
     suffix: String,
     list: TestList tag,
     visits: Array[String] val,
-    errors: Array[String] val = recover val Array[String] end)
+    errors: Array[String] val = recover val Array[String] end,
+    forbidden: String = "")
   =>
     _name = "async_action/" + suffix
     _list = list
     _visits = visits
     _errors = errors
+    _forbidden = forbidden
 
   fun name(): String => _name
 
   fun apply(h: TestHelper) =>
     h.long_test(10_000_000_000)
-    let reporter = _SampleReporter(h, _visits, _errors)
+    let reporter = _SampleReporter(h, _visits, _errors, _forbidden)
     PonyTest(_TestEnv(h, ["test"; "--verbose"]), _list, reporter)
 
 primitive \nodoc\ _OuterSuccess is TestList

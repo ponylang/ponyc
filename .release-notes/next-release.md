@@ -5743,7 +5743,7 @@ Code that passed a code-point generator whose range extends above 0x10FFFF will 
 
 `PropertyHelper.target` accepted NaN scores, which silently replaced the best entry in the target pool. Once a NaN was stored, the next score of any value replaced it, losing the original best choice sequence. A scoring function that returned `0/0` or the difference of two infinities was enough to break targeting for that label.
 
-A NaN score now fails the property with a diagnostic message naming the label. Infinite scores are unaffected — they compare normally.
+A NaN score on a generated sample now fails the property with a diagnostic message naming the label. If a stateful property rejects the sample with `StepReject`, PonyTest discards the scores from that sample, including NaN. Infinite scores are unaffected — they compare normally.
 
 ## Fix Generators.f64 and f32 producing NaN with infinite bounds
 

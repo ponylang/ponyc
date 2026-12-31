@@ -6,7 +6,20 @@ type StepResult[Cmd] is (Cmd | StepReject | StepFail)
 primitive StepReject
   """
   Returned from `step()` when a command is invalid for the current state.
-  The runner discards the sample and starts fresh.
+  If a generated sample has already failed, PonyTest reports the failure
+  and stops. This includes failed assertions and invariants from
+  earlier steps. In async mode, it also includes a failed action or
+  a call to `complete(false)`. PonyTest does not shrink or save a
+  rejected sample.
+
+  A retry starts without any actions, completions, coverage or target
+  scores from the rejected sample. PonyTest keeps the log and the
+  property timeout. Each attempt counts toward
+  `num_samples`. More than `max_generator_retries` consecutive rejections
+  fail the property, even on the last attempt. Otherwise PonyTest starts
+  a fresh sample if any attempts remain.
+
+  Return `StepFail` to report a failed step.
   """
 
 primitive StepFail
@@ -47,13 +60,13 @@ trait StatefulProperty[S, M, Cmd: Stringable val]
   `initial_model()`, draws a step count uniformly from
   [1, max_steps()], then for each step calls `step` to generate and
   execute a command, followed by `invariant` to check model-SUT
-  agreement. After all steps, `final_check` runs once. On failure, the
-  choice sequence is replayed with shrunken candidates.
+  agreement. After all steps, `final_check` runs once. PonyTest can
+  shrink a failing sample unless a step rejects it.
 
   `step()` returns `StepResult[Cmd]`. Return the command
   on success, `StepReject` when the command is invalid for the current
-  state (the sample is discarded), or `StepFail` when the system under
-  test breaks (triggers shrinking).
+  state, or `StepFail` when the system under test breaks. Rejecting a
+  generated sample cannot cancel an earlier failure.
 
   Factory methods must be deterministic: given the same starting point,
   they produce equivalent state. They are called once per sample and
@@ -104,13 +117,16 @@ trait StatefulProperty[S, M, Cmd: Stringable val]
 
     Return the command on success, `StepReject` when the command is
     invalid for the current state, or `StepFail` when the system under
-    test breaks. `StepReject` discards the sample and retries.
+    test breaks. Check the command before you make assertions about
+    its result. See `StepReject` for the retry rules.
     `StepFail` records the step and triggers shrinking.
     """
 
   fun invariant(ctx: StatefulContext[S, M] box, h: PropertyHelper): Bool =>
     """
     Checked after each step. Return `false` to fail the property.
+    A later `StepReject` in a generated sample preserves a failed
+    invariant and any failed assertions.
 
     The context is `box` (read-only). Use `h.assert_*` methods and
     chain with `and`:
