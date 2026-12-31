@@ -100,7 +100,18 @@ elseif(NOT CMAKE_BUILD_TYPE STREQUAL "debug" AND NOT CMAKE_BUILD_TYPE STREQUAL "
 endif()
 
 # We require LLVM, Google Test and Google Benchmark
-if(NOT PONY_CROSS_LIBPONYRT)
+if(PONY_CROSS_LIBPONYRT)
+    # The runtime doesn't use LLVM, but --ponyversion prints its version. A build
+    # of only the runtime can run without the LLVM libs, and then it's blank.
+    foreach(_lib lib lib64)
+        include("${CMAKE_SOURCE_DIR}/build/libs/${_lib}/cmake/llvm/LLVMConfigVersion.cmake"
+            OPTIONAL RESULT_VARIABLE _llvm_version_file)
+        if(_llvm_version_file)
+            set(LLVM_VERSION "${PACKAGE_VERSION}")
+            break()
+        endif()
+    endforeach()
+else()
     find_package(LLVM REQUIRED CONFIG PATHS "build/libs/lib/cmake/llvm" "build/libs/lib64/cmake/llvm" NO_DEFAULT_PATH)
 
     if(PONY_USE_LTO AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT MSVC
