@@ -1140,6 +1140,7 @@ else()
             COMMAND ${CMAKE_COMMAND} -DBIN=$<TARGET_FILE:libponyc.tests>
                 -DARGS=--gtest_shuffle -DGTEST=ON
                 -DWORKDIR=${_dir}
+                -DSTACK_BYTES=${PONY_COMPILER_STACK_SIZE}
                 -P ${CMAKE_SOURCE_DIR}/cmake/RunTest.cmake)
         set_tests_properties(${_name} PROPERTIES
             LABELS ci-core

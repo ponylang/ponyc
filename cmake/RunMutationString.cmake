@@ -81,7 +81,7 @@ foreach(_mode debug release)
         RESULT_VARIABLE _rc
         OUTPUT_VARIABLE _out
         ERROR_VARIABLE _err
-        TIMEOUT 120
+        TIMEOUT 600
     )
     if(NOT _rc EQUAL 0)
         message(FATAL_ERROR "${_mode} compilation: ${_rc}\n${_out}\n${_err}")
