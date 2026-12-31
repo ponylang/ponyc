@@ -164,14 +164,17 @@ bool declares_typeparam_named(ast_t* ast, const char* name, pass_opt_t* opt)
 }
 
 
-void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_opt_t* opt)
+static void add_scope_typeparams(typeparam_scope_t* scope, ast_t* t_params)
+{
+  for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p))
+    scope->params = astlist_append(scope->params, p);
+}
+
+
+void typeparam_scope_init(typeparam_scope_t* scope, ast_t* ast)
 {
   pony_assert(ast != NULL);
-
-  // Create params and args as TK_NONE, we'll change them if we find any type
-  // params
-  ast_t* params = out_params ? ast_from(ast, TK_NONE) : NULL;
-  ast_t* args = out_args ? ast_from(ast, TK_NONE) : NULL;
+  scope->params = NULL;
 
   // Find enclosing entity, or NULL if not within an entity
   ast_t* entity = ast;
@@ -197,23 +200,50 @@ void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_
   if(ast_in_type_field_init(ast))
     method = NULL;
 
-  // Collect type parameters defined on the entity (if within an entity)
   if(entity != NULL)
-  {
-    ast_t* entity_t_params = ast_childidx(entity, 1);
+    add_scope_typeparams(scope, ast_childidx(entity, 1));
 
-    for(ast_t* p = ast_child(entity_t_params); p != NULL; p = ast_sibling(p))
-      collect_type_param(p, params, args, opt);
-  }
+  scope->entity = entity;
+  scope->method = method;
+  scope->entity_count = astlist_length(scope->params);
 
-  // Collect type parameters defined on the method (if within a method)
   if(method != NULL)
-  {
-    ast_t* method_t_params = ast_childidx(method, 2);
+    add_scope_typeparams(scope, ast_childidx(method, 2));
 
-    for(ast_t* p = ast_child(method_t_params); p != NULL; p = ast_sibling(p))
-      collect_type_param(p, params, args, opt);
+  scope->method_count = astlist_length(scope->params) - scope->entity_count;
+
+  // A parameter type of a lambda can use the lambda's own type parameters.
+  for(ast_t* p = ast; (p != NULL) && (p != method) && (p != entity);
+    p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_PARAMS) && (ast_parent(p) != NULL) &&
+      (ast_id(ast_parent(p)) == TK_LAMBDA))
+      add_scope_typeparams(scope, ast_childidx(ast_parent(p), 2));
   }
+}
+
+
+void typeparam_scope_free(typeparam_scope_t* scope)
+{
+  astlist_free(scope->params);
+  scope->params = NULL;
+}
+
+
+void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_opt_t* opt)
+{
+  // Create params and args as TK_NONE, we'll change them if we find any type
+  // params
+  ast_t* params = out_params ? ast_from(ast, TK_NONE) : NULL;
+  ast_t* args = out_args ? ast_from(ast, TK_NONE) : NULL;
+
+  typeparam_scope_t scope;
+  typeparam_scope_init(&scope, ast);
+
+  for(astlist_t* p = scope.params; p != NULL; p = astlist_next(p))
+    collect_type_param(astlist_data(p), params, args, opt);
+
+  typeparam_scope_free(&scope);
 
   // A constraint can mention the type parameters being collected. Point it at
   // the new parameters.

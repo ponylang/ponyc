@@ -20,6 +20,29 @@ void remap_collected_typeparams(ast_t* ast, ast_t* params);
 void own_collected_typeparams(ast_t* params);
 
 
+/** The type parameters that are in scope at a node: first those of the
+ * enclosing entity, then those of the enclosing method. In a parameter type of
+ * a lambda, the lambda's own come last. The other parts of a lambda that can
+ * name its type parameters are only processed after it is an object literal,
+ * where they are type parameters of a method.
+ */
+typedef struct typeparam_scope_t
+{
+  // The enclosing entity and method, or NULL.
+  ast_t* entity;
+  ast_t* method;
+
+  astlist_t* params;
+
+  // How many of `params` belong to the entity, and how many to the method.
+  size_t entity_count;
+  size_t method_count;
+} typeparam_scope_t;
+
+void typeparam_scope_init(typeparam_scope_t* scope, ast_t* ast);
+
+void typeparam_scope_free(typeparam_scope_t* scope);
+
 /** Collect all type parameters that are in scope at the given node, for use in
  * an internally created anonymous type.
  *
@@ -37,11 +60,12 @@ void own_collected_typeparams(ast_t* params);
  * type and the type arguments to use on the create() call. The parameters are
  * rooted at a TK_TYPEPARAMS node and the arguments at a TK_TYPEARGS node. If
  * there are no type parameters in scope, then both produced nodes will be
- * TK_NONEs, which keeps our AST consistent. Each collected parameter's data
- * points at the parameter it was made from until own_collected_typeparams is
- * called on them. A parameter made from a copy, such as an inherited method's
- * or another literal's, records the constraint that the original was declared
- * with (typeparam_record_written).
+ * TK_NONEs, which keeps our AST consistent. Both have the order of `params` in
+ * typeparam_scope_t. Each collected parameter's data points at the parameter it
+ * was made from until own_collected_typeparams is called on them. A parameter
+ * made from a copy, such as an inherited method's or another literal's, records
+ * the constraint that the original was declared with
+ * (typeparam_record_written).
  */
 void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_opt_t* opt);
 

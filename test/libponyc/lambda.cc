@@ -1473,9 +1473,55 @@ TEST_F(LambdaTest, WrittenParameterTypeChoosesTheLambdaType)
     {"{[X: Any val](X, U8): U8} val", "{[X: Any val](U8, U16): U16} val",
       "{[Y: Any val, Z: Any val](x: Z, y) => y}", false,
       "a lambda parameter must specify"},
-    // A lambda type that names it isn't compared.
+    // The written type has a lambda type that names the lambda's type parameter.
     {"{[X: Any val]({(X)} val, U8): U8} val",
       "{[X: Any val]({(U8)} val, U16): U16} val",
+      "{[Y: Any val](x: {(Y)} val, y) => y}", false, NULL},
+    {"{[X: Any val]({(): X} val, U8): U8} val",
+      "{[X: Any val]({(): U8} val, U16): U16} val",
+      "{[Y: Any val](x: {(): Y} val, y) => y}", false, NULL},
+    {"{[X: Any val](Array[{(X)} val] val, U8): U8} val",
+      "{[X: Any val](Array[{(U8)} val] val, U16): U16} val",
+      "{[Y: Any val](x: Array[{(Y)} val] val, y) => y}", false, NULL},
+    {"{[X: Any val]({({(X)} val)} val, U8): U8} val",
+      "{[X: Any val]({({(U8)} val)} val, U16): U16} val",
+      "{[Y: Any val](x: {({(Y)} val)} val, y) => y}", false, NULL},
+    {"{[X: Any val](@{(X)}, U8): U8} val",
+      "{[X: Any val](@{(U8)}, U16): U16} val",
+      "{[Y: Any val](x: @{(Y)}, y) => y}", false, NULL},
+    {"{[X: Any val]({[Q: Any val](Q, X)} val, U8): U8} val",
+      "{[X: Any val]({[Q: Any val](Q, U8)} val, U16): U16} val",
+      "{[Y: Any val](x: {[Z: Any val](Z, Y)} val, y) => y}", false, NULL},
+    // The lambda type also names a type parameter of the method.
+    {"{[X: Any val]({(X): A} val, U8): U8} val",
+      "{[X: Any val]({(A): X} val, U16): U16} val",
+      "{[Y: Any val](x: {(Y): A} val, y) => y}", false, NULL},
+    // The lambda type names one of two type parameters, or one whose constraint
+    // names the other.
+    {"{[X: Any val, W: Any val]({(X): W} val, U8): U8} val",
+      "{[X: Any val, W: Any val]({(W): X} val, U16): U16} val",
+      "{[Y: Any val, Z: Any val](x: {(Y): Z} val, y) => y}", false, NULL},
+    {"{[X: Any val, W: Array[X] val]({(W)} val, U8): U8} val",
+      "{[X: Any val, W: Array[X] val]({(X)} val, U16): U16} val",
+      "{[Y: Any val, Z: Array[Y] val](x: {(Z)} val, y) => y}", false, NULL},
+    // The type parameter has no constraint, or one with a lambda type.
+    {"{[X]({(X)} val, U8): U8} val", "{[X]({(U8)} val, U16): U16} val",
+      "{[Y](x: {(Y)} val, y) => y}", false, NULL},
+    {"{[X: {(X)} val]({(X)} val, U8): U8} val",
+      "{[X: {(X)} val]({(U8)} val, U16): U16} val",
+      "{[Y: {(Y)} val](x: {(Y)} val, y) => y}", false, NULL},
+    // The lambda doesn't take every type argument of the first one.
+    {"{[X: Any val]({(X)} val, U8): U8} val",
+      "{[X: U16]({(X)} val, U16): U16} val",
+      "{[Y: U16](x: {(Y)} val, y) => y}", false, NULL},
+    // Neither type takes the written type.
+    {"{[X: Any val]({(U8)} val, U8): U8} val",
+      "{[X: Any val]({(U16)} val, U16): U16} val",
+      "{[Y: Any val](x: {(Y)} val, y) => y}", false,
+      "a lambda parameter must specify"},
+    // Both take the written type, so nothing chooses the type of `y`.
+    {"{[X: Any val]({(X)} val, U8): U8} val",
+      "{[X: Any val]({(X)} val, U16): U16} val",
       "{[Y: Any val](x: {(Y)} val, y) => y}", false,
       "a lambda parameter must specify"},
     // The iftype narrows A, and both branches name it.
@@ -1485,7 +1531,16 @@ TEST_F(LambdaTest, WrittenParameterTypeChoosesTheLambdaType)
     {"(Any val | {(U8): U8} box)", "{(U16): U16} box", "{(x: U8) => None} val",
       false, "function body isn't the result type"},
     {"(Any val | {(U8): U8} box)", "{(U16): U16} box",
-      "{(x: U8): None => None} val", false, NULL}
+      "{(x: U8): None => None} val", false, NULL},
+    {"(Any val | {[X: Any val]({(X)} val): U8} box)",
+      "{[X: Any val]({(U8)} val): U16} box",
+      "{[Y: Any val](x: {(Y)} val) => None} val", false,
+      "function body isn't the result type"},
+    // Nor from the other type.
+    {"{ref[X: Any val]({(X)} val): U8} val",
+      "{[X: Any val]({(U8)} val): U8} val",
+      "{[Y: Any val](x: {(Y)} val): U8 => let a: (this->K ref | None) = None; "
+      "1}", false, "can only use 'this' for a viewpoint in a box function"}
   };
 
   for(const auto& c : cases)
@@ -1518,6 +1573,61 @@ TEST_F(LambdaTest, WrittenParameterTypeChoosesTheLambdaType)
       }
     }
   }
+
+  // The lambda type names type parameters of the class, the method and the
+  // lambda.
+  TearDown();
+  SetUp();
+  DO(test_compile(
+    "class C[A: Any val]\n"
+    "  fun f[B: Any val]() =>\n"
+    "    let l: ({[X: Any val]({(X, B): A} val, U8): U8} val |\n"
+    "      {[X: Any val]({(B, X): A} val, U16): U16} val) =\n"
+    "      {[Y: Any val](x: {(Y, B): A} val, y) => y}\n",
+    "expr"));
+
+  // The constraint of the lambda's type parameter has a viewpoint of `this`.
+  TearDown();
+  SetUp();
+  DO(test_compile(
+    "class C\n"
+    "class Array2[A]\n"
+    "interface val I1\n"
+    "  fun box apply[X: Array2[this->C ref] box](f: {(X)} val, y: U8): U8\n"
+    "interface val I2\n"
+    "  fun box apply[X: Array2[this->C ref] box](f: {(U8)} val, y: U16): U16\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: (I1 | I2) =\n"
+    "      {[Y: Array2[this->C ref] box](x: {(Y)} val, y) => y}\n",
+    "expr"));
+
+  // Outside the guard, C[A] isn't valid. The type of `x` is then not valid for
+  // either interface, and the type of `w` chooses.
+  TearDown();
+  SetUp();
+  DO(test_compile(
+    "trait val R\n"
+    "class val C[T: R]\n"
+    "interface val I1[B: R]\n"
+    "  fun apply[X: C[B]](f: {(X)} val, w: U8, y: U8): U8\n"
+    "interface val I2[B: R]\n"
+    "  fun apply[X: C[B]](f: {(X)} val, w: U16, y: U16): U16\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() => None\n"
+    "  fun f[A: Any val]() iftype A <: R =>\n"
+    "    let l: (I1[A] | I2[A]) = {[Y: C[A]](x: {(Y)} val, w: U8, y) => y}\n",
+    "expr"));
+
+  // There is no method around a field initialiser.
+  TearDown();
+  SetUp();
+  DO(test_compile(
+    "class C[A: Any val]\n"
+    "  let l: ({[X: Any val]({(X): A} val, U8): U8} val |\n"
+    "    {[X: Any val]({(A): X} val, U16): U16} val) =\n"
+    "    {[Y: Any val](x: {(Y): A} val, y) => y}\n",
+    "expr"));
 
   // The error in a written type is reported once.
   TearDown();

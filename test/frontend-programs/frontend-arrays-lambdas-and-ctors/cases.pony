@@ -924,3 +924,22 @@ primitive AL20Run
     out.push("invariant-this-viewpoint", "smi=" +
       _run_mix[String val]("hi") + "," + f_val("lo") + "," +
       (f_iso_alias(s_tag) is s_tag).string())
+
+type AL21First is {[X: Any val]({(X): String} val, X, U8): String} val
+type AL21Second is {[X: Any val]({(U8): String} val, X, U16): String} val
+
+primitive AL21P
+  fun chosen(): (AL21First | AL21Second) =>
+    {[Y: Any val](show: {(Y): String} val, y: Y, n) =>
+      show(y) + "," + n.string() + "," + (n + 255).string()}
+
+primitive AL21Run
+  fun apply(out: _SyncOut) =>
+    let label = "lambda-typeparam-in-written-lambda-type"
+    match AL21P.chosen()
+    | let f: AL21First =>
+      out.push(label, f[U32]({(x: U32): String => x.string()}, 70000, 2))
+      out.push(label, f[String]({(x: String): String => x}, "text", 3))
+    else
+      out.push(label, "wrong type")
+    end

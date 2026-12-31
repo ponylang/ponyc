@@ -1410,11 +1410,12 @@ typedef struct lambdatype_t
   const char* i_name;
   const char* nice_name;
 
-  // For each type parameter of the enclosing entity and then of the enclosing
-  // method, whether the interface leaves it out.
+  // For each type parameter that typeparam_scope_init gives, whether the
+  // interface leaves it out.
   bool* drop_mask;
   size_t drop_count;
   size_t entity_tp_count;
+  size_t method_tp_end;
 
   bool bare;
   bool is_addressof;
@@ -1444,54 +1445,19 @@ static void read_lambdatype(pass_opt_t* opt, ast_t* ast, lambdatype_t* lt)
   bool is_addressof = (ast_parent(ast) != NULL) &&
     (ast_id(ast_parent(ast)) == TK_ADDRESS);
 
-  // Walk enclosing entity and method in collect_type_params order.
-  ast_t* entity = ast;
-
-  while(entity != NULL && ast_id(entity) != TK_INTERFACE &&
-    ast_id(entity) != TK_TRAIT && ast_id(entity) != TK_PRIMITIVE &&
-    ast_id(entity) != TK_STRUCT && ast_id(entity) != TK_CLASS &&
-    ast_id(entity) != TK_ACTOR && ast_id(entity) != TK_TYPE)
-  {
-    entity = ast_parent(entity);
-  }
-
-  ast_t* method = ast;
-
-  while(method != NULL && ast_id(method) != TK_FUN &&
-    ast_id(method) != TK_NEW && ast_id(method) != TK_BE)
-  {
-    method = ast_parent(method);
-  }
-
-  // A field initialiser isn't nested in the constructor it was copied into.
-  if(ast_in_type_field_init(ast))
-    method = NULL;
+  typeparam_scope_t scope;
+  typeparam_scope_init(&scope, ast);
+  ast_t* entity = scope.entity;
+  ast_t* method = scope.method;
 
   // Build a positional drop mask so the generated interface captures only the
   // enclosing type parameters that the lambda type references or that a type
   // parameter declared in it shadows, plus those that a retained parameter's
   // constraint references. A shadowed parameter stays so that the scope pass
   // reports the shadowing.
-  size_t entity_tp_count = 0;
-  size_t method_tp_count = 0;
-
-  if(entity != NULL)
-  {
-    ast_t* entity_tps = ast_childidx(entity, 1);
-
-    if(ast_id(entity_tps) == TK_TYPEPARAMS)
-      entity_tp_count = ast_childcount(entity_tps);
-  }
-
-  if(method != NULL)
-  {
-    ast_t* method_tps = ast_childidx(method, 2);
-
-    if(ast_id(method_tps) == TK_TYPEPARAMS)
-      method_tp_count = ast_childcount(method_tps);
-  }
-
-  size_t drop_count = entity_tp_count + method_tp_count;
+  size_t entity_tp_count = scope.entity_count;
+  size_t method_tp_end = entity_tp_count + scope.method_count;
+  size_t drop_count = astlist_length(scope.params);
   bool* drop_mask = NULL;
   ast_t** all_params = NULL;
 
@@ -1501,28 +1467,10 @@ static void read_lambdatype(pass_opt_t* opt, ast_t* ast, lambdatype_t* lt)
     all_params = (ast_t**)ponyint_pool_alloc_size(drop_count * sizeof(ast_t*));
     size_t idx = 0;
 
-    if(entity_tp_count > 0)
+    for(astlist_t* p = scope.params; p != NULL; p = astlist_next(p), idx++)
     {
-      ast_t* entity_tps = ast_childidx(entity, 1);
-
-      for(ast_t* p = ast_child(entity_tps); p != NULL; p = ast_sibling(p))
-      {
-        all_params[idx] = p;
-        drop_mask[idx] = true;
-        idx++;
-      }
-    }
-
-    if(method_tp_count > 0)
-    {
-      ast_t* method_tps = ast_childidx(method, 2);
-
-      for(ast_t* p = ast_child(method_tps); p != NULL; p = ast_sibling(p))
-      {
-        all_params[idx] = p;
-        drop_mask[idx] = true;
-        idx++;
-      }
+      all_params[idx] = astlist_data(p);
+      drop_mask[idx] = true;
     }
 
     for(size_t i = 0; i < drop_count; i++)
@@ -1584,13 +1532,14 @@ static void read_lambdatype(pass_opt_t* opt, ast_t* ast, lambdatype_t* lt)
 
   // Only an enclosing fun box's own method type parameters bind their this->
   // to this method; entity type parameters on an anonymous type can carry a
-  // this-> copied from an outer fun box.
+  // this-> copied from an outer fun box, and the this-> of a lambda's own type
+  // parameters is the lambda's.
   bool is_fun_box = (method != NULL) && (ast_id(method) == TK_FUN) &&
     (ast_id(ast_child(method)) == TK_BOX);
 
   if(is_fun_box)
   {
-    for(size_t i = entity_tp_count; !has_thistype && (i < drop_count); i++)
+    for(size_t i = entity_tp_count; !has_thistype && (i < method_tp_end); i++)
     {
       if(!drop_mask[i] &&
         type_contains_thistype(ast_childidx(all_params[i], 1)))
@@ -1632,6 +1581,8 @@ static void read_lambdatype(pass_opt_t* opt, ast_t* ast, lambdatype_t* lt)
   if(all_params != NULL)
     ponyint_pool_free_size(drop_count * sizeof(ast_t*), all_params);
 
+  typeparam_scope_free(&scope);
+
   lt->next = NULL;
   lt->ast = ast;
   lt->apply_cap = apply_cap;
@@ -1648,6 +1599,7 @@ static void read_lambdatype(pass_opt_t* opt, ast_t* ast, lambdatype_t* lt)
   lt->drop_mask = drop_mask;
   lt->drop_count = drop_count;
   lt->entity_tp_count = entity_tp_count;
+  lt->method_tp_end = method_tp_end;
   lt->bare = bare;
   lt->is_addressof = is_addressof;
   lt->has_thistype = has_thistype;
@@ -1782,7 +1734,7 @@ static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
     for(ast_t* p = ast_child(interface_t_params); p != NULL;
       p = ast_sibling(p), idx++)
     {
-      if((idx >= lt->entity_tp_count) && (idx < lt->drop_count) &&
+      if((idx >= lt->entity_tp_count) && (idx < lt->method_tp_end) &&
         !lt->drop_mask[idx])
         replace_thistype(p, opt);
     }
