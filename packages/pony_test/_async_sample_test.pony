@@ -383,6 +383,7 @@ class \nodoc\ iso _AsyncReplayProperty is Property[U8]
 
 primitive \nodoc\ _SampleCompletionTests is TestList
   fun tag tests(test: PonyTest) =>
+    _UnitActionTests.tests(test)
     let both: Array[String] val = ["visit A"; "visit B"]
     let pending: Array[String] val =
       [ "Long test, timeout 500000000"
@@ -490,6 +491,7 @@ primitive \nodoc\ _OuterSuccess is TestList
           h.for_all[U8](recover val Generators.unit[U8](42) end, params)(
             {(x, ph) => ph.log("visit") })?
           h.complete(true)
+          h.expect_action("late")
       end)
 
 primitive \nodoc\ _EmptyThenLong is TestList

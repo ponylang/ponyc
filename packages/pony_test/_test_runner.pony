@@ -23,6 +23,7 @@ actor _TestRunner
   embed _disposables: Array[DisposableActor] = Array[DisposableActor]
   var _pass: Bool = false
   var _fun_finished: Bool = false
+  var _unit_actions_done: Bool = false
   var _completed: Bool = false
   var _tearing_down: Bool = false
   var _unit_timer: (Timer tag | None) = None
@@ -144,7 +145,21 @@ actor _TestRunner
       return
     end
 
+    // Explicit success ends the unit work. The test can pass only
+    // after all registered properties pass.
+    if success then
+      _log("Complete(true) called", true)
+      _unit_actions_done = true
+      _expect_actions.clear()
+    end
     _complete_test(success)
+
+  be _check_unit_actions() =>
+    // An earlier action or property can finish before a queued
+    // expectation arrives. Only a unit timer covers all properties.
+    if _completed then return end
+    if (_unit_timer isnt None) and (_expect_actions.size() > 0) then return end
+    _complete_test(true)
 
   fun ref _cancel_properties() =>
     _property_queue.clear()
@@ -159,8 +174,6 @@ actor _TestRunner
     elseif _property_exec isnt None then
       // A registered property still has to report its own result.
       return
-    else
-      _log("Complete(true) called", true)
     end
 
     _cancel_property_timer()
@@ -187,6 +200,7 @@ actor _TestRunner
       _property_phase.expect_action(name, this)
       return
     end
+    if _unit_actions_done then return end
     _log("Action expected: " + name, true)
     _expect_actions.push(name)
 
@@ -214,6 +228,7 @@ actor _TestRunner
 
     if success then
       _log("Action completed: " + name, true)
+      if _unit_actions_done then return end
     else
       _log("Action failed: " + name, false)
       _complete_test(false)
@@ -228,7 +243,7 @@ actor _TestRunner
     end
 
     if _expect_actions.size() == 0 then
-      complete(true)
+      _check_unit_actions()
     end
 
   be dispose_when_done(
@@ -720,7 +735,11 @@ actor _TestRunner
   fun ref _finish_async_property(success: Bool) =>
     _property_phase = _PropertyIdle
     _property_exec = None
-    complete(success)
+    if success then
+      _check_unit_actions()
+    else
+      complete(false)
+    end
 
   fun ref _add_prop_action(name: String) =>
     _log("Action expected: " + name, true)
