@@ -25860,6 +25860,8 @@ The site includes the packages that the compiler loads and your `corral.json` li
 
 Use `--external include` to generate local pages for imports, `--external omit` to show external types as text, or `--external link` to link to published documentation from a web page. Without either new option, pony-doc continues to include imported packages.
 
+## Require custom pony-doc backends to implement `capabilities`
+
 If you implement a custom `Backend`, you now need to declare which modes it supports. For example, a backend that supports only local copies could previously implement just `generate`.
 
 ```pony
