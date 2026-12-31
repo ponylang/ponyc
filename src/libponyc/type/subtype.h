@@ -677,6 +677,18 @@ bool is_bare(ast_t* type, pass_opt_t* opt);
  */
 bool is_directly_bare(ast_t* type, pass_opt_t* opt);
 
+/**
+ * Whether `element`, an element of a tuple, is a bare type that is in `type`, a
+ * capability set without a type. Such a set is the bound of a type parameter
+ * that has no type in its constraint. A tuple with a bare type in it can be the
+ * type argument, but a bare type by itself can be one only for some builtin
+ * types. So could_overlap gives OVERLAP_NO for the bare type and the set, and
+ * is_matchtype rejects the bare type as a pattern for the set. A check of a
+ * tuple against the set has to skip such an element. The element is a val
+ * whatever capability the set has, because each bare type is a val.
+ */
+bool is_bare_element_in_cap_set(ast_t* element, ast_t* type, pass_opt_t* opt);
+
 // The name of the method of the bare lambda with the type `type`. NULL if
 // `type` isn't bare, or if it's only a bare lambda type, which doesn't say
 // which lambda it is. The method can have another name than `apply`, such as in

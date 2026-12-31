@@ -4586,6 +4586,9 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
   for(ast_t* child = ast_child(pattern); child != NULL;
     child = ast_sibling(child))
   {
+    if(is_bare_element_in_cap_set(child, operand, opt))
+      continue;
+
     matchtype_t r = is_x_match_x(operand, child, NULL, false, opt);
 
     if(r == MATCHTYPE_DENY_CAP)

@@ -1645,6 +1645,17 @@ class MS29Holder[A]
   new create(value': A) => value = consume value'
   fun any(): (this->A | None) => value
 
+class MS29Matcher[A: #read]
+  fun apply(value: A): String =>
+    match value
+    | (let f: MS29F, let n: U8 box) => "lambda " + f(n.u64()).string()
+    | (let f: @{(U64, U64): U64}, let n: U8 box) =>
+      "other lambda " + f(n.u64(), 1).string()
+    | (let s: MS29S box, let n: U8 box) => "struct " + n.string()
+    else
+      "no match"
+    end
+
 primitive MS29Run
   fun apply(out: _SyncOut) =>
     _structs(out, "struct-as-type-argument")
@@ -1694,3 +1705,12 @@ primitive MS29Run
     | (let f: MS29F, let n: U8) =>
       out.push(case_label, "match on a boxed tuple: " + f(n.u64() + 2).string())
     end
+
+    let matched = "match on a type parameter: "
+    out.push(case_label, matched + MS29Matcher[(MS29F, U8)]((twice, 8)))
+    let sum = @{(x: U64, y: U64): U64 => x + y}
+    out.push(case_label, matched +
+      MS29Matcher[(@{(U64, U64): U64}, U8)]((sum, 8)))
+    out.push(case_label, matched + MS29Matcher[(MS29S, U8)]((MS29S(1), 8)))
+    out.push(case_label, matched + MS29Matcher[(MS29F, String)]((twice, "8")))
+    out.push(case_label, matched + MS29Matcher[U8](8))

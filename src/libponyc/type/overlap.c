@@ -3374,19 +3374,6 @@ static overlap_t any_pairs(query_t* q, pairs_t* p)
   return r;
 }
 
-// Each child of `compound` against `other` (or `other` against each child).
-static void add_children(pairs_t* p, rel_t rel, ast_t* compound, ast_t* other,
-  bool compound_first)
-{
-  for(ast_t* c = ast_child(compound); c != NULL; c = ast_sibling(c))
-  {
-    if(compound_first)
-      pairs_add(p, rel, c, other);
-    else
-      pairs_add(p, rel, other, c);
-  }
-}
-
 static void add_elementwise(pairs_t* p, rel_t rel, ast_t* a, ast_t* b)
 {
   ast_t* x = ast_child(a);
@@ -5204,14 +5191,14 @@ static bool provides_trait(query_t* q, ast_t* def, ast_t* trait)
 }
 
 // Whether a nominal type `a` can't be a subtype of a nominal type `b` with
-// another definition, by rules that compare no types. A struct or a
-// `\nosupertype` type is a subtype of no other definition, except a capability
-// set without a type. No type is a subtype of a concrete type with another
-// definition. An interface is a subtype of no trait, even one that its provides
-// list names, and another type is a subtype of a trait only through its
-// provides list. A type is a subtype of an interface only when both are bare or
-// neither is, and when it has a method of a matching shape for each of the
-// interface's methods.
+// another definition, by rules that compare no types. The result is false if
+// `b` is a capability set without a type. A struct or a `\nosupertype` type is
+// a subtype of no other definition. No type is a subtype of a concrete type
+// with another definition. An interface is a subtype of no trait, even one that
+// its provides list names, and another type is a subtype of a trait only
+// through its provides list. A type is a subtype of an interface only when both
+// are bare or neither is, and when it has a method of a matching shape for each
+// of the interface's methods.
 //
 // A NO here holds only while subtype.c's is_part_sub_part,
 // is_nominal_sub_entity, is_nominal_sub_interface, is_struct_sub_trait,
@@ -5673,8 +5660,9 @@ static overlap_t sub_isect_or_union(query_t* q, ast_t* a, ast_t* b,
 // REL_OVERLAP. A tuple is an instance of no class, actor, primitive, struct
 // or trait, and has no methods, so only an interface that can have no
 // methods can hold it (never_empty), and only when each element relates to
-// that interface. A NO here holds only while subtype.c's
-// is_tuple_sub_nominal has the same rule.
+// that interface. With REL_OVERLAP, an element for which
+// is_bare_element_in_cap_set is true always does. A NO here holds only while
+// subtype.c's is_tuple_sub_nominal has the same rule.
 static overlap_t tuple_under_nominal(query_t* q, rel_t rel, ast_t* tuple,
   ast_t* nominal)
 {
@@ -5688,7 +5676,13 @@ static overlap_t tuple_under_nominal(query_t* q, rel_t rel, ast_t* tuple,
 
   pairs_t p;
   pairs_init(&p);
-  add_children(&p, rel, tuple, nominal, true);
+
+  for(ast_t* c = ast_child(tuple); c != NULL; c = ast_sibling(c))
+  {
+    if((rel != REL_OVERLAP) || !is_bare_element_in_cap_set(c, nominal, q->opt))
+      pairs_add(&p, rel, c, nominal);
+  }
+
   return all_pairs(q, &p);
 }
 

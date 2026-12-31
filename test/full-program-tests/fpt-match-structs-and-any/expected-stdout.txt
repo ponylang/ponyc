@@ -214,3 +214,8 @@ bare-lambda-as-type-argument: ReadSeq: 31
 bare-lambda-in-tuple-type-argument: field: 10
 bare-lambda-in-tuple-type-argument: match on a union: 12
 bare-lambda-in-tuple-type-argument: match on a boxed tuple: 14
+bare-lambda-in-tuple-type-argument: match on a type parameter: lambda 16
+bare-lambda-in-tuple-type-argument: match on a type parameter: other lambda 9
+bare-lambda-in-tuple-type-argument: match on a type parameter: struct 8
+bare-lambda-in-tuple-type-argument: match on a type parameter: no match
+bare-lambda-in-tuple-type-argument: match on a type parameter: no match

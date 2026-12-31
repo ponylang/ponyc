@@ -129,6 +129,70 @@ TEST_F(MatchFallthroughTest, TrnOperandGuardExposesRefThenVal)
   TEST_ERRORS_1(src.c_str(), conflict);
 }
 
+TEST_F(MatchFallthroughTest, BareLambdaInTypeArgumentExposesRefThenVal)
+{
+  // The type argument can be (F, U8). Then both cases can match.
+  for(const char* first : {"_", "let q: A"})
+  {
+    std::string src = with_prelude(
+      "type F is @{(U8): U8}\n"
+      "class G[A: #share]\n"
+      "  fun f(a: A, c: C iso) =>\n"
+      "    match (a, consume c)\n"
+      "    | (") + first + ", let r: C ref) if Keep(r) => None\n"
+      "    | ((let f': F, let n: Any tag), let v: C val) => None\n"
+      "    end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    TEST_ERRORS_1(src.c_str(), conflict);
+  }
+
+  std::string reversed = with_prelude(
+    "type F is @{(U8): U8}\n"
+    "class G[A: #share]\n"
+    "  fun f(a: A, c: C iso) =>\n"
+    "    match (a, consume c)\n"
+    "    | ((let f': F, let n: Any tag), let r: C ref) if Keep(r) => None\n"
+    "    | (let q: A, let v: C val) => None\n"
+    "    end");
+  TearDown();
+  SetUp();
+
+  TEST_ERRORS_1(reversed.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, BareLambdaInOperandExposesRefThenTypeParameter)
+{
+  // The type argument can be (F, C val). Then both cases can match.
+  std::string src = with_prelude(
+    "type F is @{(U8): U8}\n"
+    "class G[A: #share]\n"
+    "  fun f(v: ((F, C iso) | None)): (A | None) =>\n"
+    "    match consume v\n"
+    "    | (let f': F, let r: C ref) if Keep(r) => None\n"
+    "    | let q: A => consume q\n"
+    "    else None end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, BareLambdaIsNotTypeArgumentByItself)
+{
+  // The type argument can't be F, so no value matches both cases.
+  std::string src = with_prelude(
+    "type F is @{(U8): U8}\n"
+    "class G[A: #share]\n"
+    "  fun f(v: ((A, C iso) | (F, C iso))) =>\n"
+    "    match consume v\n"
+    "    | (let q: A, let r: C ref) if Keep(r) => None\n"
+    "    | (let f': F, let c: C val) => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
 TEST_F(MatchFallthroughTest, TupleElementExposureThenElementUse)
 {
   std::string src = with_prelude(
