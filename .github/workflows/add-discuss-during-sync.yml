@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Add "discuss during sync" label to active GH entity
-        uses: ponylang/github-labeler@0.1.0
-        with:
-          repo-token: ${{ secrets.PONYLANG_MAIN_API_TOKEN }}
-          add-labels: "discuss during sync"
+        uses: docker://ghcr.io/ponylang/github-labeler:0.1.0
+        env:
+          LABELER_TOKEN: ${{ secrets.PONYLANG_MAIN_API_TOKEN }}
+          LABELER_ADD: "discuss during sync"
