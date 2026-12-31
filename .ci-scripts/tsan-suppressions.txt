@@ -6,3 +6,9 @@
 # its atomics and reports races between memory operations inside it. Trials
 # have seen one, a memcpy and a memcmp both called from libcrypto.
 called_from_lib:libcrypto.so
+
+# LLVM isn't built with ThreadSanitizer either. This function copies from a
+# static table that the first caller fills in. The check that the table is
+# ready is compiled into LLVM, so ThreadSanitizer doesn't see it and reports a
+# race when two of ponylink's ThinLTO threads use the table.
+race:llvm::DWARFExpression::Operation::extract
