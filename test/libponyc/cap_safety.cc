@@ -10302,7 +10302,6 @@ TEST_F(CapSafetyTest, SuggestsConsumeOnlyForAValueThatCanBeConsumed)
     // The receiver of `addressof` can't be ephemeral.
     {"x", "fun f(x: C iso) => @any(addressof $.nonsendable)"},
 
-    // The layout of the tuple is wrong too.
     {"x", "fun f(x: ((C iso | D iso), U8)) =>\n"
       "    match $ | let y: ((C iso, U8) | (D iso, U8)) => None end"},
 
@@ -10401,7 +10400,7 @@ TEST_F(CapSafetyTest, SuggestsConsumeOnlyForAValueThatCanBeConsumed)
     suggested += hints;
   }
 
-  EXPECT_EQ((size_t)51, suggested);
+  EXPECT_EQ((size_t)52, suggested);
 }
 
 TEST_F(CapSafetyTest, PartialApplicationSuggestsConsumeAtTheReceiver)

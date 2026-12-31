@@ -37,4 +37,34 @@ other
 b3 4
 K5 6
 else
+7 true
+7 true/3
+narrow
+eq
+7
+7
+None true
+None true/3
+else
+eq
+else
+0
+8 false
+8 false/3
+narrow
+ne
+8
+8
+0
+4
+text true
+f
+5
+6
+else
+any
+true
+same
+bad combos 0
+bad texts 0 of 500
 bad 0

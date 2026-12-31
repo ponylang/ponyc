@@ -2102,6 +2102,28 @@ static member_check_t type_check(union_check_t* u, ast_t* type, bool in_bound,
   return r;
 }
 
+bool matchtype_element_can_matter(ast_t* tuple, size_t index, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_id(tuple) == TK_TUPLETYPE);
+  pony_assert(ast_id(pattern) == TK_UNIONTYPE);
+  ast_t* element = ast_childidx(tuple, index);
+
+  for(ast_t* member = ast_child(pattern); member != NULL;
+    member = ast_sibling(member))
+  {
+    bool holds_element = (ast_id(member) == TK_TUPLETYPE) &&
+      (ast_childcount(member) == ast_childcount(tuple)) &&
+      is_subtype(element, ast_childidx(member, index), NULL, opt);
+
+    if(!holds_element &&
+      (could_overlap(tuple, member, opt) != OVERLAP_NO))
+      return true;
+  }
+
+  return false;
+}
+
 member_check_t matchtype_check_members(ast_t* operand, ast_t* pattern,
   member_check_fn check, void* arg, ast_t** failed, pass_opt_t* opt)
 {
@@ -2271,6 +2293,36 @@ static element_t element_to_split(ast_t* type, ast_t** elem, ast_t** opened,
   }
 
   return found;
+}
+
+// Finds the union in the tuple `type` to take apart first when it's matched
+// against the union `pattern`: the first one in an element that can matter, or
+// else the first one. The order doesn't change the result of a walk that visits
+// every alternative, but the number of alternatives is limited.
+static ast_t* union_to_split(ast_t* type, ast_t* pattern, ast_t* first,
+  pass_opt_t* opt)
+{
+  size_t index = 0;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child), index++)
+  {
+    ast_t* found = NULL;
+    ast_t* opened = NULL;
+
+    if(ast_id(child) == TK_UNIONTYPE)
+      found = child;
+    else if(ast_id(child) == TK_TUPLETYPE)
+      element_to_split(child, &found, &opened, opt);
+
+    pony_assert(opened == NULL);
+
+    if((found != NULL) &&
+      matchtype_element_can_matter(type, index, pattern, opt))
+      return found;
+  }
+
+  return first;
 }
 
 // Whether walk_alternatives can take `operand` apart, or reports that it
@@ -2675,6 +2727,7 @@ static walk_t walk_alternatives(ast_t* operand, bool in_tuple, size_t* budget,
       } else if(changed) {
         w = walk_alternatives(copy, true, budget, m);
       } else if(e == ELEMENT_UNION) {
+        slot = union_to_split(copy, m->pattern, slot, m->opt);
         ast_t* elem = ast_dup(slot);
 
         for(ast_t* child = ast_child(elem);
@@ -5453,11 +5506,10 @@ static matchtype_t is_nominal_match_nominal(ast_t* operand, ast_t* pattern,
 static matchtype_t is_tuple_match_top_type(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  // A tuple matches an empty interface only when every element does. Unlike
-  // matching a tuple pattern, runtime matching tests one whole-tuple
-  // descriptor against the empty interface, so a rejecting element (such as a
-  // \nosupertype\ class, struct, or bare type) prevents any runtime match and
-  // beats a capability denial on another element.
+  // A tuple matches an empty interface only when every element does. So if an
+  // element rejects, such as a \nosupertype\ class, a struct or a bare type, no
+  // value of the tuple matches. That beats a capability denial on another
+  // element.
   ast_t* deny_child = NULL;
 
   for(ast_t* child = ast_child(operand); child != NULL;

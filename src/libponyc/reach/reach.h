@@ -246,6 +246,13 @@ struct reach_type_t
   uint32_t type_id;
   uint32_t vtable_size;
   bool can_be_boxed;
+
+  // For a tuple that isn't within Any, the tuple type of its values that are,
+  // or NULL if there are none: (U64, Bool) for ((U64 | N), Bool), where N is a
+  // \nosupertype\ class. A match binds such a value to an empty interface as
+  // that tuple, so it's reachable too. It's only set if an empty interface is
+  // reachable.
+  ast_t* within_any;
   bool is_trait;
 
   // Whether the program has nominal types with this reach type whose type
@@ -335,6 +342,9 @@ typedef struct reach_t
   // Each union of tuples that is stored in place, including those that are an
   // element of another one. Two that only differ in a ^ are both in the list.
   reach_stored_tuple_t* stored_tuples;
+
+  // Whether any reach type has within_any set.
+  bool any_within_any;
 
   // The methods made from default arguments. Their ASTs aren't in the program,
   // and each belongs to one written default argument.

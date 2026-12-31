@@ -1259,10 +1259,26 @@ static void split_type(size_t* work, ast_t* type, ast_t* taken, ast_t* in,
   } else {
     spend(work, comparison_work(type, taken));
 
-    if(!is_subtype_ignore_cap(type, taken, NULL, opt))
+    if(is_subtype_ignore_cap(type, taken, NULL, opt))
+    {
+      if(in != NULL)
+        add_copy(work, in, type);
+    }
+    else if((ast_id(type) == TK_TUPLETYPE) &&
+      ((ast_id(taken) == TK_NOMINAL) || (ast_id(taken) == TK_ISECTTYPE)) &&
+      is_top_type(taken, true, opt))
+    {
+      // An empty interface takes a tuple when it takes each element.
+      ast_t* each = ast_from(taken, TK_TUPLETYPE);
+
+      for(size_t i = ast_childcount(type); i > 0; i--)
+        add_copy(work, each, taken);
+
+      split_tuple(work, type, each, in, out, opt);
+      ast_free_unattached(each);
+    } else {
       add_copy(work, out, type);
-    else if(in != NULL)
-      add_copy(work, in, type);
+    }
   }
 }
 
@@ -3077,8 +3093,8 @@ static capcheck_t split_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
 }
 
 // `match_type` is the operand or a part of it: a tuple element, a member of a
-// union after unfolding aliases, a type from the bound of a type parameter or,
-// for a tuple, one combination of the types in its elements.
+// union after unfolding aliases, a type from the bound of a type parameter or a
+// tuple with some of its elements replaced by types that they can be.
 static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   ast_t* capture_type, bool is_as)
 {
@@ -3148,9 +3164,167 @@ static member_check_t check_ephemeral_member(ast_t* operand, ast_t* member,
   return MEMBER_FAIL;
 }
 
-// The limit on the combinations of element types that the capture check tries
-// for one tuple.
-#define MAX_CAPTURED_TUPLE_COMBINATIONS 256
+// The limit on the tuples that the capture check tries for one tuple in the
+// operand. It keeps the check from taking too long.
+#define MAX_CAPTURED_TUPLES 256
+
+// Returns types that together have every value of `element`, an element of a
+// tuple, as a union: the members of a union, or the bound of a type parameter
+// or of a viewpoint on one. A tuple gives one for each type that its first
+// element with such types can be. Returns NULL if there are none. Sets
+// `limited` to true if they can't be listed (see matchtype_bound).
+static ast_t* element_alternatives(ast_t* element, bool* limited,
+  pass_opt_t* opt)
+{
+  switch(ast_id(element))
+  {
+    case TK_UNIONTYPE:
+      return type_union_members(element);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(element);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = element_alternatives(unfolded, limited, opt);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      size_t index = 0;
+
+      for(ast_t* child = ast_child(element); child != NULL;
+        child = ast_sibling(child), index++)
+      {
+        ast_t* alternatives = element_alternatives(child, limited, opt);
+
+        if(alternatives == NULL)
+        {
+          if(*limited)
+            return NULL;
+
+          continue;
+        }
+
+        ast_t* result = ast_from(element, TK_UNIONTYPE);
+        ast_t* alternative;
+
+        while((alternative = ast_pop(alternatives)) != NULL)
+        {
+          ast_t* tuple = ast_dup(element);
+          ast_t* slot = ast_childidx(tuple, index);
+          ast_replace(&slot, alternative);
+          ast_append(result, tuple);
+        }
+
+        ast_free_unattached(alternatives);
+        return result;
+      }
+
+      return NULL;
+    }
+
+    default:
+    {
+      ast_t* bound = matchtype_bound(element, limited, opt);
+
+      if(bound == NULL)
+        return NULL;
+
+      ast_t* result = type_union_members(bound);
+      ast_free_unattached(bound);
+      return result;
+    }
+  }
+}
+
+static capcheck_t captured_type_cap(pass_opt_t* opt, ast_t* type,
+  ast_t* captures, bool is_as, ast_t** failed)
+{
+  switch(matchtype_check_members(type, captures, check_ephemeral_member,
+    &is_as, failed, opt))
+  {
+    case MEMBER_PASS: return CAPCHECK_PASS;
+    case MEMBER_FAIL: return CAPCHECK_FAIL;
+    case MEMBER_INDET: return CAPCHECK_INDET;
+  }
+
+  pony_assert(0);
+  return CAPCHECK_FAIL;
+}
+
+// Checks `tuple` with its elements, from `index` on, replaced by the types that
+// they can be. `whole` is the result for `tuple` itself, which didn't pass. An
+// element that can't change the result isn't replaced (see
+// matchtype_element_can_matter), and neither are those of a tuple that passes.
+//
+// `left` limits the work. A tuple counts against it unless it's split into two
+// or more others. When none is left, the result is CAPCHECK_INDET.
+static capcheck_t split_tuple_ephemeral_cap(pass_opt_t* opt, ast_t* tuple,
+  size_t index, ast_t* captures, capcheck_t whole, bool is_as, ast_t** failed,
+  size_t* left)
+{
+  size_t arity = ast_childcount(tuple);
+  ast_t* alternatives = NULL;
+
+  for(; (index < arity) && (alternatives == NULL); index++)
+  {
+    if(!matchtype_element_can_matter(tuple, index, captures, opt))
+      continue;
+
+    bool limited = false;
+    alternatives = element_alternatives(ast_childidx(tuple, index), &limited,
+      opt);
+
+    if(limited)
+    {
+      ast_free_unattached(alternatives);
+      return CAPCHECK_INDET;
+    }
+  }
+
+  if((alternatives == NULL) || (ast_childcount(alternatives) == 1))
+    (*left)--;
+
+  if(alternatives == NULL)
+    return whole;
+
+  // An alternative can have others itself, so look at this element again.
+  index--;
+  capcheck_t acc = CAPCHECK_PASS;
+
+  for(ast_t* alternative = ast_child(alternatives);
+    (alternative != NULL) && (acc != CAPCHECK_FAIL);
+    alternative = ast_sibling(alternative))
+  {
+    if(*left == 0)
+    {
+      acc = CAPCHECK_INDET;
+      break;
+    }
+
+    ast_t* part = ast_dup(tuple);
+    ast_t* element = ast_childidx(part, index);
+    ast_replace(&element, ast_dup(alternative));
+    capcheck_t result = captured_type_cap(opt, part, captures, is_as, failed);
+
+    if(result == CAPCHECK_PASS)
+      (*left)--;
+    else
+      result = split_tuple_ephemeral_cap(opt, part, index, captures, result,
+        is_as, failed, left);
+
+    acc = capcheck_all(acc, result);
+    ast_free_unattached(part);
+  }
+
+  ast_free_unattached(alternatives);
+  return acc;
+}
 
 // Checks each member of the operand, with its aliases of unions written out,
 // against the union `captures`. A member of `captures` that fails for a type of
@@ -3158,11 +3332,12 @@ static member_check_t check_ephemeral_member(ast_t* operand, ast_t* member,
 // it (see matchtype_check_members): the value is then bound with what the
 // covering member allows.
 //
-// A tuple is checked as a whole first. If it doesn't pass, each combination of
-// the types in its elements is checked by itself, because different members of
-// `captures` can cover the failing member for different combinations. A type
-// parameter, or a viewpoint on one, that doesn't pass as a whole is checked by
-// its bound (see bound_ephemeral_cap).
+// A tuple is checked as a whole first. If it doesn't pass, it's checked again
+// with an element replaced by each type that the element can be, because
+// different members of `captures` can cover the failing member for different
+// ones. A type parameter,
+// or a viewpoint on one, that doesn't pass as a whole is checked by its bound
+// (see bound_ephemeral_cap).
 //
 // The caller writes out the aliases of unions in `captures`. If `failed` isn't
 // NULL, a failure sets it to a member of `captures` that doesn't pass and isn't
@@ -3197,31 +3372,18 @@ static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
     return acc;
   }
 
-  member_check_t whole = matchtype_check_members(match_type, captures,
-    check_ephemeral_member, &is_as, failed, opt);
+  capcheck_t result = captured_type_cap(opt, match_type, captures, is_as,
+    failed);
 
-  if(whole == MEMBER_PASS)
+  if(result == CAPCHECK_PASS)
     return CAPCHECK_PASS;
-
-  capcheck_t result = (whole == MEMBER_INDET) ? CAPCHECK_INDET : CAPCHECK_FAIL;
 
   if(ast_id(match_type) != TK_TUPLETYPE)
     return bound_ephemeral_cap(opt, match_type, captures, result, is_as);
 
-  ast_t* tuples = expand_type_alternatives(match_type,
-    MAX_CAPTURED_TUPLE_COMBINATIONS, opt);
-
-  if(tuples == NULL)
-    return CAPCHECK_INDET;
-
-  // One combination has no unions left to split, so this ends.
-  if(ast_childcount(tuples) > 1)
-  {
-    result = union_ephemeral_cap(opt, tuples, captures, is_as, failed);
-  }
-
-  ast_free_unattached(tuples);
-  return result;
+  size_t left = MAX_CAPTURED_TUPLES;
+  return split_tuple_ephemeral_cap(opt, match_type, 0, captures, result, is_as,
+    failed, &left);
 }
 
 static capcheck_t capture_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
@@ -3816,264 +3978,6 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
   return r;
 }
 
-// Whether every element of the tuple type is a concrete type: a class, an
-// actor, a primitive, a struct, or a tuple of such types.
-static bool tuple_is_concrete(ast_t* tuple)
-{
-  for(ast_t* child = ast_child(tuple); child != NULL;
-    child = ast_sibling(child))
-  {
-    switch(ast_id(child))
-    {
-      case TK_TUPLETYPE:
-        if(!tuple_is_concrete(child))
-          return false;
-
-        break;
-
-      case TK_TYPEALIASREF:
-      case TK_ARROW:
-      {
-        // An alias means its body, and a viewpoint doesn't change what kind
-        // of type its right side is. Look at them as a one-element tuple.
-        ast_t* inner = (ast_id(child) == TK_ARROW) ?
-          ast_dup(ast_childidx(child, 1)) : typealias_unfold(child);
-
-        if(inner == NULL)
-          return false;
-
-        ast_t* wrapper = ast_from(child, TK_TUPLETYPE);
-        ast_append(wrapper, inner);
-        bool concrete = tuple_is_concrete(wrapper);
-        ast_free_unattached(wrapper);
-
-        if(!concrete)
-          return false;
-
-        break;
-      }
-
-      case TK_NOMINAL:
-        switch(ast_id((ast_t*)ast_data(child)))
-        {
-          case TK_CLASS:
-          case TK_ACTOR:
-          case TK_PRIMITIVE:
-          case TK_STRUCT:
-            break;
-
-          default:
-            return false;
-        }
-
-        break;
-
-      default:
-        return false;
-    }
-  }
-
-  return true;
-}
-
-// Whether a type parameter is an element of a tuple in `type`, or `type`
-// itself. A type argument of a nominal type doesn't count: it doesn't change
-// the layout of a value of that type.
-static bool has_typeparam_element(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEPARAMREF:
-      return true;
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(has_typeparam_element(child))
-          return true;
-      }
-
-      return false;
-
-    case TK_ARROW:
-      return has_typeparam_element(ast_childidx(type, 1));
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool r = has_typeparam_element(unfolded);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default:
-      return false;
-  }
-}
-
-// Whether `type` holds a type parameter or `this`, in a type argument too.
-static bool depends_on_context(ast_t* type)
-{
-  return type_has_typeparamref(type) || type_contains_thistype(type);
-}
-
-// Whether a pattern can bind the tuple type `tuple` of the match type as
-// `bind_type`, the type of the capture or of the eq parameter at `pattern`.
-// When it can't, reports an error if `report` is true.
-static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
-  ast_t* bind_type, ast_t* tuple, ast_t* match_expr, bool report)
-{
-  // When either type depends on a type parameter or `this`, the type arguments
-  // or the receiver decide whether the layouts agree. Code generation then
-  // converts the tuple where they don't (see static_capture in
-  // codegen/genmatch.c). An alias holds a type parameter or `this` only through
-  // its type arguments, so its body, which can be recursive, isn't searched.
-  if((bind_type == NULL) || is_typecheck_error(bind_type) ||
-    (tuple_is_concrete(tuple) &&
-      (depends_on_context(tuple) || depends_on_context(bind_type))) ||
-    (is_matchtype(tuple, bind_type, NULL, opt) == MATCHTYPE_REJECT))
-    return true;
-
-  // The subtype test accepts a type parameter in `bind_type` through its
-  // constraint, but a type argument can make the layouts differ.
-  if(!has_typeparam_element(bind_type) &&
-    is_subtype_ignore_cap(tuple, bind_type, NULL, opt))
-    return true;
-
-  if(!report)
-    return false;
-
-  errorframe_t frame = NULL;
-  ast_error_frame(&frame, pattern,
-    "the compiler can't yet match a whole tuple against a type that it isn't "
-    "a subtype of%s; match the tuple's elements",
-    (depends_on_context(tuple) || depends_on_context(bind_type)) ?
-      " for every type argument or receiver" : "");
-  ast_error_frame(&frame, pattern, "type to match: %s",
-    ast_print_type(bind_type, opt->strtab));
-  ast_error_frame(&frame, match_expr, "tuple type in the match type: %s",
-    ast_print_type(tuple, opt->strtab));
-  errorframe_report(&frame, opt->check.errors);
-  return false;
-}
-
-// A tuple can match a pattern's type through its elements without being a
-// subtype of it: for example, a tuple of unions against a union of tuples, or
-// against a narrower tuple. Reject a capture, a typed don't-care or a value
-// pattern that would bind such a tuple (ponylang/ponyc#7775). If only a type
-// argument supplies the tuple's type, there's no error here, and code
-// generation converts the tuple. `type` is the match type, or the part of it
-// that `pattern` is matched against. Reports only if `report` is true.
-static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
-  ast_t* type, ast_t* match_expr, bool report)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return true;
-
-      bool r = check_capture_tuple_layout(opt, pattern, unfolded, match_expr,
-        report);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        // One report for a pattern is enough.
-        if(!check_capture_tuple_layout(opt, pattern, child, match_expr,
-          report))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_ARROW:
-      return check_capture_tuple_layout(opt, pattern, ast_childidx(type, 1),
-        match_expr, report);
-
-    case TK_TUPLETYPE:
-      break;
-
-    default:
-      return true;
-  }
-
-  switch(ast_id(pattern))
-  {
-    case TK_NONE:
-    case TK_DONTCAREREF:
-      return true;
-
-    case TK_MATCH_CAPTURE:
-    case TK_MATCH_DONTCARE:
-      return check_tuple_binding(opt, pattern, ast_type(pattern), type,
-        match_expr, report);
-
-    case TK_SEQ:
-    {
-      ast_t* element = pattern_unwrap_seq(pattern);
-
-      if(element != pattern)
-        return check_capture_tuple_layout(opt, element, type, match_expr,
-          report);
-
-      break;
-    }
-
-    case TK_TUPLE:
-    {
-      if(ast_childcount(pattern) != ast_childcount(type))
-        return true;
-
-      ast_t* pattern_child = ast_child(pattern);
-      ast_t* type_child = ast_child(type);
-      bool ok = true;
-
-      while(pattern_child != NULL)
-      {
-        if(!check_capture_tuple_layout(opt, pattern_child, type_child,
-          match_expr, report))
-          ok = false;
-
-        pattern_child = ast_sibling(pattern_child);
-        type_child = ast_sibling(type_child);
-      }
-
-      return ok;
-    }
-
-    default: {}
-  }
-
-  // A value pattern binds the value as the parameter of its eq.
-  ast_t* param_type = make_pattern_type(opt, pattern, false);
-
-  if(param_type == NULL)
-    return true;
-
-  bool r = check_tuple_binding(opt, pattern, param_type, type, match_expr,
-    report);
-  ast_free_unattached(param_type);
-  return r;
-}
-
 static bool check_noalloc_value_pattern(ast_t* pattern, void* arg)
 {
   return check_noalloc_eq((pass_opt_t*)arg, pattern);
@@ -4099,8 +4003,7 @@ static bool accepts_consumed_operand(pass_opt_t* opt, ast_t* pattern,
 
   bool ok = (check_operand(opt, consumed, pattern_type, is_as, NULL) ==
     MATCHTYPE_ACCEPT) && (capture_soundness_cap(opt, pattern, pattern_type,
-    consumed, NULL, is_as, false, false) == CAPCHECK_PASS) &&
-    check_capture_tuple_layout(opt, pattern, consumed, match_expr, false);
+    consumed, NULL, is_as, false, false) == CAPCHECK_PASS);
   ast_free_unattached(consumed);
   return ok;
 }
@@ -4167,10 +4070,6 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     case MATCHTYPE_ACCEPT:
       if(capture_soundness_cap(opt, pattern, pattern_type, match_type,
         match_expr, is_as, true, false) != CAPCHECK_PASS)
-        ok = false;
-
-      if(!check_capture_tuple_layout(opt, pattern, match_type, match_expr,
-        true))
         ok = false;
 
       break;

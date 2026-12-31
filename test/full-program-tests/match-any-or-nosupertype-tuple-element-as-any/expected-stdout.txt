@@ -1,0 +1,10 @@
+any ((7,true),2)
+element (7,true)
+any ((7,true),2)
+any (((7,true),x),2)
+nosup n
+else
+first n
+nosup n
+any (text,2)
+second o
