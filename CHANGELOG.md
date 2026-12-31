@@ -875,6 +875,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Recover more constructor calls when the declared type is a type parameter ([PR #9669](https://github.com/ponylang/ponyc/pull/9669))
 - Fix valid matches rejected for a union with an `iso^` or `trn^` member ([PR #9684](https://github.com/ponylang/ponyc/pull/9684))
 - Include C headers in Windows archives ([PR #9692](https://github.com/ponylang/ponyc/pull/9692))
+- Fix false errors for a `match` on a tuple element read through a consumed `iso` or `trn` ([PR #9687](https://github.com/ponylang/ponyc/pull/9687))
 
 ### Added
 
