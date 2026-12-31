@@ -877,6 +877,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Include C headers in Windows archives ([PR #9692](https://github.com/ponylang/ponyc/pull/9692))
 - Fix false errors for a `match` on a tuple element read through a consumed `iso` or `trn` ([PR #9687](https://github.com/ponylang/ponyc/pull/9687))
 - Fix compiler crash when a variable without a type gets no value ([PR #9685](https://github.com/ponylang/ponyc/pull/9685))
+- Fix a crash and slow compiles with deeply nested type aliases ([PR #9700](https://github.com/ponylang/ponyc/pull/9700))
 
 ### Added
 
