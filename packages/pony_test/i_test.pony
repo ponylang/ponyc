@@ -418,9 +418,9 @@ class val TestHelper
 
     When you call `long_test`, PonyTest can finish the test automatically
     after all registered properties and expected actions finish.
-    Call `complete(true)` to stop waiting for the current actions.
-    PonyTest still waits for actions you register later while the
-    properties run.
+    Call `complete(true)` to stop waiting for unit actions. PonyTest
+    ignores later calls to `TestHelper.expect_action`. Each property
+    still waits for its own actions.
     """
     _runner.complete(success)
 
@@ -443,7 +443,7 @@ class val TestHelper
     Call this once for each action you register with `expect_action`.
     Completing the last action lets the test finish automatically once
     all registered properties pass. Call `complete(true)` to stop waiting
-    for the current actions. If the test times out, PonyTest lists only
+    for unit actions. If the test times out, PonyTest lists only
     the actions that are still pending.
 
     PonyTest matches actions by name. Use a different name for a new

@@ -23,6 +23,7 @@ actor _TestRunner
   embed _disposables: Array[DisposableActor] = Array[DisposableActor]
   var _pass: Bool = false
   var _fun_finished: Bool = false
+  var _unit_actions_done: Bool = false
   var _completed: Bool = false
   var _tearing_down: Bool = false
   var _unit_timer: (Timer tag | None) = None
@@ -143,9 +144,10 @@ actor _TestRunner
       return
     end
 
-    // An explicit request waives the current unit actions. The test
-    // can register more while its properties run.
-    if success and (_property_exec isnt None) then
+    // Explicit success ends the unit work. Registered properties
+    // still have to pass before the test can finish.
+    if success then
+      _unit_actions_done = true
       _expect_actions.clear()
     end
     _complete_test(success)
@@ -198,6 +200,7 @@ actor _TestRunner
       _property_phase.expect_action(name, this)
       return
     end
+    if _unit_actions_done then return end
     _log("Action expected: " + name, true)
     _expect_actions.push(name)
 

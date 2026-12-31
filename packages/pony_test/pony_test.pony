@@ -125,11 +125,10 @@ action or the last registered property finishes. It waits for both the
 actions you register with `TestHelper.expect_action` and the properties
 you register with `for_all`. The unit test timeout covers both.
 
-Call `TestHelper.complete(true)` to stop waiting for the current unit
-actions. All registered properties must still pass before the test can
-pass. PonyTest waits for any new unit actions you register while those
-properties run. Use `PropertyHelper.complete` to finish a single async
-sample.
+When you call `TestHelper.complete(true)`, PonyTest stops waiting for
+unit actions and ignores later calls to `TestHelper.expect_action`.
+All registered properties must still pass before the test can pass.
+Use `PropertyHelper.complete` to finish a single async sample.
 
 If the unit test has no timeout, each property can set its own timeout with
 `PropertyHelper.long_test`. A queued property can continue in async mode.

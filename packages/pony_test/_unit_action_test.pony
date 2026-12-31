@@ -29,7 +29,7 @@ primitive \nodoc\ _UnitActionTests is TestList
         ["visit A"],
         hold))
     test(_CheckSampleRun("unit_action_replaced", _UnitReplaced, both, late))
-    test(_CheckSampleRun("unit_action_late", _UnitLate, both, late))
+    test(_CheckSampleRun("unit_action_late", _UnitLate, both))
     test(_CheckSampleRun("unit_action_explicit", _UnitExplicit, both))
     test(_CheckSampleRun("unit_action_done", _UnitDone, both))
     test(
@@ -131,6 +131,7 @@ class \nodoc\ iso _UnitAction is UnitTest
     })?
     if (which is _UnitWaived) or (which is _UnitWaivedPropertyTimer) then
       h.complete(true)
+      h.expect_action("late")
       return
     end
     if (which is _UnitPending) or (which is _OnlyPropertyTimer) then return end
