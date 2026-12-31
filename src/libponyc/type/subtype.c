@@ -14619,6 +14619,28 @@ bool is_env(ast_t* type)
   return is_literal(type, "Env");
 }
 
+bool each_member_is(ast_t* type, bool (*is_type)(ast_t* type))
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = counted_unfold(type);
+    bool r = (unfolded != NULL) && each_member_is(unfolded, is_type);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(type) != TK_UNIONTYPE)
+    return is_type(type);
+
+  for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+  {
+    if(!each_member_is(m, is_type))
+      return false;
+  }
+
+  return true;
+}
+
 bool is_runtime_options(ast_t* type)
 {
   return is_literal(type, "RuntimeOptions");

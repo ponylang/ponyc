@@ -1380,6 +1380,14 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
   newref_target_cache_free(&target_cache);
   ast_free_unattached(w_type);
 
+  if(!told_type && type_union_is_undecided(type))
+  {
+    report_undecided_union(opt, ast, "element type of this array literal",
+      "write the element type, as in [as T: x; y]", type);
+    ast_free_unattached(type);
+    return false;
+  }
+
   if(!told_type && (ast_id(type) == TK_UNIONTYPE))
   {
     union_member_t kind;

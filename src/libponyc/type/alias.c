@@ -1168,7 +1168,8 @@ typedef enum
 
 // The type aliases that are elements of tuples, for one call of alias() or
 // consume_type(). A member of a union that is an alias counts too, because
-// `(P | None)` can be an element, and because `(P | (P, B))` uses `P` twice.
+// `(P | None)` can be an element, and because `(P | (P, B))` uses `P` twice. So
+// does an alias for a union in an intersection.
 // consume_type() puts the expansion of each of these aliases in the result, and
 // alias() does so for each one that changes, unless they repeat often
 // (alias_repeats_often). The size of the result would then double with each
@@ -1196,6 +1197,15 @@ typedef struct elements_t
   // In the first walk, the different elements counted. In the second walk, what
   // each different element became, as an element_form_t.
   alias_memo_t* found;
+
+  // Whether to run merge_same_members on a union with a member that changed.
+  // That checks subtypes, so it's false for a walk that a subtype check can
+  // start.
+  bool merges;
+
+  // The pairs that is_compat_type_with has come to. If the two types in a pair
+  // aren't compatible, the call gives NULL.
+  alias_memo_t* compatible;
 } elements_t;
 
 // Whether a second walk is in progress on this thread. An unfold in that walk
@@ -1211,7 +1221,9 @@ bool alias_keeping_elements()
 
 static elements_t elements_start()
 {
-  elements_t elements = {keeping_elements, false, false, 0, 0, NULL};
+  unfold_scope_begin();
+  elements_t elements =
+    {keeping_elements, false, false, 0, 0, NULL, false, NULL};
   return elements;
 }
 
@@ -1234,9 +1246,209 @@ static bool elements_restart(elements_t* elements)
 static void elements_finish(elements_t* elements)
 {
   alias_memo_free(elements->found);
+  alias_memo_free(elements->compatible);
+  unfold_scope_end();
 
   if(elements->restarted)
     keeping_elements = false;
+}
+
+// Whether a part of `type` can be an iso or a trn. `seen` has the aliases in
+// which none can.
+static bool has_iso_or_trn(ast_t* type, alias_memo_t** seen)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(has_iso_or_trn(c, seen))
+          return true;
+      }
+
+      return false;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      return !cap_series_empty(type) || cap_has_iso_or_trn(type_cap(type));
+
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      // A recursive alias comes back to itself.
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+      bool has = (unfolded == NULL) || has_iso_or_trn(unfolded, seen);
+      ast_free_unattached(unfolded);
+      return has;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool keeps_capabilities(ast_t* before, ast_t* after,
+  alias_memo_t** seen);
+
+// Whether keeps_capabilities holds for each child of `before` and the child of
+// `after` in the same place. If not, `stopped` is the first child of `before`
+// for which it doesn't, or NULL if `after` has more children.
+static bool children_keep_capabilities(ast_t* before, ast_t* after,
+  ast_t** stopped, alias_memo_t** seen)
+{
+  ast_t* b = ast_child(before);
+  ast_t* a = ast_child(after);
+
+  while((b != NULL) && (a != NULL) && keeps_capabilities(b, a, seen))
+  {
+    b = ast_sibling(b);
+    a = ast_sibling(a);
+  }
+
+  *stopped = b;
+  return (b == NULL) && (a == NULL);
+}
+
+// Whether a conversion that made `after` from `before` changed no capability in
+// it. A `^` only makes a difference for an iso and a trn. An alias is a name
+// for its members, so putting those in its place changes nothing. `seen` has
+// the aliases in which the conversion changed no capability. It does the same
+// to each use of an alias.
+static bool keeps_capabilities(ast_t* before, ast_t* after,
+  alias_memo_t** seen)
+{
+  if(ast_id(before) == TK_TYPEALIASREF)
+  {
+    const void* ignored;
+
+    if(alias_memo_get(*seen, before, &ignored) ||
+      type_written_same(before, after))
+      return true;
+
+    bool keeps;
+
+    if(ast_id(after) == TK_TYPEALIASREF)
+    {
+      // The walk kept the alias, with another `^` or `!`.
+      alias_memo_t* plain = NULL;
+      keeps = !has_iso_or_trn(before, &plain);
+      alias_memo_free(plain);
+    } else {
+      ast_t* unfolded = typealias_unfold(before);
+      keeps = (unfolded != NULL) && keeps_capabilities(unfolded, after, seen);
+      ast_free_unattached(unfolded);
+    }
+
+    if(keeps)
+      alias_memo_add(seen, before, NULL);
+
+    return keeps;
+  }
+
+  if(ast_id(before) != ast_id(after))
+    return false;
+
+  switch(ast_id(before))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      if(cap_series_empty(before) && cap_series_empty(after) &&
+        (type_cap(before) == type_cap(after)) &&
+        !cap_has_iso_or_trn(type_cap(before)))
+        return true;
+
+      return type_written_same(before, after);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* stopped;
+
+      if(children_keep_capabilities(before, after, &stopped, seen))
+        return true;
+
+      // The members of an alias for the same kind of type can be in its place.
+      // Any other difference is a change.
+      if((stopped == NULL) || (ast_id(stopped) != TK_TYPEALIASREF) ||
+        (ast_id(before) == TK_TUPLETYPE))
+        return false;
+
+      ast_t* flat = typealias_flatten(before);
+      bool keeps = (flat != NULL) &&
+        children_keep_capabilities(flat, after, &stopped, seen);
+      ast_free_unattached(flat);
+      return keeps;
+    }
+
+    default:
+      return type_written_same(before, after);
+  }
+}
+
+// merge_same_members for `*astp`, if it's a union that a walk made from
+// `before` and that has a member with another capability.
+static void merge_changed_union(ast_t* before, ast_t** astp, pass_opt_t* opt)
+{
+  if(ast_id(*astp) != TK_UNIONTYPE)
+    return;
+
+  alias_memo_t* seen = NULL;
+  bool keeps = keeps_capabilities(before, *astp, &seen);
+  alias_memo_free(seen);
+
+  if(keeps)
+    return;
+
+  // The subtype checks aren't part of the walk.
+  bool keeping = keeping_elements;
+  keeping_elements = false;
+  merge_same_members(astp, opt);
+  keeping_elements = keeping;
+}
+
+void merge_converted_unions(ast_t* before, ast_t** astp, pass_opt_t* opt)
+{
+  ast_t* after = *astp;
+
+  switch(ast_id(after))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      break;
+
+    default:
+      return;
+  }
+
+  unfold_scope_begin();
+  ast_t* unfolded = (ast_id(before) == TK_TYPEALIASREF) ?
+    typealias_unfold(before) : NULL;
+  ast_t* from = (unfolded != NULL) ? unfolded : before;
+
+  if((ast_id(from) == ast_id(after)) &&
+    (ast_childcount(from) == ast_childcount(after)))
+  {
+    ast_t* b = ast_child(from);
+
+    for(ast_t* a = ast_child(after); a != NULL; a = ast_sibling(a))
+    {
+      merge_converted_unions(b, &a, opt);
+      b = ast_sibling(b);
+    }
+  }
+
+  merge_changed_union(from, astp, opt);
+  ast_free_unattached(unfolded);
+  unfold_scope_end();
 }
 
 static ast_t* element_reference(ast_t* ref, element_form_t form)
@@ -1263,7 +1475,12 @@ static ast_t* element_reference(ast_t* ref, element_form_t form)
 // A recursive alias always expands. With `type Tree is (None | Array[Tree])`,
 // type argument inference tells `Tree` and `(None | Array[Tree])` apart. Its
 // expansion refers to it again only in type arguments, which stay as they are.
-static element_form_t find_element_form(ast_t* ref, ast_t* changed)
+//
+// An unfold doesn't merge members, because a subtype check can start it. If
+// `merges`, `changed` has its members merged, so this does the same to what it
+// compares with that. Code that uses a value of the type merges them again.
+static element_form_t find_element_form(ast_t* ref, ast_t* changed,
+  bool merges, pass_opt_t* opt)
 {
   static const element_form_t forms[] =
     {ELEMENT_EPHEMERAL, ELEMENT_PLAIN, ELEMENT_ALIASED};
@@ -1280,6 +1497,9 @@ static element_form_t find_element_form(ast_t* ref, ast_t* changed)
 
     if(unfolded == NULL)
       continue;
+
+    if(merges)
+      merge_converted_unions(ref, &unfolded, opt);
 
     bool exact = type_same_tree(unfolded, changed);
 
@@ -1338,11 +1558,21 @@ static bool find_element(elements_t* elements, ast_t* type, ast_t** r_type)
   }
 }
 
+// Whether an alias for `member` that is a member of `whole`, a union or an
+// intersection, can stay as a reference, like an element of a tuple. In an
+// intersection, only an alias for a union can. The members of any other alias
+// become members of the intersection.
+static bool counts_as_element(ast_t* member, ast_t* whole)
+{
+  return (ast_id(whole) == TK_UNIONTYPE) || (ast_id(member) == TK_UNIONTYPE);
+}
+
 // In a second walk, records the form of the element `type`. `changed` is what
 // it became, or NULL if it fails, which ends the walk. Returns the type to use
 // for the element. If that's a reference in place of `changed`, frees
 // `changed`.
-static ast_t* record_element(elements_t* elements, ast_t* type, ast_t* changed)
+static ast_t* record_element(elements_t* elements, ast_t* type, ast_t* changed,
+  pass_opt_t* opt)
 {
   const void* found;
 
@@ -1356,7 +1586,7 @@ static ast_t* record_element(elements_t* elements, ast_t* type, ast_t* changed)
   if(changed == type)
     form = ELEMENT_UNCHANGED;
   else
-    form = find_element_form(type, changed);
+    form = find_element_form(type, changed, elements->merges, opt);
 
   alias_memo_add(&elements->found, type, (const void*)(uintptr_t)form);
 
@@ -1417,7 +1647,7 @@ static bool alias_members(ast_t* type, ast_t* r_type, ast_t** last,
 
     bool ok = true;
     bool nests = ast_id(member) == ast_id(r_type);
-    bool counts = (member != child) && (ast_id(r_type) == TK_UNIONTYPE);
+    bool counts = (member != child) && counts_as_element(member, r_type);
     ast_t* aliased = NULL;
 
     if(nests && !(counts && elements->keep))
@@ -1446,7 +1676,7 @@ static bool alias_members(ast_t* type, ast_t* r_type, ast_t** last,
         aliased = child;
 
       if(counts)
-        aliased = record_element(elements, child, aliased);
+        aliased = record_element(elements, child, aliased, opt);
     }
 
     ok = aliased != NULL;
@@ -1519,6 +1749,9 @@ ast_t* viewpoint_recorded_type(ast_t* arrow)
     ast_childidx(arrow, 1) : NULL;
 }
 
+static ast_t* alias_whole_type(ast_t* type, bool keep_ephemeral, bool merges,
+  pass_opt_t* opt);
+
 static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt, refused_cap_t* refused);
 
@@ -1541,7 +1774,8 @@ static ast_t* with_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt)
   {
     case CAP_EPH_ALIAS:
     {
-      ast_t* aliased = alias(type, opt);
+      // A subtype check can apply a step, and merging members checks subtypes.
+      ast_t* aliased = alias_whole_type(type, false, false, opt);
       return (aliased != NULL) ? aliased : type;
     }
 
@@ -1625,7 +1859,12 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
       alias_memo_free(seen);
 
       if(ok && changed)
+      {
+        if(elements->merges)
+          merge_changed_union(type, &r_type, opt);
+
         return r_type;
+      }
 
       ast_free_unattached(r_type);
       return ok ? type : NULL;
@@ -1643,7 +1882,7 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
 
         if(!find_element(elements, child, &aliased_child))
           aliased_child = record_element(elements, child,
-            alias_impl(child, keep_ephemeral, elements, opt));
+            alias_impl(child, keep_ephemeral, elements, opt), opt);
 
         if(aliased_child == NULL)
         {
@@ -1767,10 +2006,12 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral,
   return NULL;
 }
 
-static ast_t* alias_whole_type(ast_t* type, bool keep_ephemeral,
+// `merges` is the field of elements_t.
+static ast_t* alias_whole_type(ast_t* type, bool keep_ephemeral, bool merges,
   pass_opt_t* opt)
 {
   elements_t elements = elements_start();
+  elements.merges = merges;
   ast_t* aliased = alias_impl(type, keep_ephemeral, &elements, opt);
 
   if(elements_restart(&elements))
@@ -1782,12 +2023,12 @@ static ast_t* alias_whole_type(ast_t* type, bool keep_ephemeral,
 
 ast_t* alias(ast_t* type, pass_opt_t* opt)
 {
-  return alias_whole_type(type, false, opt);
+  return alias_whole_type(type, false, true, opt);
 }
 
 ast_t* alias_held(ast_t* type, pass_opt_t* opt)
 {
-  ast_t* held = fold_as_held(type, NULL, opt);
+  ast_t* held = fold_as_held_step(type, opt);
   ast_t* aliased = alias(held, opt);
 
   if((held != type) && (held != aliased))
@@ -1798,7 +2039,7 @@ ast_t* alias_held(ast_t* type, pass_opt_t* opt)
 
 ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt)
 {
-  return alias_whole_type(type, true, opt);
+  return alias_whole_type(type, true, true, opt);
 }
 
 // Adds each distinct member of `isect` to `members`. A nested intersection, or
@@ -1808,7 +2049,8 @@ ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt)
 // Other aliases aren't in it, because a member that repeats must be compatible
 // with itself.
 static bool add_compatible_members(ast_t* isect, ast_t* members,
-  alias_memo_t* seen, bool allow_ephemeral, pass_opt_t* opt)
+  alias_memo_t* seen, bool allow_ephemeral, alias_memo_t** pairs,
+  pass_opt_t* opt)
 {
   for(ast_t* child = ast_child(isect); child != NULL;
     child = ast_sibling(child))
@@ -1835,14 +2077,15 @@ static bool add_compatible_members(ast_t* isect, ast_t* members,
 
     if(ast_id(member) == TK_ISECTTYPE)
     {
-      ok = add_compatible_members(member, members, seen, allow_ephemeral, opt);
+      ok = add_compatible_members(member, members, seen, allow_ephemeral,
+        pairs, opt);
     } else {
       bool found = false;
 
       for(ast_t* m = ast_child(members); ok && (m != NULL);
         m = ast_sibling(m))
       {
-        ok = is_compat_type(m, member, allow_ephemeral, opt);
+        ok = is_compat_type_with(m, member, allow_ephemeral, pairs, opt);
         found = found || type_same_tree(m, member);
       }
 
@@ -1860,15 +2103,28 @@ static bool add_compatible_members(ast_t* isect, ast_t* members,
   return true;
 }
 
-bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt)
+// As is_isect_compatible. `*pairs` is for is_compat_type_with.
+static bool is_isect_compatible_with(ast_t* isect, bool allow_ephemeral,
+  alias_memo_t** pairs, pass_opt_t* opt)
 {
   // With `type B is (A & A)`, `type C is (B & B)` and so on, each level doubles
   // the number of members, so expand each alias to an intersection only once.
   ast_t* members = ast_from(isect, TK_ISECTTYPE);
   alias_memo_t* seen = alias_memo_create();
-  bool ok = add_compatible_members(isect, members, seen, allow_ephemeral, opt);
+  unfold_scope_begin();
+  bool ok = add_compatible_members(isect, members, seen, allow_ephemeral,
+    pairs, opt);
+  unfold_scope_end();
   alias_memo_free(seen);
   ast_free_unattached(members);
+  return ok;
+}
+
+bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt)
+{
+  alias_memo_t* pairs = NULL;
+  bool ok = is_isect_compatible_with(isect, allow_ephemeral, &pairs, opt);
+  alias_memo_free(pairs);
   return ok;
 }
 
@@ -2249,7 +2505,7 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
 
     bool ok = true;
     bool nests = ast_id(member) == ast_id(r_type);
-    bool counts = (member != child) && (ast_id(r_type) == TK_UNIONTYPE);
+    bool counts = (member != child) && counts_as_element(member, r_type);
     ast_t* consumed = NULL;
 
     if(nests && (member != child) && !(counts && elements->keep))
@@ -2277,7 +2533,7 @@ static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
         member = child;
 
       if(counts)
-        consumed = record_element(elements, child, consumed);
+        consumed = record_element(elements, child, consumed, opt);
 
       ok = consumed != NULL;
 
@@ -2326,7 +2582,8 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
     case TK_ISECTTYPE:
     {
       if((rule != EPH_KEEP_ANY_ISECT) &&
-        !is_isect_compatible(type, allow_ephemeral, opt))
+        !is_isect_compatible_with(type, allow_ephemeral, &elements->compatible,
+          opt))
         return NULL;
     }
     // fall-through
@@ -2347,6 +2604,9 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
         return NULL;
       }
 
+      if(elements->merges)
+        merge_changed_union(type, &r_type, opt);
+
       return r_type;
     }
 
@@ -2363,7 +2623,7 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
         if(!find_element(elements, child, &r_right))
           r_right = record_element(elements, child,
             consume_type_rule(child, cap, rule, elements, pos, opt,
-              refused));
+              refused), opt);
 
         if(r_right == NULL)
         {
@@ -2511,25 +2771,137 @@ static bool has_recursive_alias(ast_t* type)
   return found;
 }
 
+// Whether mark_consumed can take `type`.
+static bool can_mark_consumed(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!can_mark_consumed(c))
+          return false;
+      }
+
+      return true;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      return cap_series_empty(type) && (type_eph(type) == TK_NONE);
+
+    default:
+      return false;
+  }
+}
+
+// Puts a `^` on each part of `type`.
+static void mark_consumed(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        mark_consumed(c);
+      break;
+
+    default:
+      type_set_eph(type, TK_EPHEMERAL);
+  }
+}
+
+// Whether an alias of a value of `type` has the same type.
+static bool is_own_alias(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* aliased = alias_whole_type(type, false, false, opt);
+  bool own = aliased == type;
+
+  if(!own)
+    ast_free_unattached(aliased);
+
+  return own;
+}
+
+static bool isects_compatible_rec(ast_t* type, alias_memo_t** seen,
+  alias_memo_t** pairs, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      if(!is_isect_compatible_with(type, false, pairs, opt))
+        return false;
+      /* fall through */
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!isects_compatible_rec(c, seen, pairs, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return true;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+      bool ok = (unfolded != NULL) &&
+        isects_compatible_rec(unfolded, seen, pairs, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return true;
+  }
+}
+
+// Whether is_isect_compatible, with allow_ephemeral false, holds for each
+// intersection in `type`.
+static bool isects_compatible(ast_t* type, pass_opt_t* opt)
+{
+  alias_memo_t* seen = NULL;
+  alias_memo_t* pairs = NULL;
+  unfold_scope_begin();
+  bool ok = isects_compatible_rec(type, &seen, &pairs, opt);
+  unfold_scope_end();
+  alias_memo_free(seen);
+  alias_memo_free(pairs);
+  return ok;
+}
+
 static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt, refused_cap_t* refused)
 {
+  // Each step below unfolds the same aliases.
+  unfold_scope_begin();
+
   // A recursive alias isn't the same type as what it names when types merge (see
   // guard_types_merge), so it stays if there is nothing to change. That is so if
   // an alias of the value has the same type: a `^` only matters for what can be
   // iso or trn. Callers free the result for a union, a tuple or an alias, so
   // this gives them a copy.
-  if(((cap == TK_NONE) || (cap == TK_ALIASED)) && has_recursive_alias(type))
+  if(((cap == TK_NONE) || (cap == TK_ALIASED)) && has_recursive_alias(type) &&
+    is_own_alias(type, opt))
   {
-    ast_t* aliased = alias(type, opt);
-
-    if(aliased == type)
-      return ast_dup(type);
-
-    ast_free_unattached(aliased);
+    unfold_scope_end();
+    return ast_dup(type);
   }
 
+  // A plain consume keeps the members that the source states. If aliases add
+  // the same member more than once, consume_members limits how many of them.
   elements_t elements = elements_start();
+  elements.merges = (cap != TK_NONE) && (cap != TK_ALIASED);
   ast_t* consumed = consume_type_rule(type, cap, rule, &elements, pos, opt,
     refused);
 
@@ -2537,11 +2909,22 @@ static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
   {
     refused_cap_clear(refused);
 
-    consumed = consume_type_rule(type, cap, rule, &elements, pos, opt,
-      refused);
+    // Aliases repeat often, so even with references, it can take long to build
+    // the type. If nothing in it can be an iso or a trn, a consume only adds a
+    // `^` to each part.
+    if((cap == TK_NONE) && !rule_keeps_eph(rule) && can_mark_consumed(type) &&
+      is_own_alias(type, opt) && isects_compatible(type, opt))
+    {
+      consumed = ast_dup(type);
+      mark_consumed(consumed);
+    }
+    else
+      consumed = consume_type_rule(type, cap, rule, &elements, pos, opt,
+        refused);
   }
 
   elements_finish(&elements);
+  unfold_scope_end();
   return consumed;
 }
 
@@ -4614,6 +4997,7 @@ static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
     child = ast_sibling(child);
   }
 
+  merge_changed_union(type, &r_type, opt);
   return r_type;
 }
 
@@ -4948,7 +5332,8 @@ static void chain_result_add_type(chain_result_t* result, ast_t* type,
 }
 
 // `type` with the capability `cap` for every member.
-static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
+static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -4964,7 +5349,7 @@ static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* child_res = chain_convert(child, cap, pos);
+        ast_t* child_res = chain_convert(child, cap, pos, opt);
 
         if(child_res == NULL)
         {
@@ -4975,6 +5360,7 @@ static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
         ast_list_append(c_type, &last, child_res);
       }
 
+      merge_changed_union(type, &c_type, opt);
       return c_type;
     }
 
@@ -4982,7 +5368,7 @@ static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
     {
       ast_t* unfolded = typealias_unfold(type);
       pony_assert(unfolded != NULL);
-      ast_t* c_type = chain_convert(unfolded, cap, pos);
+      ast_t* c_type = chain_convert(unfolded, cap, pos, opt);
       ast_free_unattached(unfolded);
       return c_type;
     }
@@ -4993,7 +5379,7 @@ static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
       // distributed over it before it is the type of a value.
       ast_t* target = viewpoint_arrow_target(type);
       pony_assert(target != NULL);
-      return chain_convert(target, cap, pos);
+      return chain_convert(target, cap, pos, opt);
     }
 
     default:
@@ -5038,7 +5424,7 @@ ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
     return aliased;
   }
 
-  return chain_convert(type, result.cap, pos);
+  return chain_convert(type, result.cap, pos, opt);
 }
 
 // A value_test_t: whether `type` can be sent to another actor.

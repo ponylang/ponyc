@@ -12,6 +12,7 @@
 #include <type/reify.h>
 #include <type/subtype.h>
 #include <type/typealias.h>
+#include <type/union_fold.h>
 #include <type/viewpoint.h>
 
 #include "util.h"
@@ -41,6 +42,20 @@
 class ViewpointOriginTest : public PassTest
 {
 protected:
+  // The kind of type that a value of the type of `name` has once redundant
+  // members are left out.
+  token_id folded_id(const char* name)
+  {
+    ast_t* type = type_of(name);
+    ast_t* folded = fold_as_value(type, NULL, &opt);
+    token_id id = ast_id(folded);
+
+    if(folded != type)
+      ast_free_unattached(folded);
+
+    return id;
+  }
+
   // Check that `src` fails with exactly these errors, in this order, each on
   // the given line.
   void expect_errors_at(const char* src,
@@ -9260,13 +9275,13 @@ TEST_F(ViewpointOriginTest, NonRegularRecursiveAliasesAndLambdaLocalOrigins)
   TEST_COMPILE(src);
 
   ast_t* any_v = type_of("any_v");
-  EXPECT_EQ(TK_NOMINAL, ast_id(type_of("r_t")));
-  EXPECT_EQ(TK_NOMINAL, ast_id(type_of("ra_t")));
-  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("r_u")));
+  EXPECT_EQ(TK_NOMINAL, folded_id("r_t"));
+  EXPECT_EQ(TK_NOMINAL, folded_id("ra_t"));
+  EXPECT_EQ(TK_UNIONTYPE, folded_id("r_u"));
   EXPECT_EQ(2u, ast_childcount(type_of("r_u")));
-  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("ra_u")));
+  EXPECT_EQ(TK_UNIONTYPE, folded_id("ra_u"));
   EXPECT_EQ(2u, ast_childcount(type_of("ra_u")));
-  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("dp_u")));
+  EXPECT_EQ(TK_UNIONTYPE, folded_id("dp_u"));
   EXPECT_EQ(2u, ast_childcount(type_of("dp_u")));
   EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
     type_of("rec_u_only"), any_v, &opt));
@@ -9609,11 +9624,11 @@ TEST_F(ViewpointOriginTest, SelfUnfoldLambdaAliasArgsAndNonReboundOrigins)
   EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("deep_isect_alias")));
   EXPECT_EQ(2u, ast_childcount(type_of("deep_isect_alias")));
 
-  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("rec_lam_bad")));
+  EXPECT_EQ(TK_UNIONTYPE, folded_id("rec_lam_bad"));
   EXPECT_EQ(2u, ast_childcount(type_of("rec_lam_bad")));
-  EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("rec_arr_bad")));
+  EXPECT_EQ(TK_UNIONTYPE, folded_id("rec_arr_bad"));
   EXPECT_EQ(2u, ast_childcount(type_of("rec_arr_bad")));
-  EXPECT_EQ(TK_NOMINAL, ast_id(type_of("rec_arr_ok")));
+  EXPECT_EQ(TK_NOMINAL, folded_id("rec_arr_ok"));
 
   EXPECT_EQ(TK_UNIONTYPE, ast_id(type_of("wa_dir")));
   EXPECT_EQ(2u, ast_childcount(type_of("wa_dir")));

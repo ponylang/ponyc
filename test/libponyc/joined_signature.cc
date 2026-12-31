@@ -3546,14 +3546,16 @@ TEST_F(JoinedSignatureTest, WhichResultTypeIsMoreSpecificInAnIftype)
     {a, "A <: V", "Two[A, {[Z: V](): Z} val]", "Two[V, {[Z: V](): V} val]",
       true},
 
-    // The compiler reduces Duplicate to a MakeVal, but a type parameter with
-    // that constraint isn't constructable.
+    // In a constraint, the compiler reduces Duplicate to a MakeVal, but that
+    // type parameter isn't constructable. Elsewhere, Duplicate keeps both
+    // members, so it isn't the same type as MakeVal.
     {a, "A <: V", "Two[A, {[Z: Duplicate](Z)} val]",
       "Two[V, {[Z: MakeVal val](Z)} val]", false},
     {a, "A <: V", "Two[A, Rec[Duplicate]]", "Two[V, Rec[MakeVal val]]", false},
     {a, "A <: V", "Two[A, Plain[Duplicate]]", "Two[V, Plain[MakeVal val]]",
-      true},
-    {a, "A <: V", "Two[A, Duplicate]", "Two[V, MakeVal val]", true},
+      false},
+    {a, "A <: V", "Two[A, Duplicate]", "Two[V, MakeVal val]", false},
+    {a, "A <: V", "Two[A, Duplicate]", "Two[V, Duplicate]", true},
 
     // Only one of the two has a default, or lets a call infer the type
     // argument.

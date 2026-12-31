@@ -396,6 +396,9 @@ bool alias_repeats_often(size_t visits, size_t count);
 void unfold_scope_begin();
 void unfold_scope_end();
 
+/** How many scopes are open on this thread. */
+size_t unfold_scope_count();
+
 /**
  * The part of subtype_temp_typeparam_enter and subtype_temp_typeparam_leave
  * (subtype.h) for the results that a scope keeps. Call those instead.

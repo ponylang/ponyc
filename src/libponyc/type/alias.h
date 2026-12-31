@@ -21,14 +21,18 @@ PONY_EXTERN_C_BEGIN
 // each time it is written. An element of a tuple that is an alias is replaced
 // by the type it becomes, if it changes. When aliases repeat often
 // (alias_repeats_often), an alias that is an element of a tuple or a member of
-// a union can become a reference to the same alias instead, with a `^`, with a
-// `!` or with neither, that unfolds to the type it becomes.
+// a union, or an alias for a union in an intersection, can become a reference
+// to the same alias instead, with a `^`, with a `!` or with neither, that
+// unfolds to the type it becomes. A union in which this changes the capability
+// of a member keeps only one of the members that are the same type
+// (merge_same_members).
 ast_t* alias(ast_t* type, pass_opt_t* opt);
 
 // The type of an alias of a value of `type` in a place that holds it, such as a
 // local without a written type: `C val` for `(C iso^ | C val)`, because a value
-// of that type is a `C val`, and not `(C iso | C val)`. Same return ownership
-// and NULL contract as `alias`.
+// of that type is a `C val`, and not `(C iso | C val)`. A union that loses a
+// member this way also keeps only one of the members that are the same type.
+// Same return ownership and NULL contract as `alias`.
 ast_t* alias_held(ast_t* type, pass_opt_t* opt);
 
 // Alias non-ephemeral components of a type while keeping ephemeral components
@@ -45,8 +49,8 @@ ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt);
 
 /**
  * Whether alias() or consume_type() is in a walk on this thread that keeps type
- * aliases in tuples and unions as references, because they repeat often. The
- * result of an unfold can depend on this.
+ * aliases in tuples, unions and intersections as references, because they
+ * repeat often. The result of an unfold can depend on this.
  */
 bool alias_keeping_elements();
 
@@ -80,6 +84,12 @@ bool add_member_copy(alias_memo_t** added, ast_t* member, token_id kind,
 bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
 
 /**
+ * Run merge_same_members on each union in `*astp` that has a member with
+ * another capability than in `before`. A conversion made `*astp` from `before`.
+ */
+void merge_converted_unions(ast_t* before, ast_t** astp, pass_opt_t* opt);
+
+/**
  * Consume a type, optionally changing its capability to cap. When cap is a
  * capability, an arrow `L->R` gives `R` with that capability and no arrow.
  *
@@ -97,9 +107,11 @@ bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
  * add_member_copy limits how many copies of it are added. The same applies to
  * an intersection nested in an intersection.
  * When aliases repeat often (alias_repeats_often), an alias that is an element
- * of a tuple or a member of a union can become a reference to the same alias
- * instead, as for `alias`. The members of a nested union then stay behind that
- * reference.
+ * of a tuple or a member of a union, or an alias for a union in an
+ * intersection, can become a reference to the same alias instead, as for
+ * `alias`. The members of a nested union then stay behind that reference.
+ * When cap is a capability, a union with a member that changes keeps only one
+ * of the members that are the same type (merge_same_members).
  * When cap is a capability and the type is an arrow, every capability the
  * consumed arrow can have must convert to cap. When those capabilities can't
  * be listed, its upper bound must, and an arrow with no upper bound gives
@@ -204,7 +216,9 @@ typedef struct chain_keep_t
  * position. A trn^ stays a trn^ after a `fun box`. That is safe only because
  * lookup.c makes `this` a box, not a ref, for a `.>` on a trn^ (see
  * cap_box_this in type/cap.h). With a ref, the method could keep a ref of what
- * is in the object, and the trn^ can then become a val.
+ * is in the object, and the trn^ can then become a val. With one capability for
+ * all members, a union that changes keeps only one of the members that are the
+ * same type.
  */
 ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
   chain_keep_t keep, ast_t* pos, pass_opt_t* opt);

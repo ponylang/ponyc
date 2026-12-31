@@ -23,6 +23,10 @@ typedef enum
   // A place that can't have an ephemeral type (fold_as_held).
   FOLD_HELD,
 
+  // The same for a new value that a step such as an alias makes
+  // (fold_as_held_step).
+  FOLD_HELD_STEP,
+
   // A type that an expression without a type of its own gets one from
   // (fold_as_expected).
   FOLD_EXPECTED,
@@ -31,6 +35,11 @@ typedef enum
   // values (value_all_hold).
   FOLD_NOTHING
 } fold_use_t;
+
+static bool is_held(fold_use_t use)
+{
+  return (use == FOLD_HELD) || (use == FOLD_HELD_STEP);
+}
 
 bool has_viewpoint_of_members(ast_t* type)
 {
@@ -263,7 +272,7 @@ static guard_rel_t always_ephemeral(ast_t* type, answers_t* answers,
 // makes it redundant.
 static guard_rel_t can_drop(ast_t* type, fold_use_t use, pass_opt_t* opt)
 {
-  if(use != FOLD_HELD)
+  if(!is_held(use))
     return GUARD_REL_YES;
 
   answers_t answers = {NULL, NULL};
@@ -306,6 +315,10 @@ typedef struct member_t
 
   // Folding the elements and the members of `type` was undecided.
   bool undecided;
+
+  // Whether this is a strict subtype of a recursive alias in the union, as a
+  // whole (members_cover).
+  guard_rel_t covered;
 } member_t;
 
 // How two members of a union compare.
@@ -454,6 +467,7 @@ typedef struct fold_t
 
 static void fold_start(fold_t* fold, fold_use_t use, pass_opt_t* opt)
 {
+  unfold_scope_begin();
   opened_refs_init(&fold->opened, 0);
   fold->use = use;
   fold->ignores_undecided = false;
@@ -464,6 +478,7 @@ static void fold_start(fold_t* fold, fold_use_t use, pass_opt_t* opt)
 static void fold_end(fold_t* fold)
 {
   opened_refs_destroy(&fold->opened);
+  unfold_scope_end();
 }
 
 static void fold_type(fold_t* fold, ast_t** astp, found_t* found);
@@ -472,6 +487,8 @@ static void members_make(members_t* members, fold_t* fold, ast_t* type,
   bool unrelated);
 
 static bool has_nothing_to_fold(fold_t* fold, ast_t* ref);
+
+static void members_cover(members_t* members, fold_t* fold);
 
 // The record for `ref`, for which can_open is true, or NULL if it can't be
 // opened.
@@ -800,6 +817,9 @@ static void members_make(members_t* members, fold_t* fold, ast_t* type,
     members_add_part(members, fold, &members->parts[i], same);
 
   alias_memo_free(same);
+
+  if(!unrelated && ((fold->use == FOLD_VALUE) || (fold->use == FOLD_NOTHING)))
+    members_cover(members, fold);
 }
 
 // Whether a member can be a strict subtype of another one.
@@ -815,11 +835,14 @@ static member_graph_t* members_graph(members_t* members)
 
   for(size_t i = 0; i < members->count; i++)
   {
-    member_graph_set_droppable(graph, i, members->list[i].droppable);
+    // Without a relation, a covered member makes no difference for the others.
+    bool covered = members->list[i].covered == GUARD_REL_YES;
+    member_graph_set_droppable(graph, i,
+      covered ? GUARD_REL_NO : members->list[i].droppable);
 
     for(size_t j = 0; j < members->count; j++)
     {
-      if(i != j)
+      if((i != j) && !covered && (members->list[j].covered != GUARD_REL_YES))
         member_graph_set_strict(graph, i, j, (guard_rel_t)
           members->relations[(i * members->space) + j].strict);
     }
@@ -837,8 +860,11 @@ static bool members_drop(members_t* members, bool merges, bool* dropped)
 
   for(size_t i = 0; i < members->count; i++)
   {
-    guard_rel_t rel = (graph != NULL) ? member_graph_dropped(graph, i) :
-      GUARD_REL_NO;
+    guard_rel_t rel = members->list[i].covered;
+
+    if((graph != NULL) && (rel != GUARD_REL_YES))
+      rel = guard_rel_or(rel, member_graph_dropped(graph, i));
+
     dropped[i] = rel == GUARD_REL_YES;
     undecided = undecided || (rel == GUARD_REL_INDETERMINATE) ||
       (!dropped[i] && members->list[i].undecided);
@@ -1079,17 +1105,100 @@ static void members_append(fold_t* fold, members_t* members,
   ponyint_pool_free_size(size, aliases);
 }
 
+// Sets `covered` for each member. A recursive alias counts as one type here.
+// With `type Rec is (I1 | Box[Rec])`, an I2 that is equivalent to I1 is a strict
+// subtype of Rec, but not of a member of it. The members of the recursive alias
+// itself aren't covered: they are what it stands for.
+static void members_cover(members_t* members, fold_t* fold)
+{
+  alias_memo_t* seen = NULL;
+  result_part_t* parts = result_parts(members, NULL, false, &seen, NULL);
+  result_part_t* recursive = NULL;
+
+  while(parts != NULL)
+  {
+    result_part_t* r = parts;
+    parts = r->next;
+
+    if((r->index_of != NULL) && is_recursive_ref(r->part->written))
+    {
+      r->next = recursive;
+      recursive = r;
+      continue;
+    }
+
+    if(r->index_of != NULL)
+      parts = result_parts(r->part->opened, r->index_of, false, &seen, parts);
+
+    result_part_free(r);
+  }
+
+  alias_memo_free(seen);
+
+  if(recursive == NULL)
+    return;
+
+  size_t size = members->count * sizeof(bool);
+  bool* added = (bool*)ponyint_pool_alloc_size(size);
+  memset(added, 0, size);
+
+  for(result_part_t* r = recursive; r != NULL; r = r->next)
+  {
+    for(size_t i = 0; i < r->part->opened->count; i++)
+      added[r->index_of[i]] = true;
+  }
+
+  while(recursive != NULL)
+  {
+    result_part_t* r = recursive;
+    const members_t* opened = r->part->opened;
+    member_t whole = {r->part->written, NULL, GUARD_REL_YES, false,
+      GUARD_REL_NO};
+
+    for(size_t i = 0; i < members->count; i++)
+    {
+      member_t* m = &members->list[i];
+      bool related = false;
+
+      if(added[i] || (m->covered == GUARD_REL_YES))
+        continue;
+
+      for(size_t j = 0; !related && (j < opened->count); j++)
+        related = !defs_are_unrelated(m->def, opened->list[j].def);
+
+      relation_t to_whole;
+      relation_t from_whole;
+
+      if(!related || compare_members(fold, m, &whole, &to_whole, &from_whole))
+        continue;
+
+      m->covered = guard_rel_or(m->covered, (guard_rel_t)to_whole.strict);
+
+      if(m->covered == GUARD_REL_YES)
+        members->related = true;
+      else if(m->covered == GUARD_REL_INDETERMINATE)
+        members->may_be_related = true;
+    }
+
+    recursive = r->next;
+    result_part_free(r);
+  }
+
+  ponyint_pool_free_size(size, added);
+}
+
 // Leaves the members out of `ast`, a union, that it doesn't need. It can have a
 // single member afterwards.
 static void drop_members(fold_t* fold, ast_t* ast, found_t* found)
 {
   // A value needs only one of the members that are the same type. A place that
   // holds a value keeps all of them.
-  bool merges = fold->use != FOLD_HELD;
+  bool merges = !is_held(fold->use);
   members_t members;
   members_make(&members, fold, ast, false);
   bool* dropped = (bool*)ponyint_pool_alloc_size(members.count * sizeof(bool));
   found->undecided = members_drop(&members, merges, dropped);
+
   found->related = members.related;
   found->may_be_related = members.may_be_related;
   found->changed = members.changed || (merges && members.repeats);
@@ -1137,7 +1246,7 @@ static ast_t* join_tuples_in(fold_t* fold, ast_t* ast)
       return NULL;
   }
 
-  bool exact = fold->use == FOLD_HELD;
+  bool exact = is_held(fold->use);
   ast_t* joined = type_join_equivalent_tuples(fold->opt, exact,
     type_join_keeps_aliases(ast), ast);
 
@@ -1205,6 +1314,19 @@ static void fold_union(fold_t* fold, ast_t** astp, found_t* found)
 {
   found_t local = {false, false, false, false};
   drop_members(fold, *astp, &local);
+
+  if((fold->use == FOLD_HELD_STEP) && local.changed &&
+    (ast_childcount(*astp) > 1))
+  {
+    merge_same_members(astp, fold->opt);
+
+    if(ast_id(*astp) != TK_UNIONTYPE)
+    {
+      found_add(found, &local);
+      return;
+    }
+  }
+
   ast_t* joined = join_tuples_in(fold, *astp);
 
   if(joined != NULL)
@@ -1315,6 +1437,35 @@ static void fold_ref(fold_t* fold, ast_t** astp, found_t* found)
   }
 }
 
+// Keeps one of the members of the intersection `*astp` that folding made the
+// same type. With `type B is (A & (A | C))` and so on, where the union folds to
+// `A`, the type would otherwise double in size at each level.
+static void merge_isect_members(ast_t** astp)
+{
+  ast_t* ast = *astp;
+  ast_t* next;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = next)
+  {
+    next = ast_sibling(c);
+    typeexpr_hoist_same_kind_child(c);
+  }
+
+  for(ast_t* a = ast_child(ast); a != NULL; a = ast_sibling(a))
+  {
+    for(ast_t* b = ast_sibling(a); b != NULL; b = next)
+    {
+      next = ast_sibling(b);
+
+      if(type_same_tree(a, b))
+        ast_remove(b);
+    }
+  }
+
+  if(ast_childcount(ast) == 1)
+    ast_replace(astp, ast_pop(ast));
+}
+
 // Folds the union in `*astp`, or the unions in the members and elements that
 // it's made of.
 static void fold_type(fold_t* fold, ast_t** astp, found_t* found)
@@ -1333,6 +1484,8 @@ static void fold_type(fold_t* fold, ast_t** astp, found_t* found)
       if(ast_id(*astp) == TK_ISECTTYPE)
         fold->opt->check.in_isect_norm = true;
 
+      bool outer_changed = found->changed;
+      found->changed = false;
       ast_t* next;
 
       for(ast_t* child = ast_child(*astp); child != NULL; child = next)
@@ -1342,6 +1495,11 @@ static void fold_type(fold_t* fold, ast_t** astp, found_t* found)
       }
 
       fold->opt->check.in_isect_norm = saved_isect;
+
+      if(found->changed && (ast_id(*astp) == TK_ISECTTYPE))
+        merge_isect_members(astp);
+
+      found->changed = found->changed || outer_changed;
       return;
     }
 
@@ -1415,7 +1573,7 @@ static ast_t* fold_copy(ast_t* type, fold_use_t use, bool* undecided,
     *undecided = false;
 
   if((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEPARAMREF) ||
-    ((use == FOLD_HELD) && !can_fold_as_held(type)))
+    (is_held(use) && !can_fold_as_held(type)))
     return type;
 
   ast_t* folded = ast_dup(type);
@@ -1429,6 +1587,45 @@ static ast_t* fold_copy(ast_t* type, fold_use_t use, bool* undecided,
 
   ast_free_unattached(folded);
   return type;
+}
+
+struct value_folder_t
+{
+  fold_t fold;
+};
+
+value_folder_t* value_folder_make(pass_opt_t* opt)
+{
+  value_folder_t* folder = POOL_ALLOC(value_folder_t);
+  fold_start(&folder->fold, FOLD_VALUE, opt);
+  folder->fold.ignores_undecided = true;
+  return folder;
+}
+
+ast_t* value_folder_fold(value_folder_t* folder, ast_t* type)
+{
+  if((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEPARAMREF))
+    return type;
+
+  ast_t* folded = ast_dup(type);
+  found_t found = {false, false, false, false};
+  folder->fold.replaced_flat = false;
+  fold_type(&folder->fold, &folded, &found);
+
+  if(found.changed)
+    return folded;
+
+  ast_free_unattached(folded);
+  return type;
+}
+
+void value_folder_free(value_folder_t* folder)
+{
+  if(folder == NULL)
+    return;
+
+  fold_end(&folder->fold);
+  POOL_FREE(value_folder_t, folder);
 }
 
 bool fold_value(ast_t** astp, bool* undecided, pass_opt_t* opt)
@@ -1631,21 +1828,77 @@ static marked_alias_t* order_aliases(marked_alias_t* list, size_t count)
   return first;
 }
 
+// The `count` aliases in `defs`, in the order of order_aliases. The caller
+// frees `*list`, which has them.
+static marked_alias_t* order_defs(ast_t** defs, size_t count,
+  marked_alias_t** list)
+{
+  size_t size = count * sizeof(marked_alias_t);
+  *list = (marked_alias_t*)ponyint_pool_alloc_size(size);
+  memset(*list, 0, size);
+
+  for(size_t i = 0; i < count; i++)
+    (*list)[i].def = defs[i];
+
+  return order_aliases(*list, count);
+}
+
+bool can_have_tuple(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return true;
+
+    case TK_TYPEALIASREF:
+      return !ast_checkflag((ast_t*)ast_data(type), AST_FLAG_NO_TUPLE) ||
+        can_have_tuple(ast_childidx(type, 1));
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_ARROW:
+    case TK_TYPEARGS:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(can_have_tuple(c))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+void mark_aliases_without_tuples(ast_t** defs, size_t count)
+{
+  if(count == 0)
+    return;
+
+  // The answer for an alias depends on the ones that its type is made of, so
+  // those come first.
+  marked_alias_t* list;
+
+  for(marked_alias_t* a = order_defs(defs, count, &list); a != NULL;
+    a = a->after)
+  {
+    if(!can_have_tuple(typealias_body(a->def)))
+      ast_setflag(a->def, AST_FLAG_NO_TUPLE);
+  }
+
+  ponyint_pool_free_size(count * sizeof(marked_alias_t), list);
+}
+
 void mark_related_aliases(ast_t** defs, size_t count, pass_opt_t* opt)
 {
   if(count == 0)
     return;
 
-  size_t size = count * sizeof(marked_alias_t);
-  marked_alias_t* list = (marked_alias_t*)ponyint_pool_alloc_size(size);
-  memset(list, 0, size);
-
-  for(size_t i = 0; i < count; i++)
-    list[i].def = defs[i];
-
   // The answer for an alias depends on the flags of the ones that its type is
   // made of, so those come first.
-  marked_alias_t* first = order_aliases(list, count);
+  marked_alias_t* list;
+  marked_alias_t* first = order_defs(defs, count, &list);
 
   for(marked_alias_t* a = first; a != NULL; a = a->after)
   {
@@ -1696,7 +1949,7 @@ void mark_related_aliases(ast_t** defs, size_t count, pass_opt_t* opt)
     fold_end(&fold);
   }
 
-  ponyint_pool_free_size(size, list);
+  ponyint_pool_free_size(count * sizeof(marked_alias_t), list);
 }
 
 ast_t* fold_as_value(ast_t* type, bool* undecided, pass_opt_t* opt)
@@ -1709,9 +1962,203 @@ ast_t* fold_as_held(ast_t* type, bool* undecided, pass_opt_t* opt)
   return fold_copy(type, FOLD_HELD, undecided, opt);
 }
 
+ast_t* fold_as_held_step(ast_t* type, pass_opt_t* opt)
+{
+  return fold_copy(type, FOLD_HELD_STEP, NULL, opt);
+}
+
 ast_t* fold_as_expected(ast_t* type, bool* undecided, pass_opt_t* opt)
 {
   return fold_copy(type, FOLD_EXPECTED, undecided, opt);
+}
+
+guard_rel_t is_same_written_type(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(type_same_tree(a, b))
+    return GUARD_REL_YES;
+
+  ast_t* a_def = (ast_id(a) == TK_NOMINAL) ? (ast_t*)ast_data(a) : NULL;
+  ast_t* b_def = (ast_id(b) == TK_NOMINAL) ? (ast_t*)ast_data(b) : NULL;
+
+  // Each lambda type in the source has its own definition. The subtype check
+  // can't compare a viewpoint of a tuple, a union or an intersection.
+  if(((a_def != NULL) && (b_def != NULL) && (a_def != b_def) &&
+    (!is_lambda_type_def(a_def) || !is_lambda_type_def(b_def))) ||
+    has_viewpoint_of_members(a) || has_viewpoint_of_members(b))
+    return GUARD_REL_NO;
+
+  // The subtype checks can take much longer than this.
+  guard_rel_t same = guard_equivalent_types_merge_as_written_3val(a, b, opt);
+
+  if(same != GUARD_REL_NO)
+    same = guard_rel_and(same, guard_is_subtype_3val(a, b, opt));
+
+  if(same != GUARD_REL_NO)
+    same = guard_rel_and(same, guard_is_subtype_3val(b, a, opt));
+
+  return same;
+}
+
+// Puts the members of each union in the union `ast` in place of it. A
+// conversion that opens an alias can leave its union there.
+static void open_nested_unions(ast_t* ast)
+{
+  ast_t* next;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = next)
+  {
+    next = ast_sibling(c);
+
+    if(ast_id(c) != TK_UNIONTYPE)
+      continue;
+
+    open_nested_unions(c);
+    ast_t* last = c;
+
+    for(ast_t* m = ast_pop(c); m != NULL; m = ast_pop(c))
+      last = ast_add_sibling(last, m);
+
+    ast_remove(c);
+  }
+}
+
+// Removes the members of the union `ast` that are the same type as one before
+// them.
+static void remove_same_members(ast_t* ast, pass_opt_t* opt)
+{
+  ast_t* next;
+
+  for(ast_t* a = ast_child(ast); a != NULL; a = ast_sibling(a))
+  {
+    for(ast_t* b = ast_sibling(a); b != NULL; b = next)
+    {
+      next = ast_sibling(b);
+
+      if(is_same_written_type(a, b, opt) == GUARD_REL_YES)
+        ast_remove(b);
+    }
+  }
+}
+
+// The union that `type` stands for if it's an alias for one, or NULL. No member
+// of it is an alias for a union, except a recursive one, which counts as one
+// type. The caller frees the result.
+static ast_t* open_union_name(ast_t* type)
+{
+  if((ast_id(type) != TK_TYPEALIASREF) || is_recursive_ref(type))
+    return NULL;
+
+  ast_t* opened = typealias_unfold_keep_recursive(type);
+
+  if((opened == NULL) || (ast_id(opened) != TK_UNIONTYPE))
+  {
+    ast_free_unattached(opened);
+    return NULL;
+  }
+
+  ast_t* next;
+
+  for(ast_t* c = ast_child(opened); c != NULL; c = next)
+  {
+    next = ast_sibling(c);
+    ast_t* nested = open_union_name(c);
+
+    if(nested != NULL)
+      ast_replace(&c, nested);
+  }
+
+  open_nested_unions(opened);
+  return opened;
+}
+
+// Whether a member of the union `u` is the same type as `other`, or as a member
+// of it if `is_opened`. If the two are one union, a member isn't compared with
+// itself.
+static bool shares_member(ast_t* u, ast_t* other, bool is_opened,
+  pass_opt_t* opt)
+{
+  for(ast_t* a = ast_child(u); a != NULL; a = ast_sibling(a))
+  {
+    ast_t* b = (u == other) ? ast_sibling(a) :
+      is_opened ? ast_child(other) : other;
+
+    for(; b != NULL; b = is_opened ? ast_sibling(b) : NULL)
+    {
+      if(is_same_written_type(a, b, opt) == GUARD_REL_YES)
+        return true;
+    }
+  }
+
+  return false;
+}
+
+// Puts the members of an alias in the union `ast` in place of the alias if one
+// of them is the same type as another member of the union. Returns whether there
+// is such an alias.
+static bool open_shared_names(ast_t* ast, pass_opt_t* opt)
+{
+  size_t count = ast_childcount(ast);
+  size_t size = count * sizeof(ast_t*);
+  ast_t** opened = (ast_t**)ponyint_pool_alloc_size(size);
+  size_t i = 0;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+    opened[i++] = open_union_name(c);
+
+  bool changed = false;
+  ast_t* next;
+  i = 0;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = next, i++)
+  {
+    next = ast_sibling(c);
+
+    if(opened[i] == NULL)
+      continue;
+
+    // An alias before this one can have its members here already.
+    bool shares = shares_member(opened[i], opened[i], true, opt);
+
+    for(ast_t* o = ast_child(ast); !shares && (o != NULL); o = ast_sibling(o))
+    {
+      if(o != c)
+        shares = shares_member(opened[i], o, false, opt);
+    }
+
+    for(size_t j = i + 1; !shares && (j < count); j++)
+      shares = (opened[j] != NULL) &&
+        shares_member(opened[i], opened[j], true, opt);
+
+    if(!shares)
+      continue;
+
+    ast_t* last = c;
+
+    for(ast_t* m = ast_child(opened[i]); m != NULL; m = ast_sibling(m))
+      last = ast_add_sibling(last, m);
+
+    ast_remove(c);
+    changed = true;
+  }
+
+  for(i = 0; i < count; i++)
+    ast_free_unattached(opened[i]);
+
+  ponyint_pool_free_size(size, opened);
+  return changed;
+}
+
+void merge_same_members(ast_t** astp, pass_opt_t* opt)
+{
+  pony_assert(ast_id(*astp) == TK_UNIONTYPE);
+  open_nested_unions(*astp);
+  remove_same_members(*astp, opt);
+
+  if(open_shared_names(*astp, opt))
+    remove_same_members(*astp, opt);
+
+  if(ast_childcount(*astp) == 1)
+    ast_replace(astp, ast_pop(*astp));
 }
 
 typedef struct hold_t
@@ -1774,6 +2221,11 @@ static guard_rel_t union_holds(hold_t* hold, ast_t* type)
   for(size_t i = 0; i < members.count; i++)
   {
     holds[i] = all_hold(hold, members.list[i].type);
+
+    // Whether a covered member passes makes no difference.
+    if(holds[i] != GUARD_REL_YES)
+      holds[i] = guard_rel_or(holds[i], members.list[i].covered);
+
     result = guard_rel_and(result, holds[i]);
   }
 

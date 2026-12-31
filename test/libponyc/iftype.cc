@@ -9588,13 +9588,7 @@ TEST_F(IftypeTest, TypeArgOutsideItsConstraintIsRejectedInReachableCode)
     {"  fun f[A: C #any, B: A](a: A): None => None\n"
      "  fun f[A: C #any, B: A](a: A): None iftype A^ <: C trn^ =>\n"
      "    iftype B! <: C box then let x: (ValArg[B] | None) = None end",
-     outside},
-
-    // The members of a union have to be the same type if the code can run.
-    {"  fun f[A: C tag, B: C tag](a: A) =>\n"
-     "    let x: (TagArg[(A | B)] | None) = None",
-     "a constructable constraint can only be fulfilled by a concrete type "
-     "argument"}
+     outside}
   };
 
   for(const auto& program : programs)

@@ -9393,8 +9393,8 @@ TEST_F(SubTypeTest, MethodFoundOnAnAliasOfARedundantUnion)
 
 TEST_F(SubTypeTest, LocalHasTheSameTypeAsAParameterWithThatType)
 {
-  // The compiler leaves out one of two members that are the same type. If it
-  // did that only for one of these, the array would have two layouts.
+  // The compiler keeps two members that are the same type. If it left one out
+  // in only one of these, the array would have two layouts.
   const char* src =
     "primitive P\n"
     "  fun f(p: Array[((U8, None) | (U8, None))]) =>\n"
@@ -9404,9 +9404,9 @@ TEST_F(SubTypeTest, LocalHasTheSameTypeAsAParameterWithThatType)
 
   TEST_COMPILE(src);
 
-  ASSERT_ID(TK_TUPLETYPE, ast_child(ast_childidx(type_of("p"), 2)));
-  ASSERT_ID(TK_TUPLETYPE, ast_child(ast_childidx(type_of("l"), 2)));
-  ASSERT_ID(TK_TUPLETYPE, ast_child(ast_childidx(type_of("v"), 2)));
+  ASSERT_ID(TK_UNIONTYPE, ast_child(ast_childidx(type_of("p"), 2)));
+  ASSERT_ID(TK_UNIONTYPE, ast_child(ast_childidx(type_of("l"), 2)));
+  ASSERT_ID(TK_UNIONTYPE, ast_child(ast_childidx(type_of("v"), 2)));
 }
 
 TEST_F(SubTypeTest, DifferentTypeArgumentsThatAreSubtypesOfEachOtherError)
@@ -10916,8 +10916,8 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
     TEST_COMPILE(src.c_str());
   }
 
-  // Control-flow union keeps both members (TK_UNIONTYPE of 2 members) instead
-  // of silently dropping Sub[U8] val.
+  // The compiler can't tell whether Sub[U8] val is redundant in the type of
+  // this `if`, so it reports that instead of silently dropping it.
   {
     TearDown();
     SetUp();
@@ -10925,15 +10925,10 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
       "class User\n"
       "  fun test(b: Bool, s: Sub[U8] val, t: Super[U8] val): Super[U8] val =>\n"
       "    if b then s else t end\n";
-    DO(test_compile(src.c_str(), "expr"));
-    ast_t* fn = lookup_member("User", "test");
-    ASSERT_NE(fn, (void*)NULL);
-    ast_t* body = ast_childidx(fn, 7);
-    ast_t* if_expr = ast_child(body);
-    ASSERT_EQ(ast_id(if_expr), TK_IF);
-    ast_t* if_type = ast_type(if_expr);
-    ASSERT_EQ(ast_id(if_type), TK_UNIONTYPE);
-    ASSERT_EQ(ast_childcount(if_type), (size_t)2);
+    const char* errs[] = {"can't find the type of this expression: ponyc can't "
+      "tell whether (Sub[U8 val] val^ | Super[U8 val] val^) has a member that "
+      "is a subtype of another one", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
   }
 }
 

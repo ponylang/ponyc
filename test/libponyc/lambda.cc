@@ -12000,6 +12000,37 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesTrnOuterLocalAsVal)
   DO(test_compile(src, "verify"));
 }
 
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesUnionWithTrn)
+{
+  // The parameter that has the consumed value gets a val for each trn. If
+  // another member is that val already, one of them stays.
+  const char* const cases[][2] =
+  {
+    {"C val", "Holds[C val]"},
+    {"C tag", "Holds[(C val | C tag)]"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c[0]);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "class Holds[A]\n"
+      "  new create(x: A) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun f(x: (C trn | ") + c[0] + ")) =>\n"
+      "    object\n"
+      "      let y: None = Holds(consume x)\n"
+      "      be go() => None\n"
+      "    end";
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "right side must be a subtype of left side", c[1]));
+  }
+}
+
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantKeepConsumedTrnAsTrn)
 {
   const char* src =

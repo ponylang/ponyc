@@ -3024,6 +3024,7 @@ TEST_F(AliasTest, AliasOfUnchangedRepeatedAliases)
 TEST_F(AliasTest, AliasOfChangedAndUnchangedAliases)
 {
   // N doesn't change, so its name stays. U changes, so its members replace it.
+  // A union that changes keeps one of the members that are the same type.
   const char* src =
     "trait T1\n"
     "trait T2\n"
@@ -3036,7 +3037,7 @@ TEST_F(AliasTest, AliasOfChangedAndUnchangedAliases)
   DO(test_compile(src, "flatten"));
   ast_t* aliased = alias(type_of("x"), &opt);
   ASSERT_ID(TK_UNIONTYPE, aliased);
-  ASSERT_STREQ("(N | T3 iso! | N)", ast_print_type(aliased, opt.strtab));
+  ASSERT_STREQ("(N | T3 iso!)", ast_print_type(aliased, opt.strtab));
   ast_free_unattached(aliased);
 }
 
@@ -3059,10 +3060,10 @@ TEST_F(AliasTest, RepeatedAliasKeepsItsModifiers)
     ast_print_type(consumed, opt.strtab));
   ast_free_unattached(consumed);
 
-  // Only `U iso` changes.
+  // Only `U iso` changes. That leaves one of the two `U ref`.
   ast_t* aliased = alias(type_of("x"), &opt);
   ASSERT_ID(TK_UNIONTYPE, aliased);
-  ASSERT_STREQ("(T1 iso! | T2 iso! | U ref | U val | U ref)",
+  ASSERT_STREQ("(T1 iso! | T2 iso! | U ref | U val)",
     ast_print_type(aliased, opt.strtab));
   ast_free_unattached(aliased);
 }
@@ -3087,7 +3088,7 @@ TEST_F(AliasTest, NestedTypeOfTheOtherKindStaysNested)
 
   ast_t* aliased = alias(type_of("x"), &opt);
   ASSERT_NE((void*)NULL, aliased);
-  ASSERT_STREQ("((T1 iso! & T2 iso!) | T3 iso! | (T1 iso! & T2 iso!))",
+  ASSERT_STREQ("((T1 iso! & T2 iso!) | T3 iso!)",
     ast_print_type(aliased, opt.strtab));
   ast_free_unattached(aliased);
 }
@@ -5539,8 +5540,8 @@ TEST_F(AliasTest, UsesOfAliasesWithGrowingTypeArgumentsTakeLittleWork)
       ASSERT_FALSE(HasFatalFailure());
     }
 
-    // With a flat type for each level, the work grows by more than this limit.
-    ASSERT_LT(work[1], work[0] * 4);
+    // As in AliasesWithGrowingTypeArgumentsTakeLittleWork.
+    ASSERT_LT(work[1], work[0] * 16);
   }
 }
 
@@ -5596,9 +5597,8 @@ TEST_F(AliasTest, IftypeGuardWithRepeatedAliasesInBoundedTime)
 
 TEST_F(AliasTest, LiteralProvidesAUnionOfOneType)
 {
-  // In f and g, the union is T | T, so `t` is the method of T, and not the
-  // local variable. In h, S is redundant in the union, so the literal doesn't
-  // get its method, and `s` is the local variable.
+  // The type argument makes both members of the union T. That leaves one type,
+  // so `t` is the method of T, and not the local variable.
   const char* src =
     "trait T\n"
     "  fun t(): U32 => 1\n"
@@ -5616,15 +5616,22 @@ TEST_F(AliasTest, LiteralProvidesAUnionOfOneType)
     "    let t = \"\"\n"
     "    object is B[T]\n"
     "      fun a(): U32 => t()\n"
-    "    end\n"
-    "  fun h() =>\n"
-    "    let s = \"\"\n"
-    "    object is C\n"
-    "      fun a(): String => s\n"
-    "    end\n"
-    "type C is (S | T)\n";
+    "    end\n";
 
   DO(test_compile(src, "verify"));
+
+  TearDown();
+  SetUp();
+
+  // A literal can't provide a union that is written, also through an alias.
+  const char* errs[] = {"invalid provides type. Can only be interfaces, traits "
+    "and intersects of those.", NULL};
+  DO(test_expected_errors(
+    "trait T\n"
+    "trait S is T\n"
+    "type C is (S | T)\n"
+    "class K\n"
+    "  fun f() => object is C end\n", "expr", errs));
 }
 
 TEST_F(AliasTest, RepeatedAliasesInProvidesInBoundedTime)
@@ -5880,8 +5887,10 @@ TEST_F(AliasTest, AliasesWithGrowingTypeArgumentsTakeLittleWork)
       work[i] = typealias_unfold_count() - before;
     }
 
-    // With a flat type for each level, the work grows by more than this limit.
-    ASSERT_LT(work[1], work[0] * 7);
+    // Each level also has more members than the one below, because a written
+    // union keeps all of them. With a flat type for each level, the work grows
+    // by more than this limit.
+    ASSERT_LT(work[1], work[0] * 12);
   }
 }
 
@@ -5958,15 +5967,14 @@ TEST_F(AliasTest, MembersOfAGenericAliasWithOtherGroupsStayApart)
   ast_free_unattached(jj);
 }
 
-TEST_F(AliasTest, GroupsStayWhenARedundantMemberHadTheRepeats)
+TEST_F(AliasTest, GroupsStayWhenARedundantMemberHasTheRepeats)
 {
-  // The compiler removes the redundant members of the unions in the aliases, in
-  // the order that the program declares them. For First, it compares Outer with
-  // the type that Outer stands for, and it unfolds Outer to do that. Then
-  // Repeats still has Often9 in it. After it removes Often9, few aliases repeat
-  // in Outer, so ~q uses the method of M1. `~q` uses the method of the first
-  // member, unless the one of a later member can replace it. M3's can replace
-  // M1's, but not M2's. So Inner uses M2's, and M1 & Inner uses M1's.
+  // Often9 repeats often, and T1 makes it redundant in Repeats. A value of type
+  // Outer doesn't need it, so the members of Outer keep their groups, and ~q
+  // uses the method of M1. `~q` uses the method of the first member, unless the
+  // one of a later member can replace it. M3's can replace M1's, but not M2's.
+  // So Inner uses M2's, and M1 & Inner uses M1's. First comes before Outer,
+  // which it has a member in common with.
   std::string src = repeat_often("Often", "&", "(T1 & T2)") +
     "trait T1\n"
     "trait T2\n"
@@ -6644,8 +6652,8 @@ TEST_F(AliasTest, AliasWithBoxMemberStaysInIsoReceiver)
 
 TEST_F(AliasTest, AliasesWithEphemeralMembersInEitherOrder)
 {
-  // Folding U compares K with I, and that compares the types of their
-  // parameters. Those are V, so V has to fold first.
+  // The methods of K and I take a V. The order of the two aliases makes no
+  // difference.
   const char* v = "type V is (C iso^ | C val)\n";
   const char* u = "type U is (K iso^ | I val)\n";
 
@@ -7965,7 +7973,7 @@ TEST_F(AliasTest, UnionThatACapMakesOneTypeIsThatType)
 }
 
 
-TEST_F(AliasTest, AliasBodyDropsRedundantMember)
+TEST_F(AliasTest, AliasBodyKeepsRedundantMember)
 {
   const char* src =
     "trait T1\n"
@@ -7979,12 +7987,13 @@ TEST_F(AliasTest, AliasBodyDropsRedundantMember)
 
   TEST_COMPILE(src);
 
-  // In each of these, one member makes the other redundant.
+  // In each of these, one member makes the other redundant for a value. As a
+  // type argument, the union is another type than one member.
   for(const char* name : {"Same", "Sub", "RefView", "ValView", "RefViewRev",
     "ValViewRev"})
   {
     ast_t* body = typealias_body(lookup_type(name));
-    EXPECT_NE(TK_UNIONTYPE, ast_id(body)) << name;
+    EXPECT_EQ(TK_UNIONTYPE, ast_id(body)) << name;
   }
 }
 

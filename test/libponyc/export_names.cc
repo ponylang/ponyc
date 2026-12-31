@@ -588,7 +588,7 @@ TEST_F(ExportNamesTest, Int128WhereCDoesNotHaveIt)
     DO(check_info_at(first, "method 'parameter' has one here", 9, 27));
     DO(check_info_at(first, "method 'result' has one here", 11, 17));
     DO(check_info_at(first, "method 'alias' has one here", 12, 16));
-    DO(check_info_at(first, "method 'union' has one here", 13, 17));
+    DO(check_info_at(first, "method 'union' has one here", 13, 21));
     DO(check_info_at(first, in_field, 8, 1));
 
     DO(check_error_at(first + 1, 14, 1));

@@ -218,6 +218,8 @@ enum
   // with the type arguments that the copy has.
   // On a TK_ISECTTYPE, the bit is AST_FLAG_MODIFIED_SUBJECT.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_IFTYPE_WAITS.
+  // On a TK_TYPE, the bit is AST_FLAG_NO_TUPLE.
+  // On a TK_UNIONTYPE or a TK_TUPLETYPE, the bit is AST_FLAG_UNDECIDED_UNION.
   // On a TK_TYPEARGS or the typeargs TK_NONE child of TK_NOMINAL /
   // TK_TYPEALIASREF, the bit is AST_FLAG_DEFAULT_DEFERRED.
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
@@ -242,6 +244,14 @@ enum
   // no type argument for. The type is no evidence for that type argument
   // (iftype_waits_for_typearg).
   AST_FLAG_IFTYPE_WAITS = AST_FLAG_ONLY_DEFAULT,
+  // On a TK_TYPE only (disjoint from the nodes above). The alias can only stand
+  // for a type with a tuple in it if one of its type arguments has one. The
+  // type arguments of a class don't count.
+  AST_FLAG_NO_TUPLE = AST_FLAG_ONLY_DEFAULT,
+  // On a TK_UNIONTYPE or a TK_TUPLETYPE only (disjoint from the nodes above).
+  // type_union_unstated made the type, and the compiler can't tell which of its
+  // members are redundant.
+  AST_FLAG_UNDECIDED_UNION = AST_FLAG_ONLY_DEFAULT,
   // Loop part has a reachable value break.
   // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
   // On a TK_ISECTTYPE, it's AST_FLAG_ALIASED_SUBJECT.

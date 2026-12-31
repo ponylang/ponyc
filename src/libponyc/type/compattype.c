@@ -311,8 +311,38 @@ static bool is_arrow_compat_arrow(ast_t* a, ast_t* b, bool allow_ephemeral,
   return viewpoint_every_case(a, b, arrow_compat_in, &env, opt);
 }
 
-static bool is_union_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
-  pass_opt_t* opt)
+// One call of is_compat_type_with.
+typedef struct compat_t
+{
+  bool allow_ephemeral;
+
+  // The pairs of an alias and another type that the check has come to. If one
+  // of them isn't compatible, the check ends with false, so a pair that repeats
+  // doesn't need another look.
+  alias_memo_t** pairs;
+
+  pass_opt_t* opt;
+} compat_t;
+
+static bool compat_type(ast_t* a, ast_t* b, compat_t* compat);
+
+// Whether the check has come to `a` and `b` before. If not, adds them.
+static bool is_known_compat(ast_t* a, ast_t* b, compat_t* compat)
+{
+  ast_t* pair = ast_from(a, TK_TUPLETYPE);
+  ast_append(pair, ast_dup(a));
+  ast_append(pair, ast_dup(b));
+  const void* ignored;
+  bool known = alias_memo_get(*compat->pairs, pair, &ignored);
+
+  if(!known)
+    alias_memo_add(compat->pairs, pair, NULL);
+
+  ast_free_unattached(pair);
+  return known;
+}
+
+static bool is_union_compat_x(ast_t* a, ast_t* b, compat_t* compat)
 {
   // T1 ~ T3
   // T2 ~ T3
@@ -322,15 +352,14 @@ static bool is_union_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
     child != NULL;
     child = ast_sibling(child))
   {
-    if(!is_compat_type(child, b, allow_ephemeral, opt))
+    if(!compat_type(child, b, compat))
       return false;
   }
 
   return true;
 }
 
-static bool is_isect_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
-  pass_opt_t* opt)
+static bool is_isect_compat_x(ast_t* a, ast_t* b, compat_t* compat)
 {
   // T1 ~ T3
   // T2 ~ T3
@@ -340,15 +369,14 @@ static bool is_isect_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
     child != NULL;
     child = ast_sibling(child))
   {
-    if(!is_compat_type(child, b, allow_ephemeral, opt))
+    if(!compat_type(child, b, compat))
       return false;
   }
 
   return true;
 }
 
-static bool is_tuple_compat_tuple(ast_t* a, ast_t* b, bool allow_ephemeral,
-  pass_opt_t* opt)
+static bool is_tuple_compat_tuple(ast_t* a, ast_t* b, compat_t* compat)
 {
   // T1 ~ T3
   // T2 ~ T4
@@ -359,7 +387,7 @@ static bool is_tuple_compat_tuple(ast_t* a, ast_t* b, bool allow_ephemeral,
 
   while((a_child != NULL) && (b_child != NULL))
   {
-    if(!is_compat_type(a_child, b_child, allow_ephemeral, opt))
+    if(!compat_type(a_child, b_child, compat))
       return false;
 
     a_child = ast_sibling(a_child);
@@ -371,8 +399,7 @@ static bool is_tuple_compat_tuple(ast_t* a, ast_t* b, bool allow_ephemeral,
 
 // A tuple has no capability of its own, so it is compatible with a type that
 // isn't a tuple when each of its elements is.
-static bool is_tuple_elements_compat_x(ast_t* a, ast_t* b,
-  bool allow_ephemeral, pass_opt_t* opt)
+static bool is_tuple_elements_compat_x(ast_t* a, ast_t* b, compat_t* compat)
 {
   // T1 ~ T3
   // T2 ~ T3
@@ -380,44 +407,46 @@ static bool is_tuple_elements_compat_x(ast_t* a, ast_t* b,
   // (T1, T2) ~ T3
   for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
   {
-    if(!is_compat_type(child, b, allow_ephemeral, opt))
+    if(!compat_type(child, b, compat))
       return false;
   }
 
   return true;
 }
 
-static bool is_tuple_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
-  pass_opt_t* opt)
+static bool is_tuple_compat_x(ast_t* a, ast_t* b, compat_t* compat)
 {
   switch(ast_id(b))
   {
     case TK_UNIONTYPE:
-      return is_union_compat_x(b, a, allow_ephemeral, opt);
+      return is_union_compat_x(b, a, compat);
 
     case TK_ISECTTYPE:
-      return is_isect_compat_x(b, a, allow_ephemeral, opt);
+      return is_isect_compat_x(b, a, compat);
 
     case TK_TUPLETYPE:
-      return is_tuple_compat_tuple(b, a, allow_ephemeral, opt);
+      return is_tuple_compat_tuple(b, a, compat);
 
     case TK_NOMINAL:
       // No value is both a tuple and a struct.
       if(ast_id((ast_t*)ast_data(b)) == TK_STRUCT)
         return false;
 
-      return is_tuple_elements_compat_x(a, b, allow_ephemeral, opt);
+      return is_tuple_elements_compat_x(a, b, compat);
 
     case TK_TYPEPARAMREF:
     case TK_ARROW:
-      return is_tuple_elements_compat_x(a, b, allow_ephemeral, opt);
+      return is_tuple_elements_compat_x(a, b, compat);
 
     case TK_TYPEALIASREF:
     {
+      if(is_known_compat(a, b, compat))
+        return true;
+
       ast_t* unfolded = typealias_unfold(b);
       if(unfolded == NULL)
         return false;
-      bool ok = is_tuple_compat_x(a, unfolded, allow_ephemeral, opt);
+      bool ok = is_tuple_compat_x(a, unfolded, compat);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -429,38 +458,41 @@ static bool is_tuple_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
   return false;
 }
 
-static bool is_nominal_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
-  pass_opt_t* opt)
+static bool is_nominal_compat_x(ast_t* a, ast_t* b, compat_t* compat)
 {
   switch(ast_id(b))
   {
     case TK_UNIONTYPE:
-      return is_union_compat_x(b, a, allow_ephemeral, opt);
+      return is_union_compat_x(b, a, compat);
 
     case TK_ISECTTYPE:
-      return is_isect_compat_x(b, a, allow_ephemeral, opt);
+      return is_isect_compat_x(b, a, compat);
 
     case TK_TUPLETYPE:
-      return is_tuple_compat_x(b, a, allow_ephemeral, opt);
+      return is_tuple_compat_x(b, a, compat);
 
     case TK_NOMINAL:
-      return is_nominal_compat_nominal(a, b, allow_ephemeral);
+      return is_nominal_compat_nominal(a, b, compat->allow_ephemeral);
 
     case TK_TYPEPARAMREF:
-      return is_nominal_compat_typeparam(a, b, allow_ephemeral);
+      return is_nominal_compat_typeparam(a, b, compat->allow_ephemeral);
 
     case TK_TYPEALIASREF:
     {
+      if(is_known_compat(a, b, compat))
+        return true;
+
       ast_t* unfolded = typealias_unfold(b);
       if(unfolded == NULL)
         return false;
-      bool ok = is_nominal_compat_x(a, unfolded, allow_ephemeral, opt);
+      bool ok = is_nominal_compat_x(a, unfolded, compat);
       ast_free_unattached(unfolded);
       return ok;
     }
 
     case TK_ARROW:
-      return is_arrow_compat_nominal(b, a, allow_ephemeral, opt);
+      return is_arrow_compat_nominal(b, a, compat->allow_ephemeral,
+        compat->opt);
 
     default: {}
   }
@@ -469,38 +501,41 @@ static bool is_nominal_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
   return false;
 }
 
-static bool is_typeparam_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
-  pass_opt_t* opt)
+static bool is_typeparam_compat_x(ast_t* a, ast_t* b, compat_t* compat)
 {
   switch(ast_id(b))
   {
     case TK_UNIONTYPE:
-      return is_union_compat_x(b, a, allow_ephemeral, opt);
+      return is_union_compat_x(b, a, compat);
 
     case TK_ISECTTYPE:
-      return is_isect_compat_x(b, a, allow_ephemeral, opt);
+      return is_isect_compat_x(b, a, compat);
 
     case TK_TUPLETYPE:
-      return is_tuple_compat_x(b, a, allow_ephemeral, opt);
+      return is_tuple_compat_x(b, a, compat);
 
     case TK_NOMINAL:
-      return is_nominal_compat_typeparam(b, a, allow_ephemeral);
+      return is_nominal_compat_typeparam(b, a, compat->allow_ephemeral);
 
     case TK_TYPEPARAMREF:
-      return is_typeparam_compat_typeparam(a, b, allow_ephemeral);
+      return is_typeparam_compat_typeparam(a, b, compat->allow_ephemeral);
 
     case TK_TYPEALIASREF:
     {
+      if(is_known_compat(a, b, compat))
+        return true;
+
       ast_t* unfolded = typealias_unfold(b);
       if(unfolded == NULL)
         return false;
-      bool ok = is_typeparam_compat_x(a, unfolded, allow_ephemeral, opt);
+      bool ok = is_typeparam_compat_x(a, unfolded, compat);
       ast_free_unattached(unfolded);
       return ok;
     }
 
     case TK_ARROW:
-      return is_arrow_compat_typeparam(b, a, allow_ephemeral, opt);
+      return is_arrow_compat_typeparam(b, a, compat->allow_ephemeral,
+        compat->opt);
 
     default: {}
   }
@@ -509,38 +544,43 @@ static bool is_typeparam_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
   return false;
 }
 
-static bool is_arrow_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
-  pass_opt_t* opt)
+static bool is_arrow_compat_x(ast_t* a, ast_t* b, compat_t* compat)
 {
   switch(ast_id(b))
   {
     case TK_UNIONTYPE:
-      return is_union_compat_x(b, a, allow_ephemeral, opt);
+      return is_union_compat_x(b, a, compat);
 
     case TK_ISECTTYPE:
-      return is_isect_compat_x(b, a, allow_ephemeral, opt);
+      return is_isect_compat_x(b, a, compat);
 
     case TK_TUPLETYPE:
-      return is_tuple_compat_x(b, a, allow_ephemeral, opt);
+      return is_tuple_compat_x(b, a, compat);
 
     case TK_NOMINAL:
-      return is_arrow_compat_nominal(a, b, allow_ephemeral, opt);
+      return is_arrow_compat_nominal(a, b, compat->allow_ephemeral,
+        compat->opt);
 
     case TK_TYPEPARAMREF:
-      return is_arrow_compat_typeparam(a, b, allow_ephemeral, opt);
+      return is_arrow_compat_typeparam(a, b, compat->allow_ephemeral,
+        compat->opt);
 
     case TK_TYPEALIASREF:
     {
+      if(is_known_compat(a, b, compat))
+        return true;
+
       ast_t* unfolded = typealias_unfold(b);
       if(unfolded == NULL)
         return false;
-      bool ok = is_arrow_compat_x(a, unfolded, allow_ephemeral, opt);
+      bool ok = is_arrow_compat_x(a, unfolded, compat);
       ast_free_unattached(unfolded);
       return ok;
     }
 
     case TK_ARROW:
-      return is_arrow_compat_arrow(a, b, allow_ephemeral, opt);
+      return is_arrow_compat_arrow(a, b, compat->allow_ephemeral,
+        compat->opt);
 
     default: {}
   }
@@ -549,41 +589,59 @@ static bool is_arrow_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
   return false;
 }
 
-bool is_compat_type(ast_t* a, ast_t* b, bool allow_ephemeral, pass_opt_t* opt)
+static bool compat_type(ast_t* a, ast_t* b, compat_t* compat)
 {
   switch(ast_id(a))
   {
     case TK_UNIONTYPE:
-      return is_union_compat_x(a, b, allow_ephemeral, opt);
+      return is_union_compat_x(a, b, compat);
 
     case TK_ISECTTYPE:
-      return is_isect_compat_x(a, b, allow_ephemeral, opt);
+      return is_isect_compat_x(a, b, compat);
 
     case TK_TUPLETYPE:
-      return is_tuple_compat_x(a, b, allow_ephemeral, opt);
+      return is_tuple_compat_x(a, b, compat);
 
     case TK_NOMINAL:
-      return is_nominal_compat_x(a, b, allow_ephemeral, opt);
+      return is_nominal_compat_x(a, b, compat);
 
     case TK_TYPEPARAMREF:
-      return is_typeparam_compat_x(a, b, allow_ephemeral, opt);
+      return is_typeparam_compat_x(a, b, compat);
 
     case TK_TYPEALIASREF:
     {
+      if(is_known_compat(a, b, compat))
+        return true;
+
       ast_t* unfolded = typealias_unfold(a);
       if(unfolded == NULL)
         return false;
 
-      bool ok = is_compat_type(unfolded, b, allow_ephemeral, opt);
+      bool ok = compat_type(unfolded, b, compat);
       ast_free_unattached(unfolded);
       return ok;
     }
 
     case TK_ARROW:
-      return is_arrow_compat_x(a, b, allow_ephemeral, opt);
+      return is_arrow_compat_x(a, b, compat);
 
     default:
       pony_assert(0);
       return false;
   }
+}
+
+bool is_compat_type(ast_t* a, ast_t* b, bool allow_ephemeral, pass_opt_t* opt)
+{
+  alias_memo_t* pairs = NULL;
+  bool ok = is_compat_type_with(a, b, allow_ephemeral, &pairs, opt);
+  alias_memo_free(pairs);
+  return ok;
+}
+
+bool is_compat_type_with(ast_t* a, ast_t* b, bool allow_ephemeral,
+  alias_memo_t** pairs, pass_opt_t* opt)
+{
+  compat_t compat = {allow_ephemeral, pairs, opt};
+  return compat_type(a, b, &compat);
 }

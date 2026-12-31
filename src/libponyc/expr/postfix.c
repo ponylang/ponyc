@@ -968,6 +968,22 @@ bool expr_qualify(pass_opt_t* opt, ast_t** astp)
   return expr_qualify(opt, astp);
 }
 
+// The tuple that `type` stands for if it's an alias for one, or NULL. The
+// caller frees it.
+static ast_t* unfold_tuple_alias(ast_t* type)
+{
+  if(ast_id(type) != TK_TYPEALIASREF)
+    return NULL;
+
+  ast_t* unfolded = typealias_unfold(type);
+
+  if((unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE))
+    return unfolded;
+
+  ast_free_unattached(unfolded);
+  return NULL;
+}
+
 static bool entity_access(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -1003,23 +1019,13 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   type = ast_type(left);
   pony_assert(type != NULL);
 
-  // Unfold type aliases to check for tuple access (e.g., `._1` on an alias
-  // wrapping a tuple type). Set the unfolded type on the left side so
-  // tuple_access sees TK_TUPLETYPE children.
-  if(ast_id(type) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(type);
+  // tuple_access looks at the elements of the type.
+  ast_t* tuple = unfold_tuple_alias(type);
 
-    if((unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE))
-    {
-      ast_settype(left, unfolded);
-      type = unfolded;
-    }
-    else
-    {
-      if(unfolded != NULL)
-        ast_free_unattached(unfolded);
-    }
+  if(tuple != NULL)
+  {
+    ast_settype(left, tuple);
+    type = tuple;
   }
 
   if(ast_id(type) == TK_TUPLETYPE)
@@ -1031,6 +1037,15 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
 
   if(folded == type)
     return member_access(opt, ast);
+
+  // The member that is left can be an alias for a tuple.
+  tuple = unfold_tuple_alias(folded);
+
+  if(tuple != NULL)
+  {
+    ast_free_unattached(folded);
+    folded = tuple;
+  }
 
   if(ast_id(folded) == TK_TUPLETYPE)
   {
@@ -1047,7 +1062,7 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   // The receiver of a chain is also its result, so it keeps the members of the
   // type that is stated for it.
   ast_free_unattached(folded);
-  ast_t* held = fold_as_held(type, NULL, opt);
+  ast_t* held = fold_as_held_step(type, opt);
 
   if(held != type)
     ast_settype(left, held);

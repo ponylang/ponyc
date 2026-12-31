@@ -12807,3 +12807,34 @@ TEST_F(CodegenTest, GcHelpersShareIdenticalRootsAndSeparateDistinctOnes)
     EXPECT_EQ(2u, modules_with_run);
   }
 }
+
+
+// The compiler leaves out the fields of a class with a type argument that isn't
+// concrete where it has to be. A union of one class counts as concrete, also
+// with an alias as a member.
+TEST_F(CodegenTest, FieldsOfAClassWithAUnionOfOneClassAsTypeArgument)
+{
+  static const char* const args[] =
+    { "(Two | C)", "(C | Two)", "(Two | Two)", "Two" };
+
+  for(const char* arg : args)
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "  let n: U8 = 3\n"
+      "type Two is (C | C)\n"
+      "class Hold[X: C ref]\n"
+      "  let g: X\n"
+      "  new create(x: X) => g = x\n"
+      "  fun ref later(): {ref(): U8} => {ref()(g) => g.n}\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let h = Hold[") + arg + "](C)\n"
+      "    h.g.n\n"
+      "    h.later()()\n";
+    TEST_COMPILE(src.c_str());
+  }
+}

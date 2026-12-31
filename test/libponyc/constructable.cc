@@ -2177,6 +2177,101 @@ TEST_F(ConstructableTest, TypeParameterThatIsARedundantUnionIsAReceiver)
     "    Gen[(Impl | Impl)].f()\n");
 }
 
+// A constructable type parameter can take a union if each member of it is the
+// same concrete type.
+TEST_F(ConstructableTest, UnionTypeArgumentForAConstructableParameter)
+{
+  struct arg_case_t
+  {
+    const char* params;
+    const char* arg;
+    bool ok;
+  };
+
+  static const arg_case_t cases[] =
+  {
+    {"", "(C ref | C ref)", true},
+    {"", "Same", true},
+    {"", "(Same | C ref)", true},
+    {"[A: C tag, B: C tag]", "(A | B)", true},
+    {"", "(C ref | C box)", false},
+    {"", "(C val | C ref)", false},
+    {"[A: C #read, B: C #read]", "(A | B)", false},
+
+    // B is the same class as A. With #read, it can have another capability.
+    {"[A: C ref, B: A]", "(A | B)", true},
+    {"[A: C ref, B: A]", "(B | A)", true},
+    {"[A: C #read, B: A]", "(A | B)", false},
+    {"[A: C #read, B: A]", "(B | A)", false},
+    {"[A: C #read, B: A]", "(box->A | box->B)", false},
+    {"[A: C ref, B: A]", "(this->A | this->B)", true},
+
+    // An alias is only a name.
+    {"[A: C ref, B: A]", "(Id[A] | B)", true},
+    {"[A: C ref, B: A]", "(B | Id[A])", true},
+    {"[A: C ref, B: A]", "(A | Id[B])", true},
+    {"[A: C ref, B: A]", "(Twice[A] | B)", true},
+    {"[A: C ref, B: A]", "(B | Twice[A])", true},
+
+    // A `^` makes a difference for an iso and a trn.
+    {"", "(C iso | C iso^)", false},
+    {"", "(C trn^ | C trn)", false},
+    {"[A: C iso, B: A]", "(A | B)", true},
+    {"[A: C iso, B: A]", "(A | B^)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.arg);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "type Same is (C ref | C ref)\n"
+      "type Id[X: C #any] is X\n"
+      "type Twice[X: C #any] is (X | X)\n"
+      "class Takes[X: C #any*]\n"
+      "primitive P\n"
+      "  fun f") + c.params + "(x: Takes[" + c.arg + "]) => None\n"
+      MAIN
+      "    None\n";
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), "a constructable constraint can only be "
+        "fulfilled by a concrete type argument");
+    }
+  }
+}
+
+TEST_F(ConstructableTest, UnionTypeArgumentWithAnIntersectionOfATypeParameter)
+{
+  static const char* const args[] = { "((A & T) | A)", "(A | (A & T))" };
+
+  for(const char* arg : args)
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait T\n"
+      "interface Makes\n"
+      "  new create()\n"
+      "class Takes[X: Makes ref]\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[A: Makes ref]() => let w = Takes[") + arg + "]\n"
+      MAIN
+      "    None\n";
+    const char* errs[] = {"can't be a member of an intersection type",
+      "a constructable constraint can only be fulfilled by a concrete type "
+      "argument", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
 // Each alias uses the one before it twice.
 TEST_F(ConstructableTest, DoublingAliasIsAReceiver)
 {

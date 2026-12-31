@@ -40,8 +40,17 @@ primitive Both
     env.out.print(name + ": " + Same.apply[A, B]().string() + " " +
       Same.apply[B, A]().string())
 
+// The two parameters have one type, which is written in two ways. On its own,
+// the second element has another name in each.
+primitive Tuples
+  fun same(a: (U8, List), b: (U8, (List | None))): Bool =>
+    (a is b) and ((digestof a) == (digestof b))
+
 actor Main
   new create(env: Env) =>
+    env.out.print("tuples of a recursive alias: " +
+      Tuples.same((1, None), (1, None)).string() + " " +
+      Tuples.same((1, None), (2, None)).string())
     Both.apply[(U8 | None), (None | U8)](env, "union order")
     Both.apply[(T1 & T2), (T2 & T1)](env, "intersection order")
     Both.apply[((U8 | None), U8), ((None | U8), U8)](env, "union in a tuple")

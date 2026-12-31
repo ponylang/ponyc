@@ -154,6 +154,9 @@ typedef struct isect_check_t
   // (verified or cutoff) for this check, or NULL.
   struct lambda_state_map_t* checked_roots;
 
+  // Folds the unions in intersections. NULL until the check comes to one.
+  value_folder_t* folder;
+
   // Copies of method type parameters and reified temporary default parameters.
   // The memos of the check hold references to them, so they live until its end.
   astlist_t* typeparams;
@@ -793,9 +796,11 @@ static const char* forbidden_written_kind(ast_t* member, pass_opt_t* opt)
 
 // Appends the members of `isect` to `members`, with the members of nested
 // intersections and of aliases to intersections in place of them.
-static void collect_members(ast_t* isect, ast_t* members, ast_t** last,
-  alias_memo_t* seen, pass_opt_t* opt)
+static void collect_members(isect_check_t* check, ast_t* isect, ast_t* members,
+  ast_t** last, alias_memo_t* seen)
 {
+  pass_opt_t* opt = check->opt;
+
   for(ast_t* child = ast_child(isect); child != NULL;
     child = ast_sibling(child))
   {
@@ -851,7 +856,10 @@ static void collect_members(ast_t* isect, ast_t* members, ast_t** last,
         }
 
         // A member is a value, so `(C ref | C box)` is `C box` here.
-        ast_t* folded = fold_as_value(to_fold, NULL, opt);
+        if(check->folder == NULL)
+          check->folder = value_folder_make(opt);
+
+        ast_t* folded = value_folder_fold(check->folder, to_fold);
 
         if(folded == to_fold)
         {
@@ -883,7 +891,7 @@ static void collect_members(ast_t* isect, ast_t* members, ast_t** last,
     }
 
     if(ast_id(member) == TK_ISECTTYPE)
-      collect_members(member, members, last, seen, opt);
+      collect_members(check, member, members, last, seen);
     else
       ast_list_append(members, last, member);
 
@@ -1010,7 +1018,7 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
   alias_memo_t* seen = alias_memo_create();
   bool saved_collect_isect = opt->check.in_isect_norm;
   opt->check.in_isect_norm = true;
-  collect_members(isect, members, &last, seen, opt);
+  collect_members(check, isect, members, &last, seen);
   opt->check.in_isect_norm = saved_collect_isect;
   alias_memo_free(seen);
 
@@ -3455,6 +3463,8 @@ static bool walk_with_memos(isect_check_t* check, ast_t* type, isect_amp_t amp)
     check->checked_roots = NULL;
   }
 
+  value_folder_free(check->folder);
+  check->folder = NULL;
   subtype_temp_typeparam_leave();
 
   astlist_free(check->owned_temp_lists);
@@ -3780,5 +3790,7 @@ bool check_isect_types(pass_opt_t* opt, ast_t* ast)
   // The types inside a written intersection are in the tree, so they are
   // checked on their own.
   isect_check_t check = new_check(opt, ast);
-  return (amp != ISECT_AMP_TYPE) || check_isect(&check, ast);
+  bool ok = (amp != ISECT_AMP_TYPE) || check_isect(&check, ast);
+  value_folder_free(check.folder);
+  return ok;
 }

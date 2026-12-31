@@ -203,11 +203,29 @@ ast_t* type_union_owned(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 
 /**
  * The type of an expression whose value has either of these two types, as with
- * the branches of an `if`. Like type_union, but nobody stated that union. So it
- * has no member that only a type argument needs, unless `l_type` and `r_type`
- * are equal as type arguments. Then each of them states the type.
+ * the branches of an `if`. If both are the same type, also as type arguments,
+ * it's that type, with all of its members. Otherwise, no part of the source
+ * states the union, so it has no redundant members (fold_as_value). To combine
+ * more than two types, use this for each next one: the order makes no
+ * difference. If the compiler can't tell which members are redundant,
+ * type_union_is_undecided holds for the result. Same ownership as type_union.
  */
 ast_t* type_union_unstated(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
+
+/**
+ * Whether type_union_unstated made `type`, and couldn't tell which members are
+ * redundant. An array literal or a local with such a type is an error. A
+ * control structure with one is an error if its value is used.
+ */
+bool type_union_is_undecided(ast_t* type);
+
+/**
+ * Report the error for `type` if type_union_is_undecided holds for it. `what`
+ * is what has the type, as in "type of this local". `fix` says how to change
+ * the program.
+ */
+void report_undecided_union(pass_opt_t* opt, ast_t* pos, const char* what,
+  const char* fix, ast_t* type);
 
 /**
  * Build a type that is the intersection of these two types.

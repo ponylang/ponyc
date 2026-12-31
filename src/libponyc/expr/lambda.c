@@ -3341,6 +3341,9 @@ static bool widen_trn_to_val(pass_opt_t* opt, ast_t** typep, ast_t* pos)
         child = c;
       }
 
+      if(changed && (ast_id(type) == TK_UNIONTYPE))
+        merge_same_members(typep, opt);
+
       break;
 
     case TK_NOMINAL:

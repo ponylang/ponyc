@@ -109,10 +109,10 @@ ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
   ast_t** out_owner, antecedent_call_target_t* call_target);
 
 /**
- * Remove each member of a union in `*astp` that the union doesn't need, and
- * join equivalent tuples (see type_join_equivalent_tuples), without any other
- * check. `*astp` can be a type argument or a constraint, so this keeps the
- * members that the expr pass keeps in those.
+ * Join equivalent tuples in each union in `*astp` (see
+ * type_join_equivalent_tuples). A union in a constraint also loses the members
+ * that the constraint doesn't need. Any other union keeps its members. This
+ * does no other check.
  */
 void fold_unions(ast_t** astp, pass_opt_t* opt);
 

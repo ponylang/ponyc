@@ -328,11 +328,10 @@ TEST_F(NamedArgsTest, RecursiveAliasReplacesATypeThatAMemberOfItIsEquivalentTo)
     disagree));
 }
 
-TEST_F(NamedArgsTest, AliasWithViewpointTypeArgumentReplacesATypeLikeItsMember)
+TEST_F(NamedArgsTest, MembersOfAnAliasWithAViewpointTypeArgumentInAUnion)
 {
-  // Al[A] counts as one type, because its members can't be compared without
-  // losing the capability of A. I2 is a strict subtype of it. The members of
-  // Al[C ref] can be compared.
+  // An alias that isn't recursive is only a name for its members. I1 and I2 are
+  // subtypes of each other, so neither of them makes the other redundant.
   const char* prelude =
     "class C\n"
     "interface val I1\n  fun f(a: U8, b: U8): U8\n"
@@ -344,8 +343,8 @@ TEST_F(NamedArgsTest, AliasWithViewpointTypeArgumentReplacesATypeLikeItsMember)
   std::string generic = std::string(prelude) + "  fun apply[A: C #read](x: ";
   std::string plain = std::string(prelude) + "  fun apply(x: ";
 
-  DO(check(generic + "(Al[A] | I2))" + call, NULL));
-  DO(check(generic + "(I2 | Al[A]))" + call, NULL));
+  DO(check(generic + "(Al[A] | I2))" + call, disagree));
+  DO(check(generic + "(I2 | Al[A]))" + call, disagree));
   DO(check(generic + "(I1 | Box[A->C] | I2))" + call, disagree));
   DO(check(plain + "(Al[C ref] | I2))" + call, disagree));
   DO(check(plain + "(I2 | Al[C ref]))" + call, disagree));

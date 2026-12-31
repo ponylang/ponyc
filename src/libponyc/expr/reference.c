@@ -1013,17 +1013,24 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
   if(ast_parent(ast) == NULL)
     return true;
 
-  // An unfold of the alias leaves out members that another member covers, and
-  // the other checks of the receiver use the unfold. They only see a union that
-  // still has more than one member.
+  // A union has no one type to look up a constructor or a function in. The
+  // other checks of the receiver report that. But if one member makes the
+  // others redundant, or the type arguments of the alias make them the same
+  // type, those checks only see that one type, so report it here.
   ast_t* written_union = (ast_id(type) == TK_TYPEALIASREF) ?
     receiver_written_union(type) : NULL;
 
   if(written_union != NULL)
   {
-    ast_t* unfolded = typealias_unfold(type);
-    bool stays_union = (unfolded != NULL) && (ast_id(unfolded) == TK_UNIONTYPE);
+    ast_t* value = fold_as_value(type, NULL, opt);
+    ast_t* unfolded = (ast_id(value) == TK_TYPEALIASREF) ?
+      typealias_unfold(value) : NULL;
+    bool stays_union = ast_id((unfolded != NULL) ? unfolded : value) ==
+      TK_UNIONTYPE;
     ast_free_unattached(unfolded);
+
+    if(value != type)
+      ast_free_unattached(value);
 
     if(!stays_union)
     {
@@ -1246,6 +1253,7 @@ ast_t* recover_outer_tag(pass_opt_t* opt, ast_t* type, ast_t* pos)
   ast_t* tag_type = convert_cap_and_ephemeral(type, TK_TAG, TK_NONE,
     CAPENTRY_RECOVER_OUTER, pos);
   typeparam_canonicalize_leaves(tag_type, pos);
+  merge_converted_unions(type, &tag_type, opt);
   ast_free_unattached(type);
 
   if(type_report_refused_cap(opt, pos, tag_type))

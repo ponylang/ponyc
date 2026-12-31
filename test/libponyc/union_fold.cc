@@ -80,9 +80,93 @@ static const char* const DECLARATIONS =
   "type LateUndecided1 is (GrowBare[U8] val | LoopI val)\n"
   "type LateUndecided2 is (LateUndecided1 | BoxA[U8] val)\n";
 
+// A method of a class. `error` is NULL if it compiles.
+struct method_case_t
+{
+  const char* method;
+  const char* error;
+};
+
+// A method with the parameters `params` and the body `body`, which gives a
+// local `y` the type `type`.
+struct local_case_t
+{
+  const char* params;
+  const char* body;
+  const char* type;
+};
+
 class UnionFoldTest : public PassTest
 {
 protected:
+  static std::string with_types(const std::string& method)
+  {
+    return
+      "class C\n"
+      "  fun tag id() => None\n"
+      "class Holds[A]\n"
+      "  new create(x: A) => None\n"
+      "primitive Two\n"
+      "  fun apply[A](a: A, b: A) => None\n"
+      "type DuplicateAndIso is ((U8 | U8), C iso)\n"
+      "type Narrow is (U8, U16)\n"
+      "type Wide is (U8, (U16 | U32))\n"
+      "type Unused[X, Z] is (None | {(X): Array[Unused[X, Z]]})\n"
+      "type Generic[X, Z] is (None | {[Y](Y): Array[Generic[Y, Z]]})\n"
+      "interface Grow1[T]\n"
+      "  fun f(): Grow1[Array[T] val]\n"
+      "interface Grow2[T] is Grow1[T]\n"
+      "  fun f(): Grow2[Array[T] val]\n"
+      "type OneVal is C val\n"
+      "type TwoVals is (C val | C val)\n"
+      "type TagOrU8 is (C tag | U8)\n"
+      "type NoneOrU8 is (None | U8)\n"
+      "type TwoU8 is (U8 | U8)\n"
+      "type RefOrU8 is (C ref | U8)\n"
+      "type ValOrU8 is (C val | U8)\n"
+      "type NestedTagOrU8 is (TagOrU8 | None)\n"
+      "interface val WidthFirst\n"
+      "  fun area(width: U8, height: U8): U8\n"
+      "interface val HeightFirst\n"
+      "  fun area(height: U8, width: U8): U8\n"
+      "class val Cell[X: Any #any]\n"
+      "  fun area(width: U8, height: U8): (U8 | None) => width\n"
+      "type Shape is (WidthFirst | Cell[Shape])\n"
+      "type HeightFirstOrShape is (HeightFirst | Shape)\n"
+      "type RecGrow is (Grow1[U8] val | Cell[RecGrow])\n"
+      "class Fields\n"
+      "  let two: (C ref | C box) = C\n"
+      "  let held: (C iso^ | C tag | C tag) = C\n"
+      "class K[R: C #read, S: C #share]\n"
+      "  fun make(): (C iso^ | C tag | C tag) => C\n" + method;
+  }
+
+  void check_local(const local_case_t& c)
+  {
+    SCOPED_TRACE(std::string(c.params) + "; " + c.body);
+    TearDown();
+    SetUp();
+    std::string src = with_types(
+      std::string("  fun f(") + c.params + ") =>\n    " + c.body + "\n");
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(c.type, text_of(type_of("y")));
+  }
+
+  void check_method(const method_case_t& c)
+  {
+    SCOPED_TRACE(c.method);
+    TearDown();
+    SetUp();
+    std::string src = with_types(c.method);
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), c.error);
+    }
+  }
+
   // The type `text` as a result, in a method with the type parameters
   // `typeparams`. A result can have any type, also an ephemeral one.
   void find_type(const std::string& typeparams, const std::string& text,
@@ -715,6 +799,411 @@ TEST_F(UnionFoldTest, UnionsNestedInTuplesTakeLittleWork)
     "primitive P\n"
     "  fun f(h: H iso, x: " + type + ") => h.take(x)\n";
   TEST_COMPILE(src.c_str());
+}
+
+
+// A union that isn't the same as one of its members is still a subtype of it,
+// so a result type can't tell the two apart. These compare the types
+// themselves.
+TEST_F(UnionFoldTest, WrittenUnionKeepsItsMembers)
+{
+  static const local_case_t cases[] =
+  {
+    { "x: (C ref | C box)", "let y = x", "(C ref | C box)" },
+    { "x: (U8 | Any val)", "let y = x", "(U8 val | Any val)" },
+    { "x: (Any val | U8)", "let y = x", "(Any val | U8 val)" },
+    { "x: (U8 | U8)", "let y = x", "(U8 val | U8 val)" },
+    { "x: ((U8 | Any val), U8)", "let y = x", "((U8 val | Any val), U8 val)" },
+    { "x: Holds[(U8 | Any val)]", "let y = x",
+      "Holds[(U8 val | Any val)] ref" },
+
+    // These change no capability.
+    { "x: (U8 | U8)", "let y = consume x", "(U8 val | U8 val)" },
+    { "x: (C ref | C ref)", "let y = consume x", "(C ref | C ref)" },
+    { "x: (C val | C val)", "let y = consume val x", "(C val | C val)" },
+    { "x: (C val | C val)", "let y = recover val x end", "(C val | C val)" },
+    { "x: (C val | C val)", "let y = x .> id()", "(C val | C val)" },
+
+    { "x: (R | R)", "let y = x", "(R #read | R #read)" },
+    { "x: (R | R)", "let y = Holds(consume x)",
+      "Holds[(R #read | R #read)] ref" },
+    { "x: (S | S)", "let y = Holds(consume x)",
+      "Holds[(S #share | S #share)] ref" },
+
+    // An alias is only a name for its members.
+    { "x: (TwoVals | U8)", "let y = consume val x",
+      "(C val | C val | U8 val)" },
+    { "x: (OneVal | C val)", "let y = consume val x", "(C val | C val)" },
+    { "x: (OneVal | C val)", "let y = recover val x end", "(C val | C val)" },
+    { "x: ((OneVal | C val), U8)", "let y = consume val x",
+      "((C val | C val), U8 val)" },
+
+    // A place that holds a value.
+    { "o: Fields", "let y = o.two", "(C ref | C box)" },
+    { "x: Any tag",
+      "let y = match x | let z: (C tag | C tag) => z else return end",
+      "(C tag | C tag)" },
+    { "x: (C iso^ | C tag | C tag)", "let y = x", "(C tag | C tag)" },
+    { "x: (C iso^ | C tag | C tag)", "let y = [x]",
+      "Array[(C tag | C tag)] ref" },
+    { "x: (C iso^ | C tag | C tag)", "let y = x .> id()", "(C tag | C tag)" },
+    { "o: Fields", "let y = o.held", "(C tag | C tag)" }
+  };
+
+  for(const local_case_t& c : cases)
+    DO(check_local(c));
+}
+
+
+// A step that changes the capability of a member, or that leaves one out, can
+// make two members the same type. Then one of them is left.
+TEST_F(UnionFoldTest, UnionWithMembersThatBecomeTheSameType)
+{
+  static const local_case_t cases[] =
+  {
+    { "x: (C iso | C tag)", "let y = x", "C iso!" },
+    { "x: (C trn | C box)", "let y = x", "C trn!" },
+    { "x: (C iso | C box)", "let y = x", "(C iso! | C box)" },
+    { "x: ((C iso | C tag), U8)", "let y = x", "(C iso!, U8 val)" },
+    { "x: (C iso | C trn)", "let y = consume val x", "C val" },
+    { "x: (C iso | C tag)", "let y = x .> id()", "C iso!" },
+    { "", "let y = recover val let t: (C ref | C box) = C; t end", "C val" },
+    { "x: (C ref | C box)", "let y = recover val let z = x; [z] end",
+      "Array[C tag] val" },
+    { "x: ((C ref | C box), (U8 | U8))",
+      "let y = recover val let z = x; [z] end",
+      "Array[(C tag, U8 tag)] val" },
+
+    // The same type in an alias.
+    { "x: (C iso | TagOrU8)", "let y = x", "(C iso! | U8 val)" },
+    { "x: (TagOrU8 | C iso)", "let y = x", "(C tag | U8 val)" },
+    { "x: (C iso | NoneOrU8)", "let y = x", "(C iso! | NoneOrU8)" },
+    { "x: (C iso | TwoU8)", "let y = x", "(C iso! | U8 val)" },
+    { "x: (C iso | TagOrU8 | NoneOrU8)", "let y = x",
+      "(C iso! | U8 val | None val)" },
+    { "x: (C ref | U8 | C box)",
+      "let y = recover val let z = x; [z] end", "Array[(C tag | U8 tag)] val" },
+    { "x: (C iso | NestedTagOrU8)", "let y = x",
+      "(C iso! | U8 val | None val)" },
+    { "", "let y = recover val let t: (C ref | ValOrU8) = U8(1); t end",
+      "(C val | U8 val)" },
+    { "x: (RefOrU8 | C box)",
+      "let y = recover val let z = x; [z] end", "Array[(C tag | U8 tag)] val" },
+
+    // A union of tuples. If they're equivalent, they become one.
+    { "x: ((WidthFirst, C iso) | (HeightFirst, C tag))",
+      "let z = x; let y = Holds(z)",
+      "Holds[((WidthFirst val | HeightFirst val), C iso!)] ref" },
+    { "x: ((WidthFirst, C ref) | (HeightFirst, C box))",
+      "let y = recover val let z = x; [z] end",
+      "Array[((WidthFirst tag | HeightFirst tag), C tag)] val" },
+    { "x: ((C iso, U8) | (C tag, U8))", "let y = x", "(C iso!, U8 val)" },
+
+    // Only the first union changes. The second one is the same as what the
+    // first one becomes without a merge.
+    { "x: ((C iso | C tag), (C iso! | C tag))", "let y = x",
+      "(C iso!, (C iso! | C tag))" },
+    { "x: ((U8 | U8), C iso)", "let y = x", "((U8 val | U8 val), C iso!)" },
+    { "x: DuplicateAndIso", "let y = x", "((U8 val | U8 val), C iso!)" },
+
+    // A place that holds a value leaves out the C iso^.
+    { "", "let y = make()", "C tag" },
+    { "", "let y = make() .> id()", "C tag" },
+    { "", "let y = [make()]", "Array[C tag] ref" },
+    { "", "let y = Holds(make())", "Holds[C tag] ref" }
+  };
+
+  for(const local_case_t& c : cases)
+    DO(check_local(c));
+}
+
+
+// Nothing in the source states the type of an `if`, of the elements of an array
+// or of a local in a tuple pattern.
+TEST_F(UnionFoldTest, UnionThatIsNotWritten)
+{
+  static const local_case_t cases[] =
+  {
+    { "b: Bool, r: C ref, x: C box", "let y = if b then r else x end",
+      "C box" },
+    { "b: Bool, r: C ref, x: C box", "let y = if b then x else r end",
+      "C box" },
+    { "b: Bool, r: U8, x: Any val", "let y = if b then r else x end",
+      "Any val" },
+
+    // Each branch states the same type, also if the order differs.
+    { "b: Bool, r: (C ref | C box), x: (C ref | C box)",
+      "let y = if b then r else x end", "(C ref | C box)" },
+    { "b: Bool, r: (C ref | C box), x: (C box | C ref)",
+      "let y = if b then r else x end", "(C ref | C box)" },
+    { "b: Bool, r: (U8 | U8), x: (U8 | U8)", "let y = if b then r else x end",
+      "(U8 val | U8 val)" },
+
+    // One branch states a union, and the other one of its members.
+    { "b: Bool, r: (C ref | C box), x: C box",
+      "let y = if b then r else x end", "C box" },
+    { "b: Bool, r: (C ref | C box), x: C box",
+      "let y = if b then x else r end", "C box" },
+
+    // The order of the branches makes no difference.
+    { "n: U8, r: C ref, v: C val, x: C box",
+      "let y = match n | 0 => r | 1 => v else x end", "C box" },
+    { "n: U8, r: C ref, v: C val, x: C box",
+      "let y = match n | 0 => x | 1 => v else r end", "C box" },
+
+    { "r: C ref, x: C box", "let y = [r; x]", "Array[C box] ref" },
+    { "t: C trn, r: C ref", "let y = [t; r]", "Array[(C trn! | C ref)] ref" },
+    { "t: ((C ref, U8) | (C box, U8))", "(let y, let z) = t", "C box" },
+    { "t: (((C ref | C box), U8) | ((C ref | C box), U16))",
+      "(let y, let z) = t", "(C ref | C box)" },
+    { "t: (((C ref, U8), U8) | ((C box, U8), U16))",
+      "((let y, let w), let z) = t", "C box" }
+  };
+
+  for(const local_case_t& c : cases)
+    DO(check_local(c));
+}
+
+
+// An expected type that has a wider type next to a function or an array type.
+TEST_F(UnionFoldTest, LiteralForAnExpectedUnionWithAWiderType)
+{
+  static const method_case_t cases[] =
+  {
+    { "  fun f() => let a: ({(U8): U8} val | Any val) = {(x) => x }\n", NULL },
+    { "  fun f() => let a: (Any val | {(U8): U8} val) = {(x) => x }\n", NULL },
+    { "  fun f() => let a: (Array[U8] val | Any val) = []\n", NULL },
+
+    // Two function types that differ in what the lambda leaves out give it
+    // nothing.
+    { "  fun f() =>\n"
+      "    let a: ({(U8): U8} val | {(U8): (U8 | None)} val) = {(x) => x }\n",
+      "a lambda parameter must specify a type or be inferable from context" },
+    { "  fun f() =>\n"
+      "    let a: ({(U8): U8} val | {(U8): (U8 | None)} val) =\n"
+      "      {(x: U8) => x }\n", NULL }
+  };
+
+  for(const method_case_t& c : cases)
+    DO(check_method(c));
+}
+
+
+TEST_F(UnionFoldTest, TypeArgumentFromTwoUnions)
+{
+  static const char* const conflict =
+    "the arguments give conflicting types for type parameter 'A'";
+  static const method_case_t cases[] =
+  {
+    { "  fun f(x: (U8 | Any val), y: Any val) => Two(x, y)\n", conflict },
+    { "  fun f(x: (U8 | Any val), y: Any val) => Two[Any val](x, y)\n", NULL },
+    { "  fun f(x: (U8 | Any val), y: (Any val | U8)) => Two(x, y)\n", NULL },
+
+    // Unused doesn't use its Z, so the two members are equivalent. Only a union
+    // that keeps both is the same type in each order.
+    { "  fun f(x: (Array[Unused[U8, U16]] | Array[Unused[U8, U32]]),\n"
+      "    y: (Array[Unused[U8, U32]] | Array[Unused[U8, U16]])) =>\n"
+      "    Two(consume x, consume y)\n", NULL },
+    { "  fun f(x: (Array[Generic[U8, U16]] | Array[Generic[U8, U32]]),\n"
+      "    y: (Array[Generic[U8, U32]] | Array[Generic[U8, U16]])) =>\n"
+      "    Two(consume x, consume y)\n", NULL }
+  };
+
+  for(const method_case_t& c : cases)
+    DO(check_method(c));
+}
+
+
+// The member that is left when a value leaves out the others can be an alias.
+TEST_F(UnionFoldTest, ElementOfATupleThatAnAliasInAUnionStandsFor)
+{
+  static const method_case_t cases[] =
+  {
+    { "  fun f(x: (Narrow | Wide)): (U16 | U32) => x._2\n", NULL },
+    { "  fun f(x: (Wide | Narrow)): (U16 | U32) => x._2\n", NULL },
+    { "  fun f(x: (Narrow | Narrow)): U16 => x._2\n", NULL },
+    { "  fun f(x: (Narrow | (U8, U16))): U16 => x._2\n", NULL }
+  };
+
+  for(const method_case_t& c : cases)
+    DO(check_method(c));
+}
+
+
+TEST_F(UnionFoldTest, UnionThatIsNotWrittenWithoutAnAnswer)
+{
+  static const char* const expression = "can't find the type of this "
+    "expression: ponyc can't tell whether (Grow2[U8 val] val^ | Grow1[U8 val] "
+    "val^) has a member that is a subtype of another one";
+  static const char* const elements = "can't find the element type of this "
+    "array literal: ponyc can't tell whether";
+  static const char* const local = "can't find the type of this local: ponyc "
+    "can't tell whether";
+  static const method_case_t cases[] =
+  {
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, b: Bool): Any val =>\n"
+      "    if b then x else y end\n", expression },
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val) => let z = [x; y]\n",
+      elements },
+    { "  fun f(t: ((Grow2[U8] val, U8) | (Grow1[U8] val, U16))) =>\n"
+      "    (let x, let y) = t\n", local },
+    { "  fun f(t: (((Grow2[U8] val, U8), U8) | ((Grow1[U8] val, U8), U16))) =>"
+      "\n    ((let x, let w), let y) = t\n", local },
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, b: Bool): Any val =>\n"
+      "    while b do x else y end\n", expression },
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, b: Bool): Any val =>\n"
+      "    while true do if b then break x end; y else y end\n",
+      "can't find the type of this expression" },
+    { "  fun f[A: Any val](x: Grow2[U8] val, y: Grow1[U8] val): Any val =>\n"
+      "    iftype A <: U8 then x else y end\n", expression },
+
+    // A literal in another branch gets its type later.
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, n: U8) =>\n"
+      "    let z: (U8 | Grow2[U8] val | Grow1[U8] val) =\n"
+      "      match n | 0 => x | 1 => 1 else y end\n",
+      "can't find the type of this expression" },
+
+    // Each elseif is a branch of the whole `if`, so the order makes no
+    // difference.
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, z: Any val, n: U8):\n"
+      "    Any val =>\n"
+      "    if n == 0 then z elseif n == 1 then x else y end\n", NULL },
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, z: Any val, n: U8):\n"
+      "    Any val =>\n"
+      "    if n == 0 then x elseif n == 1 then y else z end\n", NULL },
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, z: Any val): Any val =>\n"
+      "    ifdef linux then z elseif windows then x else y end\n", NULL },
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, z: Any val): Any val =>\n"
+      "    ifdef linux then x elseif windows then y else z end\n", NULL },
+    { "  fun f[A: Any val](x: Grow2[U8] val, y: Grow1[U8] val,\n"
+      "    z: Any val): Any val =>\n"
+      "    iftype A <: U8 then z elseif A <: U16 then x else y end\n", NULL },
+    { "  fun f[A: Any val](x: Grow2[U8] val, y: Grow1[U8] val,\n"
+      "    z: Any val): Any val =>\n"
+      "    iftype A <: U8 then x elseif A <: U16 then y else z end\n", NULL },
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, n: U8): Any val =>\n"
+      "    if n == 0 then return None elseif n == 1 then x else y end\n",
+      expression },
+
+    // One branch has the type that the other two make together.
+    { "  fun f(u: (Grow2[U8] val | Grow1[U8] val), x: Grow2[U8] val,\n"
+      "    y: Grow1[U8] val, n: U8): Any val =>\n"
+      "    if n == 0 then u elseif n == 1 then x else y end\n", expression },
+    { "  fun f(u: (Grow2[U8] val | Grow1[U8] val), x: Grow2[U8] val,\n"
+      "    y: Grow1[U8] val, n: U8): Any val =>\n"
+      "    if n == 0 then x elseif n == 1 then y else u end\n", expression },
+
+    // Without a third branch, there is no answer.
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val): Any val =>\n"
+      "    ifdef linux then x else y end\n", expression },
+    { "  fun f[A: Any val](x: Grow2[U8] val, y: Grow1[U8] val): Any val =>\n"
+      "    iftype A <: U8 then return None elseif A <: U16 then x else y end\n",
+      expression },
+
+    // An `if` in an `else` isn't an elseif.
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, z: Any val, b: Bool):\n"
+      "    Any val =>\n"
+      "    if b then z else if b then x else y end end\n", expression },
+
+    // RecGrow makes Grow2 redundant, so it isn't needed to know whether Grow1
+    // does.
+    { "  fun f(x: ((Grow2[U8] val | RecGrow), U8), y: (None, U8), b: Bool):\n"
+      "    Any val =>\n"
+      "    if b then x else y end\n", NULL },
+
+    // Nothing uses the value.
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, b: Bool) =>\n"
+      "    if b then x else y end\n"
+      "    None\n", NULL },
+
+    // Any val makes both redundant.
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val, z: Any val, n: U8):\n"
+      "    Holds[Any val] =>\n"
+      "    let r = match n | 0 => x | 1 => y else z end\n"
+      "    Holds(r)\n", NULL },
+
+    // Each branch states the same type.
+    { "  fun f(x: (Grow2[U8] val | Grow1[U8] val), b: Bool): Any val =>\n"
+      "    if b then x else x end\n", NULL }
+  };
+
+  for(const method_case_t& c : cases)
+    DO(check_method(c));
+}
+
+
+TEST_F(UnionFoldTest, ErrorForAUnionWithoutAnAnswerSaysWhatToDo)
+{
+  struct hint_case_t
+  {
+    const char* method;
+    const char* error;
+    const char* hint;
+  };
+
+  static const hint_case_t cases[] =
+  {
+    { "  fun f(u: ((Grow2[U8] val | Grow1[U8] val), U8),\n"
+      "    z: ((Grow1[U8] val | Grow2[U8] val), Any val), b: Bool): Any val =>\n"
+      "    if b then u else z end\n",
+      "ponyc can't tell whether a union in (",
+      "give the values of its branches the same type first" },
+    { "  fun f(x: Grow2[U8] val, y: Grow1[U8] val) => let z = [x; y]\n",
+      "can't find the element type of this array literal",
+      "write the element type, as in [as T: x; y]" },
+    { "  fun f(t: ((Grow2[U8] val, U8) | (Grow1[U8] val, U16))) =>\n"
+      "    (let x, let y) = t\n",
+      "can't find the type of this local", "write the type of the local" }
+  };
+
+  for(const hint_case_t& c : cases)
+  {
+    SCOPED_TRACE(c.method);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(with_types(c.method).c_str(), "verify",
+      c.error, c.hint));
+  }
+}
+
+
+// An alias for a union is the same as the union. HeightFirst isn't in the type
+// of the value: it's a strict subtype of Shape, but not of a member of it.
+TEST_F(UnionFoldTest, MemberThatARecursiveAliasMakesRedundant)
+{
+  static const method_case_t cases[] =
+  {
+    { "  fun f(x: (HeightFirst | Shape)): (U8 | None) =>\n"
+      "    x.area(where width = 1, height = 2)\n", NULL },
+    { "  fun f(x: HeightFirstOrShape): (U8 | None) =>\n"
+      "    x.area(where width = 1, height = 2)\n", NULL },
+    { "  fun f(x: (HeightFirstOrShape, U8)): (U8 | None) =>\n"
+      "    x._1.area(where width = 1, height = 2)\n", NULL },
+    { "  fun f(x: (HeightFirst | WidthFirst)): (U8 | None) =>\n"
+      "    x.area(where width = 1, height = 2)\n", "can't pass 'width' by name" }
+  };
+
+  for(const method_case_t& c : cases)
+    DO(check_method(c));
+}
+
+
+// With B: A, each value of a B is an A.
+TEST_F(UnionFoldTest, MatchOnASubtypeOfTheTypeParameterInThePattern)
+{
+  static const method_case_t cases[] =
+  {
+    { "  fun f[A: C #read, B: A](x: B) =>\n"
+      "    match x | let y: A => None end\n", NULL },
+    { "  fun f[A: C #read, B: A](x: (B | ref->A)) =>\n"
+      "    match x | let y: A => None end\n", NULL },
+    { "  fun f[A: C #read, B: C #read](x: B) =>\n"
+      "    match x | let y: A => None end\n",
+      "this capture violates capabilities" }
+  };
+
+  for(const method_case_t& c : cases)
+    DO(check_method(c));
 }
 
 

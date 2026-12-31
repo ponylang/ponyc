@@ -87,7 +87,8 @@ bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type, pass_opt_t* opt)
 
   ast_t* type_args = ast_childidx(param_type, 2);
 
-  if((ast_childcount(type_args) != 1) || !is_none(ast_child(type_args)))
+  if((ast_childcount(type_args) != 1) ||
+    !each_member_is(ast_child(type_args), is_none))
     return false;
 
   ast_t* value = fold_as_value(arg_type, NULL, opt);

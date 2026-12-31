@@ -202,10 +202,9 @@ TEST_F(LocalInferTest, UnionOfTuplesThreeMembers)
 
 
 // Aliases P0 to P<levels>, with 2^levels routes from the last one to P0. Each
-// level adds a different member to each side. If both sides had the same
-// members, the compiler would fold (L1 | R1) into one alias. A member is
-// `prefix` + the name of a primitive + `suffix`. E is the union of all the
-// primitives.
+// level adds a different member to each side, so neither side is a subtype of
+// the other one. A member is `prefix` + the name of a primitive + `suffix`. E
+// is the union of all the primitives.
 static std::string union_fan_out(int levels, const std::string& prefix,
   const std::string& suffix, const char* use)
 {
@@ -250,7 +249,9 @@ TEST_F(LocalInferTest, NestedUnionAliases)
     "    let z = x");
 
   TEST_COMPILE(src.c_str());
-  TEST_LOCAL_TYPE("z", "e");
+  // The local has the members that the source states for P4.
+  ASSERT_STREQ("(L4 | R4)", ast_print_type(type_of("z"), opt.strtab));
+  ASSERT_TRUE(is_eqtype(type_of("z"), type_of("e"), NULL, &opt));
 }
 
 
