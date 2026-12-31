@@ -44,3 +44,18 @@ class Explicit is Maker
   new iso create() => None
 
 class Implicit is Maker
+
+interface Get[A]
+  fun get(): A
+
+primitive MakeGet
+  fun apply(): Get[U8] val =>
+    object
+      fun get(): U8 => 1
+    end
+
+interface Thunk
+  fun apply(): U32
+
+primitive MakeThunk
+  fun thunk(): Thunk val => {(): U32 => 1 }

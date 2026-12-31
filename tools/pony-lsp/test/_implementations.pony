@@ -6,7 +6,7 @@ use "pony_test"
 type _ImplLocations is Array[(String, I64, I64, I64, I64)] val
 
 class \nodoc\ iso _ImplementationTest is UnitTest
-  fun name(): String => "implementation/explicit_providers"
+  fun name(): String => "implementation/providers"
 
   fun apply(h: TestHelper) =>
     let root = Path.join(Path.dir(__loc.file()), "workspace")
@@ -18,11 +18,13 @@ class \nodoc\ iso _ImplementationTest is UnitTest
         ("types.pony", 22, 6, 22, 11) ]
     let reads: _ImplLocations =
       [ ("types.pony", 4, 6, 4, 11)
+        ("types.pony", 7, 6, 7, 11)
         ("types.pony", 25, 6, 25, 11) ]
     let both: _ImplLocations =
       recover val
         Array[(String, I64, I64, I64, I64)]
           .> concat(parent.values())
+          .> push(("types.pony", 7, 6, 7, 11))
           .> push(("types.pony", 25, 6, 25, 11))
       end
     _RunLspChecks(
@@ -50,6 +52,12 @@ class \nodoc\ iso _ImplementationTest is UnitTest
           [ ("target.pony", 34, 6, 34, 10)
             ("target.pony", 35, 6, 35, 10) ])
         _ImplCheck(40, 11, [("target.pony", 43, 10, 43, 16)])
+        _ImplCheck(
+          48,
+          6,
+          [ ("target.pony", 53, 10, 53, 13)
+            ("types.pony", 31, 6, 31, 9) ])
+        _ImplCheck(57, 6, [("types.pony", 37, 6, 37, 11)])
         _ImplCheck(1, 2, None)
         _ImplCheck(-1, 0, None)
         _ImplCheck(0, 6, None) ])

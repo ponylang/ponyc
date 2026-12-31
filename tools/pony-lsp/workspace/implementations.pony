@@ -6,8 +6,9 @@ use "pony_compiler"
 
 primitive _Implementations
   """
-  Find the bodies that implement a trait or interface method through explicit
-  `is` clauses in the compiled workspace.
+  Find the bodies that implement a trait or interface method in the compiled
+  workspace. A type implements a trait through its `is` clauses. It implements
+  an interface through those or by having the interface's methods.
   """
   fun collect(
     node: AST box,
@@ -66,11 +67,7 @@ class ref _ImplementationSearch
             | TokenIds.tk_actor() | TokenIds.tk_class()
             | TokenIds.tk_primitive() | TokenIds.tk_struct() =>
               if state.is_outdated() then continue end
-              try
-                if entity(3)?.id() != TokenIds.tk_none() then
-                  concrete.push(entity)
-                end
-              end
+              concrete.push(entity)
             end
           end
         end
@@ -80,16 +77,36 @@ class ref _ImplementationSearch
     for key in owners.values() do
       try targets.set(_current(key)?) end
     end
+    let programs: _StructuralPrograms ref = _StructuralPrograms(modules)
     for entity in concrete.values() do
+      if not _has_method(entity) then continue end
       let providers = TypeHierarchy._providers(entity, _current)
-      for provider in providers.values() do
-        if targets.contains(provider) then
-          _add_methods(entity, providers, modules)
-          break
-        end
+      if
+        _is_provided(targets, providers) or
+        programs.implements_any(entity, targets)
+      then
+        _add_methods(entity, providers, modules)
       end
     end
+    programs.dispose()
     _result
+
+  fun _has_method(entity: AST): Bool =>
+    for member in Members(entity).values() do
+      if
+        CallHierarchy._is_method(member.id()) and
+        (_Definition._name(member) == _name)
+      then
+        return true
+      end
+    end
+    false
+
+  fun _is_provided(targets: Set[AST] box, providers: Array[AST] box): Bool =>
+    for provider in providers.values() do
+      if targets.contains(provider) then return true end
+    end
+    false
 
   fun ref _add_methods(
     entity: AST,

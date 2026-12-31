@@ -27,3 +27,15 @@ primitive ReadOnly is Reads
 
 struct Record is Scored
   fun mark(): U32 => 2
+
+class Example
+  fun get(): U32 => 3
+
+class Unlike
+  fun get(x: U8): U32 => x.u32()
+
+class Constant
+  fun apply(): U32 => 1
+
+struct Raw
+  fun get(): U32 => 1
