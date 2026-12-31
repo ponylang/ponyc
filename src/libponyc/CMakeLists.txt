@@ -82,6 +82,7 @@ add_library(libponyc STATIC
     pkg/platformfuns.c
     pkg/program.cc
     pkg/use.c
+    platform/compiler_stack.c
     platform/nixenv.c
     platform/paths.c
     $<$<PLATFORM_ID:Windows>:platform/vcvars.c>
@@ -137,6 +138,7 @@ endforeach()
 
 target_compile_definitions(libponyc PRIVATE
     PONY_ALWAYS_ASSERT
+    PONY_COMPILER_STACK_SIZE=${PONY_COMPILER_STACK_SIZE}
 )
 
 if(PONY_RUNTIME_TRIPLE)

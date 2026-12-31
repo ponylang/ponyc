@@ -38,18 +38,18 @@ ctest --preset debug -j 4 -R "^libponyc.tests-"
 
 The `frontend-programs` test has the `frontend` label: its programs' results don't change with the target. Add `-LE frontend` to leave it out. Many scheduled CI jobs do this. [test/frontend-programs/README.md](test/frontend-programs/README.md) says which programs belong in that test.
 
-To run the tool tests, first build their test binaries.
+To run the tool tests, first build the tools and their test binaries.
 
 ```bash
-cmake --build --preset debug --target tool-tests
+cmake --build --preset debug --target tools tool-tests
 ctest --preset debug -L tools
 ```
 
-Each tool test has a check, `<name>-binary-is-current`, that `ctest` runs before it. The check fails when the binary is missing, when one of its inputs no longer exists, or when the binary is older than an input. The inputs include the tool's sources, the shared tool libraries under `tools/lib`, the standard library under `packages/`, the compiler binaries (`ponyc`, `ponyc-compiler` and `ponylink`), `cmake/BuildPonyBinary.cmake`, and the ponyc arguments file and inputs file that the build generates. The check's failure message gives the command to build the binary. When the check fails, `ctest` doesn't run the tool test. To leave a tool test out of a run with `-E`, also leave out its check, for example `-E '^pony-compiler-tests(-binary-is-current)?$'`.
+Each tool test has a check, `<name>-binary-is-current`, that `ctest` runs before it. A `tool-stack-<tool>` test runs the tool itself, so its check is `<tool>-binary-is-current`. For `tool-stack-low-memory`, it's `pony-lint-binary-is-current`. The check fails when the binary is missing, when one of its inputs no longer exists, or when the binary is older than an input. The inputs include the tool's sources, the shared tool libraries under `tools/lib`, the standard library under `packages/`, the compiler binaries (`ponyc`, `ponyc-compiler` and `ponylink`), `cmake/BuildPonyBinary.cmake`, and the ponyc arguments file and inputs file that the build generates. The check's failure message gives the command to build the binary. When the check fails, `ctest` doesn't run the tool test. To leave a tool test out of a run with `-E`, also leave out its check, for example `-E '^pony-compiler-tests(-binary-is-current)?$'`.
 
 A change to a `.pony` file under `packages/` makes all tools and tool tests out of date, even if they don't use that package. The default build rebuilds the tools. Use the `tool-tests` target to rebuild the tool tests.
 
-To leave the tools out of the default build, configure with `-DPONY_TOOLS_IN_DEFAULT_BUILD=OFF`. The `tools` target still builds them. `cmake --install` and the mutation tests that run `pony-mutate` fail when the tools aren't built.
+To leave the tools out of the default build, configure with `-DPONY_TOOLS_IN_DEFAULT_BUILD=OFF`. The `tools` target still builds them. `cmake --install`, the `tool-stack-*` tests, and the mutation tests that run `pony-mutate` fail when the tools aren't built.
 
 ### Test environment variables
 

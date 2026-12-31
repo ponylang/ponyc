@@ -3,6 +3,12 @@
 
 #include <threads.h>
 
+#if defined(PLATFORM_IS_POSIX_BASED)
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #if defined(PLATFORM_IS_LINUX)
 #include <fcntl.h>
 #include <pthread.h>
@@ -223,3 +229,212 @@ TEST(Threads, PinnedNumaStackSizeIsRoundedUpToPages)
     GTEST_SKIP() << skip;
 #endif
 }
+
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_MACOSX) || \
+  defined(PLATFORM_IS_WINDOWS)
+namespace
+{
+  const size_t mb = 1024 * 1024;
+  const size_t requested = 64 * mb;
+
+  DECLARE_THREAD_FN(read_stack_size)
+  {
+    size_t* size = (size_t*)arg;
+
+#if defined(PLATFORM_IS_WINDOWS)
+    ULONG_PTR low;
+    ULONG_PTR high;
+    GetCurrentThreadStackLimits(&low, &high);
+    *size = (size_t)(high - low);
+#elif defined(PLATFORM_IS_MACOSX)
+    *size = pthread_get_stacksize_np(pthread_self());
+#else
+    pthread_attr_t attr;
+    void* addr;
+
+    if(pthread_getattr_np(pthread_self(), &attr) == 0)
+    {
+      pthread_attr_getstack(&attr, &addr, size);
+      pthread_attr_destroy(&attr);
+    }
+#endif
+
+    return 0;
+  }
+
+  // The size of a new thread's stack in megabytes, rounded to the nearest one,
+  // because the C library can count a guard page or its own data in the size.
+  size_t new_stack_mb()
+  {
+    size_t size = 0;
+    pony_thread_id_t tid;
+
+    if(!ponyint_thread_create(&tid, read_stack_size, (uint32_t)-1, &size) ||
+      !ponyint_thread_join(tid))
+      return 0;
+
+    return (size + (mb / 2)) / mb;
+  }
+}
+
+class ThreadStackSize : public testing::Test
+{
+  protected:
+#if defined(PLATFORM_IS_POSIX_BASED)
+    struct rlimit saved;
+
+    void SetUp() override
+    {
+      ASSERT_EQ(0, getrlimit(RLIMIT_STACK, &saved));
+
+      // glibc keeps the stacks of threads that have ended, up to 40 MB, and can
+      // give a new thread one that's larger than its size. A thread with a
+      // stack larger than that empties the cache when it ends.
+      ponyint_thread_set_stack_size(requested);
+      ASSERT_EQ(requested / mb, new_stack_mb());
+      ponyint_thread_set_stack_size(0);
+
+      set_soft_limit(2 * mb);
+    }
+
+    void TearDown() override
+    {
+      ponyint_thread_set_stack_size(0);
+      EXPECT_EQ(0, setrlimit(RLIMIT_STACK, &saved));
+    }
+
+    void set_soft_limit(rlim_t size)
+    {
+      struct rlimit limit = saved;
+      limit.rlim_cur = size;
+      ASSERT_EQ(0, setrlimit(RLIMIT_STACK, &limit));
+    }
+#else
+    void TearDown() override
+    {
+      ponyint_thread_set_stack_size(0);
+    }
+#endif
+};
+
+TEST_F(ThreadStackSize, NewThreadGetsRequestedSize)
+{
+  ponyint_thread_set_stack_size(requested);
+  EXPECT_EQ(requested / mb, new_stack_mb());
+}
+
+TEST_F(ThreadStackSize, SizeThatFitsIsKept)
+{
+  ponyint_thread_set_stack_size(requested);
+  ponyint_thread_fit_stack_size(2);
+  EXPECT_EQ(requested / mb, new_stack_mb());
+}
+
+#if defined(PLATFORM_IS_POSIX_BASED)
+TEST_F(ThreadStackSize, SoftLimitIsTheDefault)
+{
+  EXPECT_EQ((size_t)2, new_stack_mb());
+}
+
+TEST_F(ThreadStackSize, LargerSoftLimitIsKept)
+{
+  ponyint_thread_set_stack_size(mb);
+  EXPECT_EQ((size_t)2, new_stack_mb());
+}
+
+TEST_F(ThreadStackSize, RequestedSizeReplacesUnlimited)
+{
+  if(saved.rlim_max != RLIM_INFINITY)
+    GTEST_SKIP() << "the hard stack limit isn't unlimited";
+
+  set_soft_limit(RLIM_INFINITY);
+  ponyint_thread_set_stack_size(requested);
+  EXPECT_EQ(requested / mb, new_stack_mb());
+}
+
+TEST_F(ThreadStackSize, DefaultIsUsedWhenNoSizeFits)
+{
+  ponyint_thread_set_stack_size(requested);
+  ponyint_thread_fit_stack_size(UINT32_MAX);
+  EXPECT_EQ((size_t)2, new_stack_mb());
+}
+#endif
+
+#if defined(PLATFORM_IS_LINUX)
+// The memory that counts against RLIMIT_DATA, or 0 if it can't be read. It
+// includes what earlier tests in this process mapped.
+static size_t data_size()
+{
+  char buf[8192];
+  size_t kb = 0;
+
+  if(read_proc("/proc/self/status", buf, sizeof(buf)) <= 0)
+    return 0;
+
+  const char* line = strstr(buf, "\nVmData:");
+
+  if((line == NULL) || (sscanf(line, "\nVmData: %zu kB", &kb) != 1))
+    return 0;
+
+  return kb * 1024;
+}
+
+// A size fits when the child can map four times what the stacks of all threads
+// take. The child can map only three times what they take at the requested
+// size, so the size has to be halved once.
+TEST_F(ThreadStackSize, SizeIsHalvedUntilItFits)
+{
+  const int no_limit = 255;
+  pid_t pid = fork();
+  ASSERT_NE(-1, pid);
+
+  if(pid == 0)
+  {
+    const uint32_t threads = 4;
+    struct rlimit data;
+    size_t used = data_size();
+
+    if((used == 0) || (getrlimit(RLIMIT_DATA, &data) != 0))
+      _exit(no_limit);
+
+    struct rlimit low = data;
+    low.rlim_cur = used + (3 * threads * requested);
+
+    if(setrlimit(RLIMIT_DATA, &low) != 0)
+      _exit(no_limit);
+
+    ponyint_thread_set_stack_size(requested);
+    ponyint_thread_fit_stack_size(threads);
+
+    if(setrlimit(RLIMIT_DATA, &data) != 0)
+      _exit(no_limit);
+
+    _exit((int)new_stack_mb());
+  }
+
+  int status = 0;
+  ASSERT_EQ(pid, waitpid(pid, &status, 0));
+  ASSERT_TRUE(WIFEXITED(status));
+
+  if(WEXITSTATUS(status) == no_limit)
+    GTEST_SKIP() << "can't change the data limit";
+
+  size_t size = WEXITSTATUS(status);
+  ASSERT_NE((size_t)0, size) << "couldn't start a thread";
+  EXPECT_EQ(requested / mb / 2, size);
+}
+
+// A sanitizer writes to its own memory for the whole stack of a new thread, and
+// the stack in this test can be as large as the computer's memory. With
+// vm.overcommit_memory set to 1, Linux starts the thread with any size.
+#if (SIZE_MAX > UINT32_MAX) && !defined(USE_ADDRESS_SANITIZER) && \
+  !defined(USE_THREAD_SANITIZER)
+TEST_F(ThreadStackSize, ThreadStartsWhenSizeIsMoreThanTheMemory)
+{
+  ponyint_thread_set_stack_size((size_t)1 << 43);
+  ponyint_thread_fit_stack_size(1);
+  EXPECT_LT((size_t)2, new_stack_mb());
+}
+#endif
+#endif
+#endif

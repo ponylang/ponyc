@@ -162,10 +162,10 @@ Run the stdlib, full-program and frontend-program tests again with optimized Pon
 env -u PONY_DEBUG ctest --preset x86-64-debug -R '^(stdlib|full-programs|frontend-programs)$' --output-on-failure
 ```
 
-Build the tool test binaries explicitly, then run them:
+Build the tools and the tool test binaries explicitly, then run the tests:
 
 ```bash
-cmake --build --preset x86-64-debug --target tool-tests
+cmake --build --preset x86-64-debug --target tools tool-tests
 ctest --preset x86-64-debug -L tools --output-on-failure
 ```
 

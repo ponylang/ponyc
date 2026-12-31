@@ -10,6 +10,8 @@ use @pony_os_stdout[Pointer[None]]()
 use @_fileno[I32](stream: Pointer[None] tag) if windows
 use @_setmode[I32](fd: I32, mode: I32) if windows
 
+use @use_compiler_stack_size[None]()
+
 actor Main
   """
   CLI entry point for pony-lsp. Parses command-line arguments, then starts the
@@ -73,3 +75,6 @@ actor Main
         env,
         PonyCompiler(pony_path, argv0))
     // at this point the server should listen to incoming messages via stdin
+
+  fun @runtime_override_defaults(rto: RuntimeOptions) =>
+    @use_compiler_stack_size()

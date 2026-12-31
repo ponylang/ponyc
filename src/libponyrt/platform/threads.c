@@ -10,6 +10,11 @@
 #include <sys/mman.h>
 #endif
 
+#if defined(PLATFORM_IS_MACOSX)
+#include <sys/mman.h>
+#include <sys/resource.h>
+#endif
+
 #if defined(PLATFORM_IS_FREEBSD) || defined(PLATFORM_IS_DRAGONFLY) || defined(PLATFORM_IS_OPENBSD)
 #include <pthread_np.h>
 #endif
@@ -212,6 +217,79 @@ static void* numa_stack_alloc(uint32_t cpu, size_t stack_size,
 }
 #endif
 
+// 0 for the default size.
+static size_t configured_stack_size = 0;
+
+void ponyint_thread_set_stack_size(size_t size)
+{
+  configured_stack_size = size;
+}
+
+#if defined(PLATFORM_IS_POSIX_BASED) && !defined(PLATFORM_IS_EMSCRIPTEN)
+#if !defined(MAP_NORESERVE)
+#define MAP_NORESERVE 0
+#endif
+
+// Whether the process can map this much memory. A limit on the address space or
+// on data, a 32-bit address space and strict overcommit can each prevent it.
+// Without MAP_NORESERVE in flags, Linux by default also refuses a mapping that's
+// larger than RAM and swap together.
+static bool can_map(size_t size, int flags)
+{
+  void* p = mmap(NULL, size, PROT_READ | PROT_WRITE,
+    MAP_PRIVATE | MAP_ANON | flags, -1, 0);
+
+  if(p == MAP_FAILED)
+    return false;
+
+  munmap(p, size);
+  return true;
+}
+#endif
+
+void ponyint_thread_fit_stack_size(uint32_t threads)
+{
+#if defined(PLATFORM_IS_POSIX_BASED) && !defined(PLATFORM_IS_EMSCRIPTEN)
+  // A smaller size could be less than the C library's default.
+  const size_t min_size = 2 * 1024 * 1024;
+  size_t size = configured_stack_size;
+  size_t count = threads;
+
+  // The C library maps a thread's stack without MAP_NORESERVE.
+  while((size >= min_size) &&
+    ((count > (SIZE_MAX / 4 / size)) || !can_map(size, 0) ||
+      !can_map(4 * count * size, MAP_NORESERVE)))
+    size /= 2;
+
+  configured_stack_size = (size >= min_size) ? size : 0;
+#else
+  (void)threads;
+  (void)configured_stack_size;
+#endif
+}
+
+#if defined(PLATFORM_IS_POSIX_BASED) && !defined(PLATFORM_IS_EMSCRIPTEN)
+// The size of a new thread's stack, or 0 for the C library's default.
+static size_t thread_stack_size()
+{
+  struct rlimit limit;
+  bool usable = (getrlimit(RLIMIT_STACK, &limit) == 0) &&
+    (limit.rlim_cur != RLIM_INFINITY) &&
+    (limit.rlim_cur >= (rlim_t)PTHREAD_STACK_MIN);
+
+#if SIZE_MAX < UINT64_MAX
+  usable = usable && (limit.rlim_cur <= SIZE_MAX);
+#endif
+
+  // The C library's default can differ from RLIMIT_STACK, e.g., on macOS, so a
+  // usable limit applies unless the configured size is larger.
+  if(usable && ((size_t)limit.rlim_cur > configured_stack_size))
+    return (size_t)limit.rlim_cur;
+
+  return configured_stack_size;
+}
+#endif
+
 bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
   uint32_t cpu, void* arg)
 {
@@ -219,7 +297,9 @@ bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
   (void)cpu;
 
 #if defined(PLATFORM_IS_WINDOWS)
-  uintptr_t p = _beginthreadex(NULL, 0, start, arg, 0, NULL);
+  // With a size of 0, the thread gets the size in the executable's header.
+  uintptr_t p = _beginthreadex(NULL, (unsigned)configured_stack_size, start,
+    arg, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
 
   if(!p)
     return false;
@@ -234,32 +314,23 @@ bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
   void* numa_base = NULL;
   size_t numa_alloc_size = 0;
 #endif
-  struct rlimit limit;
+  size_t stack_size = thread_stack_size();
   pthread_attr_t attr;
   pthread_attr_t* attr_p = &attr;
   pthread_attr_init(attr_p);
 
-  // Some systems, e.g., macOS, have a different default
-  // stack size than the typical system's RLIMIT_STACK.
-  // Let's use RLIMIT_STACK's current limit if it is sane.
-  if(getrlimit(RLIMIT_STACK, &limit) == 0 &&
-    limit.rlim_cur != RLIM_INFINITY &&
-    limit.rlim_cur >= (rlim_t)PTHREAD_STACK_MIN)
+  if(stack_size != 0)
   {
 #if defined(PLATFORM_IS_LINUX)
-    bool fits = true;
-#if SIZE_MAX < UINT64_MAX
-    fits = (limit.rlim_cur <= SIZE_MAX);
-#endif
-    if(cpu != (uint32_t)-1 && use_numa && fits)
+    if(cpu != (uint32_t)-1 && use_numa)
     {
       void* stack;
       size_t size;
       // Use the guard size pthreads would give a stack it allocates.
       size_t guard_size = 0;
       pthread_attr_getguardsize(&attr, &guard_size);
-      numa_base = numa_stack_alloc(cpu, (size_t)limit.rlim_cur, guard_size,
-        &stack, &size, &numa_alloc_size);
+      numa_base = numa_stack_alloc(cpu, stack_size, guard_size, &stack,
+        &size, &numa_alloc_size);
 
       if(numa_base != NULL)
       {
@@ -274,7 +345,7 @@ bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
     }
 #endif
     if(! setstack_called)
-      pthread_attr_setstacksize(&attr, (size_t)limit.rlim_cur);
+      pthread_attr_setstacksize(&attr, stack_size);
   } else {
     attr_p = NULL;
   }

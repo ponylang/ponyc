@@ -155,14 +155,13 @@ static bool is_unify(rel_t rel)
 // SUBTYPE_DEPTH_LIMIT). A check through a long chain of distinct definitions
 // takes stack in proportion to the chain's length.
 //
-// ponyc checks types on the main thread of a process that it starts with a
-// larger stack (see PONY_COMPILER_STACK_SIZE in CMakeLists.txt). Programs
-// written in Pony that use libponyc, such as pony-lsp, check them on the
-// runtime's scheduler threads, which usually have less. On Windows, that is
-// the 1 MB default. On other platforms, it's RLIMIT_STACK when that limit is
-// finite and at least PTHREAD_STACK_MIN, and otherwise the C library's default
-// for a new thread, which is 128 KB on musl. So a long chain that ponyc checks
-// can still overflow a scheduler thread's stack.
+// ponyc requests a stack of PONY_COMPILER_STACK_SIZE bytes (see
+// CMakeLists.txt) to check types. A program written in Pony that uses libponyc
+// checks them on the runtime's scheduler threads. Those have the default size
+// (see ponyint_thread_set_stack_size) unless the program calls
+// use_compiler_stack_size, and a low memory limit can reduce the size that it
+// sets. So a long chain that ponyc checks can overflow a scheduler thread's
+// stack.
 #define OVERLAP_MAX_DEPTH 128
 
 // The counts of one call of could_overlap, and the limit of its query in

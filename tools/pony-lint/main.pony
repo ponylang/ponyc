@@ -9,6 +9,7 @@ use @get_compiler_exe_directory[Bool](
 use @ponyint_pool_alloc_size[Pointer[U8] val](size: USize)
 use @ponyint_pool_free_size[None](
   size: USize, p: Pointer[U8] tag)
+use @use_compiler_stack_size[None]()
 
 actor Main
   """
@@ -246,6 +247,9 @@ actor Main
     else
       _finish()
     end
+
+  fun @runtime_override_defaults(rto: RuntimeOptions) =>
+    @use_compiler_stack_size()
 
   be _process_next_module() =>
     """
