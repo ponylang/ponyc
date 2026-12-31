@@ -53,9 +53,10 @@ uint32_t ponyint_numa_node_of_cpu(uint32_t cpu);
  *
  * On Windows, the default is the size in the executable's header. On other
  * platforms, it is the soft limit RLIMIT_STACK if that limit is usable: finite,
- * large enough for a thread, and at most SIZE_MAX. Otherwise it is the C
- * library's default. A usable soft limit that is larger than the size set here
- * replaces it. Emscripten always uses the C library's default.
+ * large enough for a thread, and at most a quarter of SIZE_MAX. Otherwise it is
+ * the C library's default. A usable soft limit that is larger than the size set
+ * here replaces it. The size is rounded up to whole pages. Emscripten always
+ * uses the C library's default.
  */
 void ponyint_thread_set_stack_size(size_t size);
 

@@ -3,6 +3,8 @@
 #endif
 #include <platform.h>
 
+#include "../mem/alloc.h"
+
 #if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_BSD) || defined(PLATFORM_IS_EMSCRIPTEN)
 #include <sched.h>
 #include <sys/time.h>
@@ -27,7 +29,6 @@ typedef cpuset_t cpu_set_t;
 
 #include <dlfcn.h>
 #include <stdio.h>
-#include <unistd.h>
 
 struct bitmask
 {
@@ -163,23 +164,18 @@ uint32_t ponyint_numa_node_of_cpu(uint32_t cpu)
 #endif
 
 #if defined(PLATFORM_IS_LINUX)
-// Allocates a stack of at least stack_size bytes on the NUMA node of cpu, with
-// an inaccessible guard of at least guard_size bytes below it. pthreads adds
-// no guard to a stack the caller supplies, so without one a thread that
-// overflows its stack writes into whatever is mapped below it, which can be
-// another thread's stack. Stacks grow down on every Linux target ponyc
-// supports, so the guard is at the lowest address. Returns the start of the
-// whole allocation, or NULL. On success, *stack and *size describe the usable
+// Allocates a stack of stack_size bytes, a whole number of pages, on the NUMA
+// node of cpu, with an inaccessible guard of at least guard_size bytes below
+// it. pthreads adds no guard to a stack the caller supplies, so without one a
+// thread that overflows its stack writes into whatever is mapped below it,
+// which can be another thread's stack. Stacks grow down on every Linux target
+// ponyc supports, so the guard is at the lowest address. Returns the start of
+// the whole allocation, or NULL. On success, *stack is the start of the usable
 // stack and *alloc_size is the size to pass to numa_free.
 static void* numa_stack_alloc(uint32_t cpu, size_t stack_size,
-  size_t guard_size, void** stack, size_t* size, size_t* alloc_size)
+  size_t guard_size, void** stack, size_t* alloc_size)
 {
-  long page_l = sysconf(_SC_PAGESIZE);
-
-  if(page_l <= 0)
-    return NULL;
-
-  size_t page = (size_t)page_l;
+  size_t page = ponyint_page_size();
 
   if((stack_size > (SIZE_MAX / 2)) || (guard_size > (SIZE_MAX / 4)))
     return NULL;
@@ -197,8 +193,7 @@ static void* numa_stack_alloc(uint32_t cpu, size_t stack_size,
     guard = 64 * 1024;
 #endif
 
-  size_t rounded = (stack_size + page - 1) & ~(page - 1);
-  size_t total = rounded + guard;
+  size_t total = stack_size + guard;
   void* base = _numa_alloc_onnode(total, _numa_node_of_cpu(cpu));
 
   if(base == NULL)
@@ -211,7 +206,6 @@ static void* numa_stack_alloc(uint32_t cpu, size_t stack_size,
   }
 
   *stack = (char*)base + guard;
-  *size = rounded;
   *alloc_size = total;
   return base;
 }
@@ -269,24 +263,26 @@ void ponyint_thread_fit_stack_size(uint32_t threads)
 }
 
 #if defined(PLATFORM_IS_POSIX_BASED) && !defined(PLATFORM_IS_EMSCRIPTEN)
-// The size of a new thread's stack, or 0 for the C library's default.
+// The size of a new thread's stack, or 0 for the C library's default. It's a
+// whole number of pages, because macOS refuses some other sizes. A limit above
+// SIZE_MAX / 4 isn't usable, because musl refuses sizes more than
+// PTHREAD_STACK_MIN above that.
 static size_t thread_stack_size()
 {
+  size_t page_mask = ponyint_page_size() - 1;
+  size_t size = configured_stack_size;
   struct rlimit limit;
   bool usable = (getrlimit(RLIMIT_STACK, &limit) == 0) &&
     (limit.rlim_cur != RLIM_INFINITY) &&
-    (limit.rlim_cur >= (rlim_t)PTHREAD_STACK_MIN);
-
-#if SIZE_MAX < UINT64_MAX
-  usable = usable && (limit.rlim_cur <= SIZE_MAX);
-#endif
+    (limit.rlim_cur >= (rlim_t)PTHREAD_STACK_MIN) &&
+    ((uint64_t)limit.rlim_cur <= (SIZE_MAX / 4));
 
   // The C library's default can differ from RLIMIT_STACK, e.g., on macOS, so a
   // usable limit applies unless the configured size is larger.
-  if(usable && ((size_t)limit.rlim_cur > configured_stack_size))
-    return (size_t)limit.rlim_cur;
+  if(usable && ((size_t)limit.rlim_cur > size))
+    size = (size_t)limit.rlim_cur;
 
-  return configured_stack_size;
+  return (size + page_mask) & ~page_mask;
 }
 #endif
 
@@ -325,16 +321,15 @@ bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
     if(cpu != (uint32_t)-1 && use_numa)
     {
       void* stack;
-      size_t size;
       // Use the guard size pthreads would give a stack it allocates.
       size_t guard_size = 0;
       pthread_attr_getguardsize(&attr, &guard_size);
       numa_base = numa_stack_alloc(cpu, stack_size, guard_size, &stack,
-        &size, &numa_alloc_size);
+        &numa_alloc_size);
 
       if(numa_base != NULL)
       {
-        if(pthread_attr_setstack(&attr, stack, size) == 0)
+        if(pthread_attr_setstack(&attr, stack, stack_size) == 0)
         {
           setstack_called = true;
         } else {
@@ -344,8 +339,11 @@ bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
       }
     }
 #endif
-    if(! setstack_called)
-      pthread_attr_setstacksize(&attr, stack_size);
+    if(!setstack_called && (pthread_attr_setstacksize(&attr, stack_size) != 0))
+    {
+      pthread_attr_destroy(&attr);
+      return false;
+    }
   } else {
     attr_p = NULL;
   }
