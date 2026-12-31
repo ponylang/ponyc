@@ -885,6 +885,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Accept structs and bare lambdas as type arguments in more places ([PR #9712](https://github.com/ponylang/ponyc/pull/9712))
 - Accept a value that fits because of another type parameter ([PR #9706](https://github.com/ponylang/ponyc/pull/9706))
 - Keep saved PonyTest inputs when a later replay fails ([PR #9715](https://github.com/ponylang/ponyc/pull/9715))
+- Wait for pending unit actions after PonyTest properties pass ([PR #9724](https://github.com/ponylang/ponyc/pull/9724))
 
 ### Added
 
