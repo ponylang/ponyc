@@ -746,6 +746,41 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
   pass_opt_t* opt);
 
 /**
+ * Find the type parameters that have to be the same as another type. There are
+ * two reasons for that:
+ * - The type arguments of a class, an actor, a primitive or a struct have to
+ *   match exactly. With `B: (Box[D] & Box[C val])`, D has to be C val. The
+ *   other type can name type parameters: with `B: (Box[D] & Box[K])`, D has to
+ *   be the same as K.
+ * - Only the type argument of a constructable type parameter satisfies it as a
+ *   constraint. With `E: C #read, D: E`, D has to be the same as E.
+ *
+ * `defs` are `count` type parameters, with the constraints to use. For each one
+ * that this solves, adds the type parameter to the TK_TYPEPARAMS `params` and
+ * its type to the TK_TYPEARGS `args`. The types name no solved type parameter.
+ * If the type is another type parameter, sets `same_as[i]` to its index in
+ * `defs`, and sets it to `count` if not. `same_as` has room for `count`.
+ *
+ * Returns GUARD_REL_NO if this shows that no type arguments satisfy the
+ * constraints, as with `B: (Box[D] & Box[Box[D]])`. Returns
+ * GUARD_REL_INDETERMINATE if this takes too much work. In both cases, don't use
+ * what this filled in.
+ *
+ * GUARD_REL_YES doesn't show that type arguments exist. This doesn't compare
+ * capabilities, as in `(Box[C val] & Box[C ref])`, and doesn't check that a
+ * type satisfies the constraint of its type parameter. A type parameter that
+ * isn't added can still have only one possible type argument.
+ */
+guard_rel_t guard_forced_typeargs(ast_t** defs, size_t count, ast_t* params,
+  ast_t* args, size_t* same_as, pass_opt_t* opt);
+
+/**
+ * The type in `args` for the type parameter `def`, or NULL if `def` isn't in
+ * `params`. `params` and `args` are from guard_forced_typeargs.
+ */
+ast_t* guard_forced_typearg(ast_t* def, ast_t* params, ast_t* args);
+
+/**
  * Compute the satisfiable capset_t bitmask for a declared TK_TYPEPARAM `tp`
  * over its forward declared-constraint graph (0 = unsatisfiable, 1 bit =
  * single capability, >1 bits = multiple). When `cache_deps` is true, also

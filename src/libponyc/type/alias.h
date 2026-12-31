@@ -324,16 +324,35 @@ guard_rel_t type_has_declared_unsatisfiable_typeparam(ast_t* type,
  * `orig_def`'s connected dependency component at `pos` (including constraints
  * on connected siblings that directly or transitively reference `orig_def`
  * when `orig_def` is constructable), under the active `this->` capability
- * range. `orig_def` is the active TK_TYPEPARAM definition for `ref`.
- * `comp_unsat` points to an optional precomputed unsatisfiability result for
- * `orig_def` at `pos`, or is NULL when not precomputed.
+ * range. If neither gives GUARD_REL_YES, can check the component again with
+ * type parameters replaced by the types that they have to be (see
+ * guard_forced_typeargs). Only a GUARD_REL_YES from that check counts.
+ *
+ * `orig_def` is the active TK_TYPEPARAM definition for `ref`. `comp_unsat`
+ * points to an optional precomputed unsatisfiability result for `orig_def` at
+ * `pos`, or is NULL when not precomputed.
  *
  * Returns GUARD_REL_YES and writes the single base capability to `*out_cap`
  * (when non-NULL) and the target ephemerality (`TK_EPHEMERAL` if any
  * surviving instantiation after modifiers is `iso^` or `trn^`, else
- * `TK_NONE`) to `*out_eph` (when non-NULL) if either check succeeds,
- * GUARD_REL_NO only if both return GUARD_REL_NO, and
- * GUARD_REL_INDETERMINATE otherwise. Preserves `opt->check.undecided_caps`.
+ * `TK_NONE`) to `*out_eph` (when non-NULL) if any of these checks succeeds,
+ * GUARD_REL_NO if the first two both return GUARD_REL_NO and the last one
+ * doesn't succeed, and GUARD_REL_INDETERMINATE otherwise. Preserves
+ * `opt->check.undecided_caps`.
+ *
+ * In some cases, `ref` has a single capability and this doesn't find it:
+ * - Only a choice between the members of a union decides it.
+ * - The types that have to be the same are instantiations of a trait or an
+ *   interface.
+ * - A forced type has `this->` in it.
+ * - Two type parameters are the same, and the constraint of one names the other
+ *   with a capability or a `!`, as in `D: K val`.
+ * - A forced type satisfies the constraint of its type parameter only for some
+ *   type arguments.
+ * - The forced types are too large, or it takes too much work to find them.
+ *
+ * The checks look at each type parameter of the component on its own, so this
+ * can also succeed when no type arguments satisfy all the constraints together.
  */
 guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
   ast_t* pos, const guard_rel_t* comp_unsat, token_id* out_cap,

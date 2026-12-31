@@ -10,6 +10,7 @@
 #include "type_assume.h"
 #include "typealias.h"
 #include "typeparam.h"
+#include "type_pairs.h"
 #include "viewpoint.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
@@ -16494,9 +16495,10 @@ static void case_find_exact(case_typeparam_t* list)
   }
 }
 
-// case_exact_types stops when the types that it makes by replacing type
-// parameters have more nodes than this in all. A type can name another type
-// parameter twice, so the size can double with each type parameter.
+// The most nodes, in all, of the types that case_exact_types or
+// guard_forced_typeargs makes by replacing type parameters. A type can name
+// another type parameter twice, so the size can double with each type
+// parameter.
 #define GUARD_EXACT_LIMIT 1024
 
 // Fill `params` with the type parameters that case_find_exact found, and `args`
@@ -20057,6 +20059,457 @@ static bool may_exclude_bare(const ast_vec_t* tps)
   }
 
   return false;
+}
+
+// The most types that guard_forced_typeargs looks at before it starts again
+// with what it has found. An alias of an intersection can name another one
+// twice, so the number of members can double with each alias.
+#define FORCED_STEP_LIMIT 4096
+
+// How deep guard_forced_typeargs goes into two types. The stack has to hold it
+// when a program checks types on a scheduler thread.
+#define FORCED_DEPTH_LIMIT 500
+
+typedef struct forced_t
+{
+  ast_t** defs;
+  size_t count;
+  ast_t* params;
+  ast_t* args;
+  size_t nodes;
+  size_t steps;
+  size_t depth;
+  // The types that were compared since `steps` was 0.
+  type_pairs_t seen;
+  // Whether to replace a type parameter only by another type parameter. That has
+  // to come first. With A: K and X: (Box[K] & Box[A val]), K has to be the same
+  // as A, and also the same as A val. If A val replaced K first, nothing would
+  // say that A is a val.
+  bool only_params;
+  bool changed;
+  guard_rel_t possible;
+  pass_opt_t* opt;
+} forced_t;
+
+// The index in `f` of the type parameter that `type` is a plain reference to,
+// or f->count.
+static size_t forced_plain_ref(forced_t* f, ast_t* type)
+{
+  if(!is_plain_ref(type, f->opt))
+    return f->count;
+
+  ast_t* root = typeparam_root((ast_t*)ast_data(type));
+  size_t i = 0;
+
+  while((i < f->count) && (typeparam_root(f->defs[i]) != root))
+    i++;
+
+  return i;
+}
+
+ast_t* guard_forced_typearg(ast_t* def, ast_t* params, ast_t* args)
+{
+  int index = typeparam_root_index(params, typeparam_root(def));
+  return (index >= 0) ? ast_childidx(args, index) : NULL;
+}
+
+// Count one more type. Returns whether there is work left.
+static bool forced_step(forced_t* f)
+{
+  if(++f->steps > FORCED_STEP_LIMIT)
+    f->possible = GUARD_REL_INDETERMINATE;
+
+  return f->possible == GUARD_REL_YES;
+}
+
+// Whether `type` has a viewpoint or `this` in it. Its capability can depend on
+// more than type arguments.
+static bool forced_has_view(ast_t* type)
+{
+  if((ast_id(type) == TK_ARROW) || (ast_id(type) == TK_THISTYPE))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(forced_has_view(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` is a class, an actor, a primitive or a struct. Two of these
+// are only the same type if their type arguments are the same. That isn't so
+// for a trait or an interface: one type can be two instantiations of it.
+static bool forced_matches_args(ast_t* type)
+{
+  if(ast_id(type) != TK_NOMINAL)
+    return false;
+
+  switch(ast_id((ast_t*)ast_data(type)))
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether `type` has the type parameter `root` inside it, reached only through
+// tuples and the type arguments of classes, actors, primitives and structs.
+// Then the two can't be the same type. X can't be Box[X], but it can be the
+// recursive type Box[(X | None)].
+static bool forced_contains(ast_t* type, ast_t* root)
+{
+  ast_t* parts = NULL;
+
+  if(ast_id(type) == TK_TUPLETYPE)
+    parts = type;
+  else if(forced_matches_args(type))
+    parts = ast_childidx(type, 2);
+
+  if(parts == NULL)
+    return false;
+
+  for(ast_t* part = ast_child(parts); part != NULL; part = ast_sibling(part))
+  {
+    if((ast_id(part) == TK_TYPEPARAMREF) ? names_root(part, root) :
+      forced_contains(part, root))
+      return true;
+  }
+
+  return false;
+}
+
+// Change `nodes`, the number of nodes that `type` is part of, to what it is
+// when a type with `size` nodes replaces each reference to `root` in `type`.
+static void forced_resize(ast_t* type, ast_t* root, size_t size, size_t* nodes)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    (typeparam_root((ast_t*)ast_data(type)) == root))
+  {
+    *nodes = (*nodes + size) - ast_nodecount(type);
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    forced_resize(child, root, size, nodes);
+}
+
+// f->defs[i] has to be the same as `type`. `type` names no solved type
+// parameter.
+static void forced_solve(forced_t* f, size_t i, ast_t* type)
+{
+  pass_opt_t* opt = f->opt;
+  ast_t* def = f->defs[i];
+  ast_t* root = typeparam_root(def);
+  size_t size = ast_nodecount_bounded(type, GUARD_EXACT_LIMIT);
+  size_t nodes = f->nodes + size;
+
+  for(ast_t* arg = ast_child(f->args); arg != NULL; arg = ast_sibling(arg))
+    forced_resize(arg, root, size, &nodes);
+
+  // A type can name another type parameter twice, so the size can double with
+  // each type parameter.
+  if(nodes > GUARD_EXACT_LIMIT)
+  {
+    f->possible = GUARD_REL_INDETERMINATE;
+    return;
+  }
+
+  f->nodes = nodes;
+
+  BUILD(param, def,
+    NODE(TK_TYPEPARAM,
+      ID(ast_name(ast_child(def)))
+      NONE
+      NONE));
+  ast_setdata(param, root);
+
+  BUILD(params, def, NODE(TK_TYPEPARAMS));
+  BUILD(args, def, NODE(TK_TYPEARGS));
+  ast_append(params, ast_dup(param));
+  ast_append(args, ast_dup(type));
+
+  // The types that are already there can name this type parameter.
+  for(ast_t* arg = ast_child(f->args); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(names_root(arg, root))
+    {
+      ast_t* solved = reify(arg, params, args, opt, true);
+      ast_replace(&arg, solved);
+    }
+  }
+
+  ast_append(f->params, param);
+  ast_append(f->args, ast_dup(type));
+  ast_free_unattached(params);
+  ast_free_unattached(args);
+  f->changed = true;
+}
+
+static void forced_unify(forced_t* f, ast_t* a, ast_t* b);
+
+// The types in the lists `a` and `b` have to be the same, one by one.
+static void forced_unify_each(forced_t* f, ast_t* a, ast_t* b)
+{
+  ast_t* part_a = ast_child(a);
+  ast_t* part_b = ast_child(b);
+
+  while((part_a != NULL) && (part_b != NULL) &&
+    (f->possible == GUARD_REL_YES))
+  {
+    forced_unify(f, part_a, part_b);
+    part_a = ast_sibling(part_a);
+    part_b = ast_sibling(part_b);
+  }
+
+  if((part_a == NULL) != (part_b == NULL))
+    f->possible = GUARD_REL_NO;
+}
+
+// forced_unify for types that name no solved type parameter.
+static void forced_unify_solved(forced_t* f, ast_t* a, ast_t* b)
+{
+  bool equal = false;
+
+  // Two recursive aliases lead back to types that were compared before. An
+  // alias that names another one twice leads to the same types twice.
+  if(type_same_tree(a, b) || type_pairs_find(&f->seen, a, b, &equal))
+    return;
+
+  type_pairs_add(&f->seen, a, b, true);
+
+  if((ast_id(a) == TK_TYPEALIASREF) || (ast_id(b) == TK_TYPEALIASREF))
+  {
+    ast_t* open_a = (ast_id(a) == TK_TYPEALIASREF) ? typealias_unfold(a) : a;
+    ast_t* open_b = (ast_id(b) == TK_TYPEALIASREF) ? typealias_unfold(b) : b;
+
+    if((open_a != NULL) && (open_b != NULL))
+      forced_unify(f, open_a, open_b);
+
+    if(open_a != a)
+      ast_free_unattached(open_a);
+
+    if(open_b != b)
+      ast_free_unattached(open_b);
+
+    return;
+  }
+
+  size_t index_a = forced_plain_ref(f, a);
+  size_t index_b = forced_plain_ref(f, b);
+
+  if((index_a < f->count) && (index_b < f->count))
+  {
+    if(index_a != index_b)
+    {
+      // A plain reference can have a `!` that changes nothing.
+      ast_t* ref = case_ref_make(f->defs[index_b], f->opt);
+      forced_solve(f, index_a, ref);
+      ast_free_unattached(ref);
+    }
+
+    return;
+  }
+
+  if((index_a < f->count) || (index_b < f->count))
+  {
+    size_t index = (index_a < f->count) ? index_a : index_b;
+    ast_t* type = (index_a < f->count) ? b : a;
+    ast_t* root = typeparam_root(f->defs[index]);
+
+    if(forced_contains(type, root))
+      f->possible = GUARD_REL_NO;
+    else if(!f->only_params && !forced_has_view(type) &&
+      !names_root(type, root))
+      forced_solve(f, index, type);
+
+    return;
+  }
+
+  if((ast_id(a) == TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE))
+  {
+    forced_unify_each(f, a, b);
+    return;
+  }
+
+  if(!forced_matches_args(a) || !forced_matches_args(b))
+    return;
+
+  if(ast_data(a) == ast_data(b))
+    forced_unify_each(f, ast_childidx(a, 2), ast_childidx(b, 2));
+  else
+    f->possible = GUARD_REL_NO;
+}
+
+// `a` and `b` have to be the same type.
+static void forced_unify(forced_t* f, ast_t* a, ast_t* b)
+{
+  if(!forced_step(f))
+    return;
+
+  if(f->depth == FORCED_DEPTH_LIMIT)
+  {
+    f->possible = GUARD_REL_INDETERMINATE;
+    return;
+  }
+
+  f->depth++;
+  ast_t* solved_a = guard_names_typeparam(a, f->params) ?
+    reify(a, f->params, f->args, f->opt, true) : a;
+  ast_t* solved_b = guard_names_typeparam(b, f->params) ?
+    reify(b, f->params, f->args, f->opt, true) : b;
+  forced_unify_solved(f, solved_a, solved_b);
+
+  if(solved_a != a)
+    ast_free_unattached(solved_a);
+
+  if(solved_b != b)
+    ast_free_unattached(solved_b);
+
+  f->depth--;
+}
+
+// What the constraint of a type parameter says about its type argument.
+typedef struct forced_members_t
+{
+  // References to the type parameters that it has to be the same as.
+  ast_t* equal;
+  // The classes, actors, primitives and structs that it has to be. It can have
+  // another capability than one of these.
+  ast_t* classes;
+  astlist_t* seen;
+} forced_members_t;
+
+// Add what the constraint `type` says to `m`. A constructable type parameter
+// needs a concrete type argument, and only that type satisfies it as a
+// constraint (see case_typeparams_join_all). This leaves out the members of a
+// union, because the type argument can be another member.
+static void forced_members(forced_t* f, ast_t* type, forced_members_t* m)
+{
+  if(!forced_step(f))
+    return;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        forced_members(f, child, m);
+      return;
+
+    case TK_NOMINAL:
+      if(forced_matches_args(type))
+        ast_append(m->classes, ast_dup(type));
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if((unfolded != NULL) && (ast_id(unfolded) != TK_TYPEALIASREF))
+        forced_members(f, unfolded, m);
+
+      ast_free_unattached(unfolded);
+      return;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      size_t i = forced_plain_ref(f, type);
+
+      if((i == f->count) || (astlist_find(m->seen, f->defs[i]) != NULL))
+        return;
+
+      m->seen = astlist_push(m->seen, f->defs[i]);
+
+      if(is_constructable(typeparam_root(f->defs[i])))
+        ast_append(m->equal, case_ref_make(f->defs[i], f->opt));
+
+      forced_members(f, ast_childidx(f->defs[i], 1), m);
+      return;
+    }
+
+    default: {}
+  }
+}
+
+// Compare what the constraint of f->defs[i] says about its type argument.
+static void forced_check_typeparam(forced_t* f, size_t i)
+{
+  pass_opt_t* opt = f->opt;
+  ast_t* def = f->defs[i];
+  BUILD(equal, def, NODE(TK_TYPEARGS));
+  BUILD(classes, def, NODE(TK_TYPEARGS));
+  forced_members_t m = {equal, classes, astlist_push(NULL, def)};
+  ast_t* type = guard_forced_typearg(def, f->params, f->args);
+  forced_members(f, ast_childidx(def, 1), &m);
+
+  if(type != NULL)
+    forced_members(f, type, &m);
+
+  ast_t* self = case_ref_make(def, opt);
+
+  for(ast_t* a = ast_child(equal);
+    (a != NULL) && (f->possible == GUARD_REL_YES); a = ast_sibling(a))
+    forced_unify(f, self, a);
+
+  for(ast_t* a = ast_child(classes); a != NULL; a = ast_sibling(a))
+  {
+    for(ast_t* b = ast_sibling(a);
+      (b != NULL) && (f->possible == GUARD_REL_YES); b = ast_sibling(b))
+      forced_unify(f, a, b);
+  }
+
+  astlist_free(m.seen);
+  ast_free_unattached(self);
+  ast_free_unattached(equal);
+  ast_free_unattached(classes);
+}
+
+guard_rel_t guard_forced_typeargs(ast_t** defs, size_t count, ast_t* params,
+  ast_t* args, size_t* same_as, pass_opt_t* opt)
+{
+  forced_t f;
+  memset(&f, 0, sizeof(f));
+  f.defs = defs;
+  f.count = count;
+  f.params = params;
+  f.args = args;
+  f.only_params = true;
+  f.possible = GUARD_REL_YES;
+  f.opt = opt;
+  bool done = false;
+
+  // A round that solves nothing is the last one, or the next one has
+  // `only_params` false.
+  while(!done && (f.possible == GUARD_REL_YES))
+  {
+    f.changed = false;
+    f.steps = 0;
+
+    for(size_t i = 0; (i < count) && (f.possible == GUARD_REL_YES); i++)
+      forced_check_typeparam(&f, i);
+
+    type_pairs_free(&f.seen);
+    memset(&f.seen, 0, sizeof(f.seen));
+
+    done = !f.changed && !f.only_params;
+    f.only_params = f.changed;
+  }
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* type = guard_forced_typearg(defs[i], params, args);
+    same_as[i] = (type != NULL) ? forced_plain_ref(&f, type) : count;
+  }
+
+  return f.possible;
 }
 
 bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
