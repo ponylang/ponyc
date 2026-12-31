@@ -113,6 +113,7 @@ add_executable(libponyc.tests
     type_growth.cc
     typearg_inference.cc
     type_params.cc
+    undecided_view.cc
     union_fold.cc
     union_member.cc
     union_receiver.cc

@@ -1322,9 +1322,12 @@ static ast_t* resolve_written_type(pass_opt_t* opt, ast_t* written)
   // Name resolution looks at what is around a type, such as an iftype. So the
   // copy takes the place of the written type for that time.
   ast_t* type = ast_dup(written);
+  bool saved_ignore = opt->check.ignore_undecided_views;
+  opt->check.ignore_undecided_views = true;
   ast_swap(written, type);
   bool ok = ast_passes_subtree(&type, opt, PASS_EXPR);
   ast_swap(type, written);
+  opt->check.ignore_undecided_views = saved_ignore;
 
   errors_free(opt->check.errors);
   opt->check.errors = errors;
@@ -1722,6 +1725,43 @@ static void free_fun_defs(astlist_t* fun_defs)
   astlist_free(fun_defs);
 }
 
+// Reports an error and returns false if the compiler can't decide whether a
+// viewpoint simplifies in a type that the lambda leaves out and that is in one
+// of `fun_defs`.
+static bool check_inferred_views(pass_opt_t* opt, ast_t* lambda,
+  astlist_t* fun_defs)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
+    ret_type);
+
+  for(astlist_t* cursor = fun_defs; cursor != NULL;
+    cursor = astlist_next(cursor))
+  {
+    ast_t* fun_def = astlist_data(cursor);
+
+    if(is_typecheck_error(fun_def))
+      continue;
+
+    AST_GET_CHILDREN(fun_def, cap, id, def_t_params, def_params, def_result);
+    ast_t* def_param = ast_child(def_params);
+
+    for(ast_t* param = ast_child(params);
+      (param != NULL) && (def_param != NULL); param = ast_sibling(param))
+    {
+      if(omits_param_type(param) && viewpoint_report_undecided(opt, lambda,
+        ast_childidx(def_param, 1)))
+        return false;
+
+      def_param = ast_sibling(def_param);
+    }
+
+    if((ast_id(ret_type) == TK_NONE) &&
+      viewpoint_report_undecided(opt, lambda, def_result))
+      return false;
+  }
+
+  return true;
+}
 
 static bool check_non_box_lambda_thistype(pass_opt_t* opt, ast_t* ast)
 {
@@ -1834,6 +1874,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   // Names the type parameters that the types of the possible fun defs use.
   ast_t* def_args = NULL;
 
+  // The fun defs that were joined into another one.
+  astlist_t* joined_fun_defs = NULL;
+
   // If there's more than one possible fun defs, rule out impossible ones by
   // comparing each fun def by some basic criteria against the lambda, and
   // combine those that join_fun_defs can. Create a new list containing only the
@@ -1936,9 +1979,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
           if(joined != NULL)
           {
-            ast_free_unattached(other_def);
+            joined_fun_defs = astlist_push(joined_fun_defs, other_def);
+            joined_fun_defs = astlist_push(joined_fun_defs, fun_def);
             ast_free_unattached(other_cap);
-            ast_free_unattached(fun_def);
             fun_def = joined;
             again = true;
           } else {
@@ -1963,6 +2006,31 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     astlist_free(fitting_obj_caps);
     possible_fun_defs = new_fun_defs;
     possible_obj_caps = new_obj_caps;
+  }
+
+  // The lambda gets its types from the fun def that is left, if there is only
+  // one. A join can keep either of two types, so this also checks the fun defs
+  // from before the joins. Otherwise the order of the fun defs would matter.
+  bool decided = (astlist_length(possible_fun_defs) != 1) ||
+    (check_inferred_views(opt, ast, joined_fun_defs) &&
+    check_inferred_views(opt, ast, possible_fun_defs));
+  free_fun_defs(joined_fun_defs);
+
+  if(!decided)
+  {
+    for(astlist_t* oc = possible_obj_caps; oc != NULL; oc = astlist_next(oc))
+      ast_free_unattached(astlist_data(oc));
+
+    astlist_free(possible_obj_caps);
+    free_fun_defs(possible_fun_defs);
+    ast_free_unattached(def_args);
+    ast_free_unattached(annotation);
+
+    if(antecedent_owner != NULL)
+      ast_free_unattached(antecedent_owner);
+
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    return true;
   }
 
   bool had_receiver_cap = (ast_id(receiver_cap) != TK_NONE);

@@ -1111,19 +1111,10 @@ TEST_F(EnclosingThisTest, UnsatisfiableIftypeStep1SimplifiesStep2DoesNot)
     "interface val Grow2[A]\n"
     "  fun f(): Grow2[Array[A]]\n"
     "class IndetGuard\n"
-    "  fun box indet_iftype[B: Boxed[Grow1[U8]] #read](r: this->B) =>\n"
-    "    iftype B <: Boxed[Grow2[U8]] val then\n"
-    "      let indet_stay = r\n"
-    "      None\n"
-    "    end\n"
     "  fun box or_indet_sat[B: Boxed[Grow1[U8]] #read](\n"
     "    p: this->B): this->B => p\n"
     "  fun box or_indet_sat[B: Boxed[Grow1[U8]] #read](p: this->B): this->B\n"
     "    iftype B <: Boxed[Grow2[U8]] val or B <: Any val => p\n"
-    "  fun box or_indet_unsat[B: Boxed[Grow1[U8]] #read](\n"
-    "    p: this->B): this->B => p\n"
-    "  fun box or_indet_unsat[B: Boxed[Grow1[U8]] #read](p: this->B): this->B\n"
-    "    iftype B <: Boxed[Grow2[U8]] val or B <: U8 => p\n"
     "class GuardedOther[Y: Any #read, Z: Boxed[Y] #read]\n"
     "  fun box bar(y: this->Y): this->Y => y\n"
     "  fun box bar(y: this->Y): this->Y\n"
@@ -1213,12 +1204,9 @@ TEST_F(EnclosingThisTest, UnsatisfiableIftypeStep1SimplifiesStep2DoesNot)
   ASSERT_EQ(TK_TYPEPARAMREF,
     ast_id(ast_childidx(ast_child(ast_childidx(is_m, 3)), 1)));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_childidx(is_m, 4)));
-  ASSERT_EQ(TK_ARROW, ast_id(type_of("indet_stay")));
   ast_t* ois_m = ast_childidx(lookup_member("IndetGuard", "or_indet_sat"), 1);
-  ast_t* oiu_m = ast_childidx(lookup_member("IndetGuard", "or_indet_unsat"), 1);
   ASSERT_EQ(TK_TYPEPARAMREF,
     ast_id(ast_type(ast_child(ast_childidx(ois_m, 3)))));
-  ASSERT_EQ(TK_ARROW, ast_id(ast_type(ast_child(ast_childidx(oiu_m, 3)))));
   ast_t* go_m = ast_childidx(lookup_member("GuardedOther", "bar"), 1);
   ASSERT_EQ(TK_ARROW, ast_id(ast_type(ast_child(ast_childidx(go_m, 3)))));
   ast_t* gob_m = ast_childidx(lookup_member("GuardedOther", "bar_box"), 1);

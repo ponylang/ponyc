@@ -72,6 +72,10 @@ typedef struct typecheck_t
   /// True once the compiler couldn't decide which capabilities a type
   /// parameter's constraint allows (see CAPSET_CAP_UNDECIDED).
   bool undecided_caps;
+
+  /// Set while a copy of a type is checked only to compare it. An undecided
+  /// viewpoint isn't an error then, because the type itself gets that error.
+  bool ignore_undecided_views;
 } typecheck_t;
 
 bool frame_push(typecheck_t* t, ast_t* ast);
