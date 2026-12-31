@@ -916,6 +916,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Add a Starlight backend to pony-doc ([PR #9695](https://github.com/ponylang/ponyc/pull/9695))
 - Choose how pony-doc documents external packages ([PR #9703](https://github.com/ponylang/ponyc/pull/9703))
 - Find types that match an interface without `is` in pony-lsp's Go to Implementation ([PR #9717](https://github.com/ponylang/ponyc/pull/9717))
+- Check fixed inputs in PonyTest properties ([PR #9718](https://github.com/ponylang/ponyc/pull/9718))
 
 ### Changed
 
