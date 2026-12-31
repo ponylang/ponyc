@@ -312,7 +312,7 @@ Runs microbenchmarks using the `pony_bench` package, reporting mean, median, and
 
 ### [property_testing](testing/property_testing/)
 
-Demonstrates property-based testing with the `pony_test` package. The list reversal example uses `fixed_inputs` to check specific lists on every run. Other examples show built-in and custom generators, generator composition with `flat_map`, and async property testing over TCP with `net/notifier`.
+Demonstrates property-based testing with the `pony_test` package. The list reversal example uses `fixed_inputs` to check specific lists on every run. Other examples show `test.property()`, built-in and custom generators, and generator composition with `flat_map`. One async property checks a batch of decimal conversions with several calls to `expect_action` that use the same name. Another tests TCP with `net/notifier`.
 
 ## Benchmarks and Simulations
 

@@ -37,15 +37,19 @@ Once `property_testing` has been compiled, in the same directory as this README 
 ---- Passed: custom_class/map
 ---- Passed: custom_class/custom_generator
 ---- Passed: async/tcp_sender
+---- Passed: async/round_trip
 ---- Passed: collections/operation_on_random_collection_elements
 ---- Passed: health_check/narrow_filter
----- FAILED: multi_failure/two_bugs
+**** FAILED: multi_failure/two_bugs
+...
 ----
----- 10 tests ran.
----- Passed: 9
----- FAILED: 1 test, listed below:
----- FAILED: multi_failure/two_bugs
+---- 11 tests ran.
+---- Passed: 10
+**** FAILED: 1 test, listed below:
+**** FAILED: multi_failure/two_bugs
 ```
+
+The `async/round_trip` property sends two to six decimal strings to an actor. It calls `expect_action("round trip")` once per string. The actor checks that each string gives back the original number. The sample waits for one `complete_action("round trip")` per string before it can pass.
 
 The `multi_failure/two_bugs` test deliberately fails — it demonstrates
 multi-failure mode, where sampling continues after a failure to find

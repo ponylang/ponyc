@@ -6,6 +6,10 @@ class val PropertyHelper
   to statistics, coverage and targeting. Fixed inputs and saved inputs
   use the same async completion rules as generated samples. Call
   `long_test` before you register any actions for an input.
+
+  Each call to `expect_action` registers one action. Each call to
+  `complete_action` completes one action. Call `complete` to finish
+  the sample without waiting for pending actions.
   """
   let _h: TestHelper
   let _sample_id: U64
@@ -356,16 +360,22 @@ class val PropertyHelper
 
   fun expect_action(name: String) =>
     """
-    Call `long_test` before you register expected actions. Give each
-    pending action a distinct name. Pending actions prevent automatic
-    success. Call `complete` to finish the sample without waiting for them.
+    Call `long_test` before you register expected actions. You can register
+    the same name more than once. Each call adds one pending action.
+    A sample cannot pass automatically while any actions are pending.
+    Call `complete` to finish the sample without waiting for them.
+
+    If the test times out, PonyTest lists each pending name. It includes
+    the count if more than one action with that name is still pending.
     """
     _h._expect_action_sample(name, _sample_id)
 
   fun complete_action(name: String) =>
     """
-    Mark an expected action as successfully completed for this
-    sample.
+    Complete one pending action with this name in the current sample.
+    If you use one name for several actions, a callback that calls
+    `complete_action` twice can finish another action. Use distinct names
+    when you need to know which action finished.
     """
     _h._complete_action_sample(name, true, _sample_id)
 

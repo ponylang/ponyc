@@ -33,7 +33,7 @@ actor _TestRunner
   var _property_phase: _PropertyPhase val = _PropertyIdle
   var _prop_sample_id: U64 = 0
   var _fixed_input: (USize | None) = None
-  embed _prop_actions: Set[String] = Set[String]
+  embed _prop_actions: Map[String, U64] = Map[String, U64]
   var _prop_sample_pass: Bool = true
   var _prop_explicit: Bool = false
   var _prop_disposables_base: USize = 0
@@ -354,8 +354,14 @@ actor _TestRunner
     for action in _expect_actions.values() do
       _log("Action never completed: " + action, false)
     end
-    for action in _prop_actions.values() do
-      _log("Property action never completed: " + action, false)
+    for (action, count) in _prop_actions.pairs() do
+      let prefix: String =
+        if count > 1 then
+          "Property action never completed (" + count.string() + " pending): "
+        else
+          "Property action never completed: "
+        end
+      _log(prefix + action, false)
     end
     _pass = false
     _completed = true
@@ -724,11 +730,16 @@ actor _TestRunner
 
   fun ref _add_prop_action(name: String) =>
     _log("Action expected: " + name, true)
-    _prop_actions.set(name)
+    _prop_actions.upsert(name, 1, {(old, n) => old + n })
 
   fun ref _remove_prop_action(name: String): Bool =>
     try
-      _prop_actions.extract(name)?
+      let count = _prop_actions(name)?
+      if count == 1 then
+        _prop_actions.remove(name)?
+      else
+        _prop_actions(name) = count - 1
+      end
       true
     else
       false

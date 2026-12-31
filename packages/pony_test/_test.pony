@@ -272,6 +272,7 @@ actor \nodoc\ Main is TestList
     test(_LateAsyncSwitch)
     test(_AsyncThrowTest)
     test(_GenerationErrorTest)
+    _RepeatedActionTests.tests(test)
     _SampleCompletionTests.tests(test)
     test(_SaveFailingSample(_SyncMissing))
     test(_SaveFailingSample(_AsyncMissing))
