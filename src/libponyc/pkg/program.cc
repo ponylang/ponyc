@@ -576,6 +576,7 @@ typedef struct program_t
   pass_id last_pass_done;
   bool passes_failed;
   alias_viewpoint_t* alias_viewpoints;
+  covered_member_t* covered_members;
   written_def_map_t written_defs;
   struct written_types_t* written_types;
 
@@ -668,6 +669,7 @@ program_t* program_create()
   p->deferred = NULL;
   p->draining = false;
   p->alias_viewpoints = NULL;
+  p->covered_members = NULL;
   written_def_map_init(&p->written_defs, 16);
   p->written_types = NULL;
   p->attach_state = ATTACH_NOT_RUN;
@@ -744,6 +746,14 @@ void program_free(program_t* program)
     ast_free_unattached(program->alias_viewpoints->arrow);
     POOL_FREE(alias_viewpoint_t, program->alias_viewpoints);
     program->alias_viewpoints = next;
+  }
+
+  while(program->covered_members != NULL)
+  {
+    covered_member_t* next = program->covered_members->next;
+    ast_free_unattached(program->covered_members->type);
+    POOL_FREE(covered_member_t, program->covered_members);
+    program->covered_members = next;
   }
 
   written_types_free(program->written_types);
@@ -1357,6 +1367,23 @@ void program_add_alias_viewpoint(ast_t* def, ast_t* arrow, bool in_params,
 alias_viewpoint_t* program_alias_viewpoints(ast_t* anchor)
 {
   return program_of(anchor)->alias_viewpoints;
+}
+
+
+void program_add_covered_member(ast_t* method, ast_t* type)
+{
+  program_t* p = program_of(method);
+  covered_member_t* m = POOL_ALLOC(covered_member_t);
+  m->method = method;
+  m->type = type;
+  m->next = p->covered_members;
+  p->covered_members = m;
+}
+
+
+covered_member_t* program_covered_members(ast_t* anchor)
+{
+  return program_of(anchor)->covered_members;
 }
 
 

@@ -37,6 +37,12 @@ typedef enum
 bool check_isect_types(pass_opt_t* opt, ast_t* ast);
 
 /**
+ * Checks the intersection types in the lambda type `type`, if its types are
+ * checked there (see lambda_type_checked_here). Reports an error at `type`.
+ */
+bool check_lambda_type_isects(pass_opt_t* opt, ast_t* type);
+
+/**
  * Whether `type` contains any TK_TYPEALIASREF, TK_ISECTTYPE, or TK_ARROW
  * anywhere in its subtree.
  */

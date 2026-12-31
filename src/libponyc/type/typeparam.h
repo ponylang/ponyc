@@ -530,7 +530,7 @@ void typeparam_canonicalize_leaves(ast_t* type, ast_t* pos);
 
 /**
  * Return true if `type` contains a TK_TYPEPARAMREF (directly, through a type
- * alias, or inside an alias-parameterized lambda interface) for which
+ * alias, or inside a lambda type that has type parameters) for which
  * typeparam_cap_refused is true. Fails closed (returns true without reporting
  * an error) if alias expansion exceeds the walk work limit.
  */
@@ -553,9 +553,11 @@ bool type_report_undecided_cap(pass_opt_t* opt, ast_t* pos, ast_t* type);
 /**
  * Check the concrete capability that the last conversion of the
  * TK_TYPEPARAMREF `ref` gives. Returns true and fills in `refused` if the type
- * parameter can't take it. Otherwise `refused->name` is NULL.
+ * parameter can't take it. Otherwise `refused->name` is NULL. The check uses
+ * the iftypes, the guard and the type parameters around `pos`. `ref` can be
+ * `pos`, or in an unattached copy of a type that is at `pos`.
  */
-bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused,
+bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
   pass_opt_t* opt);
 
 /**

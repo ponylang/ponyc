@@ -39,6 +39,7 @@ iftype-specialization-over-the-work-limit: 1
 iftype-specialization-defaults-first: 111
 iftype-specialization-defaults-second: 222
 iftype-specialization-by-this-of-type-parameter: 1, 1, 1, default, 1
+iftype-specialization-lambda-type-uses-the-guard: 7, 0, 5, 0
 iftype-specialization-behavior: 1
 iftype-specialization-clone-iso-return: 1
 iftype-specialization-dependent-behavior: 1

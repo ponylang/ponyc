@@ -115,8 +115,9 @@ ast_t* program_next_deferred(ast_t* ast);
 bool program_draining(ast_t* ast);
 void program_set_draining(ast_t* ast, bool draining);
 
-/** A viewpoint in the definition of the alias `def`, as it was before the
- * flatten pass reduced it. The program owns `arrow`. `in_params` is whether
+/** A viewpoint as it was before the flatten pass reduced it. `def` is the alias
+ * with the viewpoint in its definition, or the interface of a lambda type or
+ * its method. The program owns `arrow`. For an alias, `in_params` is whether
  * it's in the alias's type parameters. If it's in the default of one,
  * `default_of` is the index of that type parameter, otherwise it's SIZE_MAX.
  */
@@ -129,12 +130,29 @@ typedef struct alias_viewpoint_t
   struct alias_viewpoint_t* next;
 } alias_viewpoint_t;
 
-/** Record a viewpoint in the definition of an alias. Takes `arrow`. */
+/** Record a viewpoint in `def`. Takes `arrow`. */
 void program_add_alias_viewpoint(ast_t* def, ast_t* arrow, bool in_params,
   size_t default_of);
 
-/** The recorded viewpoints of every alias in the program that has `anchor`. */
+/** All the recorded viewpoints of the program that has `anchor`. */
 alias_viewpoint_t* program_alias_viewpoints(ast_t* anchor);
+
+/** A member that the compiler took out of a union in the constraint of a type
+ * parameter of `method`, because another member covers it. `method` is the
+ * method of a lambda type's interface.
+ */
+typedef struct covered_member_t
+{
+  ast_t* method;
+  ast_t* type;
+  struct covered_member_t* next;
+} covered_member_t;
+
+/** Record such a member. Takes `type`. */
+void program_add_covered_member(ast_t* method, ast_t* type);
+
+/** The recorded members of the program that has `anchor`. */
+covered_member_t* program_covered_members(ast_t* anchor);
 
 /** Keep a copy of `def` as the program wrote it. `def` is a type alias, or the
  * interface of a lambda type that has an alias's type parameters. Does nothing
@@ -353,8 +371,8 @@ typedef enum alias_question_t
   // flat.
   ALIAS_REPEATS_OFTEN,
   // Whether the alias definition (its body or type parameters), or any type
-  // alias or alias-parameterized lambda interface reachable from it, contains
-  // a capability on a type parameter or type alias reference.
+  // alias or interface of a lambda type reachable from it, contains a
+  // capability on a type parameter or type alias reference.
   ALIAS_HAS_BODY_CAP,
   // Whether the alias definition's body, or any type alias or lambda interface
   // reachable from it (including inside nominal type arguments), contains a
@@ -364,14 +382,16 @@ typedef enum alias_question_t
   // outside nominal type arguments and lifted lambda interfaces, contains a
   // TK_ARROW.
   ALIAS_HAS_CAP_REACHABLE_ARROW,
-  // Whether the alias definition's body, or any type alias or
-  // alias-parameterized lambda interface reachable from it, contains a
+  // Whether the alias definition's body, or any type alias or interface of a
+  // lambda type reachable from it, contains a
   // value-type TK_ISECTTYPE (excluding constraint `&`).
   ALIAS_HAS_ISECT,
   // Whether the alias definition's body, or any type alias reachable from it
   // (including inside nominal type arguments), contains a lambda interface
   // type.
   ALIAS_HAS_LAMBDA,
+  // As typealias_has_open_lambda defines it.
+  ALIAS_HAS_OPEN_LAMBDA,
   ALIAS_QUESTION_COUNT
 } alias_question_t;
 

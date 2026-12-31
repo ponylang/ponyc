@@ -5659,6 +5659,8 @@ static void set_missing_caps(ast_t* type)
     set_missing_caps(c);
 }
 
+static bool can_be_read(ast_t* type, pass_opt_t* opt);
+
 // Whether the type arguments `typeargs` meet the constraints `typeparams`.
 static bool typeargs_meet(ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt)
@@ -5670,19 +5672,77 @@ static bool typeargs_meet(ast_t* typeparams, ast_t* typeargs,
   return ok;
 }
 
+// Whether the type arguments of the nominal type `type` itself meet the
+// constraints of its definition.
+static bool own_constraints_hold(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  ast_t* typeargs = ast_childidx(type, 2);
+
+  return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
+    typeargs_meet(ast_childidx(def, 1), typeargs, opt);
+}
+
+// An alias_descendant_fn. Whether `node`, a part of a lambda type, is valid:
+// the type arguments meet the constraints, something can be read through a
+// viewpoint, and a parameter can have its type.
+static bool lambda_part_valid(ast_t* node, alias_part_t part,
+  pass_opt_t* opt, void* ctx)
+{
+  (void)ctx;
+
+  if(part == ALIAS_PART_VIEWPOINT)
+    return can_be_read(node, opt);
+
+  if(part == ALIAS_PART_CONSTRAINT)
+    return typeparam_constraint_has_cap(node);
+
+  if(part == ALIAS_PART_PARAM)
+  {
+    ast_t* type = consume_binding_type(ast_childidx(node, 1), opt);
+    bool ok = type != NULL;
+    ast_free_unattached(type);
+    return ok;
+  }
+
+  switch(ast_id(node))
+  {
+    case TK_NOMINAL:
+      return own_constraints_hold(node, opt);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+      ast_t* typeargs = ast_childidx(node, 1);
+      return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
+        typeargs_meet(ast_childidx(def, 1), typeargs, opt);
+    }
+
+    default:
+      return true;
+  }
+}
+
 // Whether each nominal type in `type`, at any depth, has type arguments that
-// meet its definition's constraints.
+// meet its definition's constraints. The types in a lambda type have to be
+// valid in every way, because they're checked only where the program writes
+// them.
 static bool constraints_hold(ast_t* type, pass_opt_t* opt)
 {
-  if(ast_id(type) == TK_NOMINAL)
-  {
-    ast_t* def = (ast_t*)ast_data(type);
-    ast_t* typeargs = ast_childidx(type, 2);
+  if((ast_id(type) == TK_NOMINAL) &&
+    is_generic_lambda_type_def((ast_t*)ast_data(type)))
+    return walk_alias_descendants(type, NULL, opt, lambda_part_valid, NULL) &&
+      isect_types_valid(type, opt);
 
-    if((def != NULL) && (ast_id(typeargs) != TK_NONE) &&
-      !typeargs_meet(ast_childidx(def, 1), typeargs, opt))
-      return false;
-  }
+  // What the alias stands for can have a viewpoint that needs the condition.
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    (typealias_body_has_arrow((ast_t*)ast_data(type)) ||
+      typealias_has_open_lambda((ast_t*)ast_data(type), opt)) &&
+    !walk_alias_descendants(type, NULL, opt, lambda_part_valid, NULL))
+    return false;
+
+  if((ast_id(type) == TK_NOMINAL) && !own_constraints_hold(type, opt))
+    return false;
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
@@ -7424,9 +7484,10 @@ static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
 
 // Writes the type arguments of the nominal type or alias reference `ast`, with
 // each narrowing replaced by its parent (typeparam_parent). Returns whether
-// they meet the constraints of `ast`'s own definition. A type argument is
-// part of the runtime type, so a type in one that breaks its own constraint
-// sets `ctx->ok` to false.
+// they meet the constraints of `ast`'s own definition and, for a lambda type,
+// whether the types in it are valid. A type argument is part of the runtime
+// type, so a type in one that breaks its own constraint sets `ctx->ok` to
+// false.
 static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
 {
   for(ast_t* child = ast_child(typeargs); child != NULL;
@@ -7441,6 +7502,10 @@ static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
   }
 
   ast_t* def = (ast_t*)ast_data(ast);
+
+  if(ast_id(ast) == TK_NOMINAL)
+    return is_generic_lambda_type_def(def) ?
+      constraints_hold(ast, ctx->opt) : own_constraints_hold(ast, ctx->opt);
 
   return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
     typeargs_meet(ast_childidx(def, 1), typeargs, ctx->opt);
@@ -9721,6 +9786,27 @@ static bool bare_fp_solve(bare_search_t* fp)
   return any_changed || changed || (fp->count > count);
 }
 
+// Whether a capability on `def` is checked somewhere else: at each use of an
+// alias, or at the lambda type that an interface was made for (see
+// is_generic_lambda_type_def).
+static bool cap_checked_elsewhere(ast_t* def)
+{
+  if(def == NULL)
+    return false;
+
+  if(ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM))
+    return true;
+
+  for(ast_t* p = typeparam_root(unwrap_narrowed_typeparam(def)); p != NULL;
+    p = ast_parent(p))
+  {
+    if(ast_id(p) == TK_INTERFACE)
+      return is_generic_lambda_type_def(p);
+  }
+
+  return false;
+}
+
 // Whether a type argument for `def` can have a bare type in it. `pos` is where a
 // type names `def`.
 static bool typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
@@ -9827,18 +9913,20 @@ void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
     errorframe_report(&local, opt->check.errors);
 }
 
-// The type that the compiler made for a lambda, an object literal or a lambda
-// type, if `tp` is one of its type parameters, or NULL.
+// The type that the compiler made for a lambda or an object literal, if `tp` is
+// one of its type parameters, or NULL.
 static ast_t* literal_with_typeparam(ast_t* tp)
 {
   ast_t* params = (tp != NULL) ? ast_parent(tp) : NULL;
   ast_t* owner = ((params != NULL) && (ast_id(params) == TK_TYPEPARAMS)) ?
     ast_parent(params) : NULL;
 
-  return ((owner != NULL) && (program_anon_key(owner) != NULL)) ? owner : NULL;
+  return ((owner != NULL) && (program_anon_key(owner) != NULL) &&
+    !is_lambda_type_def(owner)) ? owner : NULL;
 }
 
-bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused, pass_opt_t* opt)
+bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
+  pass_opt_t* opt)
 {
   refused->name = NULL;
 
@@ -9855,6 +9943,9 @@ bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused, pass_opt_t* opt)
   ast_t* root = (def != NULL) ?
     typeparam_root(unwrap_narrowed_typeparam(def)) : NULL;
   refused->literal = literal_with_typeparam(root);
+
+  if(cap_checked_elsewhere(def))
+    return false;
 
   if((root != NULL) && !cap_series_ends_in_view(ref))
   {
@@ -9881,7 +9972,7 @@ bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused, pass_opt_t* opt)
   }
 
   if(((refused->cap == TK_VAL) && (refused->eph == TK_NONE)) ||
-    !typeparam_allows_bare_leaves(def, ref, opt))
+    !typeparam_allows_bare_leaves(def, pos, opt))
     return false;
 
   refused->name = ast_name(ast_child(ref));
@@ -9903,7 +9994,10 @@ static bool check_refused_cap(ast_t* ref, refused_cap_ctx_t* ctx,
 {
   refused_cap_t refused;
 
-  if(!typeparam_cap_refused(ref, &refused, opt) ||
+  // `ref` can be in an unfolded copy of the type at `pos`.
+  ast_t* pos = (ctx->pos != NULL) ? ctx->pos : ref;
+
+  if(!typeparam_cap_refused(ref, pos, &refused, opt) ||
     (ctx->undecided_only && !refused.undecided))
     return false;
 
@@ -9914,12 +10008,12 @@ static bool check_refused_cap(ast_t* ref, refused_cap_ctx_t* ctx,
   return true;
 }
 
-static bool refused_cap_cb(ast_t* node, pass_opt_t* opt,
+static bool refused_cap_cb(ast_t* node, alias_part_t part, pass_opt_t* opt,
   void* ctx_ptr)
 {
   refused_cap_ctx_t* ctx = (refused_cap_ctx_t*)ctx_ptr;
 
-  if((ast_id(node) == TK_TYPEPARAMREF) &&
+  if((part == ALIAS_PART_TYPE) && (ast_id(node) == TK_TYPEPARAMREF) &&
     check_refused_cap(node, ctx, opt))
   {
     ctx->found = true;
@@ -9942,10 +10036,9 @@ static bool find_refused_cap(ast_t* type, refused_cap_ctx_t* ctx,
 
     case TK_NOMINAL:
     {
-      if(typealias_has_alias_typeparam((ast_t*)ast_data(type)))
+      if(is_generic_lambda_type_def((ast_t*)ast_data(type)))
       {
-                if(!walk_alias_descendants(type, ctx->pos, opt, refused_cap_cb,
-          ctx))
+        if(!walk_alias_descendants(type, ctx->pos, opt, refused_cap_cb, ctx))
           return true;
 
         return ctx->found;
@@ -9993,8 +10086,7 @@ static bool find_refused_cap(ast_t* type, refused_cap_ctx_t* ctx,
         return false;
       }
 
-            if(!walk_alias_descendants(type, ctx->pos, opt, refused_cap_cb,
-        ctx))
+      if(!walk_alias_descendants(type, ctx->pos, opt, refused_cap_cb, ctx))
         return true;
 
       return ctx->found;

@@ -9,6 +9,13 @@ PONY_EXTERN_C_BEGIN
 
 bool verify_fun(pass_opt_t* opt, ast_t* ast);
 
+/**
+ * Check that the parameters of the lambda types in `type`, a nominal type or a
+ * reference to an alias, can have their types, if they are checked there (see
+ * lambda_types_checked_here). Reports an error at `type`.
+ */
+bool verify_lambda_type_params(pass_opt_t* opt, ast_t* type);
+
 // A parameter's default argument can't raise an error.
 bool verify_param(pass_opt_t* opt, ast_t* ast);
 

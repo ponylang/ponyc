@@ -931,7 +931,7 @@ primitive Caller
 
 ## Reject non-`val` capabilities on type parameters whose constraints allow bare types
 
-Applying a non-`val` concrete capability (`iso`, `trn`, `ref`, `box`, or `tag`) to a type parameter whose constraint allows bare types (such as an unconstrained `[T]`, `[T: #any]`, or `[T: #read]`) is now a compile error. `ponyc` reports this error whether you write the capability directly, apply it through a type alias, or produce it with `consume`, `recover`, or another capability conversion. Constrain the type parameter to `Any` (for example, `[T: Any #any]`) to exclude bare types. Sometimes the other constraints in scope already exclude bare types, and then `ponyc` accepts the capability without `Any`. In `class C[A, B: (Box[A] & Box[String val])]`, where `Box` is a class, `A` can only be `String val`, so you can write `A box`. A lambda, a lambda type, an object literal or a partial application has only the type parameters that it uses, including in the types of the variables that it captures. The constraints of other type parameters don't count there. If it uses `A box` and not `B`, constrain `A` to `Any`, or name `B` in one of its types.
+Applying a non-`val` concrete capability (`iso`, `trn`, `ref`, `box`, or `tag`) to a type parameter whose constraint allows bare types (such as an unconstrained `[T]`, `[T: #any]`, or `[T: #read]`) is now a compile error. `ponyc` reports this error whether you write the capability directly, apply it through a type alias, or produce it with `consume`, `recover`, or another capability conversion. Constrain the type parameter to `Any` (for example, `[T: Any #any]`) to exclude bare types. Sometimes the other constraints in scope already exclude bare types, and then `ponyc` accepts the capability without `Any`. In `class C[A, B: (Box[A] & Box[String val])]`, where `Box` is a class, `A` can only be `String val`, so you can write `A box`. A lambda, an object literal or a partial application has only the type parameters that it uses, including in the types of the variables that it captures. The constraints of other type parameters don't count there. If it uses `A box` and not `B`, constrain `A` to `Any`, or name `B` in one of its types.
 
 ```pony
 // Before
@@ -2204,7 +2204,7 @@ primitive P
     end
 ```
 
-This gave the error `type argument is outside its constraint`. It compiles now. A lambda type that you write in the branch, such as `let same: {(B): B} = {(x: B): B => x}`, still gives this error.
+This gave the error `type argument is outside its constraint`. It compiles now.
 
 ## Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint
 
@@ -21549,9 +21549,7 @@ type Source[T: Any #any, A: Any #any] is SourceOf[T->A]
 
 The type parameters of a type alias can have any constraint. `ponyc` checks the type arguments wherever the alias is used, so `Source[Person, Label]` compiles and `Source[Person tag, Label]` doesn't.
 
-A lambda type in a type alias is an exception. In `type Read[T: Any #any] is {(T->Label)}`, `T` needs a constraint such as `Person #read`.
-
-A viewpoint inside a lambda, a lambda type or an object literal doesn't have the narrowing of an `iftype` around it. There, the declared constraint has to rule out `tag`.
+A viewpoint inside a lambda or an object literal doesn't have the narrowing of an `iftype` around it. There, the declared constraint has to rule out `tag`.
 
 A written `tag->` is an error too, because nothing can be read through a `tag`.
 
@@ -25192,7 +25190,7 @@ primitive P
     g().size()
 ```
 
-`ponyc` now restricts `this->` in a `primitive`'s own `fun box` methods and lambda types to `{val, box}`, while keeping `{ref, val, box}` for `trait`-inherited methods, stateful object-literal methods, declaration-level `iftype` guards, intersection types, and supertype or interface comparisons.
+`ponyc` now restricts `this->` in a `primitive`'s own `fun box` methods and lambda types to `{val, box}`, while keeping `{ref, val, box}` for `trait`-inherited methods, stateful object-literal methods, intersection types, and supertype or interface comparisons.
 
 ## Fix missing and misplaced inlay hints in pony-lsp
 

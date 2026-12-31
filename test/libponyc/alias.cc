@@ -8462,7 +8462,7 @@ TEST_F(AliasTest, CapOnATupleInAnAlias)
   errormsg_t* first_err = errors_get_first(opt.check.errors);
   ASSERT_NE((void*)NULL, first_err);
   EXPECT_NE((void*)NULL, strstr(first_err->msg,
-    "type alias expansion is too complex to check capabilities"));
+    "this type is too complex to check"));
 }
 
 

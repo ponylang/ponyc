@@ -19362,34 +19362,6 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
       "    let g: {(): this->String ref} = {(): String val => \"hello\"}\n"
       "primitive P is T\n",
       "right side must be a subtype of left side"},
-    {"box_lambda_inside_primitive_constraint",
-      "class val ValOrTag[A: (String val | String tag)]\n"
-      "primitive P\n"
-      "  fun outer() =>\n"
-      "    let n: U32 = 0\n"
-      "    let l = {()(n) =>\n"
-      "      let g: {(ValOrTag[this->String iso]): None} = {(x) => None}\n"
-      "    } box\n",
-      "type argument is outside its constraint"},
-    {"object_literal_class_inside_primitive_constraint",
-      "class val ValOrTag[A: (String val | String tag)]\n"
-      "primitive P\n"
-      "  fun outer() =>\n"
-      "    object\n"
-      "      var x: U32 = 0\n"
-      "      fun inner() =>\n"
-      "        let g: {(ValOrTag[this->String iso]): None} = {(x) => None}\n"
-      "    end\n",
-      "type argument is outside its constraint"},
-    {"primitive_iftype_guard_lambda_type",
-      "class val ValOrTag[A: (String val | String tag)]\n"
-      "primitive P\n"
-      "  fun box f[A](x: A) => None\n"
-      "  fun box f[A](x: A)\n"
-      "    iftype A <: {(): ValOrTag[this->String iso]}\n"
-      "  =>\n"
-      "    None\n",
-      "type argument is outside its constraint"},
     {"primitive_isect_in_lambda_type",
       "trait val NeedNoRef[X: (String val | String box)]\n"
       "primitive P\n"
@@ -19479,6 +19451,37 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
     TearDown();
     SetUp();
     TEST_ERRORS_1(tc.src, tc.err);
+  }
+
+  // The inner lambda takes the type of `x` from the lambda type, so it has the
+  // same error.
+  const char* const twice[] =
+  {
+    "class val ValOrTag[A: (String val | String tag)]\n"
+    "primitive P\n"
+    "  fun outer() =>\n"
+    "    let n: U32 = 0\n"
+    "    let l = {()(n) =>\n"
+    "      let g: {(ValOrTag[this->String iso]): None} = {(x) => None}\n"
+    "    } box\n",
+
+    "class val ValOrTag[A: (String val | String tag)]\n"
+    "primitive P\n"
+    "  fun outer() =>\n"
+    "    object\n"
+    "      var x: U32 = 0\n"
+    "      fun inner() =>\n"
+    "        let g: {(ValOrTag[this->String iso]): None} = {(x) => None}\n"
+    "    end\n"
+  };
+
+  for(const char* one : twice)
+  {
+    SCOPED_TRACE(one);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2(one, "type argument is outside its constraint",
+      "type argument is outside its constraint");
   }
 }
 
@@ -19889,4 +19892,1953 @@ TEST_F(LambdaTest, ErrorsInTypesOfTwoLiteralFieldsAreBothReported)
     DO(check_error_line(0, c.first));
     DO(check_error_line(1, c.second));
   }
+}
+
+
+// A lambda type has no scope of its own. The types in it can use what the
+// guard, the iftypes and the other type parameters around it say, like any
+// other type.
+TEST_F(LambdaTest, LambdaTypeUsesTheScopeAroundIt)
+{
+  const char* const sources[] =
+  {
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() => None\n"
+    "  fun f[A: Any val]() iftype A <: Foo =>\n"
+    "    let l: ({(C[A])} val | None) = None\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() => None\n"
+    "  fun f[A: Any val]() iftype A <: Foo =>\n"
+    "    let l: ({[X: C[A]](X)} val | None) = None\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: Any val](l: ({(A)} val | None)) => None\n"
+    "  fun f[A: Any val](l: ({(A)} val | None)) iftype A <: Foo =>\n"
+    "    let m: ({(C[A])} val | None) = None\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    iftype A <: Foo then\n"
+    "      let l: ({(C[A])} val | None) = None\n"
+    "    end\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() => None\n"
+    "  fun f[A: Any val]() iftype A <: Foo =>\n"
+    "    let l: @{(C[A]): None} = @{(x: C[A]): None => None}\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() => None\n"
+    "  fun f[A: Any val]() iftype A <: Foo =>\n"
+    "    let l: ({({(C[A])} val)} val | None) = None\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "trait T1\n"
+    "  fun f[A: Any val]() => None\n"
+    "  fun f[A: Any val]() iftype A <: Foo =>\n"
+    "    let l: ({(C[A])} val | None) = None\n"
+    "class D is T1\n",
+
+    "trait val Foo\n"
+    "  fun n(): U8 => 1\n"
+    "class val C[T: Foo]\n"
+    "  let t: T\n"
+    "  new val create(t': T) => t = t'\n"
+    "  fun g(): U8 => t.n()\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U8 => 0\n"
+    "  fun f[A: Any val](a: A): U8 iftype A <: Foo =>\n"
+    "    let l: {(C[A]): U8} val = {(c: C[A]): U8 => c.g()}\n"
+    "    l(C[A](a))\n",
+
+    "class Box[X]\n"
+    "class C[A, B: (Box[A] & Box[String val])]\n"
+    "  fun reg(l: ({(A box)} val | None)): None => None\n"
+    "  fun bare(f: @{(A box): None}): None => None\n",
+
+    "class Box[X]\n"
+    "class C[A, B: (Box[A] & Box[String val])]\n"
+    "  fun reg(): ({(): A box} val | None) => None\n",
+
+    "class Box[X]\n"
+    "class C[A, B: (Box[A] & Box[String val])]\n"
+    "  var l: ({(A box)} val | None) = None\n",
+
+    "class Box[X]\n"
+    "class C[A, B: Any #any]\n"
+    "  fun f() =>\n"
+    "    iftype B <: (Box[A] & Box[String val]) then\n"
+    "      let l: ({(A box)} val | None) = None\n"
+    "    end\n",
+
+    "class Box[X]\n"
+    "class C[A, B: (Box[A] & Box[String val])]\n"
+    "  fun f(l: ({[X: A](X box)} val | None)) => None\n",
+
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: Any #any then\n"
+    "      let l: ({[X: A](X box)} val | None) = None\n"
+    "    end\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: U8 val]() =>\n"
+    "    iftype A <: String val then\n"
+    "      let l: ({(C[A])} val | None) = None\n"
+    "    end\n",
+
+    // The iftype's branch never runs, so its types don't matter.
+    "class C\n"
+    "trait OnlyTag[X: C tag]\n"
+    "primitive P\n"
+    "  fun f[A: C box]() =>\n"
+    "    iftype A! <: C val then\n"
+    "      let l: ({(OnlyTag[A])} val | None) = None\n"
+    "    end\n"
+  };
+
+  for(const char* src : sources)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "verify"));
+  }
+}
+
+
+// In a primitive, `this` is never a `ref`, so this->String iso is a `tag` or a
+// `val`. A lambda type in a guard has the same `this` as any other type there.
+TEST_F(LambdaTest, LambdaTypeInGuardUsesTheReceiverOfTheMethod)
+{
+  const char* const types[] =
+    {"ValOrTag[this->String iso]", "{(): ValOrTag[this->String iso]}"};
+
+  for(const char* type : types)
+  {
+    std::string methods = std::string(
+      "  fun box f[A](x: A) => None\n"
+      "  fun box f[A](x: A) iftype A <: ") + type + " => None\n";
+    const char* const def =
+      "class val ValOrTag[A: (String val | String tag)]\n";
+
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    DO(test_compile((std::string(def) + "primitive P\n" + methods).c_str(),
+      "verify"));
+
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1((std::string(def) + "class P\n" + methods).c_str(),
+      "type argument is outside its constraint");
+  }
+}
+
+
+// The types in a lambda type are checked wherever the program can write one,
+// also if nothing is left of the type after it's simplified.
+TEST_F(LambdaTest, LambdaTypeIsCheckedWhereItIsWritten)
+{
+  const char* const outside = "type argument is outside its constraint";
+  const char* const bare = "allows bare types; only 'val' is allowed here";
+  const char* const leaves = "valid only where the iftype's condition holds";
+
+  const struct { const char* src; const char* err; } cases[] =
+  {
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "type Id[X] is X\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: Id[{(C[A])} val]) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "type Cc[X: Foo] is C[X]\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: {(Cc[A])} val) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: AnyV) =>\n"
+      "    try x as {(C[A])} val end\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: @{(C[A]): None}) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A, B: {(A box)} val]\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A, B: Any #any = {(A box)} val]\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun g[X: Any #any]() => None\n"
+      "  fun f[A]() => g[{(A box)} val]()\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "interface I2[A]\n"
+      "  fun f(x: {(A box)} val): None\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A, B: Any #any]() =>\n"
+      "    iftype B <: {(A box)} val then None end\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A]\n"
+      "  fun f(x: {({(A box)} val)} val) => None\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    object\n"
+      "      var l: ({(A box)} val | None) = None\n"
+      "    end\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A]\n"
+      "  fun f(x: {[X: Box[A box]](X)} val) => None\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A] is Tr[{(A box)} val]\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A]\n"
+      "  fun f(x: Box[{(A box)} val]) => None\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "trait T2[A]\n"
+      "  fun f(x: {(A box)} val) => None\n"
+      "class D is T2[U8]\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun g[X: Any #any]() => None\n"
+      "  fun f[A: Any val]() => g[{(C[A])} val]()\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: {(C[A])} val]() => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: ({(C[A])} val | None) = None) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A: Any val]\n"
+      "  let x: Array[{(C[A])} val] = Array[{(C[A])} val]\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any #any]() => None\n"
+      "  fun f[A: Any val, B: Any #any]() iftype B <: {(C[A])} val => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any #any]() =>\n"
+      "    iftype B <: {(C[A])} val then None end\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: {[X: C[A]](X)} val) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: ({(C[A])} val, U8)) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    {() =>\n"
+      "      let l: ({(C[A])} val | None) = None\n"
+      "    }\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    {(x: {(C[A])} val) => None}\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: Any val) =>\n"
+      "    match x | let l: {(C[A])} val => None end\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: {({(C[A])} val)} val) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: {(): {(C[A])} val} val) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    object\n"
+      "      var l: ({(C[A])} val | None) = None\n"
+      "    end\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A: Any val] is Tr[{(C[A])} val]\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "interface I1\n"
+      "  fun f[A: Any val](x: {(C[A])} val): None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "class E[A: Any val, B: Any #any = {(C[A])} val]\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "trait T1[A: Any val]\n"
+      "  fun f(x: {(C[A])} val) => None\n"
+      "class D is T1[U8]\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "trait T1[A: Any val]\n"
+      "  fun f(): ({(C[A])} val | None) => None\n"
+      "class D is T1[U8]\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: Box[{(C[A])} val]) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Box[X]\n"
+      "trait Tr[X]\n"
+      "interface val AnyV\n"
+      "primitive P\n"
+      "  fun f[A: Any val, Z](x: {(C[A], Z): Z} val) => None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    iftype A <: Foo then None else\n"
+      "      let l: ({(C[A])} val | None) = None\n"
+      "    end\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: ({[X: Any val](C[X])} val | None) = None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "type Opt[T: Foo] is (T | None)\n"
+      "primitive P\n"
+      "  fun f[A: Any val](x: ({(box->Opt[A])} val | None)) => None\n",
+      outside
+    },
+
+    {
+      "type First[T, U] is T\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B](x: box->First[A, {(B box)} val]) => None\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    let x = iftype A <: Foo then\n"
+      "      let l: ({(C[A])} val | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      leaves
+    },
+
+    // `Any val` covers the other member of the constraint.
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    let l: ({[X: (C[A] | Any val)](X)} val | None) = None\n",
+      outside
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    object\n"
+      "      fun g() =>\n"
+      "        let l: ({[X: (C[A] | Any val)](X)} val | None) = None\n"
+      "    end\n",
+      outside
+    },
+
+    {
+      "class val Box[X]\n"
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    object\n"
+      "      fun g() =>\n"
+      "        let l: ({[X: (Box[A box] | Any val)](X)} val | None) = None\n"
+      "    end\n",
+      bare
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "type Al[A: Any val] is {(C[A])} val\n"
+      "primitive P\n"
+      "  fun f() => None\n",
+      outside
+    }
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    DO(test_error(c.src, "expr"));
+    ASSERT_NE((errormsg_t*)NULL, errors_get_first(opt.check.errors));
+
+    // A literal can take its types from a lambda type, and report the same
+    // error again.
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+      EXPECT_NE((char*)NULL, (char*)strstr(e->msg, c.err)) << e->msg;
+  }
+}
+
+
+// Every rule about a type uses what the scope around a lambda type says: those
+// for viewpoints, intersection types and parameters, too.
+TEST_F(LambdaTest, LambdaTypePartsUseTheScopeAroundThem)
+{
+  const char* const sources[] =
+  {
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "primitive P\n"
+    "  fun f[T: Person #any]() => None\n"
+    "  fun f[T: Person #any]() iftype T <: Person #read =>\n"
+    "    let l: ({(T->Label)} val | None) = None\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "primitive P\n"
+    "  fun f[T: Person #any]() =>\n"
+    "    iftype T <: Person #read then\n"
+    "      let l: ({(): T->Label} val | None) = None\n"
+    "    end\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "type V[A: Person #any] is A->Label\n"
+    "primitive P\n"
+    "  fun f[T: Person #any]() =>\n"
+    "    iftype T <: Person #read then\n"
+    "      let l: ({(V[T])} val | None) = None\n"
+    "    end\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "class Bx[X]\n"
+    "primitive P\n"
+    "  fun f[T: Person #any]() =>\n"
+    "    iftype T <: Person #read then\n"
+    "      let l: ({({(Bx[T->Label])} val)} val | None) = None\n"
+    "    end\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "primitive P\n"
+    "  fun f[T: Person #any]() =>\n"
+    "    iftype T <: Person #read then\n"
+    "      let l: ({[X: T](X->Label)} val | None) = None\n"
+    "    end\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "type Al[A: Person #any] is {(A->Label)} val\n"
+    "primitive P\n"
+    "  fun f[T: Person #read](x: Al[T]) => None\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "type Al[A: Person #any] is {[X: A](X->Label)} val\n"
+    "primitive P\n"
+    "  fun f(x: Al[Person ref]) => None\n",
+
+    "trait Tra\n"
+    "trait Trb\n"
+    "class Conc is (Tra & Trb)\n"
+    "primitive P\n"
+    "  fun f[A: Conc #any]() =>\n"
+    "    iftype A <: Conc #read then\n"
+    "      let l: ({((A->Tra & A->Trb))} val | None) = None\n"
+    "    end\n",
+
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: Any val then\n"
+    "      let l: ({(A^)} val | None) = None\n"
+    "    end\n",
+
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: Any val then\n"
+    "      let l: ({({(A^)} val)} val | None) = None\n"
+    "    end\n",
+
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: Any val then\n"
+    "      let l: ({[X: A](X^)} val | None) = None\n"
+    "    end\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    iftype A <: Foo then\n"
+    "      let l: ({[X: (C[A] | Any val)](X)} val | None) = None\n"
+    "    end\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() => None\n"
+    "  fun f[A: Any val]() iftype A <: Foo =>\n"
+    "    {() =>\n"
+    "      let l: ({(C[A])} val | None) = None\n"
+    "    }\n",
+
+    "type First[T, U] is T\n"
+    "class val C[T: Any val]\n"
+    "class K[A: Any val, B: Any val]\n"
+    "  var x: (box->First[A, {(C[B])} val] | None) = None\n",
+
+    "trait val Foo\n"
+    "struct S\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    let x = iftype A <: Foo then\n"
+    "      let l: ({(A, Array[S])} val | None) = None\n"
+    "      l\n"
+    "    else None end\n",
+
+    "trait val Foo\n"
+    "struct S\n"
+    "class val D[X, Y]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    let x = iftype A <: Foo then\n"
+    "      let l: (D[A, Array[S]] | None) = None\n"
+    "      l\n"
+    "    else None end\n",
+
+    "type MakeGen[X] is {[A: X](A tag): None}\n",
+
+    "type Al[A] is {(A^)} val\n"
+    "primitive P\n"
+    "  fun f(x: Al[U8]) => None\n",
+
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class K\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type RefOrUndecided is (K ref | Undecided)\n"
+    "class Box[X]\n"
+    "type F[A: RefOrUndecided] is {(A ref)} val\n",
+
+    "class K\n"
+    "type F[A: Any #any] is {[X: (A & K ref)](X)} val\n"
+    "primitive P\n"
+    "  fun f(x: F[K ref]) => None\n",
+
+    "class K\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    iftype A <: Any val then\n"
+    "      let l: ({[X: (A & K val)](X)} val | None) = None\n"
+    "    end\n",
+
+    "trait val Foo\n"
+    "class val C[T: Foo]\n"
+    "type First[T, U] is T\n"
+    "class K[A: Foo]\n"
+    "  fun f(l: ({(First[String, C[A]])} val | None)) => None\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "class Bx[X]\n"
+    "type D[T: Person #any, F: ({(T->Label)} val | Label)] is Bx[F]\n"
+    "class K\n"
+    "  fun f(l: D[Person ref, Label]) => None\n",
+
+    "struct S\n"
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    let x = iftype A <: Any val then\n"
+    "      let l: ({(A, NullablePointer[S])} val | None) = None\n"
+    "      l\n"
+    "    else None end\n",
+
+    "struct S\n"
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    let x = iftype A <: Any val then\n"
+    "      let l: ({(A, Pointer[S])} val | None) = None\n"
+    "      l\n"
+    "    else None end\n",
+
+    "trait Tra\n"
+    "trait Trb\n"
+    "type First[T, U] is T\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B](x: First[A, {((Tra ref & Trb box), B)} val]) "
+      "=> None\n",
+
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+    "class Boxed[X]\n"
+    "  let v: X\n"
+    "  new create(v': X) => v = consume v'\n"
+    "class C[T: Boxed[Grow1[U8]] #read]\n"
+    "  fun g() =>\n"
+    "    let y: ({(this->T)} val | None) = None\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "class Bx[T]\n"
+    "type Al[A: Person #any] is Bx[{(A->Label)} val]\n"
+    "primitive P\n"
+    "  fun f[A: Person #read]() =>\n"
+    "    Al[A].create()\n"
+    "    None\n",
+
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    let o = {()(q: ({(A^)} val | None) = None) => None}\n",
+
+    "primitive P\n"
+    "  fun g[X](x: U8) => None\n"
+    "  fun f[A: Any val]() =>\n"
+    "    let o = P~g[{(A^)} val]()\n"
+    "    None\n",
+
+    "class Label\n"
+    "class Person\n"
+    "  let label: Label = Label\n"
+    "type Ph[X] is None\n"
+    "type Al[A: Person #any] is Ph[{(A->Label)} val]\n"
+    "primitive P\n"
+    "  fun f(x: Al[Person ref]) => None\n",
+
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+    "class Boxed[X]\n"
+    "  let v: X\n"
+    "  new create(v': X) => v = consume v'\n"
+    "type Ph[A] is (None | String)\n"
+    "class C[T: Boxed[Grow1[U8]] #read]\n"
+    "  fun g() =>\n"
+    "    iftype T <: Boxed[Grow2[U8]] val then\n"
+    "      let y: ({(Ph[this->T])} val | None) = None\n"
+    "    end\n",
+
+    "class Bx[X]\n"
+    "type Al[A] is {[Z: Any #any]({(Bx[Z]): Bx[U8]} val)} val\n"
+    "primitive P\n"
+    "  fun f[A](x: Al[A]) => None\n",
+
+    "type F[A: Any #any] is {((A | String iso^))} val\n"
+    "primitive P\n"
+    "  fun f(x: F[Any tag]) => None\n",
+
+    "type F[A] is {((Array[A] tag | Array[String] iso^))} val\n"
+    "primitive P\n"
+    "  fun f(x: F[String]) => None\n",
+
+    "type F[A: Any #any] is {((U8, (A | String iso^)))} val\n"
+    "primitive P\n"
+    "  fun f(x: F[Any tag]) => None\n"
+  };
+
+  for(const char* src : sources)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "verify"));
+  }
+}
+
+
+// Each of those rules is checked where the program writes the lambda type, and
+// reports an error once.
+TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
+{
+  const struct
+  {
+    const char* src;
+    const char* err;
+    size_t count;
+    size_t line;
+    size_t pos;
+  } cases[] =
+  {
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "primitive P\n"
+      "  fun f[T: Person #any]() =>\n"
+      "    let l: ({(T->Label)} val | None) = None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 6, 13
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type V[A: Person #any] is A->Label\n"
+      "primitive P\n"
+      "  fun f[T: Person #any]() =>\n"
+      "    let l: ({(V[T])} val | None) = None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 7, 13
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "class Bx[X]\n"
+      "primitive P\n"
+      "  fun f[T: Person #any]() =>\n"
+      "    let l: ({({(Bx[T->Label])} val)} val | None) = None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 7, 13
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "class K[T: Person #any]\n"
+      "  let x: ({(T->Label)} val | None) = None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 5, 11
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "trait Q\n"
+      "  fun f[T: Person #any]() =>\n"
+      "    let l: ({(T->Label)} val | None) = None\n"
+      "class Q1 is Q\n"
+      "class Q2 is Q\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 6, 13
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type Al[A: Person #any] is {(A->Label)} val\n"
+      "primitive P\n"
+      "  fun f[T: Person #any](x: Al[T]) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 6, 28
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type Al[A: Person #any] is {(A->Label)} val\n"
+      "primitive P\n"
+      "  fun f[T: Person #any](x: {(Al[T])} val) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 6, 28
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type Al[A: Person #any] is {(A->Label)} val\n"
+      "class K[T: Person #any]\n"
+      "  let x: (Al[T] | None) = None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 6, 11
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type Al[A: Person #any] is {(A->Label)}\n"
+      "class K[T: Person #any] is Al[T]\n"
+      "  fun apply(x: Label tag) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 4, 28
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type Al[A: Person #any] is {[X: A](X->Label)} val\n"
+      "primitive P\n"
+      "  fun f(x: Al[Person tag]) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 6, 12
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type Al[A: Person #any] is {[X: Person #any](X->Label, A)} val\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 4, 28
+    },
+
+    {
+      "trait Tra\n"
+      "trait Trb\n"
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    let l: ({((Tra ref & Trb box), A)} val | None) = None\n",
+      "can't be members of the same intersection type",
+      1, 5, 13
+    },
+
+    {
+      "class Bx[X]\n"
+      "trait Tra\n"
+      "trait Trb\n"
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    let l: ({({(Bx[(Tra ref & Trb box)], A)} val)} val | None) = "
+        "None\n",
+      "can't be members of the same intersection type",
+      1, 6, 13
+    },
+
+    {
+      "class Bx[X]\n"
+      "trait Tra\n"
+      "trait Trb\n"
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    let l: ({[X: (Bx[(Tra ref & Trb box)] box | Any #any)](X, A)} "
+        "val | None) = None\n",
+      "can't be members of the same intersection type",
+      1, 6, 13
+    },
+
+    {
+      "trait Tra\n"
+      "trait Trb\n"
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    let l: ({[X: ({((Tra ref & Trb box), A)} val | Any val)](X)} "
+        "val | None) = None\n",
+      "can't be members of the same intersection type",
+      1, 5, 13
+    },
+
+    {
+      "trait Tra\n"
+      "trait Trb\n"
+      "class K[A]\n"
+      "  let x: ({((Tra ref & Trb box), A)} val | None) = None\n",
+      "can't be members of the same intersection type",
+      1, 4, 11
+    },
+
+    {
+      "trait Tra\n"
+      "trait Trb\n"
+      "trait Q\n"
+      "  fun f[A]() =>\n"
+      "    let l: ({((Tra ref & Trb box), A)} val | None) = None\n"
+      "class Q1 is Q\n"
+      "class Q2 is Q\n",
+      "can't be members of the same intersection type",
+      1, 5, 13
+    },
+
+    {
+      "trait Tra\n"
+      "trait Trb\n"
+      "type Al[A] is {((Tra ref & Trb box), A)} val\n"
+      "primitive P\n"
+      "  fun f(x: Al[U8]) => None\n",
+      "can't be members of the same intersection type",
+      1, 5, 12
+    },
+
+    {
+      "trait val Foo\n"
+      "trait val N[T: Foo, X: (String val | String box)]\n"
+      "primitive P\n"
+      "  fun box f[A: Any val]() =>\n"
+      "    iftype A <: Foo then\n"
+      "      let l: ({((N[A, this->String ref] val & Any val)): None} val "
+        "| None) = None\n"
+      "    end\n",
+      "N[A val, this->String ref] val can't be in an intersection type",
+      1, 6, 15
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    let l: ({(A^)} val | None) = None\n",
+      "illegal type for parameter",
+      1, 3, 13
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    let l: ({({(A^)} val)} val | None) = None\n",
+      "illegal type for parameter",
+      1, 3, 13
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    let l: ({[X](X^, A)} val | None) = None\n",
+      "illegal type for parameter",
+      1, 3, 13
+    },
+
+    {
+      "type Al[A] is {(A^)} val\n"
+      "primitive P\n"
+      "  fun f(x: Al[String iso]) => None\n",
+      "illegal type for parameter",
+      1, 3, 12
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class val E[T: Foo]\n"
+      "primitive P\n"
+      "  fun f[A: Any val](l: ({(C[A], E[A])} val | None)): None => None\n",
+      "type argument is outside its constraint",
+      2, 5, 28
+    },
+
+    {
+      "trait val Foo\n"
+      "type First[T, U] is T\n"
+      "class val C[T: Foo]\n"
+      "class K[A: Any val, B: Any val]\n"
+      "  var x: (box->First[A, {(C[B])} val] | None) = None\n",
+      "type argument is outside its constraint",
+      1, 5, 28
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "type First[T, U] is T\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any val](x: box->First[A, {(C[B])} val]) => "
+        "None\n",
+      "type argument is outside its constraint",
+      1, 5, 53
+    },
+
+    {
+      "type Al[A: Any val] is {[X](X box, A)} val\n",
+      "allows bare types; only 'val' is allowed here",
+      1, 1, 24
+    },
+
+    {
+      "type T[A] is {({[X](X box, A)} val)} val\n",
+      "allows bare types; only 'val' is allowed here",
+      1, 1, 14
+    },
+
+    {
+      "type T[A] is {[X](A, {(X box)} val)} val\n"
+      "primitive P\n"
+      "  fun f(x: (T[U8] | None)) => None\n",
+      "allows bare types; only 'val' is allowed here",
+      2, 1, 14
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "primitive P\n"
+      "  fun f[T: Person #any](): Any tag =>\n"
+      "    let x = iftype T <: Person #read then\n"
+      "      let l: ({(T->Label)} val | None) = None\n"
+      "      l\n"
+      "    else None end\n"
+      "    x\n",
+      "valid only where the iftype's condition holds",
+      1, 8, 7
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "primitive P\n"
+      "  fun f[T: Person #any](): Any tag =>\n"
+      "    let x = iftype T <: Person #read then\n"
+      "      let l: ({({(T->Label)} val)} val | None) = None\n"
+      "      l\n"
+      "    else None end\n"
+      "    x\n",
+      "valid only where the iftype's condition holds",
+      1, 8, 7
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "primitive P\n"
+      "  fun f[T: Person #any](): Any tag =>\n"
+      "    let x = iftype T <: Person #read then\n"
+      "      let l: ({[X: T](X->Label)} val | None) = None\n"
+      "      l\n"
+      "    else None end\n"
+      "    x\n",
+      "valid only where the iftype's condition holds",
+      1, 8, 7
+    },
+
+    {
+      "trait Tra\n"
+      "trait Trb\n"
+      "class Conc is (Tra & Trb)\n"
+      "primitive P\n"
+      "  fun f[A: Conc #any](): Any tag =>\n"
+      "    let x = iftype A <: Conc #read then\n"
+      "      let l: ({((A->Tra & A->Trb))} val | None) = None\n"
+      "      l\n"
+      "    else None end\n"
+      "    x\n",
+      "valid only where the iftype's condition holds",
+      1, 8, 7
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A](): Any tag =>\n"
+      "    let x = iftype A <: Any val then\n"
+      "      let l: ({(A^)} val | None) = None\n"
+      "      l\n"
+      "    else None end\n"
+      "    x\n",
+      "valid only where the iftype's condition holds",
+      1, 5, 7
+    },
+
+    {
+      "class W[A]\n"
+      "interface GrowTwo[A]\n"
+      "  fun f(): GrowTwo[W[A]]\n"
+      "interface GrowThree[A]\n"
+      "  fun f(): GrowThree[W[A]]\n"
+      "class Impl\n"
+      "  fun f(): GrowThree[W[U8]] => f()\n"
+      "class K\n"
+      "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+      "type RefOrUndecided is (K ref | Undecided)\n"
+      "class Box[X]\n"
+      "class C[A: RefOrUndecided]\n"
+      "  fun f(x: {(A ref)} val) => None\n",
+      "can't apply capability 'ref' to type parameter 'A'",
+      1, 13, 12
+    },
+
+    {
+      "class K\n"
+      "primitive P\n"
+      "  fun f[A: Any #any]() =>\n"
+      "    iftype A <: Any val then\n"
+      "      let l: ({[X: (A & K ref)](X)} val | None) = None\n"
+      "    end\n",
+      "type parameter constraint has no valid capability",
+      1, 5, 15
+    },
+
+    {
+      "class K\n"
+      "type F[A: Any #any] is {[X: (A & K ref)](X)} val\n"
+      "primitive P\n"
+      "  fun f(x: F[K val]) => None\n",
+      "type parameter constraint has no valid capability",
+      1, 4, 12
+    },
+
+    {
+      "type F[A: Any #any] is (None | {(A^): Array[F[A]]} val)\n"
+      "primitive P\n"
+      "  fun f(x: F[String iso]) => None\n",
+      "illegal type for parameter",
+      1, 3, 12
+    },
+
+    {
+      "interface val Grow1[A]\n"
+      "  fun f(): Grow1[Array[A]]\n"
+      "interface val Grow2[A]\n"
+      "  fun f(): Grow2[Array[A]]\n"
+      "class Boxed[X]\n"
+      "  let v: X\n"
+      "  new create(v': X) => v = consume v'\n"
+      "class C[T: Boxed[Grow1[U8]] #read]\n"
+      "  fun g() =>\n"
+      "    iftype T <: Boxed[Grow2[U8]] val then\n"
+      "      let y: ({(this->T)} val | None) = None\n"
+      "    end\n",
+      "can't determine whether 'this->' can be removed from the type",
+      1, 11, 15
+    },
+
+    {
+      "interface val Grow1[A]\n"
+      "  fun f(): Grow1[Array[A]]\n"
+      "interface val Grow2[A]\n"
+      "  fun f(): Grow2[Array[A]]\n"
+      "class Boxed[X]\n"
+      "  let v: X\n"
+      "  new create(v': X) => v = consume v'\n"
+      "class C[T: Boxed[Grow1[U8]] #read]\n"
+      "  fun g() =>\n"
+      "    iftype T <: Boxed[Grow2[U8]] val then\n"
+      "      let y: ({(): this->T} val | None) = None\n"
+      "    end\n",
+      "can't determine whether 'this->' can be removed from the type",
+      1, 11, 15
+    },
+
+    {
+      "interface val Grow1[A]\n"
+      "  fun f(): Grow1[Array[A]]\n"
+      "interface val Grow2[A]\n"
+      "  fun f(): Grow2[Array[A]]\n"
+      "class Boxed[X]\n"
+      "  let v: X\n"
+      "  new create(v': X) => v = consume v'\n"
+      "class C[T: Boxed[Grow1[U8]] #read]\n"
+      "  fun g() =>\n"
+      "    iftype T <: Boxed[Grow2[U8]] val then\n"
+      "      let y: ({({(this->T)} val)} val | None) = None\n"
+      "    end\n",
+      "can't determine whether 'this->' can be removed from the type",
+      1, 11, 15
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "type First[T, U] is T\n"
+      "class K[A: Any val]\n"
+      "  fun f(l: ({(First[String, C[A]])} val | None)) => None\n",
+      "type argument is outside its constraint",
+      1, 5, 30
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "type First[T, U] is T\n"
+      "class K[A: Any val]\n"
+      "  fun f(l: ({(): First[String, C[A]]} val | None)) => None\n",
+      "type argument is outside its constraint",
+      1, 5, 33
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "type First[T, U] is T\n"
+      "class K[A: Any val]\n"
+      "  fun f(l: ({(First[A, First[String, C[A]]])} val | None)) => None\n",
+      "type argument is outside its constraint",
+      1, 5, 39
+    },
+
+    {
+      "type First[T, U] is T\n"
+      "class K[A]\n"
+      "  fun f(l: ({(A, First[String, A box])} val | None)) => None\n",
+      "allows bare types; only 'val' is allowed here",
+      1, 3, 13
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type First[T, U] is T\n"
+      "class K[A: Person #any]\n"
+      "  fun f(l: ({(A, First[String, {(A->Label)} val])} val | None)) => "
+        "None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 6, 13
+    },
+
+    {
+      "type First[T, U] is T\n"
+      "class K[A]\n"
+      "  fun f(l: ({(A, First[String, {(A^)} val])} val | None)) => None\n",
+      "illegal type for parameter",
+      1, 3, 13
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "type First[T, U] is T\n"
+      "class K[A: Any val]\n"
+      "  fun f(l: ({[X: First[Any val, C[A]]](X)} val | None)) => None\n",
+      "type argument is outside its constraint",
+      1, 5, 34
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "type First[T, U] is T\n"
+      "type Al[A: Any val] is {(A, First[String, C[A]])} val\n"
+      "class K\n"
+      "  fun f(l: Al[U8]) => None\n",
+      "type argument is outside its constraint",
+      1, 4, 44
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "class Bx[X]\n"
+      "type First[T, U] is T\n"
+      "type Al[A: Person #any] is Bx[First[String, {(A->Label)} val]]\n"
+      "class K\n"
+      "  fun f(l: Al[Person tag]) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 8, 12
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "class Bx[X]\n"
+      "type First[T, U] is T\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    let x = iftype A <: Foo then\n"
+      "      let l: (Bx[{(First[String, C[A]])} val] | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      "valid only where the iftype's condition holds",
+      1, 9, 7
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type First[T, U] is T\n"
+      "type Read[T: Person #any] is {(T->Label)} val\n"
+      "class K\n"
+      "  fun f(l: (box->First[String, Read[Person tag]] | None)) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 7, 32
+    },
+
+    {
+      "type First[T, U] is T\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B](x: box->First[A, {(B^)} val]) => None\n",
+      "illegal type for parameter",
+      1, 3, 41
+    },
+
+    {
+      "type First[T, U] is T\n"
+      "class K[A: Any val, B]\n"
+      "  let x: (box->First[A, {(B^)} val] | None) = None\n",
+      "illegal type for parameter",
+      1, 3, 25
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "class Bx[X]\n"
+      "type D[T: Person #any, F: ({(T->Label)} val | Label)] is Bx[F]\n"
+      "class K\n"
+      "  fun f(l: D[Person tag, Label]) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 7, 12
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type Read[T: Person #any] is {(T->Label)} val\n"
+      "class K\n"
+      "  fun f(l: box->Read[Person tag]) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 6, 17
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "class Bx[T]\n"
+      "type Al[A: Person #any] is Bx[{(A->Label)} val]\n"
+      "primitive P\n"
+      "  fun f[A: Person #any]() =>\n"
+      "    Al[A].create()\n"
+      "    None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 8, 7
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "class Bx[T]\n"
+      "type Al[A: Person #any, X = {(A->Label)} val] is Bx[X]\n"
+      "primitive P\n"
+      "  fun f[A: Person #any]() =>\n"
+      "    Al[A].create()\n"
+      "    None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 8, 7
+    },
+
+    {
+      "class Bx[T]\n"
+      "type Al[X: Any iso] is Bx[{(X^)} val]\n"
+      "primitive P\n"
+      "  fun f[A: Any iso]() =>\n"
+      "    Al[A].create()\n"
+      "    None\n",
+      "illegal type for parameter",
+      1, 5, 7
+    },
+
+    {
+      "class Bx[T]\n"
+      "type Al[A] is Bx[{(A box)} val]\n"
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    Al[A].create()\n"
+      "    None\n",
+      "allows bare types; only 'val' is allowed here",
+      1, 5, 7
+    },
+
+    {
+      "class Bx[T]\n"
+      "type Al[A] is Bx[A box]\n"
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    Al[A].create()\n"
+      "    None\n",
+      "allows bare types; only 'val' is allowed here",
+      1, 5, 7
+    },
+
+    {
+      "primitive P\n"
+      "  fun g[X](x: U8) => None\n"
+      "  fun f[A: Any iso]() =>\n"
+      "    let o = P~g[{(A^)} val]()\n"
+      "    None\n",
+      "illegal type for parameter",
+      1, 4, 17
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A: Any iso]() =>\n"
+      "    let o = {()(q: ({(A^)} val | None) = None) => None}\n",
+      "illegal type for parameter",
+      1, 3, 21
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "primitive P\n"
+      "  fun f[A: Any val](a: Any val): Any tag ? =>\n"
+      "    let y = iftype A <: Foo then\n"
+      "      let l: {(C[A])} val = a as {(C[A])} val\n"
+      "      {()(q: {(C[A])} val = l) => None}\n"
+      "    else\n"
+      "      return None\n"
+      "    end\n"
+      "    y\n",
+      "type argument is outside its constraint",
+      1, 7, 17
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "primitive Id\n"
+      "  fun two[X: Any val](x: X, y: U8): X => x\n"
+      "primitive P\n"
+      "  fun f[A: Any val](a: Any val): Any tag ? =>\n"
+      "    let y = iftype A <: Foo then\n"
+      "      let l: {(C[A])} val = a as {(C[A])} val\n"
+      "      Id~two(l)\n"
+      "    else\n"
+      "      return None\n"
+      "    end\n"
+      "    y\n",
+      "type argument is outside its constraint",
+      1, 8, 17
+    },
+
+    {
+      "trait val Foo\n"
+      "class val C[T: Foo]\n"
+      "primitive P\n"
+      "  fun f[A: Any val](a: Any val) ? =>\n"
+      "    iftype A <: Foo then\n"
+      "      let l: {(C[A])} val = a as {(C[A])} val\n"
+      "      let o = {() => let k: ({(C[A])} val | None) = None }\n"
+      "    end\n",
+      "type argument is outside its constraint",
+      1, 7, 33
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "type Ph[X] is None\n"
+      "type Al[A: Person #any] is Ph[{(A->Label)} val]\n"
+      "primitive P\n"
+      "  fun f[A: Person #any](x: Al[A]) => None\n",
+      "can be a tag, and nothing can be read through a tag",
+      1, 7, 28
+    },
+
+    {
+      "type Ph[X] is None\n"
+      "type Al[X: Any iso] is Ph[{(X^)} val]\n"
+      "primitive P\n"
+      "  fun f[A: Any iso](x: Al[A]) => None\n",
+      "illegal type for parameter",
+      1, 4, 24
+    },
+
+    {
+      "struct S\n"
+      "class Bx[X]\n"
+      "type Al[A] is {[Z: Any #any]({(Bx[Z]): Bx[S]} val)} val\n"
+      "primitive P\n"
+      "  fun f[A](x: Al[A]) => None\n",
+      "a struct cannot be used as a type argument",
+      1, 3, 43
+    },
+
+    {
+      "trait Tr\n"
+      "type I[A: Any #any] is (A & Tr ref)\n"
+      "type F[A: Any #any] is {[X: I[A]](X)} val\n"
+      "class Fo is Tr\n"
+      "class Q\n"
+      "  let f: (F[Fo iso] | None) = None\n",
+      "type parameter constraint has no valid capability",
+      1, 6, 11
+    },
+
+    {
+      "type F[A: Any #any] is {((A | String iso^))} val\n"
+      "primitive P\n"
+      "  fun f(x: F[U8]) => None\n",
+      "illegal type for parameter",
+      1, 3, 12
+    },
+
+    {
+      "type F[A: Any #any] is {((U8 | String iso^), A)} val\n",
+      "illegal type for parameter",
+      1, 1, 24
+    },
+
+    {
+      "trait Tr\n"
+      "type F[A: Any #any] is {[X: (A & Tr ref)](X)} val\n"
+      "class Fo is Tr\n"
+      "class Q\n"
+      "  let f: (F[Fo iso] | None) = None\n",
+      "type parameter constraint has no valid capability",
+      1, 5, 11
+    },
+
+    {
+      "type F[A: Any #any] is {((A, String iso^))} val\n",
+      "illegal type for parameter",
+      1, 1, 24
+    },
+
+    {
+      "type F[A: Any #any] is {(Array[A] iso^)} val\n",
+      "illegal type for parameter",
+      1, 1, 24
+    },
+
+    {
+      "class Person\n"
+      "type V[A: Any #any] is Array[A->Person]\n"
+      "primitive P\n"
+      "  fun f[A: Person #any]() =>\n"
+      "    let x = iftype A <: Person #read then\n"
+      "      let l: (V[A] | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      "valid only where the iftype's condition holds",
+      1, 7, 7
+    },
+
+    {
+      "class Person\n"
+      "primitive P\n"
+      "  fun f[A: Person #any]() =>\n"
+      "    let x = iftype A <: Person #read then\n"
+      "      let l: (Array[A->Person] | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      "valid only where the iftype's condition holds",
+      1, 6, 7
+    },
+
+    {
+      "class Person\n"
+      "class Bx[A]\n"
+      "primitive P\n"
+      "  fun f[A: Person #any]() =>\n"
+      "    let x = iftype A <: Person #read then\n"
+      "      let l: (Bx[Array[A->Person]] | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      "valid only where the iftype's condition holds",
+      1, 7, 7
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "class Bx[X]\n"
+      "type Read[T: Person #any] is {(T->Label)} val\n"
+      "primitive P\n"
+      "  fun f[T: Person #any]() =>\n"
+      "    let x = iftype T <: Person #read then\n"
+      "      let l: (Bx[Read[T]] | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      "valid only where the iftype's condition holds",
+      1, 10, 7
+    },
+
+    {
+      "class Label\n"
+      "class Person\n"
+      "  let label: Label = Label\n"
+      "class Bx[X]\n"
+      "type ReadP[T: Person #any] is Bx[T->Label]\n"
+      "primitive P\n"
+      "  fun f[T: Person #any]() =>\n"
+      "    let x = iftype T <: Person #read then\n"
+      "      let l: (Bx[ReadP[T]] | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      "valid only where the iftype's condition holds",
+      1, 10, 7
+    },
+
+    {
+      "trait val Foo\n"
+      "type Ph[X: Foo] is U8\n"
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    let x = iftype A <: Foo then\n"
+      "      let l: ({(Ph[A])} val | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      "valid only where the iftype's condition holds",
+      1, 7, 7
+    },
+
+    {
+      "primitive P\n"
+      "  fun f[A]() =>\n"
+      "    let x = iftype A <: Any val then\n"
+      "      let l: ({(Array[A^])} val | None) = None\n"
+      "      l\n"
+      "    else None end\n",
+      "valid only where the iftype's condition holds",
+      1, 5, 7
+    }
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.src);
+    TearDown();
+    SetUp();
+    DO(test_error(c.src, "verify"));
+    EXPECT_EQ(c.line, errors_get_first(opt.check.errors)->line);
+    EXPECT_EQ(c.pos, errors_get_first(opt.check.errors)->pos);
+
+    size_t count = 0;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      EXPECT_NE((char*)NULL, (char*)strstr(e->msg, c.err)) << e->msg;
+      count++;
+    }
+
+    EXPECT_EQ(c.count, count);
+  }
+}
+
+
+// The types in a lambda type don't depend on the viewpoint that it's behind, so
+// checking them once for each viewpoint would double the work at each level.
+TEST_F(LambdaTest, NestedLambdaTypesBehindViewpoints)
+{
+  const int depth = 14;
+  std::string src = "class Foo[A: Any val]\n  fun f(g: {(A";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    std::string outer = (i == 1) ? "A" : "X" + std::to_string(i - 1);
+    std::string own = "X" + std::to_string(i);
+    src += ", box->{[" + own + ": Any val](" + outer + ", " + own;
+  }
+
+  for(int i = 0; i < depth; i++)
+    src += ")} ref";
+
+  src += ")} val) => None\n";
+  DO(test_compile(src.c_str(), "verify"));
 }

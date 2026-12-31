@@ -654,6 +654,30 @@ bool typealias_def_unfolding(ast_t* def);
 bool typealias_has_alias_typeparam(ast_t* def);
 
 /**
+ * Whether `type` is in a type that the compiler built, or is one. The program
+ * didn't write it there (see AST_FLAG_BUILT_TYPE).
+ */
+bool typeexpr_in_built_type(ast_t* type);
+
+/**
+ * Whether `def` is the interface that the compiler made for a lambda type, and
+ * has type parameters. Those are copies of the type parameters around the
+ * lambda type. The types in the interface aren't checked there, because the
+ * copies don't have what a guard, an iftype or another type parameter says
+ * about the originals. They're checked with the type arguments of each lambda
+ * type that the program wrote (see walk_alias_descendants).
+ */
+bool is_generic_lambda_type_def(ast_t* def);
+
+/**
+ * Whether `type` names a type parameter of an alias, or one with a constraint
+ * that does. What such a type is depends on the use of the alias. `cap_only` is
+ * for a caller that only needs the capability: an explicit one on a type
+ * parameter is the same at every use, and so is the one of a nominal type.
+ */
+bool typealias_param_decides(ast_t* type, bool cap_only);
+
+/**
  * Return true if `ref` is a TK_TYPEALIASREF that must be unfolded when
  * checking for explicit capabilities that an open type parameter can't take
  * (its target alias has body/constraint capabilities or arrows, or `ref` itself
@@ -665,8 +689,8 @@ bool typealias_ref_needs_cap_unfold(ast_t* ref);
 /**
  * Return true if a capability appears on a type parameter or type alias
  * reference anywhere in `def`'s body, its type parameter constraints or
- * defaults, or any reachable type alias or alias-parameterized lambda
- * interface (including inside nominal type arguments).
+ * defaults, or any reachable type alias or interface of a lambda type
+ * (including inside nominal type arguments).
  */
 bool typealias_has_body_cap(ast_t* def);
 
@@ -688,16 +712,48 @@ bool typealias_body_has_cap_reachable_arrow(ast_t* def);
  */
 bool typealias_body_has_lambda(ast_t* def);
 
-typedef bool (*alias_descendant_fn)(ast_t* node, pass_opt_t* opt, void* ctx);
+/**
+ * Whether some type arguments for the alias `def` can make a lambda type in it
+ * invalid, even if they fit the constraints of its type parameters. The lambda
+ * type can be in the body, in the type parameters or in another alias. If this
+ * is false, the check of the definition covers each use.
+ */
+bool typealias_has_open_lambda(ast_t* def, pass_opt_t* opt);
+
+/** What walk_alias_descendants found. */
+typedef enum
+{
+  ALIAS_PART_TYPE,
+
+  // A viewpoint that the program wrote, with the type arguments in place. The
+  // walk also visits it as a type, but that one can be reduced.
+  ALIAS_PART_VIEWPOINT,
+
+  // A parameter of a lambda type, a TK_PARAM.
+  ALIAS_PART_PARAM,
+
+  // The constraint of a type parameter that a lambda type declares. The walk
+  // also visits it as a type.
+  ALIAS_PART_CONSTRAINT
+} alias_part_t;
+
+typedef bool (*alias_descendant_fn)(ast_t* node, alias_part_t part,
+  pass_opt_t* opt, void* ctx);
 
 /**
- * Walk every type descendant of `type`, calling `fn` on each visited type node.
+ * Walk the types in `type`, calling `fn` on each. This includes the types in
+ * the interface of each lambda type, with the type arguments of the lambda
+ * type, and what the compiler removed from a union in a constraint there. It
+ * also includes what each alias stands for, unless the alias has no capability
+ * and no viewpoint in it, and typealias_has_open_lambda is false. The type
+ * arguments that an alias drops are included.
+ *
  * Stop early and return false if `fn` returns false, or if expansion exceeds
- * the work limit (reporting a complexity error at `outer_alias_ref` when `opt`
- * and `outer_alias_ref` are non-NULL); otherwise return true.
+ * the work limit (reporting a complexity error at `pos` when `opt` and `pos`
+ * are non-NULL); otherwise return true.
  */
-bool walk_alias_descendants(ast_t* type, ast_t* outer_alias_ref,
-  pass_opt_t* opt, alias_descendant_fn fn, void* ctx);
+bool walk_alias_descendants(ast_t* type, ast_t* pos, pass_opt_t* opt,
+  alias_descendant_fn fn, void* ctx);
 
 PONY_EXTERN_C_END
 
