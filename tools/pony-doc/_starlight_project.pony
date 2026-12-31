@@ -122,10 +122,14 @@ primitive _StarlightProject
       },
     }
 
+    const { url, ...options } = site
+    const location = url ? new URL(url) : undefined
     export default defineConfig({
+      site: location?.origin,
+      base: location?.pathname,
       markdown: { processor: unified({ remarkPlugins: [ponyMarkdown] }) },
       integrations: [starlight({
-        ...site,
+        ...options,
         expressiveCode: {
           plugins: [pluginLineNumbers(), sourceLines],
           defaultProps: { showLineNumbers: false },

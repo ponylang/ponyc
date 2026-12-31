@@ -5,6 +5,12 @@ primitive StarlightBackend is Backend
   """
   Write a Starlight project that Astro can build or serve.
   """
+  fun capabilities(): Array[BackendCapability] val =>
+    """
+    The site can include, link to or omit external modules.
+    """
+    [ExternalInclude; ExternalLink; ExternalOmit]
+
   fun generate(
     program: DocProgram box,
     output_dir: FilePath,
@@ -70,9 +76,15 @@ primitive StarlightBackend is Backend
       sidebar = sidebar.push(_group("Source", sources))
     end
     _MarkdownFile(pages, "index.md", _header("Modules") + consume home)?
-    let site = json.JSONObject
+    var site = json.JSONObject
       .update("title", program.name)
       .update("sidebar", sidebar)
+    match program._project()
+    | let lib: _Library =>
+      match lib.site
+      | let url: String => site = site.update("url", url)
+      end
+    end
     _MarkdownFile(root, "site.json", site.pretty_print())?
     _MarkdownFile(root, "package.json", _StarlightProject.package_json())?
     _MarkdownFile(root, "astro.config.mjs", _StarlightProject.config())?
@@ -152,9 +164,7 @@ primitive _StarlightLinks is LinkFormat
     let hex = "0123456789ABCDEF"
     let result = recover iso String(name.size()) end
     for c in name.values() do
-      if ((c >= 'a') and (c <= 'z')) or ((c >= 'A') and (c <= 'Z')) or
-        ((c >= '0') and (c <= '9')) or (c == '-') or (c == '_')
-      then
+      if _Route.safe(c) then
         result.push(c)
       else
         result.push('~')

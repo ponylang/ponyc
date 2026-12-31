@@ -6,11 +6,20 @@ class _Markdown
   Both sites use the same relative Markdown links. Starlight supplies
   the page title and resolves the links when Astro builds the site.
   """
+  let _starlight: Bool
+  let _library: (_Library | None)
   let _links: LinkFormat
   let _sources: Map[String, String] = Map[String, String]
 
   new create(program: DocProgram box, starlight: Bool) =>
-    _links = if starlight then _StarlightLinks else MkDocsLinkFormat end
+    _starlight = starlight
+    _library = program._project()
+    let format = if starlight then _StarlightLinks else MkDocsLinkFormat end
+    _links =
+      match _library
+      | let lib: _Library => _LibraryLinks(format, lib)
+      else format
+      end
     for mod in program.modules.values() do
       let sanitized_mod = PathSanitize.replace_path_separator(mod.page_name)
       for sf in mod.source_files.values() do
@@ -36,7 +45,7 @@ class _Markdown
 
     match mod.doc_string
     | let ds: String =>
-      content.append(ds)
+      content.append(_DocLinks(ds, _library))
     else
       content.append("No module doc string provided for ")
       content.append(mod.qualified_name)
@@ -61,7 +70,7 @@ class _Markdown
     : String val
   =>
     let content = recover iso String(2048) end
-    if _links is MkDocsLinkFormat then
+    if not _starlight then
       content.append("# ")
       content.append(entity.name)
     elseif entity.type_params.size() > 0 then
@@ -78,7 +87,7 @@ class _Markdown
     match entity.doc_string
     | let ds: String =>
       content.append("\n")
-      content.append(ds)
+      content.append(_DocLinks(ds, _library))
       content.append("\n\n")
     end
 
@@ -206,7 +215,7 @@ class _Markdown
 
     match method.doc_string
     | let ds: String =>
-      result.append(ds)
+      result.append(_DocLinks(ds, _library))
       result.append("\n\n")
     end
 
@@ -352,7 +361,7 @@ class _Markdown
 
       match field.doc_string
       | let ds: String =>
-        result.append(ds)
+        result.append(_DocLinks(ds, _library))
         result.append("\n\n")
       end
 
@@ -374,7 +383,7 @@ class _Markdown
       try
         let path = _sources(loc.file_path)?
         let result = recover iso String(128) end
-        let starlight = _links is _StarlightLinks
+        let starlight = _starlight
         if starlight then
           result.append("\n\n[[Source]](")
           result.append(_StarlightLinks.destination(path))
@@ -402,7 +411,7 @@ class _Markdown
     Build the docs-relative path for a source file.
     """
     let name = _MarkdownFile.remove_ext(filename)
-    if _links is _StarlightLinks then
+    if _starlight then
       _StarlightLinks.source(sanitized_mod, name) + ".md"
     else
       "src/" + sanitized_mod + "/" + name + ".md"

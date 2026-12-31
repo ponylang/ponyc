@@ -14,105 +14,100 @@ primitive Extractor
     """
     Extract a documentation IR from a compiled program.
     """
-    // Build module map: AST pointer address → page name
-    let module_map = _build_module_map(program)
+    _extract(program, include_private, None)
 
-    // Program name from root module directory basename
+  fun _extract(
+    program: ast.Program val,
+    include_private: Bool,
+    project: (_Project | None))
+    : DocProgram
+  =>
     let program_name =
+      try Path.base(program.modules().next()?.path) else "unknown" end
+    (let selected, let excluded, let module_map) = _layout(program, project)
+    let modules = recover iso Array[DocModule] end
+    for (mod, name) in selected.values() do
+      modules.push(_extract_module(mod, name, include_private, module_map))
+    end
+    match project
+    | let p: _Project =>
+      // Authored links use the filenames from an unfiltered run. Collisions
+      // can change the suffix on any package when we remove an import.
+      (_, _, let original) = _layout(program, None)
+      let external = recover iso Map[String, _External] end
+      let aliases = recover iso Map[String, String] end
       try
-        let root_mod = program.modules().next()?
-        Path.base(root_mod.path)
-      else
-        "unknown"
-      end
-
-    // Root module is always first, remaining sorted alphabetically
-    let modules =
-      recover val
-      let result = Array[DocModule]
-
-      // Collect all modules
-      let all_modules = Array[(ast.Module val, Bool)]
-      var is_first = true
-      for mod in program.modules() do
-        all_modules.push((mod, is_first))
-        is_first = false
-      end
-
-      // Process root module first (unconditionally)
-      try
-        (let root_mod, _) = all_modules(0)?
-        result.push(
-          _extract_module(
-            root_mod,
-            include_private,
-            module_map))
-      end
-
-      // Sort remaining modules alphabetically by qualified name,
-      // skipping test modules
-      let remaining = Array[(ast.Module val, String)]
-      for i in Range[USize].till(1, all_modules.size()) do
-        try
-          (let mod, _) = all_modules(i)?
-          let qn = mod.qualified_name
-          if not Filter.is_test_module(qn) then
-            remaining.push((mod, qn))
-          end
+        for (id, page) in module_map.pairs() do
+          let old = original(id)?
+          if old != page then aliases(TQFN(old, "")) = page end
         end
+        for (mod, name) in excluded.values() do
+          let page = module_map(mod.ast.raw.usize())?
+          external(TQFN(page, "")) = p.external(mod.path, name)
+        end
+      else
+        _Unreachable()
       end
-
-      // Sort by qualified name
-      _sort_modules(remaining)
-
-      for (mod, _) in remaining.values() do
-        result.push(_extract_module(mod, include_private, module_map))
-      end
-
-      result
+      DocProgram._library(
+        program_name,
+        consume modules,
+        _Library(p.site, consume external, consume aliases))
+    else
+      DocProgram(program_name, consume modules)
     end
 
-    DocProgram(program_name, modules)
-
-  fun _build_module_map(program: ast.Program val): Map[USize, String] val =>
-    """
-    Maps module AST pointer addresses to page names. Used by
-    `_TypeExtractor` to resolve nominal type TQFNs across modules.
-    """
-    recover val
-      // The names must not depend on the order in which the compiler loads the
-      // packages. A test module gets no pages, so it's last.
-      let first = Array[(ast.Module val, String)]
-      let documented = Array[(ast.Module val, String)]
-      let tests = Array[(ast.Module val, String)]
-      for mod in program.modules() do
-        let list =
-          if first.size() == 0 then
-            first
-          elseif Filter.is_test_module(mod.qualified_name) then
-            tests
+  fun _layout(program: ast.Program val, project: (_Project | None))
+    : (Array[(ast.Module val, String)], Array[(ast.Module val, String)],
+      Map[USize, String] val)
+  =>
+    let selected = Array[(ast.Module val, String)]
+    let remaining = Array[(ast.Module val, String)]
+    let excluded = Array[(ast.Module val, String)]
+    var first = true
+    for mod in program.modules() do
+      let root = first = false
+      let name =
+        match project
+        | let p: _Project =>
+          try
+            p.local(mod.path, mod.qualified_name)?
           else
-            documented
+            excluded.push((mod, mod.qualified_name))
+            continue
           end
-        list.push((mod, mod.qualified_name))
+        else
+          mod.qualified_name
+        end
+      if root then
+        selected.push((mod, name))
+      elseif Filter.is_test_module(name) then
+        excluded.push((mod, name))
+      else
+        remaining.push((mod, name))
       end
-      _sort_modules(documented)
-      _sort_modules(tests)
-
-      let modules = first
-        .> concat(documented.values())
-        .> concat(tests.values())
-      let packages = Array[String]
-      for (_, name) in modules.values() do
-        packages.push(name)
-      end
-
-      let map = Map[USize, String]
-      for (i, page_name) in PageNames(packages).pairs() do
-        try map(modules(i)?._1.ast.raw.usize()) = page_name end
-      end
-      map
     end
+    _sort_modules(remaining)
+    selected.concat(remaining.values())
+    _sort_modules(excluded)
+
+    var names: Array[String] = Array[String]
+    for (_, name) in selected.values() do names.push(name) end
+    // Outside a project, preserve the names reserved for test modules.
+    if project isnt None then names = PageNames(names) end
+    for (_, name) in excluded.values() do names.push(name) end
+    let pages = PageNames(names)
+    let map = recover iso Map[USize, String] end
+    try
+      for (i, (mod, _)) in selected.pairs() do
+        map(mod.ast.raw.usize()) = pages(i)?
+      end
+      for (i, (mod, _)) in excluded.pairs() do
+        map(mod.ast.raw.usize()) = pages(selected.size() + i)?
+      end
+    else
+      _Unreachable()
+    end
+    (selected, excluded, consume map)
 
   fun _is_before(
     a: (ast.Module val, String),
@@ -149,6 +144,7 @@ primitive Extractor
 
   fun _extract_module(
     mod: ast.Module val,
+    name: String,
     include_private: Bool,
     module_map: Map[USize, String] val)
     : DocModule
@@ -218,13 +214,10 @@ primitive Extractor
     let sorted_private = _sort_entities(private_entities)
 
     // Collect source files from documented files only
-    let source_files =
-      _collect_source_files(
-        mod.qualified_name,
-        documented_files)
+    let source_files = _collect_source_files(name, documented_files)
 
     DocModule(
-      mod.qualified_name,
+      name,
       try
         module_map(mod.ast.raw.usize())?
       else

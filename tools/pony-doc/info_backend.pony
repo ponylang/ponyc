@@ -8,6 +8,12 @@ primitive InfoBackend is Backend
   no Texinfo intermediate and no `makeinfo` dependency. The output is
   readable by any Info viewer (Emacs, standalone `info`, `pinfo`).
   """
+  fun capabilities(): Array[BackendCapability] val =>
+    """
+    Info can include external modules or show their types as text.
+    """
+    [ExternalInclude; ExternalOmit]
+
   fun generate(
     program: DocProgram box,
     output_dir: FilePath,
@@ -19,6 +25,11 @@ primitive InfoBackend is Backend
     """
     let file_name: String val = program.name + ".info"
 
+    let links: LinkFormat =
+      match program._project()
+      | let lib: _Library => _LibraryLinks(InfoLinkFormat, lib)
+      else InfoLinkFormat
+      end
     let nodes = Array[(String val, String val)]
 
     // Top node
@@ -77,13 +88,13 @@ primitive InfoBackend is Backend
       // Entity nodes for public types
       for entity in mod.public_types.values() do
         nodes.push(
-          (entity.tqfn, _render_entity(entity, include_private)))
+          (entity.tqfn, _render_entity(entity, include_private, links)))
       end
 
       // Entity nodes for private types
       for entity in mod.private_types.values() do
         nodes.push(
-          (entity.tqfn, _render_entity(entity, include_private)))
+          (entity.tqfn, _render_entity(entity, include_private, links)))
       end
     end
 
@@ -273,7 +284,8 @@ primitive InfoBackend is Backend
 
   fun _render_entity(
     entity: DocEntity box,
-    include_private: Bool)
+    include_private: Bool,
+    links: LinkFormat)
     : String val
   =>
     let result = recover iso String(4096) end
@@ -325,7 +337,7 @@ primitive InfoBackend is Backend
           "Type Alias For\n\n  ",
           "\n  ",
           "\n\n",
-          InfoLinkFormat,
+          links,
           include_private))
     else
       result.append(
@@ -334,36 +346,40 @@ primitive InfoBackend is Backend
           "Implements\n\n  ",
           "\n  ",
           "\n\n",
-          InfoLinkFormat,
+          links,
           include_private))
     end
 
     // Member sections
     result.append(
       _render_methods(
-        entity.constructors, "Constructors", include_private))
+        entity.constructors, "Constructors", include_private, links))
     result.append(
       _render_fields(
-        entity.public_fields, "Public fields", include_private))
+        entity.public_fields, "Public fields", include_private, links))
     result.append(
       _render_methods(
-        entity.public_behaviours, "Public Behaviours", include_private))
+        entity.public_behaviours, "Public Behaviours", include_private, links))
     result.append(
       _render_methods(
-        entity.public_functions, "Public Functions", include_private))
+        entity.public_functions, "Public Functions", include_private, links))
     result.append(
       _render_methods(
-        entity.private_behaviours, "Private Behaviours", include_private))
+        entity.private_behaviours,
+        "Private Behaviours",
+        include_private,
+        links))
     result.append(
       _render_methods(
-        entity.private_functions, "Private Functions", include_private))
+        entity.private_functions, "Private Functions", include_private, links))
 
     consume result
 
   fun _render_methods(
     methods: Array[DocMethod] val,
     title: String,
-    include_private: Bool)
+    include_private: Bool,
+    links: LinkFormat)
     : String val
   =>
     if methods.size() == 0 then return "" end
@@ -375,13 +391,14 @@ primitive InfoBackend is Backend
     result.append("\n\n")
 
     for method in methods.values() do
-      result.append(_render_method(method, include_private))
+      result.append(_render_method(method, include_private, links))
     end
     consume result
 
   fun _render_method(
     method: DocMethod box,
-    include_private: Bool)
+    include_private: Bool,
+    links: LinkFormat)
     : String val
   =>
     let result = recover iso String(1024) end
@@ -403,7 +420,7 @@ primitive InfoBackend is Backend
     result.append(
       TypeRenderer.render_type_params(
         method.type_params,
-        InfoLinkFormat,
+        links,
         false,
         include_private))
 
@@ -415,7 +432,7 @@ primitive InfoBackend is Backend
       result.append(
         TypeRenderer.render(
           param.param_type,
-          InfoLinkFormat,
+          links,
           true,
           include_private))
       match param.default_value
@@ -434,7 +451,7 @@ primitive InfoBackend is Backend
         result.append(
           TypeRenderer.render(
             rt,
-            InfoLinkFormat,
+            links,
             true,
             include_private))
       end
@@ -456,7 +473,8 @@ primitive InfoBackend is Backend
   fun _render_fields(
     fields: Array[DocField] val,
     title: String,
-    include_private: Bool)
+    include_private: Bool,
+    links: LinkFormat)
     : String val
   =>
     if fields.size() == 0 then return "" end
@@ -476,7 +494,7 @@ primitive InfoBackend is Backend
       result.append(
         TypeRenderer.render(
           field.field_type,
-          InfoLinkFormat,
+          links,
           false,
           include_private))
       result.append("\n")
