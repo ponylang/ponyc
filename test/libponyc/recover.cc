@@ -9193,11 +9193,11 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     ASSERT_NE((void*)NULL, tread_foo);
     opt.check.undecided_caps = false;
     EXPECT_EQ(GUARD_REL_INDETERMINATE,
-      type_has_declared_unsatisfiable_typeparam(target, &opt));
+      type_has_unsatisfiable_typeparam(target, NULL, &opt));
     EXPECT_FALSE(opt.check.undecided_caps);
     opt.check.undecided_caps = true;
     EXPECT_EQ(GUARD_REL_NO,
-      type_has_declared_unsatisfiable_typeparam(ign, &opt));
+      type_has_unsatisfiable_typeparam(ign, NULL, &opt));
     EXPECT_TRUE(opt.check.undecided_caps);
     ast_t* res_keep_flag = newref_target_type(foo_val, NULL, &opt);
     ASSERT_NE((void*)NULL, res_keep_flag);
@@ -9205,15 +9205,9 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     ast_free_unattached(res_keep_flag);
     opt.check.undecided_caps = false;
     EXPECT_EQ(GUARD_REL_INDETERMINATE,
-      type_has_declared_unsatisfiable_typeparam(target, NULL));
-    EXPECT_EQ(GUARD_REL_INDETERMINATE,
       type_has_unsatisfiable_typeparam(target, NULL, NULL));
     EXPECT_EQ(GUARD_REL_NO,
-      type_has_declared_unsatisfiable_typeparam(ign, &opt));
-    EXPECT_EQ(GUARD_REL_NO,
       type_has_unsatisfiable_typeparam(ign, NULL, &opt));
-    EXPECT_EQ(GUARD_REL_YES,
-      type_has_declared_unsatisfiable_typeparam(mixed, &opt));
     EXPECT_EQ(GUARD_REL_YES,
       type_has_unsatisfiable_typeparam(mixed, NULL, &opt));
 
@@ -9248,7 +9242,7 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     ASSERT_EQ(TK_ARROW, ast_id(ctx_elem));
     ASSERT_NE((void*)NULL, ast_arrow_view_ctx(ctx_elem));
     EXPECT_EQ(GUARD_REL_YES,
-      type_has_declared_unsatisfiable_typeparam(ctx_elem, &opt));
+      type_has_unsatisfiable_typeparam(ctx_elem, NULL, &opt));
     ast_t* res_ctx = newref_target_type(ctx_elem, NULL, &opt);
     EXPECT_EQ((void*)NULL, res_ctx);
     ast_free_unattached(res_ctx);
