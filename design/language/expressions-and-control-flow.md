@@ -34,7 +34,8 @@ Pony does not guarantee a compile error for every such construct. When `ponyc` r
 - A `return` at the end of a method, where omitting `return` produces the same result.
 - An `as` cast when the expression already has the target type or is a subtype of it.
 - An `is` or `isnt` comparison with a newly constructed object or between disjoint concrete types, whose result is statically fixed.
-- A `match` case with a pattern that can never match, an `as` cast whose target type can never match, or a bare `_` case in a `match` instead of `else`.
+- A `match` case with a pattern that can never match or an `as` cast whose target type can never match.
+- A `match` case whose entire pattern is `_`, even if the case has a guard or shares a body with another case.
 - Unreachable code after a jump (`return`, `break`, `continue`, `error`) or after a control expression whose branches all jump away.
 
 ### Declarations
