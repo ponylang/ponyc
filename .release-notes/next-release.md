@@ -25844,3 +25844,7 @@ This constraint no longer causes a crash, however many levels the aliases have. 
 
 The checks now stop at types that nest too deeply. How deep that is depends on how many types each level adds: about 880 levels for the aliases above, and about 290 for `type T0[X] is Box[(X | None)]`. If a check stops, `ponyc` can't tell what the constraint allows, and it can reject a program that it accepted before with an error such as "can't apply capability 'val' to type parameter 'B' because ponyc can't tell which capabilities its constraint allows". To fix that, use types that nest less deeply.
 
+## Include license texts in ponyc archives
+
+Release and nightly archives now include ponyc's `LICENSE` alongside `bin` and `packages`. The `licenses` directory contains third-party notices. Every platform gets the same set, so you may see notices for libraries that other platforms use.
+
