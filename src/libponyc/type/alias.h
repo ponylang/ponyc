@@ -323,23 +323,6 @@ void add_undecided_value_note(pass_opt_t* opt, errorframe_t* frame, ast_t* ast,
   ast_t* type, const char* super);
 
 /**
- * Whether any type parameter referenced in `type` definitely has zero valid
- * type-argument instantiations under its declared constraints alone (ignoring
- * constraints on other type parameters that reference it, `iftype`s, and
- * guard narrowings). Unused type-alias arguments are skipped.
- *
- * Returns GUARD_REL_YES when a referenced type parameter definitely has zero
- * valid instantiations. Returns GUARD_REL_INDETERMINATE when `opt == NULL`,
- * or when no parameter is proven unsatisfiable and either satisfiability or
- * the exact capability set cannot be decided for a parameter's declared
- * constraints, or `opt->check.undecided_caps` is raised during alias
- * unfolding. Returns GUARD_REL_NO otherwise. Preserves
- * `opt->check.undecided_caps`.
- */
-guard_rel_t type_has_declared_unsatisfiable_typeparam(ast_t* type,
-  pass_opt_t* opt);
-
-/**
  * Determines whether a TK_TYPEPARAMREF target `ref` (with no explicit concrete
  * capability and not ending in a viewpoint) has a single base concrete
  * capability in `{TK_ISO, TK_TRN, TK_VAL}` across all valid instantiations

@@ -773,8 +773,8 @@ static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
   return temp;
 }
 
-static guard_rel_t typeparam_def_is_unsatisfiable(ast_t* def,
-  bool declared_only, ast_t* pos, bool already_cloned, pass_opt_t* opt)
+static guard_rel_t typeparam_def_is_unsatisfiable(ast_t* def, ast_t* pos,
+  bool already_cloned, pass_opt_t* opt)
 {
   if(opt == NULL)
     return GUARD_REL_INDETERMINATE;
@@ -788,44 +788,40 @@ static guard_rel_t typeparam_def_is_unsatisfiable(ast_t* def,
     return GUARD_REL_YES;
 
   bool indet = (cap_rel == GUARD_REL_INDETERMINATE);
+  ast_t* con = ast_childidx(def, 1);
 
-  if(!declared_only)
+  if((con != NULL) && (ast_id(con) != TK_NONE))
   {
-    ast_t* con = ast_childidx(def, 1);
+    guard_rel_t con_rel = guard_constraint_unsatisfiable_rel(con, opt);
 
-    if((con != NULL) && (ast_id(con) != TK_NONE))
+    if(con_rel == GUARD_REL_YES)
+      return GUARD_REL_YES;
+
+    if(con_rel == GUARD_REL_INDETERMINATE)
+      indet = true;
+
+    if(!already_cloned && tp_def_has_narrowed_graph_at(def, pos, opt))
     {
-      guard_rel_t con_rel = guard_constraint_unsatisfiable_rel(con, opt);
+      // Clone reachable active narrowed or synthesized TK_TYPEPARAM
+      // definitions into temporaries so guard_constraint_capset_unsat
+      // evaluates the full narrowed constraint graph instead of unwrapping
+      // to declared roots.
+      tp_clone_map_t map;
+      tp_clone_map_init(&map);
+      subtype_temp_typeparam_enter();
+      ast_t* temp = clone_tp_graph(def, false, TK_NONE, NULL, pos == NULL,
+        NULL, pos, opt, &map);
+      guard_rel_t n_rel = (temp != NULL) ?
+        guard_constraint_capset_unsat(temp, opt) : GUARD_REL_NO;
 
-      if(con_rel == GUARD_REL_YES)
+      subtype_temp_typeparam_leave();
+      tp_clone_map_free(&map);
+
+      if(n_rel == GUARD_REL_YES)
         return GUARD_REL_YES;
 
-      if(con_rel == GUARD_REL_INDETERMINATE)
+      if(n_rel == GUARD_REL_INDETERMINATE)
         indet = true;
-
-      if(!already_cloned && tp_def_has_narrowed_graph_at(def, pos, opt))
-      {
-        // Clone reachable active narrowed or synthesized TK_TYPEPARAM
-        // definitions into temporaries so guard_constraint_capset_unsat
-        // evaluates the full narrowed constraint graph instead of unwrapping
-        // to declared roots.
-        tp_clone_map_t map;
-        tp_clone_map_init(&map);
-        subtype_temp_typeparam_enter();
-        ast_t* temp = clone_tp_graph(def, false, TK_NONE, NULL, pos == NULL,
-          NULL, pos, opt, &map);
-        guard_rel_t n_rel = (temp != NULL) ?
-          guard_constraint_capset_unsat(temp, opt) : GUARD_REL_NO;
-
-        subtype_temp_typeparam_leave();
-        tp_clone_map_free(&map);
-
-        if(n_rel == GUARD_REL_YES)
-          return GUARD_REL_YES;
-
-        if(n_rel == GUARD_REL_INDETERMINATE)
-          indet = true;
-      }
     }
   }
 
@@ -3098,7 +3094,6 @@ typedef struct unsat_walk_t
   astlist_t* checked_defs;
   ast_t* visited_refs;
   ast_t* pos;
-  bool declared_only;
   bool collect_refs;
   bool indeterminate;
   pass_opt_t* opt;
@@ -3477,8 +3472,8 @@ static bool connected_sibs_check_unsat(const connected_sibs_t* cs,
       continue;
 
     state->checked_defs = astlist_push(state->checked_defs, target);
-    guard_rel_t rel = typeparam_def_is_unsatisfiable(target, false,
-      state->pos, false, state->opt);
+    guard_rel_t rel = typeparam_def_is_unsatisfiable(target, state->pos,
+      false, state->opt);
 
     if(rel == GUARD_REL_YES)
       return true;
@@ -3531,9 +3526,8 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
         ast_append(state->visited_refs, ast_dup(type));
       }
 
-      guard_rel_t rel = typeparam_def_is_unsatisfiable(def,
-        state->declared_only, state->declared_only ? NULL : state->pos, false,
-        state->opt);
+      guard_rel_t rel = typeparam_def_is_unsatisfiable(def, state->pos,
+        false, state->opt);
 
       if(rel == GUARD_REL_YES)
         return true;
@@ -3541,10 +3535,7 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
       if(rel == GUARD_REL_INDETERMINATE)
         state->indeterminate = true;
 
-      if(!state->declared_only && connected_siblings_unsat(def, state))
-        return true;
-
-      return false;
+      return connected_siblings_unsat(def, state);
     }
 
     case TK_NOMINAL:
@@ -3634,8 +3625,8 @@ static bool type_has_unsatisfiable_component_walk(ast_t* type,
   }
 }
 
-static guard_rel_t type_has_unsatisfiable_typeparam_impl(ast_t* type,
-  ast_t* pos, bool declared_only, pass_opt_t* opt)
+guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
+  pass_opt_t* opt)
 {
   if(opt == NULL)
     return GUARD_REL_INDETERMINATE;
@@ -3643,13 +3634,10 @@ static guard_rel_t type_has_unsatisfiable_typeparam_impl(ast_t* type,
   bool saved_undecided = opt->check.undecided_caps;
   opt->check.undecided_caps = false;
 
-  unsat_walk_t state = {
-    NULL, NULL, NULL, pos, declared_only,
-    !declared_only && (pos != NULL), false, opt
-  };
+  unsat_walk_t state = {NULL, NULL, NULL, pos, pos != NULL, false, opt};
   bool found = type_has_unsatisfiable_component_walk(type, &state);
 
-  if(!found && !declared_only && (pos != NULL) && (state.visited_refs != NULL))
+  if(!found && (pos != NULL) && (state.visited_refs != NULL))
   {
     guard_rel_t grel = guard_never_runs_rel(pos, state.visited_refs, NULL,
       opt);
@@ -3672,18 +3660,6 @@ static guard_rel_t type_has_unsatisfiable_typeparam_impl(ast_t* type,
   astlist_free(state.checked_defs);
   ast_free_unattached(state.visited_refs);
   return res;
-}
-
-guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
-  pass_opt_t* opt)
-{
-  return type_has_unsatisfiable_typeparam_impl(type, pos, false, opt);
-}
-
-guard_rel_t type_has_declared_unsatisfiable_typeparam(ast_t* type,
-  pass_opt_t* opt)
-{
-  return type_has_unsatisfiable_typeparam_impl(type, NULL, true, opt);
 }
 
 static void tp_graph_scan_this_node(ast_t* node, bool declared_only,
@@ -3966,8 +3942,8 @@ static bool connected_sibs_unsat_in_map(const connected_sibs_t* cs,
     if(sib_temp == NULL)
       continue;
 
-    guard_rel_t rel = typeparam_def_is_unsatisfiable(sib_temp, false, NULL,
-      true, opt);
+    guard_rel_t rel = typeparam_def_is_unsatisfiable(sib_temp, NULL, true,
+      opt);
 
     if(rel == GUARD_REL_YES)
       return true;
@@ -4136,7 +4112,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
 
       bool saved_u = opt->check.undecided_caps;
       opt->check.undecided_caps = false;
-      unsat_walk_t state = {NULL, NULL, NULL, pos, false, false, false, opt};
+      unsat_walk_t state = {NULL, NULL, NULL, pos, false, false, opt};
       state.checked_defs = astlist_push(state.checked_defs,
         (active_def != NULL) ? active_def : def);
       bool sib_unsat = (cs != NULL) && connected_sibs_check_unsat(cs, &state);
