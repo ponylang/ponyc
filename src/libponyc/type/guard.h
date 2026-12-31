@@ -738,13 +738,12 @@ bool guard_constraint_unsatisfiable_ex(ast_t* constraint, bool* out_indet,
  *
  * Looks at the type parameters of the methods and types around `tp`, `pos` and
  * the code that is checked. The guards of these methods count as constraints,
- * and if `iftypes` is true, the conditions of the `iftype`s around `pos` and
- * that code do too. `pos` can be NULL. `bare` has the results so far for the
- * other type parameters, and this can add to it. Returns false if a constraint
- * can't be decided.
+ * and so do the conditions of the `iftype`s around `pos` and that code. `bare`
+ * has the results so far for the other type parameters, and this can add to it.
+ * Returns false if a constraint can't be decided.
  */
-bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
-  bare_search_t* bare, pass_opt_t* opt);
+bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
+  pass_opt_t* opt);
 
 /**
  * Compute the satisfiable capset_t bitmask for a declared TK_TYPEPARAM `tp`

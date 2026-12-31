@@ -290,14 +290,10 @@ enum
   AST_FLAG_BUILT_TYPE = AST_FLAG_MAY_CONTINUE,
   // On a desugared array literal's TK_SEQ: eligible for constant array codegen.
   // On a specialization in a TK_METHODGROUP, the bit is
-  // AST_FLAG_COVERED_SHARED. On a TK_TYPEPARAM, it's AST_FLAG_NEVER_BARE.
+  // AST_FLAG_COVERED_SHARED.
   // On a type, it's AST_FLAG_NOT_CONSTRUCTABLE. On a TK_TYPE, which defines a
   // type alias, it's AST_FLAG_UNDECIDED_MEMBERS.
   AST_FLAG_CONST_ARRAY  = 0x10000000,
-  // On a TK_TYPEPARAM of a literal's class only: the constraints around the
-  // literal keep bare types out of its type arguments. See
-  // typeparam_record_never_bare.
-  AST_FLAG_NEVER_BARE = AST_FLAG_CONST_ARRAY,
   // On a TK_TYPE only (disjoint from the nodes around this). As for
   // AST_FLAG_RELATED_MEMBERS, but for members for which the compiler can't
   // decide whether one is a subtype of the other.
