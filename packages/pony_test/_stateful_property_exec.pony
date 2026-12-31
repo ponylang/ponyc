@@ -242,6 +242,9 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
   fun ref sample_failed() =>
     _engine.collect_health_metrics()
     _engine.capture_failure()
+    // A helper can report a failure after all steps and checks return
+    // successfully. Save the trace before shrinking replaces it.
+    if _pass then _sample_repr_str = _format_sample_repr(None) end
 
   fun ref has_more_samples(): Bool =>
     _current_sample < _params.num_samples
