@@ -1737,6 +1737,11 @@ TEST_F(CodegenFFITest, USizeTypeParamToPointerNone)
     "use @take_narrowed[None](p: Pointer[None] tag)\n"
     "use @take_branch[None](p: Pointer[None] tag)\n"
     "use @take_field[None](p: Pointer[None] tag)\n"
+    "use @take_caps[None](p: Pointer[None] tag)\n"
+    "use @take_no_value[None](p: Pointer[None] tag)\n"
+    "use @take_forced[None](p: Pointer[None] tag)\n"
+    "use @take_forced_branch[None](p: Pointer[None] tag)\n"
+    "class Box[A]\n"
     "type Address is USize\n"
     "primitive P\n"
     "  fun direct[A: USize](a: A) => @take_direct(a)\n"
@@ -1748,6 +1753,14 @@ TEST_F(CodegenFFITest, USizeTypeParamToPointerNone)
     "  fun through[A: USize, B: A](b: B) => @take_through(b)\n"
     "  fun narrowed[A: Any #any](a: A) =>\n"
     "    iftype A <: USize then @take_narrowed(a) end\n"
+    "  fun caps(a: (USize ref | USize val)) => @take_caps(a)\n"
+    "  fun no_value[A: String](a: A) =>\n"
+    "    iftype A <: U8 then @take_no_value(a) end\n"
+    "  fun forced[A, B: Box[A]](a: A) =>\n"
+    "    iftype B <: Box[USize] then @take_forced(a) end\n"
+    "  fun forced_branch[A, B: Box[A]](a: A) =>\n"
+    "    @take_forced_branch(\n"
+    "      iftype B <: Box[USize] then a else Pointer[U8] end)\n"
     "  fun branch[A: Any #any](a: A) =>\n"
     "    @take_branch(iftype A <: USize then a else Pointer[U8] end)\n"
     "class C[A: USize]\n"
@@ -1766,13 +1779,18 @@ TEST_F(CodegenFFITest, USizeTypeParamToPointerNone)
     "    P.through[USize, USize](u)\n"
     "    P.narrowed[USize](u)\n"
     "    P.narrowed[String](\"\")\n"
+    "    P.caps(u)\n"
+    "    P.no_value[String](\"\")\n"
+    "    P.forced[USize, Box[USize]](u)\n"
+    "    P.forced_branch[USize, Box[USize]](u)\n"
     "    P.branch[USize](u)\n"
     "    C[USize](u).f()";
 
   TEST_COMPILE(src);
 
   for(const char* name : {"take_direct", "take_isect", "take_first",
-    "take_guard", "take_alias", "take_through", "take_narrowed", "take_branch", "take_field"})
+    "take_guard", "take_alias", "take_through", "take_narrowed", "take_branch",
+    "take_field", "take_caps", "take_forced", "take_forced_branch"})
   {
     SCOPED_TRACE(name);
     for_calls(name, 1, [&](LLVMValueRef call) {

@@ -744,3 +744,104 @@ primitive MC25Run
     out.push(name, MC25P.f(1, true))
     out.push(name, MC25P.f(1, false))
     out.push(name, MC25P.f(2, false))
+
+class MC26Iterator
+  let _out: _SyncOut
+  let _name: String
+  let _count: U8
+  var _next: U8 = 0
+
+  new ref create(out: _SyncOut, name: String, count: U8) =>
+    _out = out
+    _name = name
+    _count = count
+
+  fun ref has_next(): Bool box =>
+    _out.push("for-with-bool-box", _name + " has_next")
+    _next < _count
+
+  fun ref next(): U8 ? =>
+    if _next >= _count then error end
+    _out.push("for-with-bool-box", _name + " next")
+    _next = _next + 1
+
+primitive MC26Run
+  fun apply(out: _SyncOut) =>
+    let name = "for-with-bool-box"
+    for a in MC26Iterator(out, "one", 1) do
+      out.push(name, a.string())
+    end
+    for (a, b) in
+      (MC26Iterator(out, "long", 2), MC26Iterator(out, "short", 1))
+    do
+      out.push(name, a.string() + " " + b.string())
+    end
+    // The first has_next that is false is the last one called.
+    for (a, b, c) in
+      ( MC26Iterator(out, "first", 1),
+        MC26Iterator(out, "empty", 0),
+        MC26Iterator(out, "third", 1) )
+    do
+      out.push(name, (a + b + c).string())
+    else
+      out.push(name, "else")
+    end
+
+class MC27Box[A]
+
+class val MC27Pattern[A: Any #share]
+  let _result: A
+
+  new val create(result: A) =>
+    _result = result
+
+  fun eq(that: U8): A => _result
+  fun ne(that: U8): A => _result
+
+primitive MC27P
+  // A is Bool in the iftype, because B is both MC27Box[A] and MC27Box[Bool].
+  fun f[A: Any #share, B: MC27Box[A]](x: A, y: (A | Bool)): String =>
+    iftype B <: MC27Box[Bool] then
+      let p = MC27Pattern[A](x)
+      var count: U8 = 0
+      repeat count = count + 1 until if count == 3 then true else x end end
+      (if x then "if " else "" end) +
+      (if y then "union " else "" end) +
+      (match U8(0) | let n: U8 if x => "guard " else "" end) +
+      (match U8(0) | p => "eq " else "" end) +
+      count.string()
+    else
+      "not a Bool"
+    end
+
+primitive MC27Run
+  fun apply(out: _SyncOut) =>
+    let name = "type-parameter-that-has-to-be-bool"
+    out.push(name, MC27P.f[Bool, MC27Box[Bool]](true, true))
+    out.push(name, MC27P.f[Bool, MC27Box[Bool]](false, true))
+    out.push(name, MC27P.f[Bool, MC27Box[Bool]](false, false))
+    out.push(name, MC27P.f[U8, MC27Box[U8]](1, true))
+
+primitive MC28P
+  // No type argument is a String and a U8, so the inner iftype is never true.
+  fun f[A: Any val](x: A): String =>
+    iftype A <: String then
+      iftype A <: U8 then
+        let p = MC27Pattern[A](x)
+        while x do None end
+        (if x then "if " else "" end) +
+        (match U8(0) | let n: U8 if x => "guard " else "" end) +
+        (match U8(0) | p => "eq " else "" end)
+      else
+        "String"
+      end
+    else
+      "not a String"
+    end
+
+primitive MC28Run
+  fun apply(out: _SyncOut) =>
+    let name = "condition-without-a-possible-value"
+    out.push(name, MC28P.f[String](""))
+    out.push(name, MC28P.f[U8](0))
+    out.push(name, MC28P.f[Bool](true))

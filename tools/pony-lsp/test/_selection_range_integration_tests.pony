@@ -19,6 +19,7 @@ primitive \nodoc\ _SelectionRangeIntegrationTests is TestList
     test(_SelectionRangeCrossFileTraitTest.create(server))
     test(_SelectionRangeWrittenTypesTest.create(server))
     test(_SelectionRangeTypeArgumentsTest.create(server))
+    test(_SelectionRangeLoopsTest.create(server))
     test(_SelectionRangeSpecializedMethodTest.create(server))
     test(_SelectionRangeLiteralsTest.create(server))
     test(_SelectionRangeCallsTest.create(server))
@@ -503,6 +504,55 @@ class \nodoc\ iso _SelectionRangeTypeArgumentsTest is UnitTest
           (17, 21), [(17, 21, 17, 23); (17, 4, 17, 26); (16, 2, 17, 26)])
         _SelectionRangeChainChecker(
           (20, 3), [(20, 2, 20, 41)]) ])
+
+class \nodoc\ iso _SelectionRangeLoopsTest is UnitTest
+  """
+  Around an iterator of a `for` with more than one, the next range is the one of
+  the `for`. The compiler puts the iterators in variables, so its tree has no
+  tuple.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "selection_range/integration/loops"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "selection_range/_sr_loops.pony",
+      [ // `left`
+        _SelectionRangeChainChecker(
+          (2, 19),
+          [ (2, 19, 2, 23)
+            (2, 19, 2, 30)
+            (2, 19, 2, 32)
+            (2, 4, 4, 7)
+            (1, 2, 4, 7)
+            (0, 0, 4, 7) ]
+          where exactly = true)
+        // `right`
+        _SelectionRangeChainChecker(
+          (2, 34),
+          [ (2, 34, 2, 39)
+            (2, 34, 2, 46)
+            (2, 34, 2, 48)
+            (2, 4, 4, 7)
+            (1, 2, 4, 7)
+            (0, 0, 4, 7) ]
+          where exactly = true)
+        // `a` in `(a, b)`
+        _SelectionRangeChainChecker(
+          (2, 9),
+          [ (2, 9, 2, 10)
+            (2, 8, 2, 14)
+            (2, 4, 4, 7)
+            (1, 2, 4, 7)
+            (0, 0, 4, 7) ]
+          where exactly = true) ])
 
 class \nodoc\ iso _SelectionRangeSpecializedMethodTest is UnitTest
   """

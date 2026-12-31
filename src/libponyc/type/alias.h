@@ -299,6 +299,30 @@ guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
   pass_opt_t* opt);
 
 /**
+ * Whether every value of `type` is a `super`, whatever its capability. A type
+ * parameter counts for what its constraints allow at `pos`. If no type
+ * arguments fit it there, the answer is yes, because there is no value. `super`
+ * has no type parameters. A literal without a type of its own isn't one.
+ *
+ * With `B: (Box[A] & Box[Bool])` and a class `Box`, `A` has to be `Bool`. With
+ * a trait or an interface it doesn't, because a type can be both. In some cases
+ * this doesn't find a type that has to be a `super` (guard_forced_typeargs),
+ * for example if each member of a union makes it one. Then the answer isn't
+ * yes.
+ *
+ * `pos` can be NULL only if `type` has no type parameters.
+ */
+guard_rel_t satisfies_ignore_cap(ast_t* type, ast_t* super, ast_t* pos,
+  pass_opt_t* opt);
+
+/**
+ * Adds to `frame` that satisfies_ignore_cap can't tell whether every value of
+ * `type` is a `super`, which is a name for the message.
+ */
+void add_undecided_value_note(pass_opt_t* opt, errorframe_t* frame, ast_t* ast,
+  ast_t* type, const char* super);
+
+/**
  * Whether any type parameter referenced in `type` definitely has zero valid
  * type-argument instantiations under its declared constraints alone (ignoring
  * constraints on other type parameters that reference it, `iftype`s, and

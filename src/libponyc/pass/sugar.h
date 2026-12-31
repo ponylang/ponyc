@@ -51,6 +51,13 @@ void sugar_fun_body_with_result(ast_t* ast, ast_t* result, pass_opt_t* opt);
 // iterator expression, also when that's `this` in a method that a type inherits.
 #define FOR_ITERATOR_ANNOTATION "ponyint_for_iterator"
 
+// The internal annotation on the sequence with only the has_next call that
+// sugar_for makes for an iterator. It is the condition of an `if` or a `while`.
+// Matched by `SelectionRanges.is_part_of_loop` in
+// `tools/pony-lsp/workspace/selection_ranges.pony`. If the string differs,
+// pony-lsp shows code that the source doesn't have.
+#define HAS_NEXT_ANNOTATION "ponyint_has_next"
+
 // The internal annotation on a TK_CALL desugared from an infix binary operator.
 #define INFIX_BINOP_ANNOTATION "ponyint_infix_binop"
 

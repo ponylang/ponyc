@@ -995,6 +995,30 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
   return false;
 }
 
+// Whether `cond` can be the condition of an if, a while or a repeat. Reports an
+// error if not.
+static bool check_condition(pass_opt_t* opt, ast_t* cond)
+{
+  if(jumps_away_no_value(opt, cond, "a condition"))
+    return false;
+
+  ast_t* type = ast_type(cond);
+
+  if(is_typecheck_error(type))
+    return false;
+
+  if(!ast_has_annotation(cond, HAS_NEXT_ANNOTATION, opt->strtab))
+    return check_bool_value(opt, cond, type, "condition must be a Bool");
+
+  if(check_bool_value(opt, cond, type,
+    "a for loop needs an iterator whose has_next returns a Bool"))
+    return true;
+
+  ast_error_continue(opt->check.errors, cond, "has_next returns %s",
+    ast_print_type(type, opt->strtab));
+  return false;
+}
+
 bool expr_if(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_IF) || (ast_id(ast) == TK_IFDEF));
@@ -1002,19 +1026,8 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
 
   if(ast_id(ast) == TK_IF)
   {
-    if(jumps_away_no_value(opt, cond, "a condition"))
+    if(!check_condition(opt, cond))
       return false;
-
-    ast_t* cond_type = ast_type(cond);
-
-    if(is_typecheck_error(cond_type))
-      return false;
-
-    if(!is_bool_value(cond_type))
-    {
-      ast_error(opt->check.errors, cond, "condition must be a Bool");
-      return false;
-    }
   }
 
   ast_t* type = NULL;
@@ -1140,8 +1153,18 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
   bool* had_error, newref_target_cache_t* target_cache, errorframe_t* errorf)
 {
   if(fit == CONTROL_FIT_FFI)
-    return ffi_void_star_param(target, type, opt) ||
-      value_type_fits(type, target, false, errorf, opt);
+  {
+    guard_rel_t address = ffi_void_star_param(target, type, value, opt);
+
+    if((address == GUARD_REL_YES) ||
+      value_type_fits(type, target, false, errorf, opt))
+      return true;
+
+    if((address == GUARD_REL_INDETERMINATE) && (errorf != NULL))
+      add_undecided_value_note(opt, errorf, value, type, "USize");
+
+    return false;
+  }
 
   bool recover = (fit == CONTROL_FIT_NORMAL) || (fit == CONTROL_FIT_BARE);
   bool bare = (fit == CONTROL_FIT_BARE) || (fit == CONTROL_FIT_BARE_MEMBER);
@@ -3956,19 +3979,8 @@ static bool type_while(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_WHILE);
   AST_GET_CHILDREN(ast, cond, body, else_clause);
 
-  if(jumps_away_no_value(opt, cond, "a condition"))
+  if(!check_condition(opt, cond))
     return false;
-
-  ast_t* cond_type = ast_type(cond);
-
-  if(is_typecheck_error(cond_type))
-    return false;
-
-  if(!is_bool_value(cond_type))
-  {
-    ast_error(opt->check.errors, cond, "condition must be a Bool");
-    return false;
-  }
 
   // Union with any existing type due to a break expression.
   ast_t* type = ast_type(ast);
@@ -4046,19 +4058,8 @@ static bool type_repeat(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  if(jumps_away_no_value(opt, cond, "a condition"))
+  if(!check_condition(opt, cond))
     return false;
-
-  ast_t* cond_type = ast_type(cond);
-
-  if(is_typecheck_error(cond_type))
-    return false;
-
-  if(!is_bool_value(cond_type))
-  {
-    ast_error(opt->check.errors, cond, "condition must be a Bool");
-    return false;
-  }
 
   // Union with any existing type due to a break expression.
   ast_t* type = ast_type(ast);

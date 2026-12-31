@@ -20,3 +20,26 @@ class \nodoc\ ForExpressions
       end
     end
     result
+
+  fun with_two_iterators(a: Array[U32] box, b: Array[U32] box): U32 =>
+    var result: U32 = 0
+    for (x, y) in
+      ( a.values(),
+        b.values() )
+    do
+      result = result + (x * y)
+    end
+    result
+
+  fun with_has_next_fields(a: ForField, b: ForField) =>
+    for (x, y) in
+      ( a,
+        b )
+    do
+      None
+    end
+
+class \nodoc\ ForField
+  let has_next: {ref(): Bool} ref = {ref(): Bool => false}
+  new ref create() => None
+  fun ref next(): U8 => 0

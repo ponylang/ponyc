@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/guard.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -11,9 +12,13 @@ PONY_EXTERN_C_BEGIN
  * Whether `param_type` is `Pointer[None]` and `arg_type` is `Pointer[A]`,
  * `NullablePointer[A]`, or `USize`, or a type parameter whose constraint or
  * narrowing makes it one of those. Unfolds type aliases on both types, strips
- * viewpoint arrows (`->`) on `arg_type`, and ignores capabilities.
+ * viewpoint arrows (`->`) on `arg_type`, and ignores capabilities, so a union
+ * of `USize`s with different capabilities is a `USize`. `arg` is the argument.
+ * If no type arguments fit `arg_type` at `arg`, the answer is yes
+ * (satisfies_ignore_cap). `arg` can be NULL only if the types are reified.
  */
-bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type, pass_opt_t* opt);
+guard_rel_t ffi_void_star_param(ast_t* param_type, ast_t* arg_type, ast_t* arg,
+  pass_opt_t* opt);
 
 /**
  * Checks `type` where an FFI call can't have a tuple. Returns false and adds an

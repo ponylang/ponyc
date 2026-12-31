@@ -268,22 +268,27 @@ primitive SelectionRanges
   fun is_part_of_loop(ast: AST box): Bool =>
     """
     Return whether `ast` is a part of the `while` that the compiler makes for a
-    `for`: the call of `has_next`, or the `try` that gets the next value. They
-    are at the expression after the `in`, which isn't in them.
+    `for`: the call of `has_next`, the `if` around it when there is more than
+    one iterator, or the `try` that gets the next value. They are at the
+    expression after the `in`, which isn't in them.
     """
     match ast.id()
+    | TokenIds.tk_if() =>
+      try _has_next_only(ast(0)?) else false end
     | TokenIds.tk_try_no_check() =>
       // A `try` for a `with` has written code.
       not (SourceText.has_name(ast, "try") or SourceText.has_name(ast, "with"))
     | TokenIds.tk_call() =>
-      try
-        // The iterator is in a variable that the compiler added.
-        (ast(1)?.id() == TokenIds.tk_none()) and
-          (ast(0)?(0)?.id() == TokenIds.tk_letref()) and
-          (ast(0)?(0)?(0)?.token_value() as String).at("$")
-      else
-        false
-      end
+      try _has_next_only(ast.parent() as AST) else false end
     else
       false
     end
+
+  fun _has_next_only(ast: AST box): Bool =>
+    """
+    Return whether `ast` is a block that the compiler made for a call of
+    `has_next`.
+    """
+    // The string is HAS_NEXT_ANNOTATION in src/libponyc/pass/sugar.h. If it
+    // differs, pony-lsp shows code that the source doesn't have.
+    ast.has_annotation("ponyint_has_next")

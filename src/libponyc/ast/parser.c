@@ -904,7 +904,7 @@ DEF(repeat);
 // Multiple iterators (rawseq is a tuple):
 //   (SEQ
 //     (ASSIGN (LET $1) iter1) (ASSIGN (LET $2) iter2) ...
-//     (WHILE $1.has_next() and $2.has_next() and ...
+//     (WHILE (IF $1.has_next() (IF $2.has_next() ... true false) false)
 //       (SEQ (ASSIGN idseq (TRY ($1.next(), $2.next(), ...) ELSE break))
 //         body) else))
 // The body is not a scope since the sugar wraps it in a seq for us.

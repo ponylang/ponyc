@@ -346,35 +346,39 @@ void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
   errorframe_report(&frame, opt->check.errors);
 }
 
-// The Bool-valued result type that `eq` returns, or NULL if a value can have
-// an `eq` that returns something else. A value of a union can have the method
-// of any member. One of an intersection has a single method, which follows
-// every member's.
-static ast_t* eq_bool_result(deferred_reification_t* eq, pass_opt_t* opt)
+// Whether `eq` returns a Bool, whichever method a value has. A value of a union
+// can have the method of any member. One of an intersection has a single
+// method, which follows every member's. If the answer is yes, `*result` is the
+// type that it returns. The caller frees it in each case.
+static guard_rel_t eq_bool_result(deferred_reification_t* eq, ast_t* pattern,
+  ast_t** result, pass_opt_t* opt)
 {
-  ast_t* result = deferred_reify(eq, ast_childidx(eq->ast, 4), opt);
-
-  if(!is_bool_value(result))
-  {
-    ast_free_unattached(result);
-    result = NULL;
-  }
+  *result = deferred_reify(eq, ast_childidx(eq->ast, 4), opt);
+  guard_rel_t rel = is_bool_value(*result, pattern, opt);
 
   for(deferred_other_t* o = eq->others; o != NULL; o = o->next)
   {
-    ast_t* other = eq_bool_result(o->method, opt);
+    ast_t* other;
+    guard_rel_t other_rel = eq_bool_result(o->method, pattern, &other, opt);
 
-    // A union needs both, and an intersection needs one.
-    if((o->members_of == TK_UNIONTYPE) == (result != NULL))
+    if(o->members_of == TK_UNIONTYPE)
     {
-      ast_free_unattached(result);
-      result = other;
+      rel = guard_rel_and(rel, other_rel);
     } else {
-      ast_free_unattached(other);
+      if(rel != GUARD_REL_YES)
+      {
+        ast_t* swap = *result;
+        *result = other;
+        other = swap;
+      }
+
+      rel = guard_rel_or(rel, other_rel);
     }
+
+    ast_free_unattached(other);
   }
 
-  return result;
+  return rel;
 }
 
 bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
@@ -384,18 +388,23 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
     return true;
 
   bool result = deferred_reify_result_conflict(method, opt);
+  bool undecided = false;
   size_t index = 0;
 
   if(result)
   {
     // The pattern only needs a Bool, so the other results don't matter.
-    ast_t* bool_result = eq_bool_result(method, opt);
+    ast_t* bool_result;
+    guard_rel_t rel = eq_bool_result(method, pattern, &bool_result, opt);
+    undecided = rel == GUARD_REL_INDETERMINATE;
 
-    if(bool_result != NULL)
+    if(rel == GUARD_REL_YES)
     {
       ast_t* r_result = ast_childidx(r_method, 4);
       ast_replace(&r_result, bool_result);
       result = false;
+    } else {
+      ast_free_unattached(bool_result);
     }
   }
 
@@ -424,6 +433,12 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   ast_error_frame(&frame, pattern, "can't match on this pattern: the 'eq' "
     "methods of %s %s types that can't be combined into one type",
     ast_print_type(type, opt->strtab), result ? "return" : "take");
+
+  if(undecided)
+    ast_error_frame(&frame, pattern,
+      "ponyc can't tell whether the 'eq' of every value of %s returns a Bool",
+      ast_print_type(type, opt->strtab));
+
   add_joined_info(opt, &frame, method, result ? NULL : &index);
   errorframe_report(&frame, opt->check.errors);
   return false;

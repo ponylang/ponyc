@@ -1,3 +1,119 @@
+## Accept each type whose values are all `Bool`
+
+A condition, a `match` guard, the `has_next` of an iterator and the `eq` of a value pattern take any type whose values are all `Bool`s. `ponyc` rejected such a type in three cases.
+
+In a `for` with more than one iterator, only the first `has_next` could return a `Bool box`. Now each of them can, as in a `for` with one iterator:
+
+```pony
+class Count
+  var _n: U8 = 0
+  new ref create() => None
+  fun ref has_next(): Bool box => _n < 3
+  fun ref next(): U8 => _n = _n + 1
+
+actor Main
+  new create(env: Env) =>
+    for (a, b) in (Count, Count) do
+      env.out.print((a + b).string())
+    end
+```
+
+If a `has_next` returns something else, the error is now at its iterator, and it says what `has_next` returns.
+
+Sometimes the constraints of other type parameters mean that a type parameter has to be `Bool`. A value of that type can be a condition now:
+
+```pony
+class Box[A]
+
+primitive P
+  fun f[A, B: Box[A]](a: A): U8 =>
+    iftype B <: Box[Bool] then
+      if a then 1 else 2 end
+    else
+      3
+    end
+```
+
+If no type argument fits a type parameter, no value of its type can exist. Such a type can be the type of a condition now:
+
+```pony
+primitive P
+  fun f[A: String](a: A): U8 =>
+    iftype A <: U8 then
+      if a then 1 else 2 end
+    else
+      3
+    end
+```
+
+An FFI function that takes a `Pointer[None]` accepts both now too: a type parameter that has to be `USize`, and one that no type argument fits.
+
+## Accept a union of one primitive where a primitive is needed
+
+A union can have the same primitive with two capabilities, such as `(U64 ref | U64 val)`. All its values are that primitive, but three checks looked at the union as if it had different types. These compile now:
+
+```pony
+use @puts[I32](text: Pointer[None] tag)
+
+class C
+  let _n: (U64 ref | U64 val) = 1
+
+  // A class's _final can read a field that is a primitive.
+  fun _final() =>
+    let n = _n
+
+primitive P
+  // A case for the only value of a primitive covers that primitive.
+  fun f(none: (None ref | None val), x: (None | U8)): U8 =>
+    match \exhaustive\ x
+    | none => 0
+    | let n: U8 => n
+    end
+
+  // An FFI function that takes a Pointer[None] also takes a USize.
+  fun g(address: (USize ref | USize val)) =>
+    @puts(address)
+```
+
+## Don't mutate a `for` with more than one iterator as an `and`
+
+`ponyc --mutate` made mutants that replaced an `and` in a `for` with more than one iterator, although the source has no `and` there. It doesn't make them now, so such a program has fewer mutants.
+
+## Fix extra folding ranges for a `for` in pony-lsp
+
+If the iterators of a `for` were on more than one line, `pony-lsp` had a folding range for the iterators too. Now there is only the one for the whole `for`.
+
+## Require a `Bool` from `has_next` in a `for` with more than one iterator
+
+A `for` with more than one iterator joined the results of `has_next` with `and`. If the first `has_next` returned a type with an `op_and` method, the loop could compile, although that iterator was an error in a `for` of its own. It is always an error now. Return a `Bool` from `has_next`:
+
+```pony
+class val Flag
+  let on: Bool
+  new val create(on': Bool) => on = on'
+  fun op_and(that: Bool): Bool => on and that
+
+// Before
+class Flags
+  new ref create() => None
+  fun ref has_next(): Flag => Flag(false)
+  fun ref next(): U8 => 0
+
+primitive P
+  fun f(numbers: Array[U8]) =>
+    for (a, b) in (Flags, numbers.values()) do None end
+
+// After
+class Flags
+  new ref create() => None
+  fun ref has_next(): Bool => Flag(false).on
+  fun ref next(): U8 => 0
+
+primitive P
+  fun f(numbers: Array[U8]) =>
+    for (a, b) in (Flags, numbers.values()) do None end
+```
+
 ## Recover a union by the types that its values can have
 
 A `recover` without a capability looked at each member of a union, also at members that another member makes redundant. Now it first leaves those out, so this compiles:

@@ -119,9 +119,9 @@ bool final_restricts_this(pass_opt_t* opt);
 
 // In a class's `_final`, the type a read of the field `name` produces, given
 // the field's unadapted type `f_type` and its viewpoint-adapted type
-// `adapted`: `adapted` for a `primitive` field, `Pointer[A] tag` for a
-// `Pointer[A]` field. Reports an error at `pos` and returns NULL for any other
-// field. Frees `adapted` unless it returns it.
+// `adapted`: `adapted` for a field with one `primitive` (one_primitive),
+// `Pointer[A] tag` for a `Pointer[A]` field. Reports an error at `pos` and
+// returns NULL for any other field. Frees `adapted` unless it returns it.
 ast_t* final_field_read_type(pass_opt_t* opt, ast_t* pos, const char* name,
   ast_t* f_type, ast_t* adapted);
 

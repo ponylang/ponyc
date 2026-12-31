@@ -92,3 +92,24 @@ with-evaluation-order: after return
 guard-without-pattern-assigns-for-later-cases: guard 2
 guard-without-pattern-assigns-for-later-cases: case 2
 guard-without-pattern-assigns-for-later-cases: else 3
+for-with-bool-box: one has_next
+for-with-bool-box: one next
+for-with-bool-box: 0
+for-with-bool-box: one has_next
+for-with-bool-box: long has_next
+for-with-bool-box: short has_next
+for-with-bool-box: long next
+for-with-bool-box: short next
+for-with-bool-box: 0 0
+for-with-bool-box: long has_next
+for-with-bool-box: short has_next
+for-with-bool-box: first has_next
+for-with-bool-box: empty has_next
+for-with-bool-box: else
+type-parameter-that-has-to-be-bool: if union guard eq 1
+type-parameter-that-has-to-be-bool: union 3
+type-parameter-that-has-to-be-bool: 3
+type-parameter-that-has-to-be-bool: not a Bool
+condition-without-a-possible-value: String
+condition-without-a-possible-value: not a String
+condition-without-a-possible-value: not a String

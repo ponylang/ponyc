@@ -663,7 +663,7 @@ static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
     // desugars to:
     //   (let $1 = iter_a
     //    let $2 = iter_b
-    //    while $1.has_next() and $2.has_next() do
+    //    while <each has_next() is true, see below> do
     //      (a, b) = try ($1.next()?, $2.next()?) else break end
     //      body
     //    else else_body end)
@@ -696,34 +696,38 @@ static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
       iter_expr = ast_sibling(iter_expr);
     }
 
-    //   $1.has_next() and $2.has_next() and ...
+    //   if $1.has_next() then
+    //     if $2.has_next() then true else false end
+    //   else
+    //     false
+    //   end
+    //
+    // An `if` accepts the same types as the `while` of a loop over one
+    // iterator. An `and` calls op_and, which needs a readable receiver and a
+    // `Bool val` argument.
     ast_t* first_iter_expr = ast_child(iter_tuple);
+    ast_t* condition = ast_from(first_iter_expr, TK_TRUE);
 
-    BUILD(condition, first_iter_expr,
-      NODE_ERROR_AT(TK_CALL, first_iter_expr,
-        NODE(TK_DOT, NODE(TK_REFERENCE, ID(iter_names[0])) ID("has_next"))
-        NONE
-        NONE
-        NONE));
-
-    ast_t* cond_iter_expr = ast_sibling(first_iter_expr);
-    for(size_t i = 1; i < iter_count; i++)
+    for(size_t i = iter_count; i > 0; i--)
     {
-      BUILD(next_cond, cond_iter_expr,
-        NODE_ERROR_AT(TK_CALL, cond_iter_expr,
-          NODE(TK_DOT, NODE(TK_REFERENCE, ID(iter_names[i])) ID("has_next"))
-          NONE
-          NONE
-          NONE));
+      ast_t* cond_iter_expr = ast_childidx(iter_tuple, i - 1);
 
-      BUILD(combined, condition,
-        NODE(TK_AND,
-          TREE(condition)
-          TREE(next_cond)
-          NONE));
+      BUILD(next_condition, cond_iter_expr,
+        NODE(TK_IF, AST_SCOPE
+          NODE_ERROR_AT(TK_SEQ, cond_iter_expr,
+            NODE_ERROR_AT(TK_CALL, cond_iter_expr,
+              NODE(TK_DOT,
+                NODE(TK_REFERENCE, ID(iter_names[i - 1]))
+                ID("has_next"))
+              NONE
+              NONE
+              NONE))
+          NODE(TK_SEQ, AST_SCOPE TREE(condition))
+          NODE(TK_SEQ, AST_SCOPE NODE(TK_FALSE))));
 
-      condition = combined;
-      cond_iter_expr = ast_sibling(cond_iter_expr);
+      ast_add_internal_annotation(ast_child(next_condition),
+        HAS_NEXT_ANNOTATION, opt->strtab);
+      condition = next_condition;
     }
 
     //   ($1.next()?, $2.next()?)
@@ -803,7 +807,7 @@ static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
           TREE(for_iter))
         NODE(TK_WHILE, AST_SCOPE
           ANNOTATE(annotation)
-          NODE(TK_SEQ,
+          NODE_ERROR_AT(TK_SEQ, for_iter,
             NODE_ERROR_AT(TK_CALL, for_iter,
               NODE(TK_DOT, NODE(TK_REFERENCE, ID(iter_name)) ID("has_next"))
               NONE
@@ -818,6 +822,8 @@ static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
 
     ast_add_internal_annotation(ast_child(ast_child(*astp)),
       FOR_ITERATOR_ANNOTATION, opt->strtab);
+    ast_add_internal_annotation(ast_child(ast_childidx(*astp, 1)),
+      HAS_NEXT_ANNOTATION, opt->strtab);
   }
 
   return AST_OK;

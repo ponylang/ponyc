@@ -221,6 +221,7 @@ TEST_F(FFITest, DeclarationPointerAliasOtherElement)
 TEST_F(FFITest, TypeParamThatIsNotAnAddress)
 {
   for(const char* method : {
+    "fun f(a: (USize ref | U64 val)) => @take(a)",
     "fun f[A: U64](a: A) => @take(a)",
     "fun f[A: (USize | U64)](a: A) => @take(a)",
     "fun f[A: Any val](a: A) => @take(a)",
@@ -243,6 +244,47 @@ TEST_F(FFITest, TypeParamThatIsNotAnAddress)
     TearDown();
     SetUp();
     TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  }
+}
+
+
+TEST_F(FFITest, AddressThatNoTypeArgumentFits)
+{
+  const char* src =
+    "use @take[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A: C val](a: A) => iftype A <: U8 then @take(a) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(FFITest, UndecidedAddressIsAnErrorThatSaysSo)
+{
+  for(const char* arg : {"a", "iftype A <: U8 then U8(0) else a end"})
+  {
+    std::string src = std::string(
+      "use @take[None](p: Pointer[None] tag)\n"
+      "class W[A]\n"
+      "interface Grow1[A]\n"
+      "  fun f(): Grow1[W[A]]\n"
+      "interface Grow2[A]\n"
+      "  fun f(): Grow2[W[A]]\n"
+      "class Impl\n"
+      "  fun f(): Grow1[W[U8]] => f()\n"
+      "primitive P\n"
+      "  fun g[A: Impl val](a: A) =>\n"
+      "    iftype A <: Grow2[U8] val then @take(") + arg + ") end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+    DO(check_frame_contains(0, "ponyc can't tell whether every value of"));
   }
 }
 

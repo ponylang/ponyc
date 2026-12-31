@@ -59,13 +59,12 @@ static bool ffi_void_star_arg(ast_t* arg_type, pass_opt_t* opt)
       return false;
 
     default:
-      return is_pointer(arg_type) ||
-        is_nullable_pointer(arg_type) ||
-        is_literal(arg_type, "USize");
+      return is_pointer(arg_type) || is_nullable_pointer(arg_type);
   }
 }
 
-bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type, pass_opt_t* opt)
+guard_rel_t ffi_void_star_param(ast_t* param_type, ast_t* arg_type, ast_t* arg,
+  pass_opt_t* opt)
 {
   pony_assert(param_type != NULL);
   pony_assert(arg_type != NULL);
@@ -75,28 +74,40 @@ bool ffi_void_star_param(ast_t* param_type, ast_t* arg_type, pass_opt_t* opt)
     ast_t* unfolded = typealias_unfold(param_type);
 
     if(unfolded == NULL)
-      return false;
+      return GUARD_REL_NO;
 
-    bool r = ffi_void_star_param(unfolded, arg_type, opt);
+    guard_rel_t r = ffi_void_star_param(unfolded, arg_type, arg, opt);
     ast_free_unattached(unfolded);
     return r;
   }
 
   if(!is_pointer(param_type))
-    return false;
+    return GUARD_REL_NO;
 
   ast_t* type_args = ast_childidx(param_type, 2);
 
   if((ast_childcount(type_args) != 1) ||
     !each_member_is(ast_child(type_args), is_none))
-    return false;
+    return GUARD_REL_NO;
 
   ast_t* value = fold_as_value(arg_type, NULL, opt);
-  bool result = ffi_void_star_arg(value, opt);
+  bool pointer = ffi_void_star_arg(value, opt);
 
   if(value != arg_type)
     ast_free_unattached(value);
 
+  if(pointer)
+    return GUARD_REL_YES;
+
+  // `param_type` can be a copy that isn't in the program. The definition of
+  // Pointer is in the same package as USize.
+  ast_t* usize = type_builtin(opt, (ast_t*)ast_data(param_type), "USize");
+
+  if(usize == NULL)
+    return GUARD_REL_NO;
+
+  guard_rel_t result = satisfies_ignore_cap(arg_type, usize, arg, opt);
+  ast_free_unattached(usize);
   return result;
 }
 
@@ -283,7 +294,9 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     // has no type of its own to check. Check each branch instead.
     bool no_own_type = iftype_used_declared_target(arg);
     errorframe_t info = NULL;
-    bool fits = !no_own_type && (ffi_void_star_param(p_type, a_type, opt) ||
+    guard_rel_t address = no_own_type ? GUARD_REL_NO :
+      ffi_void_star_param(p_type, a_type, arg, opt);
+    bool fits = !no_own_type && ((address == GUARD_REL_YES) ||
       is_subtype(a_type, target, &info, opt));
 
     bool a_type_is_args = (a_type == arg_type);
@@ -320,6 +333,10 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 
       ast_error_frame(&frame, param, "parameter type requires %s",
                       ast_print_type(target, opt->strtab));
+
+      if(address == GUARD_REL_INDETERMINATE)
+        add_undecided_value_note(opt, &frame, arg, a_type, "USize");
+
       final_tag_note(opt, &frame, arg);
       addressof_this_note(opt, &frame, arg, a_type, target);
 
