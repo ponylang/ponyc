@@ -904,6 +904,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Add `AST.explicit_capability` to `pony_compiler` ([PR #9374](https://github.com/ponylang/ponyc/pull/9374))
 - Add semantic highlighting and fix references and stale symbols in pony-lsp ([PR #9519](https://github.com/ponylang/ponyc/pull/9519))
 - Add Go to Implementation to pony-lsp ([PR #9535](https://github.com/ponylang/ponyc/pull/9535))
+- Add a Starlight backend to pony-doc ([PR #9695](https://github.com/ponylang/ponyc/pull/9695))
 
 ### Changed
 
