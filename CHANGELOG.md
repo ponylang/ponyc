@@ -886,6 +886,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Accept a value that fits because of another type parameter ([PR #9706](https://github.com/ponylang/ponyc/pull/9706))
 - Keep saved PonyTest inputs when a later replay fails ([PR #9715](https://github.com/ponylang/ponyc/pull/9715))
 - Wait for pending unit actions after PonyTest properties pass ([PR #9724](https://github.com/ponylang/ponyc/pull/9724))
+- Count each expected action in a PonyTest property ([PR #9728](https://github.com/ponylang/ponyc/pull/9728))
 
 ### Added
 
