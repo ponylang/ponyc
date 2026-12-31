@@ -863,6 +863,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report an error in the type written for an object literal's field or a lambda capture once ([PR #9640](https://github.com/ponylang/ponyc/pull/9640))
 - Fix pony-lint, pony-lsp, and other tools crashing on deeply nested expressions ([PR #9650](https://github.com/ponylang/ponyc/pull/9650))
 - Fix crashes on macOS with some stack size limits ([PR #9656](https://github.com/ponylang/ponyc/pull/9656))
+- Fix valid `\noalloc\` methods rejected when the receiver of a call is fixed ([PR #9664](https://github.com/ponylang/ponyc/pull/9664))
 
 ### Added
 
