@@ -4002,9 +4002,12 @@ static bool flatten_provided_type(pass_opt_t* opt, ast_t* provides_type,
         return false;
       }
 
-      // Add type to new provides list
+      // Add type to new provides list. A provides list ignores the capability
+      // that an alias gives a type. Subtype checks set the capability of each
+      // type in the list, and they can't do that if it has recorded changes.
       ast_list_append(list_parent, list_end, provides_type);
       ast_setdata(*list_end, ast_data(provides_type));
+      type_clear_changes(*list_end);
 
       return true;
     }
@@ -4021,6 +4024,12 @@ static bool flatten_provided_type(pass_opt_t* opt, ast_t* provides_type,
       ast_free_unattached(unfolded);
       return r;
     }
+
+    case TK_ARROW:
+      // check_provides_type in syntax.c rejects a viewpoint that isn't in a type
+      // alias. A viewpoint only changes capabilities.
+      return flatten_provided_type(opt, ast_childidx(provides_type, 1),
+        error_at, list_parent, list_end);
 
     default:
       ast_error(opt->check.errors, error_at,

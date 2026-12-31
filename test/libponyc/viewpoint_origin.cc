@@ -1047,6 +1047,92 @@ TEST_F(ViewpointOriginTest, AliasInProvidesListRejected)
     {6, CAN_BE_TAG}}));
 }
 
+TEST_F(ViewpointOriginTest, ViewpointThroughAliasInProvidesList)
+{
+  const char* prelude =
+    "trait TB\n"
+    "class A is TB\n"
+    "class Foo\n"
+    "trait Base\n"
+    "  fun get(): Foo val\n"
+    "  fun one(): U8 => 1\n"
+    "trait Other\n"
+    "trait Gen[X] is Base\n"
+    "  fun gen(x: X): X^ => consume x\n"
+    "type View[L: A #read] is L->Base ref\n"
+    "type ViewVal[L: A #read] is L->Base val\n"
+    "type ViewIso[L: A #read] is L->Base iso^\n"
+    "type ViewOf[L: A #read, X: Any #any] is L->X\n"
+    "type ViewBoth[L: A #read] is L->(Base & Other)\n"
+    "type ViewInIsect[L: A #read] is (L->Base & Other)\n"
+    "type ViewTwice[L: A #read, M: A #read] is L->M->Base\n"
+    "type ViewBox is box->Base\n"
+    "type ViewThenBox[L: A #read] is L->box->Base\n"
+    "type ViewBothBox[L: A #read] is L->(Other & box->Base)\n"
+    "type ViewGen[L: A #read] is L->Gen[L->Foo]\n"
+    "type ViewEither[L: A #read] is L->(Base | Other)\n"
+    "type Id[X: Any #any] is X\n";
+
+  const char* constraints[] = {
+    "A ref", "A val", "A box", "A #read", "(A ref & TB ref)",
+    "(A #read & TB #read)"};
+
+  const char* as_other = "  fun as_other(): Other box => this\n";
+  const char* as_gen =
+    "  fun as_gen(): Gen[T->Foo] box => this\n"
+    "  fun give(x: T->Foo): T->Foo^ => gen(consume x)\n";
+
+  struct
+  {
+    const char* provides;
+    const char* member;
+  } valid[] = {
+    {"View[T]", ""}, {"ViewVal[T]", ""}, {"ViewIso[T]", ""},
+    {"ViewOf[T, Base]", ""}, {"ViewTwice[T, T]", ""}, {"ViewBox", ""},
+    {"ViewThenBox[T]", ""}, {"Id[View[T]]", ""}, {"Id[T->Base]", ""},
+    {"(View[T] & Other)", as_other}, {"ViewBoth[T]", as_other},
+    {"ViewInIsect[T]", as_other}, {"ViewBothBox[T]", as_other},
+    {"ViewGen[T]", as_gen}};
+
+  const char* invalid[] = {
+    "ViewOf[T, Foo]", "ViewOf[T, T]", "ViewEither[T]", "T->Base",
+    "T->View[T]", "(T->Base & Other)"};
+
+  for(const char* constraint : constraints)
+  {
+    for(const auto& v : valid)
+    {
+      std::string src = std::string(prelude) +
+        "class Sub[T: " + constraint + "] is " + v.provides + "\n"
+        "  fun get(): Foo val => Foo\n"
+        "  fun as_base(): Base box => this\n"
+        "  fun inherited(): U8 => one()\n" + v.member +
+        "primitive P\n"
+        "  fun f[T: " + constraint + "](): Base val =>\n"
+        "    object is " + v.provides + "\n"
+        "      fun get(): Foo val => Foo\n"
+        "    end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      DO(test_compile(src.c_str(), "verify"));
+    }
+
+    for(const char* provides : invalid)
+    {
+      std::string src = std::string(prelude) +
+        "class Sub[T: " + constraint + "] is " + provides + "\n"
+        "  fun get(): Foo val => Foo\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      TEST_ERRORS_1(src.c_str(), "invalid provides type");
+    }
+  }
+}
+
 TEST_F(ViewpointOriginTest, GrowingAliasConstraintRejected)
 {
   // The constraint names the alias again, with larger type arguments in Grows

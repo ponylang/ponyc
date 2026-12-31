@@ -325,9 +325,8 @@ TEST_F(ObjectTest, ObjectProvidesConcreteTypeRejectedWithoutCrash)
 TEST_F(ObjectTest, ObjectProvidesAliasNonTraitRejectedWithoutCrash)
 {
   const char* cases[] = {
-    "trait T\n"
-    "type View[A] is A->T\n"
-    "primitive P\n"
+    "type View[A] is A->C\n"
+    "class C\n"
     "  fun f[A: Con #read]() => object is View[A] end\n",
 
     "trait T\n"
@@ -350,6 +349,31 @@ TEST_F(ObjectTest, ObjectProvidesAliasNonTraitRejectedWithoutCrash)
       "invalid provides type. Can only be interfaces, traits and intersects "
       "of those.",
       "invalid type here"));
+  }
+}
+
+TEST_F(ObjectTest, ObjectProvidesViewpointChecksTraitFirst)
+{
+  // The error in the trait is reported, and not the one in the literal.
+  const char* provides[] = {"T", "View[A]"};
+
+  for(const char* type : provides)
+  {
+    std::string src = std::string("type View[L: Con #read] is L->T\n"
+      "primitive P\n"
+      "  fun f[A: Con #read]() =>\n"
+      "    object is ") + type + "\n"
+      "      fun z(): U8 => None\n"
+      "    end\n"
+      "trait T\n"
+      "  fun m(): U8 => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    DO(test_error(src.c_str(), "expr"));
+    ASSERT_EQ(1u, errors_get_count(opt.check.errors));
+    ASSERT_EQ(8u, errors_get_first(opt.check.errors)->line);
   }
 }
 
