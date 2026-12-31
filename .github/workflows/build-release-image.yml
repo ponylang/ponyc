@@ -247,8 +247,7 @@ jobs:
           - ponylang/shared-docker
     steps:
       - name: Send
-        # v4.0.1
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697
+        uses: ponylang/repository-dispatch@0.1.0
         with:
           token: ${{ secrets.PONYLANG_MAIN_API_TOKEN }}
           repository: ${{ matrix.repo }}
