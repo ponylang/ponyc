@@ -907,6 +907,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Add semantic highlighting and fix references and stale symbols in pony-lsp ([PR #9519](https://github.com/ponylang/ponyc/pull/9519))
 - Add Go to Implementation to pony-lsp ([PR #9535](https://github.com/ponylang/ponyc/pull/9535))
 - Add a Starlight backend to pony-doc ([PR #9695](https://github.com/ponylang/ponyc/pull/9695))
+- Choose how pony-doc documents external packages ([PR #9703](https://github.com/ponylang/ponyc/pull/9703))
 
 ### Changed
 
@@ -1107,6 +1108,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject matching empty interfaces against unconstrained or bare capability-set type parameters that can be unsafe tuples ([PR #9547](https://github.com/ponylang/ponyc/pull/9547))
 - Change how `ListNode` and `Iter` take an optional value ([PR #9625](https://github.com/ponylang/ponyc/pull/9625))
 - Give an error when `ponyc` can't decide whether to remove a `this->` ([PR #9674](https://github.com/ponylang/ponyc/pull/9674))
+- Choose how pony-doc documents external packages ([PR #9703](https://github.com/ponylang/ponyc/pull/9703))
 
 ## [0.78.2] - 2026-11-12
 
