@@ -42,7 +42,8 @@ primitive MkDocsBackend is Backend
     let home_links = recover iso String(1024) end
     let source_entries = Array[String]
 
-    let markdown = _Markdown(program, false)
+    // MkDocs emits a page for every extracted type.
+    let markdown = _Markdown(program, true, false)
     for mod in program.modules.values() do
       let mod_tqfn = TQFN(mod.page_name, "-index")
       let sanitized_mod =

@@ -35,6 +35,7 @@ primitive Extractor
       // can change the suffix on any package when we remove an import.
       (_, _, let original) = _layout(program, None)
       let external = recover iso Map[String, _External] end
+      let targets = recover iso Set[String] end
       let aliases = recover iso Map[String, String] end
       try
         for (id, page) in module_map.pairs() do
@@ -43,7 +44,20 @@ primitive Extractor
         end
         for (mod, name) in excluded.values() do
           let page = module_map(mod.ast.raw.usize())?
-          external(TQFN(page, "")) = p.external(mod.path, name)
+          let dep = p.external(mod.path, name)
+          external(TQFN(page, "")) = dep
+          if (dep.site isnt None) and not Filter.is_test_module(dep.name) then
+            targets.set(TQFN(page, "-index"))
+            for file in mod.ast.children() do
+              if file.id() != ast.TokenIds.tk_file() then continue end
+              for node in file.children() do
+                try
+                  let id = _visible_name(node, include_private)?
+                  targets.set(TQFN(page, id))
+                end
+              end
+            end
+          end
         end
       else
         _Unreachable()
@@ -51,9 +65,29 @@ primitive Extractor
       DocProgram._library(
         program_name,
         consume modules,
-        _Library(p.site, consume external, consume aliases))
+        _Library(p.site, consume external, consume aliases, consume targets))
     else
-      DocProgram(program_name, consume modules)
+      if excluded.size() == 0 then
+        DocProgram(program_name, consume modules)
+      else
+        // Test modules are loaded even though they have no pages.
+        let hidden = recover iso Map[String, _External] end
+        for (mod, name) in excluded.values() do
+          try
+            let page = module_map(mod.ast.raw.usize())?
+            hidden(TQFN(page, "")) = _External(name, None)
+          else
+            _Unreachable()
+          end
+        end
+        let lib =
+          _Library(
+            None,
+            consume hidden,
+            recover val Map[String, String] end,
+            recover val Set[String] end)
+        DocProgram._library(program_name, consume modules, lib)
+      end
     end
 
   fun _layout(program: ast.Program val, project: (_Project | None))
@@ -142,6 +176,19 @@ primitive Extractor
       end
     end
 
+  // Apply the same visibility rules to linked and locally rendered modules.
+  fun _visible_name(node: ast.AST box, private': Bool): String ? =>
+    if (node.id() == ast.TokenIds.tk_use()) or Filter.has_nodoc(node) then
+      error
+    end
+    let name = node(0)?.token_value() as String
+    if Filter.is_internal(name) or
+      ((not private') and Filter.is_private(name))
+    then
+      error
+    end
+    name
+
   fun _extract_module(
     mod: ast.Module val,
     name: String,
@@ -168,25 +215,9 @@ primitive Extractor
         let file_for_child = _find_file_for_ast(mod, child)
 
         for entity_ast in child.children() do
-          if entity_ast.id() == ast.TokenIds.tk_use() then
-            continue
-          end
-
-          // Filter: nodoc, internal names
-          if Filter.has_nodoc(entity_ast) then continue end
-
           let entity_name =
-            try
-              (entity_ast(0)?.token_value() as String)
-            else
-              continue
-            end
-
-          if Filter.is_internal(entity_name) then continue end
-
-          // Privacy filtering
+            try _visible_name(entity_ast, include_private)? else continue end
           let is_priv = Filter.is_private(entity_name)
-          if is_priv and (not include_private) then continue end
 
           // This entity is documented — record its file for source files
           match file_for_child

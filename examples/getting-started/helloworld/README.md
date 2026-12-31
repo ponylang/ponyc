@@ -66,3 +66,13 @@ pony-doc --external link -o api .
 ```
 
 Open `api/helloworld-docs/docs/helloworld-Main.md`. The link for the constructor's `Env` parameter goes to the standard library site. To generate a local page for `Env` instead, use `--external include`.
+
+## Check links in docstrings
+
+Run this command from the example directory. Use a fresh output directory.
+
+```sh
+pony-doc --strict-links --external omit -o checked .
+```
+
+The two links in `helloworld.pony` refer to the page for `Main`. Change one filename to `helloworld-Missing.md` and run the command with a new output directory. The error identifies the module and the missing page. Without `--strict-links`, readers see the label as text. `pony-doc` checks simple inline links to API pages in the docstrings it publishes, including those of imported modules. It leaves heading IDs and web URLs unchecked.

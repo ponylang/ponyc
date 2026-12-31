@@ -57,6 +57,18 @@ a run without `--external` or `--corral-dir`. For example, write
 `[UnitTest.set_up](pony_test-UnitTest.md#set_up)`. Both web backends
 adjust these links when filtering changes the page names.
 
+When a type has no page, its name appears as text in signatures. For a
+missing API page in a docstring, pony-doc keeps the label as text. For
+example, if the program does not import `term`, readers see `term` where
+the docstring says `[term](term--index.md)`.
+
+Use `--strict-links` to stop before writing output if a docstring refers
+to a missing API page. The error names the module or declaration and
+the link destination. The check covers simple inline Markdown links to
+`module--index.md` for any module and `module-Type.md` for modules that
+the compiler loaded.
+The check does not fetch URLs or verify heading IDs.
+
 **Backends:**
 
 *MkDocs* (`--backend mkdocs`, default) — writes a directory tree ready for

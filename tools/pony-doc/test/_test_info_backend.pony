@@ -210,7 +210,7 @@ class \nodoc\ _TestInfoBackendCrossReferences is UnitTest
         None)
 
     let program =
-      _InfoTestHelper.program(
+      _InfoTestHelper.with_builtins(
         "mypkg",
         recover val [as doc.DocEntity: entity] end)
 
@@ -220,7 +220,7 @@ class \nodoc\ _TestInfoBackendCrossReferences is UnitTest
 
     // Entity node contains *note cross-reference for provides type
     h.assert_true(
-      content.contains("*note Stringable: builtin-Stringable."),
+      content.contains("Implements\n\n  *note Stringable: builtin-Stringable."),
       "cross-reference missing from entity node")
 
     _InfoTestHelper.cleanup(tmp)
@@ -910,7 +910,7 @@ class \nodoc\ _TestInfoBackendMethodParams is UnitTest
           [as doc.DocMethod: method]
         end)
     let program =
-      _InfoTestHelper.program(
+      _InfoTestHelper.with_builtins(
         "mypkg",
         recover val [as doc.DocEntity: entity] end)
 
@@ -967,7 +967,7 @@ class \nodoc\ _TestInfoBackendPartialMethod is UnitTest
           [as doc.DocMethod: method]
         end)
     let program =
-      _InfoTestHelper.program(
+      _InfoTestHelper.with_builtins(
         "mypkg",
         recover val [as doc.DocEntity: entity] end)
 
@@ -1215,6 +1215,22 @@ primitive \nodoc\ _InfoTestHelper
       end
     end
     error
+
+  fun with_builtins(
+    pkg_name: String,
+    entities: Array[doc.DocEntity] val)
+    : doc.DocProgram
+  =>
+    let local = program(pkg_name, entities)
+    let types: Array[doc.DocEntity] val =
+      [ entity("Stringable", "builtin-Stringable", doc.EntityTrait)
+        entity("String", "builtin-String", doc.EntityClass)
+        entity("USize", "builtin-USize", doc.EntityPrimitive)]
+    let builtin' = program("builtin", types)
+    let modules = recover iso Array[doc.DocModule] end
+    for m in local.modules.values() do modules.push(m) end
+    for m in builtin'.modules.values() do modules.push(m) end
+    doc.DocProgram(pkg_name, consume modules)
 
   fun program(
     pkg_name: String,

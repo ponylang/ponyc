@@ -39,6 +39,10 @@ actor Main
               "Output backend: mkdocs, starlight, or info"
               where short' = 'b', default' = "mkdocs")?
             OptionSpec.bool(
+              "strict-links",
+              "Fail on unresolved API links in docstrings"
+              where default' = false)?
+            OptionSpec.bool(
               "include-private",
               "Include private types and methods"
               where default' = false)?
@@ -194,6 +198,15 @@ actor Main
             env.exitcode(1)
             return
           end
+        end
+      end
+
+      if cmd.option("strict-links").bool() then
+        let missing = _CheckLinks(doc_program, include_private)
+        if missing.size() > 0 then
+          for message in missing.values() do env.err.print(message) end
+          env.exitcode(1)
+          return
         end
       end
 
