@@ -15882,32 +15882,29 @@ bool viewpoint_erases_declared_unsat_origin(ast_t* before_type,
   return erased;
 }
 
-bool viewpoint_same_declared_unsat_origins(ast_t* a, ast_t* b,
+guard_rel_t viewpoint_same_declared_unsat_origins(ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
   if((a == b) ||
     (type_cannot_have_declared_unsat(a) &&
       type_cannot_have_declared_unsat(b)) ||
     type_same_tree(a, b))
-    return true;
+    return GUARD_REL_YES;
 
   view_unsat_session_t sess = view_unsat_session_begin(opt);
   view_unsat_origins_t a_orig = {NULL, NULL, false};
   view_unsat_origins_t b_orig = {NULL, NULL, false};
 
   collect_declared_unsat_origins(a, &a_orig, &sess);
+  collect_declared_unsat_origins(b, &b_orig, &sess);
 
-  bool same = false;
+  guard_rel_t same = GUARD_REL_YES;
 
-  if(!a_orig.has_opaque)
-  {
-    collect_declared_unsat_origins(b, &b_orig, &sess);
-    same = !b_orig.has_opaque &&
-      ((view_unsat_origins_is_empty(&a_orig) &&
-          view_unsat_origins_is_empty(&b_orig)) ||
-        (!unsat_origins_missing(&a_orig, &b_orig) &&
-          !unsat_origins_missing(&b_orig, &a_orig)));
-  }
+  if(a_orig.has_opaque || b_orig.has_opaque)
+    same = GUARD_REL_INDETERMINATE;
+  else if(unsat_origins_missing(&a_orig, &b_orig) ||
+    unsat_origins_missing(&b_orig, &a_orig))
+    same = GUARD_REL_NO;
 
   view_unsat_origins_free(&a_orig);
   view_unsat_origins_free(&b_orig);

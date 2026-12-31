@@ -711,6 +711,72 @@ TEST_F(ArrayTest, InferFromChainedTypeParamConstraint)
   TEST_COMPILE(src);
 }
 
+TEST_F(ArrayTest, UnionOfArraysWithGenericLambdaInsideItself)
+{
+  // `L[L[W]]` is a generic lambda type inside a copy of itself. The type of `z`
+  // is one array if `x` and `y` have the same type. W and H are subtypes of
+  // each other, but not the same type. T can't be inferred from a union of two
+  // arrays.
+  for(bool same : {true, false})
+  {
+    std::string src = std::string(
+      "interface val W\n  fun area(w: U8, h: U8): U8\n"
+      "interface val H\n  fun area(h: U8, w: U8): U8\n"
+      "type Ph[Z] is U8\n"
+      "type L[X] is {[Y](Y, U8): X}\n"
+      "primitive P\n  fun f[T](x: Array[T]) => None\n"
+      "class C\n  fun apply(c: Bool, x: Array[L[L[W]]], "
+      "y: Array[{[Y](Y, U8): {[Z](Z, Ph[Y]): ") + (same ? "W" : "H") +
+      "}}]) =>\n    let z = if c then x else y end\n    P.f(z)";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(same)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "could not infer the type arguments of 'f' from this call's arguments");
+    }
+  }
+}
+
+TEST_F(ArrayTest, EmptyArrayForStructsWithGenericLambdaInsideItself)
+{
+  // An empty array literal needs one type. Two arrays of structs only give one
+  // if they are the same type. `L[L[U8]]` is a generic lambda type inside a
+  // copy of itself.
+  const char* prelude =
+    "type Ph[Z] is U8\n"
+    "type L[X] is {[Y](Y, U8): X}\n"
+    "struct S[A]\n"
+    "class C\n  fun apply() =>\n    let x: ";
+  std::string same = std::string(prelude) +
+    "(Array[S[L[L[U8]]]] | Array[S[{[Y](Y, U8): {[Z](Z, Ph[Y]): U8}}]]) = []";
+  std::string different = std::string(prelude) +
+    "(Array[S[L[L[U8]]]] | Array[S[{[Y](Y, U8): {[Z](Y, Ph[Y]): U8}}]]) = []";
+
+  TEST_COMPILE(same.c_str());
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(different.c_str(),
+    "an empty array literal must specify the element type or it must be "
+    "inferable from context");
+}
+
+TEST_F(ArrayTest, EmptyArrayForStructsWithAliasInGenericLambda)
+{
+  // V[Y] is Y val, and Y is a val, so both arrays have the same type.
+  const char* src =
+    "type V[X] is X val\n"
+    "struct S[A]\n"
+    "class C\n  fun apply() =>\n    let x: "
+    "(Array[S[{[Y: Any val](V[Y])}]] | Array[S[{[Y: Any val](Y)}]]) = []";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(ArrayTest, InferFromArraysOfEquivalentTypes)
 {
   // I1 and I2 are subtypes of each other, but they have different parameter

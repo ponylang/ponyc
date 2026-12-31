@@ -12467,6 +12467,13 @@ TEST_F(TypeArgInferenceTest, DefaultKept_TypeArgsAgree)
     {"R[U8, String]", "R[U8, U16]"},
     {"Array[R[U8, String]]", "Array[R[U8, U16]]"},
 
+    // ponyc can't tell if these have the same viewpoint origins.
+    {"View[U8, String]", "View[U8, U16]"},
+
+    // Each constraint names the Y of the lambda type around it, so ponyc can't
+    // tell if these are the same.
+    {"Grow[U8, String]", "Grow[U8, U16]"},
+
     // Q is a val, so every viewpoint of it is too.
     {"Q", "val->Q"},
     {"Array[Q]", "Array[box->Q]"}
@@ -12475,6 +12482,8 @@ TEST_F(TypeArgInferenceTest, DefaultKept_TypeArgsAgree)
   for(const auto& row : rows)
   {
     std::string src = std::string(loose_x_types) +
+      "type Grow[X, Z] is (None | {[Y: Array[X]](Y): Array[Grow[Y, Z]]})\n"
+      "type View[X, Z] is (None | {[Y](Y, box->X): Array[View[Y, Z]]})\n"
       "primitive Op[P: Any #any]\n"
       "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
       "    z: " Z_TYPE ", w: Array[Y]): (X | None)\n"
@@ -12488,7 +12497,76 @@ TEST_F(TypeArgInferenceTest, DefaultKept_TypeArgsAgree)
     DO(check_default_row(src, NULL));
   }
 }
+
+// Inside the iftype, Q and U8 are subtypes of each other, but they aren't the
+// same type. So G[U8, Q] and G[U8, U8] are different types if G uses its Z.
+// Then the call can't keep the default for Y. X is a C tag instead of its
+// default, C val, so the result doesn't fit.
+TEST_F(TypeArgInferenceTest, DefaultKept_OnlyIfGenericLambdaInsideItselfAgrees)
+{
+  const struct { const char* alias; const char* error; } rows[] =
+  {
+    // This G ignores its Z, so both are the same type.
+    {"type G[X, Z] is (None | {[Y](Y): Array[G[Y, Z]]})\n", NULL},
+    {"type G[X, Z] is (None | {[Y](Y, Z): Array[G[Y, Z]]})\n",
+      "right side must be a subtype of left side"},
+
+    // An alias that isn't recursive gives the same error.
+    {"type G[X, Z] is (None | {[Y](Y, Z): Array[Y]})\n",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) + row.alias +
+      "primitive Op[P: Any #any]\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+      "    z: " Z_TYPE ", w: Array[Y]): (X | None)\n"
+      "  =>\n"
+      "    None\n"
+      "class User[Q: (U8 | String)]\n"
+      "  fun g(r: G[U8, U8]) =>\n"
+      "    iftype Q <: U8 then\n"
+      "      let x: (C val | None) = Op[G[U8, Q]].f(C, r, O, [r])\n"
+      "      None\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
 #undef Z_TYPE
+
+// W and H are subtypes of each other, but they aren't the same type.
+TEST_F(TypeArgInferenceTest, ArraysWithGenericLambdaInsideItself)
+{
+  for(bool same : {true, false})
+  {
+    std::string src = std::string(
+      "interface val W\n  fun area(w: U8, h: U8): U8\n"
+      "interface val H\n  fun area(h: U8, w: U8): U8\n"
+      "type Ph[Z] is U8\n"
+      "type L[X] is {[Y](Y, U8): X}\n"
+      "primitive P\n"
+      "  fun f[T](x: Array[T], y: Array[T]) => None\n"
+      "class C\n"
+      "  fun apply(x: Array[L[L[W]]],\n"
+      "    y: Array[{[Y](Y, U8): {[Z](Z, Ph[Y]): ") + (same ? "W" : "H") +
+      "}}])\n"
+      "  =>\n"
+      "    P.f(x, y)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(same)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "the arguments give conflicting types for type parameter 'T'");
+    }
+  }
+}
 
 // If an O is a Never[None], Y keeps its default, Q. If it isn't, Y is a U8.
 TEST_F(TypeArgInferenceTest, UndecidedCheck_EquivalentResultsDontAgree)

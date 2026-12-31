@@ -244,8 +244,8 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
- * As guard_equivalent_types_merge, but GUARD_REL_INDETERMINATE if the
- * comparison can't decide.
+ * As guard_equivalent_types_merge, but GUARD_REL_INDETERMINATE if ponyc can't
+ * tell whether the two agree, or whether they have the same viewpoint origins.
  */
 guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
   pass_opt_t* opt);

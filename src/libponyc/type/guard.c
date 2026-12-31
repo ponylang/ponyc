@@ -10,7 +10,6 @@
 #include "type_assume.h"
 #include "typealias.h"
 #include "typeparam.h"
-#include "type_pairs.h"
 #include "viewpoint.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
@@ -6486,32 +6485,75 @@ guard_rel_t guard_rel_or(guard_rel_t a, guard_rel_t b)
   return GUARD_REL_NO;
 }
 
-// The type parameters of a pair of lambda types that are being compared, and
-// those of the lambda types around them.
+// The type parameters of a pair of lambda types, and those of the lambda types
+// around them, innermost first.
 typedef struct guard_binders_t
 {
   ast_t* a_tps;
   ast_t* b_tps;
-  const struct guard_binders_t* outer;
+  struct guard_binders_t* outer;
+
+  // The methods of the two lambda types. `fun_a` declares `a_tps`. `fun_b`
+  // declares `b_tps`, except in AGREE_MERGE_EQUIVALENT and AGREE_NARROWED,
+  // where `b_tps` is `a_tps`.
+  ast_t* fun_a;
+  ast_t* fun_b;
+
+  // For each type parameter of `a_tps` and then of `b_tps`, whether it's
+  // constructable: 0 until guard_binder_constructable finds out, and then 1 if
+  // it is or 2 if it isn't. NULL until the first one is needed.
+  uint8_t* constructable;
+
+  // Set when a guard_finished_t is added for this or for a lambda type inside
+  // it. Then guard_shared_end frees this.
+  bool keep;
+  struct guard_binders_t* next_kept;
 } guard_binders_t;
+
+// A pair of types inside the lambda types `binders`.
+typedef struct guard_pair_t
+{
+  ast_t* a;
+  ast_t* b;
+  guard_binders_t* binders;
+} guard_pair_t;
 
 // A pair of types that is being compared. At least one of them is a type alias,
 // or a union or an intersection with one as a member.
 typedef struct guard_alias_pair_t
 {
-  ast_t* a;
-  ast_t* b;
-  const guard_binders_t* binders;
+  guard_pair_t types;
 
-  // The newest of the known pairs that agree, when this comparison began.
-  type_pair_t* agree;
+  // What `finished_agree` in guard_shared_t was when this comparison began.
+  struct guard_finished_t* finished_agree;
   const struct guard_alias_pair_t* outer;
 } guard_alias_pair_t;
 
-// The most work that one comparison of two types for agreement does. For
-// AGREE_MERGE_EQUIVALENT, it's four times this (see guard_types_agree_in).
-// Through a lambda type, the type arguments of a recursive alias can grow at
-// each level, so a comparison might not end.
+// A pair of types that has been compared.
+//
+// While a pair is being compared, it counts as one that agrees. So a result
+// that two types agree can depend on the pairs around them. If one of those
+// turns out to differ, or stays undecided, guard_drop_finished drops the pairs
+// that were found to agree since work on it began. A pair that differs stays
+// that way, because assuming that another pair agrees can't make it differ.
+typedef struct guard_finished_t
+{
+  guard_pair_t types;
+  size_t hash;
+  bool agree;
+  struct guard_finished_t* next;
+
+  // If `agree`, the newest pair that agreed when this one was added.
+  struct guard_finished_t* older;
+} guard_finished_t;
+
+#define GUARD_FINISHED_BUCKETS 1024
+
+// The limit for `work` in guard_shared_t: the most that one comparison of two
+// types for agreement does, apart from `search`. For AGREE_MERGE_EQUIVALENT,
+// it's four times this (see guard_types_agree_in). Through a lambda type, the
+// type arguments of a recursive alias can grow at each level, so a comparison
+// might not end.
 #define GUARD_WORK_LIMIT 100000
 
 // What one whole comparison shares.
@@ -6520,10 +6562,24 @@ typedef struct guard_shared_t
   // The work that is left.
   size_t work;
 
-  // Pairs of types that have been compared. Neither names a type parameter of a
-  // lambda type around it. Without the ones that agree, the work can double
-  // with each level of aliases.
-  type_pairs_t known;
+  // The pairs of types that have been compared, by hash. Without these, the
+  // work can double with each level of aliases. It's NULL until there is one.
+  guard_finished_t** finished;
+
+  // The newest one that agrees.
+  guard_finished_t* finished_agree;
+
+  // The work that is left for guard_renamed_pair, which also uses it for pairs
+  // that turn out not to match. There can be many of those: all type parameters
+  // of lambda types have the same hash, and the constraints of an alias can
+  // grow at each level. If it's used up, a pair that names type parameters of
+  // lambda types is compared again, unless the same pair is already being
+  // compared inside the same lambda types.
+  size_t search;
+
+  // A list of each guard_binders_t that has `keep` set and whose comparison has
+  // ended.
+  guard_binders_t* kept;
 
   // If guard_joins_tuples, the type that each union becomes when its
   // equivalent tuples are joined, or NULL if it stays as it is. `joined_types`
@@ -6588,7 +6644,7 @@ typedef struct guard_agree_t
   ast_t* a_tps;
   ast_t* b_tps;
 
-  const guard_binders_t* binders;
+  guard_binders_t* binders;
   const guard_alias_pair_t* aliases;
 
   guard_shared_t* shared;
@@ -6605,12 +6661,47 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 static guard_rel_t guard_typeparamref_caps_agree_3val(ast_t* a, ast_t* a_tp,
   ast_t* b, ast_t* b_tp, const guard_agree_t* with, pass_opt_t* opt);
 
+static bool guard_names_typeparam(ast_t* type, ast_t* tps);
+
+// A type parameter of a pair of lambda types: the one at `index` in both lists
+// of `binders`.
+typedef struct guard_binder_ref_t
+{
+  guard_binders_t* binders;
+  int index;
+} guard_binder_ref_t;
+
+// The type parameter that `ref` names, looked up in `binders` and then in the
+// lambda types around it: in `a_tps` if `use_a` is set, or else in `b_tps`. The
+// result has NULL for `binders` if none of them has it. A lambda type can be
+// inside a copy of itself, so more than one of them can have it. The innermost
+// one is meant: if the type arguments of a lambda type mention its own type
+// parameters, reify_receiver in reify.c gives it copies of them.
+static guard_binder_ref_t guard_find_binder(guard_binders_t* binders,
+  ast_t* ref, bool use_a)
+{
+  ast_t* root = typeparam_root((ast_t*)ast_data(ref));
+
+  for(; binders != NULL; binders = binders->outer)
+  {
+    int index = typeparam_root_index(use_a ? binders->a_tps : binders->b_tps,
+      root);
+
+    if(index >= 0)
+      return (guard_binder_ref_t){binders, index};
+  }
+
+  return (guard_binder_ref_t){NULL, -1};
+}
+
+static bool guard_same_binder(guard_binder_ref_t a, guard_binder_ref_t b)
+{
+  return (a.binders == b.binders) && (a.index == b.index);
+}
+
 // Whether two type parameter references name the same type parameter. One of a
 // lambda type matches only the one at the same position of the lambda type that
-// is compared with it. In a recursive alias, the same type parameter can belong
-// to more than one of the lambda types around the reference. It isn't known
-// which one is meant then, so the result is undecided, unless no pair of lambda
-// types has both at the same position.
+// is compared with it.
 static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
   const guard_agree_t* with, bool semantic_caps, pass_opt_t* opt)
 {
@@ -6619,63 +6710,30 @@ static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
   bool use_cap_3val = semantic_caps && (with->mode == AGREE_SAME);
   pony_assert(!use_cap_3val || (opt != NULL));
 
-  size_t a_count = 0;
-  size_t b_count = 0;
-  bool possible = false;
-  guard_rel_t binder_cap_rel = GUARD_REL_NO;
+  guard_binder_ref_t in_a = guard_find_binder(with->binders, a, true);
+  guard_binder_ref_t in_b = guard_find_binder(with->binders, b, false);
 
-  for(const guard_binders_t* binders = with->binders; binders != NULL;
-    binders = binders->outer)
-  {
-    int a_index = typeparam_root_index(binders->a_tps, a_root);
-    int b_index = typeparam_root_index(binders->b_tps, b_root);
+  if(!guard_same_binder(in_a, in_b))
+    return GUARD_REL_NO;
 
-    if(a_index >= 0)
-      a_count++;
-
-    if(b_index >= 0)
-      b_count++;
-
-    if((a_index >= 0) && (a_index == b_index))
-    {
-      possible = true;
-
-      if(use_cap_3val)
-      {
-        ast_t* matched_a = ast_childidx(binders->a_tps, (size_t)a_index);
-        ast_t* matched_b = ast_childidx(binders->b_tps, (size_t)b_index);
-        binder_cap_rel = guard_rel_or(binder_cap_rel,
-          guard_typeparamref_caps_agree_3val(a, matched_a, b, matched_b, with,
-            opt));
-      }
-    }
-  }
-
-  if((a_count > 0) || (b_count > 0))
+  if(in_a.binders != NULL)
   {
     if(with->mode == AGREE_EQUIVALENT)
-    {
-      if(!possible)
-        return GUARD_REL_NO;
-
-      return ((a_count > 1) || (b_count > 1)) ?
-        GUARD_REL_INDETERMINATE : GUARD_REL_YES;
-    }
+      return GUARD_REL_YES;
 
     if(use_cap_3val)
     {
-      if(!possible || (binder_cap_rel == GUARD_REL_NO))
-        return GUARD_REL_NO;
-
-      return ((a_count > 1) || (b_count > 1)) ?
-        GUARD_REL_INDETERMINATE : binder_cap_rel;
+      // A lambda type further in can have the same type parameters, but the
+      // constraints never refer to those.
+      size_t index = (size_t)in_a.index;
+      guard_agree_t declared = *with;
+      declared.binders = in_a.binders;
+      return guard_typeparamref_caps_agree_3val(a,
+        ast_childidx(in_a.binders->a_tps, index), b,
+        ast_childidx(in_a.binders->b_tps, index), &declared, opt);
     }
 
-    if(!possible || !typeparamref_same_modifiers(a, b))
-      return GUARD_REL_NO;
-
-    return ((a_count > 1) || (b_count > 1)) ?
-      GUARD_REL_INDETERMINATE : GUARD_REL_YES;
+    return typeparamref_same_modifiers(a, b) ? GUARD_REL_YES : GUARD_REL_NO;
   }
 
   if(with->mode == AGREE_EQUIVALENT)
@@ -6738,17 +6796,77 @@ static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
 }
 
 static bool guard_ref_allows_explicit_canon(ast_t* ref);
-static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with);
 
+typedef struct guard_renamed_t
+{
+  guard_binder_ref_t from;
+  guard_binder_ref_t to;
+  struct guard_renamed_t* next;
+} guard_renamed_t;
+
+// A one-to-one match between the type parameters of lambda types that an
+// earlier pair of types names and those that a later pair names. `from` and
+// `to` are the lambda types to look in for the earlier and the later pair. For
+// a constraint, they start at the lambda type that declares it. With `use_a`,
+// the first types of the pairs are compared, and their type parameters are in
+// `a_tps`. Otherwise, it's the second types, and `b_tps` has them.
+typedef struct guard_renaming_t
+{
+  guard_binders_t* from;
+  guard_binders_t* to;
+  bool use_a;
+  guard_renamed_t* first;
+  guard_renamed_t* last;
+} guard_renaming_t;
+
+// Whether the type parameter that `to` names can stand for the one that `from`
+// names in the earlier pair. If neither has a match yet, this adds one to
+// `renaming`. If one has, it has to be the other. A type parameter that no
+// lambda type around the pair declares only stands for itself.
+static bool guard_rename_ref(ast_t* to, ast_t* from, guard_renaming_t* renaming)
+{
+  guard_binder_ref_t t = guard_find_binder(renaming->to, to, renaming->use_a);
+  guard_binder_ref_t f = guard_find_binder(renaming->from, from,
+    renaming->use_a);
+
+  if((t.binders == NULL) || (f.binders == NULL))
+    return (t.binders == f.binders) &&
+      (typeparam_root((ast_t*)ast_data(to)) ==
+      typeparam_root((ast_t*)ast_data(from)));
+
+  for(guard_renamed_t* r = renaming->first; r != NULL; r = r->next)
+  {
+    bool same_to = guard_same_binder(r->to, t);
+
+    if(same_to || guard_same_binder(r->from, f))
+      return same_to && guard_same_binder(r->from, f);
+  }
+
+  guard_renamed_t* added = POOL_ALLOC(guard_renamed_t);
+  *added = (guard_renamed_t){f, t, NULL};
+
+  if(renaming->last != NULL)
+    renaming->last->next = added;
+  else
+    renaming->first = added;
+
+  renaming->last = added;
+  return true;
+}
+
+// How guard_same_tree_by compares type parameters. At least one of these is
+// NULL.
 typedef struct same_tree_env_t
 {
   const guard_agree_t* with;
+  guard_renaming_t* renaming;
 } same_tree_env_t;
+
+static bool guard_same_tree_by(ast_t* a, ast_t* b, same_tree_env_t* env);
 
 static bool same_tree_type(ast_t* a, ast_t* b, void* env)
 {
-  same_tree_env_t* e = (same_tree_env_t*)env;
-  return guard_same_tree(a, b, e->with);
+  return guard_same_tree_by(a, b, (same_tree_env_t*)env);
 }
 
 // Whether two types are written the same, node for node, with
@@ -6756,6 +6874,18 @@ static bool same_tree_type(ast_t* a, ast_t* b, void* env)
 // guard_typeparamrefs_agree, or if `with` is NULL, by definition.
 static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
 {
+  same_tree_env_t env = {with, NULL};
+  return guard_same_tree_by(a, b, &env);
+}
+
+// As guard_same_tree. With `env->renaming`, a type parameter of a lambda type
+// can also stand for another one (see guard_rename_ref). Then `a` is inside
+// `env->renaming->to`, and `b` is inside `env->renaming->from`.
+static bool guard_same_tree_by(ast_t* a, ast_t* b, same_tree_env_t* env)
+{
+  const guard_agree_t* with = env->with;
+  pony_assert((with == NULL) || (env->renaming == NULL));
+
   if((ast_id(a) != ast_id(b)) || (ast_childcount(a) != ast_childcount(b)) ||
     (ast_checkflag(a, AST_FLAG_NOT_CONSTRUCTABLE) !=
     ast_checkflag(b, AST_FLAG_NOT_CONSTRUCTABLE)))
@@ -6782,8 +6912,9 @@ static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
           GUARD_REL_YES;
       }
 
-      return (typeparam_root((ast_t*)ast_data(a)) ==
-          typeparam_root((ast_t*)ast_data(b))) &&
+      return ((env->renaming != NULL) ? guard_rename_ref(a, b, env->renaming) :
+          (typeparam_root((ast_t*)ast_data(a)) ==
+          typeparam_root((ast_t*)ast_data(b)))) &&
         (type_cap(a) == type_cap(b)) && (type_eph(a) == type_eph(b)) &&
         cap_series_equal(a, b);
 
@@ -6794,13 +6925,9 @@ static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
       break;
 
     case TK_ARROW:
-    {
-      same_tree_env_t env = {with};
-
-      if(!viewpoint_arrow_same_marks(a, b, same_tree_type, &env))
+      if(!viewpoint_arrow_same_marks(a, b, same_tree_type, env))
         return false;
       break;
-    }
 
     default: {}
   }
@@ -6810,7 +6937,7 @@ static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
 
   while(a_child != NULL)
   {
-    if(!guard_same_tree(a_child, b_child, with))
+    if(!guard_same_tree_by(a_child, b_child, env))
       return false;
 
     a_child = ast_sibling(a_child);
@@ -6859,6 +6986,17 @@ static bool guard_spend_work(const guard_agree_t* with, size_t work)
 
 static void guard_joined_free(guard_shared_t* shared);
 
+static void guard_binders_free(guard_binders_t* binders)
+{
+  if(binders->constructable != NULL)
+    ponyint_pool_free_size(ast_childcount(binders->a_tps) * 2,
+      binders->constructable);
+
+  ast_free_unattached(binders->fun_a);
+  ast_free_unattached(binders->fun_b);
+  POOL_FREE(guard_binders_t, binders);
+}
+
 // Whether two lambda types have the same method name and signature, wherever
 // each of them is written. Their capabilities are the caller's to compare.
 static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
@@ -6878,7 +7016,14 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
 
   if((def_a != NULL) && (def_b != NULL))
   {
-    ast_t* fun_a = deferred_reify_method_def(def_a, def_a->ast, opt);
+    // In these modes, the type parameters of `b` are renamed to those of `a`
+    // below. If `b` already mentions those of `a`, `fun_a` has to declare
+    // copies instead. Otherwise, those that `b` already mentions and the
+    // renamed ones would be the same.
+    bool rename_b = (with->mode == AGREE_MERGE_EQUIVALENT) ||
+      (with->mode == AGREE_NARROWED);
+    ast_t* fun_a = deferred_reify_method_def_apart(def_a, def_a->ast,
+      rename_b ? b : NULL, opt);
     ast_t* fun_b = deferred_reify_method_def(def_b, def_b->ast, opt);
 
     AST_GET_CHILDREN(fun_a, cap_a, id_a, tps_a, params_a, result_a, guard_a,
@@ -6887,6 +7032,17 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
       partial_b);
     (void)id_a;
     (void)id_b;
+
+    guard_binders_t* binders = POOL_ALLOC(guard_binders_t);
+    *binders = (guard_binders_t){tps_a, tps_b, with->binders, fun_a, fun_b,
+      NULL, false, NULL};
+
+    // guard_find_binder takes the innermost lambda type that has a type
+    // parameter, so `a` and `b` can't name those that their own methods
+    // declare. With `rename_b`, `b` can't name those of `fun_a` either.
+    pony_assert(!guard_names_typeparam(a, tps_a) &&
+      !guard_names_typeparam(b, tps_b) &&
+      (!rename_b || !guard_names_typeparam(b, tps_a)));
 
     // A lambda type has no specializations.
     pony_assert((ast_id(guard_a) == TK_NONE) && (ast_id(guard_b) == TK_NONE));
@@ -6898,18 +7054,18 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
     {
       // Name the type parameters of `b` as those of `a`, because is_eqtype
       // compares them by definition.
-      if((with->mode == AGREE_MERGE_EQUIVALENT) ||
-        (with->mode == AGREE_NARROWED))
+      if(rename_b)
       {
         guard_rebind_method_typeparams(fun_b, tps_b, tps_a);
         tps_b = tps_a;
       }
 
-      guard_binders_t binders = {tps_a, tps_b, with->binders};
+      binders->b_tps = tps_b;
       guard_agree_t inner = *with;
-      inner.binders = &binders;
+      inner.binders = binders;
 
-      // The joined types can name the type parameters, which end with `fun_a`.
+      // The joined types can name the type parameters, and `fun_a` can be freed
+      // before `shared` is.
       alias_memo_t* outer_joined = with->shared->joined;
       astlist_t* outer_joined_types = with->shared->joined_types;
       with->shared->joined = NULL;
@@ -6978,8 +7134,13 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
       with->shared->joined_types = outer_joined_types;
     }
 
-    ast_free_unattached(fun_a);
-    ast_free_unattached(fun_b);
+    if(binders->keep)
+    {
+      binders->next_kept = with->shared->kept;
+      with->shared->kept = binders;
+    } else {
+      guard_binders_free(binders);
+    }
   }
 
   if(def_a != NULL)
@@ -13090,11 +13251,229 @@ static bool guard_names_typeparam(ast_t* type, ast_t* tps)
   return false;
 }
 
-// Whether it's known if `a` and `b` agree: they are the same tree, they have
-// been compared before, or a recursive alias got back to a pair of types that
-// is already being compared. If so, or if there isn't enough work left to
-// compare them, sets `res`. If not, sets `pair` to the entry for the two. That
-// uses one unit of work for each `nodes_per_work` nodes of the two types.
+// is_constructable for the type parameter `ref`, from the `a_tps` of its lambda
+// types if `use_a` is set, or else from the `b_tps`. A constraint can lead
+// through many others, and one comparison can need the same ones many times.
+//
+// If a type argument of an alias changes the constraint of a type parameter,
+// the method declares a copy that has the new one, and is_constructable goes by
+// that. So this doesn't need is_constructable_in.
+static bool guard_binder_constructable(guard_binder_ref_t ref, bool use_a)
+{
+  guard_binders_t* binders = ref.binders;
+  size_t count = ast_childcount(binders->a_tps);
+
+  if(binders->constructable == NULL)
+  {
+    binders->constructable = (uint8_t*)ponyint_pool_alloc_size(count * 2);
+    memset(binders->constructable, 0, count * 2);
+  }
+
+  uint8_t* found =
+    &binders->constructable[(use_a ? 0 : count) + (size_t)ref.index];
+
+  if(*found == 0)
+  {
+    ast_t* tps = use_a ? binders->a_tps : binders->b_tps;
+    *found = is_constructable(ast_childidx(tps, (size_t)ref.index)) ? 1 : 2;
+  }
+
+  return *found == 1;
+}
+
+// Whether the type parameter `r->to` can stand for `r->from`, going by what the
+// `a_tps` of their lambda types declare if `use_a` is set, or else the `b_tps`.
+static bool guard_renamed_typeparam(const guard_renamed_t* r, bool use_a,
+  same_tree_env_t* env, guard_agree_mode_t mode)
+{
+  if(guard_counts_lambda_calls(mode) &&
+    (guard_binder_constructable(r->to, use_a) !=
+    guard_binder_constructable(r->from, use_a)))
+    return false;
+
+  ast_t* to = use_a ? r->to.binders->a_tps : r->to.binders->b_tps;
+  ast_t* from = use_a ? r->from.binders->a_tps : r->from.binders->b_tps;
+  env->renaming->use_a = use_a;
+  return guard_same_tree_by(
+    ast_childidx(ast_childidx(to, (size_t)r->to.index), 1),
+    ast_childidx(ast_childidx(from, (size_t)r->from.index), 1), env);
+}
+
+// Whether `a` and `b`, inside the lambda types `binders`, are the pair `p`
+// except for which type parameters of lambda types they name. The constraints
+// of those have to match in the same way. A recursive alias can pass a type
+// parameter of its generic lambda type to itself. Each opening then has a new
+// lambda type, and the pair names the type parameter of that one. So it's a
+// different pair, even if it's the same tree. False if there isn't enough work
+// left to find out.
+//
+// If `b_tps` is `a_tps`, only the constraints of `a` count, because the types
+// in `b` name those type parameters.
+static bool guard_renamed_pair(ast_t* a, ast_t* b,
+  guard_binders_t* binders, const guard_pair_t* p,
+  const guard_agree_t* with, size_t* work)
+{
+  guard_renaming_t renaming = {p->binders, binders, true, NULL, NULL};
+  same_tree_env_t env = {NULL, &renaming};
+  bool same = guard_same_tree_by(a, p->a, &env);
+  renaming.use_a = false;
+  same = same && guard_same_tree_by(b, p->b, &env);
+
+  // The constraints can name more type parameters, which are added at the end.
+  for(guard_renamed_t* r = renaming.first; same && (r != NULL); r = r->next)
+  {
+    if(*work == 0)
+    {
+      same = false;
+      break;
+    }
+
+    (*work)--;
+
+    // A lambda type further in can have the same type parameters, but a
+    // constraint never refers to those.
+    renaming.to = r->to.binders;
+    renaming.from = r->from.binders;
+    same = guard_renamed_typeparam(r, true, &env, with->mode) &&
+      guard_renamed_typeparam(r, false, &env, with->mode);
+  }
+
+  while(renaming.first != NULL)
+  {
+    guard_renamed_t* next = renaming.first->next;
+    POOL_FREE(guard_renamed_t, renaming.first);
+    renaming.first = next;
+  }
+
+  return same;
+}
+
+typedef struct guard_hash_env_t
+{
+  guard_binders_t* binders;
+  bool use_a;
+} guard_hash_env_t;
+
+// For type_tree_hash_hooked. All type parameters of lambda types have the same
+// hash, because guard_renamed_pair can match one with another.
+static bool guard_hash_ref(ast_t* ref, size_t* result, void* env)
+{
+  guard_hash_env_t* in = (guard_hash_env_t*)env;
+  guard_binder_ref_t found = guard_find_binder(in->binders, ref, in->use_a);
+  *result = (found.binders != NULL) ? 1 :
+    ponyint_hash_ptr(typeparam_root((ast_t*)ast_data(ref)));
+  return true;
+}
+
+static size_t guard_finished_hash(ast_t* a, ast_t* b,
+  guard_binders_t* binders)
+{
+  guard_hash_env_t in = {binders, true};
+  type_tree_hook_t hook = {NULL, guard_hash_ref, &in};
+  size_t hash = type_tree_hash_hooked(a, &hook);
+  in.use_a = false;
+  return ponyint_hash_size((hash * 31) ^ type_tree_hash_hooked(b, &hook));
+}
+
+// The pair in `finished` that guard_renamed_pair matches with `a` and `b`, or
+// NULL. Two pairs that match can still have a different hash, for example
+// because of AST_FLAG_DEFAULT_TYPEARG. Then this doesn't find the pair, and
+// it's compared again.
+static guard_finished_t* guard_find_finished(ast_t* a, ast_t* b,
+  guard_binders_t* binders, const guard_agree_t* with)
+{
+  guard_shared_t* shared = with->shared;
+
+  if((shared->finished == NULL) ||
+    ((binders != NULL) && (shared->search == 0)))
+    return NULL;
+
+  size_t hash = guard_finished_hash(a, b, binders);
+  guard_finished_t* f = shared->finished[hash % GUARD_FINISHED_BUCKETS];
+
+  for(; f != NULL; f = f->next)
+  {
+    if(f->hash != hash)
+      continue;
+
+    if(guard_renamed_pair(a, b, binders, &f->types, with, &shared->search))
+      return f;
+
+    if((binders != NULL) && (shared->search > 0))
+      shared->search--;
+  }
+
+  return NULL;
+}
+
+static void guard_add_finished(const guard_pair_t* types, bool agree,
+  guard_shared_t* shared)
+{
+  if(shared->finished == NULL)
+  {
+    size_t size = GUARD_FINISHED_BUCKETS * sizeof(guard_finished_t*);
+    shared->finished = (guard_finished_t**)ponyint_pool_alloc_size(size);
+    memset(shared->finished, 0, size);
+  }
+
+  guard_finished_t* f = POOL_ALLOC(guard_finished_t);
+  memset(f, 0, sizeof(guard_finished_t));
+  f->types.a = ast_dup(types->a);
+  f->types.b = ast_dup(types->b);
+  f->types.binders = types->binders;
+  f->hash = guard_finished_hash(types->a, types->b, types->binders);
+  f->agree = agree;
+
+  guard_finished_t** bucket =
+    &shared->finished[f->hash % GUARD_FINISHED_BUCKETS];
+  f->next = *bucket;
+  *bucket = f;
+
+  if(agree)
+  {
+    f->older = shared->finished_agree;
+    shared->finished_agree = f;
+  }
+
+  // One that is kept has all of its outer ones kept too.
+  for(guard_binders_t* b = types->binders; (b != NULL) && !b->keep;
+    b = b->outer)
+    b->keep = true;
+}
+
+static void guard_finished_free(guard_finished_t* f)
+{
+  ast_free_unattached(f->types.a);
+  ast_free_unattached(f->types.b);
+  POOL_FREE(guard_finished_t, f);
+}
+
+// Drop the pairs in `finished` that agree and were added after `newest` (see
+// guard_finished_t).
+static void guard_drop_finished(guard_shared_t* shared,
+  guard_finished_t* newest)
+{
+  while(shared->finished_agree != newest)
+  {
+    guard_finished_t* f = shared->finished_agree;
+    shared->finished_agree = f->older;
+    guard_finished_t** link =
+      &shared->finished[f->hash % GUARD_FINISHED_BUCKETS];
+
+    while(*link != f)
+      link = &(*link)->next;
+
+    *link = f->next;
+    guard_finished_free(f);
+  }
+}
+
+// Whether it's known if `a` and `b` agree: they are the same tree, or
+// guard_renamed_pair finds that they are a pair that has been compared before
+// or, through a recursive alias, is already being compared. If it's known, or
+// if there isn't enough work left to compare them, sets `res`. If not, sets
+// `pair` to the entry for the two. That uses one unit of work for each
+// `nodes_per_work` nodes of the two types. guard_renamed_pair uses more.
 static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
   size_t nodes_per_work, guard_alias_pair_t* pair, guard_rel_t* res)
 {
@@ -13105,7 +13484,7 @@ static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
 
   // The result doesn't depend on the lambda types inside the innermost one
   // whose type parameters either type names.
-  const guard_binders_t* binders = with->binders;
+  guard_binders_t* binders = with->binders;
 
   while((binders != NULL) && !guard_names_typeparam(a, binders->a_tps) &&
     !guard_names_typeparam(b, binders->b_tps))
@@ -13115,19 +13494,23 @@ static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
 
   for(const guard_alias_pair_t* p = with->aliases; p != NULL; p = p->outer)
   {
-    if((binders == p->binders) && guard_same_tree(a, p->a, NULL) &&
-      guard_same_tree(b, p->b, NULL))
+    // An alias that only passes on type parameters of the same lambda types
+    // gets back to the same tree.
+    if((p->types.binders == binders) ?
+      (guard_same_tree(a, p->types.a, NULL) &&
+        guard_same_tree(b, p->types.b, NULL)) :
+      ((with->shared->search > 0) && guard_renamed_pair(a, b, binders,
+        &p->types, with, &with->shared->search)))
       return true;
 
     size++;
   }
 
-  bool equal;
+  guard_finished_t* f = guard_find_finished(a, b, binders, with);
 
-  if((binders == NULL) &&
-    type_pairs_find(&with->shared->known, a, b, &equal))
+  if(f != NULL)
   {
-    *res = equal ? GUARD_REL_YES : GUARD_REL_NO;
+    *res = f->agree ? GUARD_REL_YES : GUARD_REL_NO;
     return true;
   }
 
@@ -13137,7 +13520,7 @@ static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
     return true;
   }
 
-  *pair = (guard_alias_pair_t){a, b, binders, with->shared->known.equal,
+  *pair = (guard_alias_pair_t){{a, b, binders}, with->shared->finished_agree,
     with->aliases};
   return false;
 }
@@ -13146,13 +13529,16 @@ static bool guard_agreement_known(ast_t* a, ast_t* b, const guard_agree_t* with,
 static void guard_pair_compared(const guard_alias_pair_t* pair, guard_rel_t res,
   const guard_agree_t* with)
 {
-  type_pairs_t* known = &with->shared->known;
+  guard_shared_t* shared = with->shared;
 
   if(res != GUARD_REL_YES)
-    type_pairs_drop_equal(known, pair->agree);
+    guard_drop_finished(shared, pair->finished_agree);
 
-  if((pair->binders == NULL) && (res != GUARD_REL_INDETERMINATE))
-    type_pairs_add(known, pair->a, pair->b, res == GUARD_REL_YES);
+  // guard_find_finished can't find a pair inside lambda types any more if
+  // `search` is used up.
+  if((res != GUARD_REL_INDETERMINATE) &&
+    ((pair->types.binders == NULL) || (shared->search > 0)))
+    guard_add_finished(&pair->types, res == GUARD_REL_YES, shared);
 }
 
 // Whether every type of each list agrees with one of the other list.
@@ -13233,26 +13619,12 @@ static bool guard_opens_recursive(astlist_t* opened, guard_agree_mode_t mode)
   return false;
 }
 
-// Compares `b` with `a`. `swapped` is the context for that order, but without
-// `binders`. Those are for `a` and `b`, so this adds them the other way around.
-static guard_rel_t guard_types_agree_swapped(ast_t* a, ast_t* b,
-  const guard_binders_t* binders, const guard_agree_t* swapped,
-  pass_opt_t* opt)
-{
-  if(binders == NULL)
-    return guard_types_agree_rec(b, a, swapped, opt);
-
-  guard_binders_t b_and_a = {binders->b_tps, binders->a_tps, swapped->binders};
-  guard_agree_t inner = *swapped;
-  inner.binders = &b_and_a;
-  return guard_types_agree_swapped(a, b, binders->outer, &inner, opt);
-}
-
 static guard_shared_t guard_shared_start()
 {
   guard_shared_t shared;
   memset(&shared, 0, sizeof(guard_shared_t));
   shared.work = GUARD_WORK_LIMIT;
+  shared.search = GUARD_WORK_LIMIT / 10;
   return shared;
 }
 
@@ -13268,8 +13640,48 @@ static void guard_joined_free(guard_shared_t* shared)
 
 static void guard_shared_end(guard_shared_t* shared)
 {
-  type_pairs_free(&shared->known);
   guard_joined_free(shared);
+
+  if(shared->finished != NULL)
+  {
+    for(size_t i = 0; i < GUARD_FINISHED_BUCKETS; i++)
+    {
+      while(shared->finished[i] != NULL)
+      {
+        guard_finished_t* f = shared->finished[i];
+        shared->finished[i] = f->next;
+        guard_finished_free(f);
+      }
+    }
+
+    ponyint_pool_free_size(GUARD_FINISHED_BUCKETS * sizeof(guard_finished_t*),
+      shared->finished);
+  }
+
+  while(shared->kept != NULL)
+  {
+    guard_binders_t* binders = shared->kept;
+    shared->kept = binders->next_kept;
+    guard_binders_free(binders);
+  }
+}
+
+// For a comparison inside the one that `with` is for. It uses the work of that
+// one, but none of its pairs. End it with guard_shared_end_nested.
+static guard_shared_t guard_shared_start_nested(const guard_agree_t* with)
+{
+  guard_shared_t shared = guard_shared_start();
+  shared.work = with->shared->work;
+  shared.search = with->shared->search;
+  return shared;
+}
+
+static void guard_shared_end_nested(guard_shared_t* shared,
+  const guard_agree_t* with)
+{
+  with->shared->work = shared->work;
+  with->shared->search = shared->search;
+  guard_shared_end(shared);
 }
 
 // Whether a member of `members_a` and one of `members_b` don't agree in the
@@ -13280,11 +13692,15 @@ static guard_rel_t guard_one_is_strict(astlist_t* members_a,
 {
   // While a pair is compared, it counts as one that agrees. That can't be used
   // to find that two types don't agree, so start without such pairs.
-  guard_shared_t shared;
-  memset(&shared, 0, sizeof(guard_shared_t));
-  shared.work = with->shared->work;
-  guard_agree_t swapped = {with->b_tps, with->a_tps, NULL, NULL, &shared,
-    with->mode, NULL, with->require_coupled};
+  guard_shared_t shared = guard_shared_start_nested(with);
+
+  // In AGREE_NARROWED, `a_tps` and `b_tps` are the same list in each of
+  // `binders` (`rename_b` in guard_lambda_types_agree), so they also fit the
+  // swapped order.
+  pony_assert(with->mode == AGREE_NARROWED);
+  guard_agree_t swapped = {with->b_tps, with->a_tps, with->binders, NULL,
+    &shared, with->mode, NULL, with->require_coupled};
+
   guard_rel_t strict = GUARD_REL_NO;
 
   for(astlist_t* m = members_a; (m != NULL) && (strict != GUARD_REL_YES);
@@ -13293,14 +13709,13 @@ static guard_rel_t guard_one_is_strict(astlist_t* members_a,
     for(astlist_t* n = members_b; (n != NULL) && (strict != GUARD_REL_YES);
       n = astlist_next(n))
     {
-      guard_rel_t back = guard_types_agree_swapped(astlist_data(m),
-        astlist_data(n), with->binders, &swapped, opt);
+      guard_rel_t back = guard_types_agree_rec(astlist_data(n),
+        astlist_data(m), &swapped, opt);
       strict = guard_rel_or(strict, guard_rel_not(back));
     }
   }
 
-  with->shared->work = shared.work;
-  guard_shared_end(&shared);
+  guard_shared_end_nested(&shared, with);
   return strict;
 }
 
@@ -13337,7 +13752,7 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
     if(!guard_agreement_known(a, b, with, 1, &pair, &res))
     {
       guard_agree_t inner = *with;
-      inner.binders = pair.binders;
+      inner.binders = pair.types.binders;
       inner.aliases = &pair;
       res = guard_members_agree(members_a, members_b, &inner, opt);
       guard_pair_compared(&pair, res, with);
@@ -13523,7 +13938,7 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
     return GUARD_REL_NO;
 
   guard_agree_t inner = *with;
-  inner.binders = pair.binders;
+  inner.binders = pair.types.binders;
   inner.aliases = &pair;
 
   res = guard_types_agree_rec(unfold_a ? unfolded : a,
@@ -13696,43 +14111,6 @@ static ast_t* guard_join_tuples(ast_t* type, const guard_agree_t* with,
   return joined;
 }
 
-// Whether the unions `a` and `b` have the same members, in any order.
-static bool guard_same_members(ast_t* a, ast_t* b, const guard_agree_t* with)
-{
-  if((ast_id(a) != TK_UNIONTYPE) || (ast_id(b) != TK_UNIONTYPE))
-    return false;
-
-  astlist_t* members_a = NULL;
-  astlist_t* members_b = NULL;
-  astlist_t* owned = NULL;
-  astlist_t* seen_a = NULL;
-  astlist_t* seen_b = NULL;
-  guard_collect_members(a, TK_UNIONTYPE, with->mode, &members_a, &owned,
-    &seen_a);
-  guard_collect_members(b, TK_UNIONTYPE, with->mode, &members_b, &owned,
-    &seen_b);
-  bool same = astlist_length(members_a) == astlist_length(members_b);
-
-  // Each member is in its list only once.
-  for(astlist_t* m = members_a; same && (m != NULL); m = astlist_next(m))
-  {
-    same = false;
-
-    for(astlist_t* n = members_b; !same && (n != NULL); n = astlist_next(n))
-      same = guard_same_tree(astlist_data(m), astlist_data(n), with);
-  }
-
-  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
-    ast_free_unattached(astlist_data(o));
-
-  astlist_free(members_a);
-  astlist_free(members_b);
-  astlist_free(owned);
-  astlist_free(seen_a);
-  astlist_free(seen_b);
-  return same;
-}
-
 // guard_types_agree_rec if guard_joins_tuples, for two types of which at least
 // one is a union. This joins the equivalent tuples in each before it
 // compares them. A tuple keeps the aliases in it as they are written. So an
@@ -13747,11 +14125,6 @@ static guard_rel_t guard_unions_agree(ast_t* a, ast_t* b,
   if((joined_a == a) && (joined_b == b))
     return guard_compounds_agree(a, b, TK_UNIONTYPE, with, opt);
 
-  // This also ends the comparison of aliases that use each other twice at each
-  // level inside a generic lambda type. The results for those aren't kept.
-  if(guard_same_members(a, b, with))
-    return GUARD_REL_YES;
-
   // Aliases can lead to the same two unions on many paths, and a viewpoint of a
   // recursive alias can lead from two unions back to them. Two large unions
   // compare each member of one with each of the other, so a pair of members
@@ -13763,7 +14136,7 @@ static guard_rel_t guard_unions_agree(ast_t* a, ast_t* b,
     return res;
 
   guard_agree_t inner = *with;
-  inner.binders = pair.binders;
+  inner.binders = pair.types.binders;
   inner.aliases = &pair;
 
   if((ast_id(joined_a) == TK_UNIONTYPE) || (ast_id(joined_b) == TK_UNIONTYPE))
@@ -13980,10 +14353,8 @@ static bool guard_tp_constraints_coupled(ast_t* a_tp, ast_t* b_tp,
     return a_un == b_un;
 
   guard_coupled_pair_t pair = {a_tp, b_tp, with->coupled};
-  guard_shared_t local_shared = guard_shared_start();
-
-  if(with->require_coupled)
-    local_shared.work = with->shared->work;
+  guard_shared_t local_shared = with->require_coupled ?
+    guard_shared_start_nested(with) : guard_shared_start();
 
   guard_agree_t inner = *with;
   inner.aliases = NULL;
@@ -13994,9 +14365,10 @@ static bool guard_tp_constraints_coupled(ast_t* a_tp, ast_t* b_tp,
   guard_rel_t res = guard_types_agree_rec(ca, cb, &inner, opt);
 
   if(with->require_coupled)
-    with->shared->work = local_shared.work;
+    guard_shared_end_nested(&local_shared, with);
+  else
+    guard_shared_end(&local_shared);
 
-  guard_shared_end(&local_shared);
   return res == GUARD_REL_YES;
 }
 
@@ -14722,11 +15094,8 @@ guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
 {
   guard_rel_t rel = guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
 
-  if((rel == GUARD_REL_YES) &&
-    !viewpoint_same_declared_unsat_origins(a, b, opt))
-    return GUARD_REL_NO;
-
-  return rel;
+  return (rel == GUARD_REL_YES) ?
+    viewpoint_same_declared_unsat_origins(a, b, opt) : rel;
 }
 
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
@@ -14745,8 +15114,10 @@ guard_rel_t guard_equivalent_types_merge_as_written_3val(ast_t* a, ast_t* b,
 
   guard_rel_t agree = guard_types_agree_in(a, b, AGREE_MERGE_EQUIVALENT, opt);
 
+  // If ponyc can't tell whether the viewpoint origins are the same, the two
+  // stay separate types, as in viewpoint_erases_declared_unsat_origin.
   if((agree == GUARD_REL_NO) ||
-    viewpoint_same_declared_unsat_origins(a, b, opt))
+    (viewpoint_same_declared_unsat_origins(a, b, opt) == GUARD_REL_YES))
     return agree;
 
   return GUARD_REL_NO;

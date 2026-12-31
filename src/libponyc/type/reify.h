@@ -326,14 +326,20 @@ void reify_reduce_arrow_lefts(ast_t* type, pass_opt_t* opt);
  */
 bool type_written_same(ast_t* a, ast_t* b);
 
+/**
+ * Returns a copy of the method `ast`, without its body, with `typeargs` in
+ * place of `typeparams`. If `typeparams` are those of the method's type, the
+ * result declares no type parameter that `typeargs` mentions. It can declare
+ * renamed copies of the method's own type parameters. If `typeparams` are the
+ * method's own, nothing is renamed.
+ */
 ast_t* reify_method_def(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt);
 
 /**
- * reify_method_def, but the result declares none of the type parameters that
- * `other` mentions. If the method's own are among them, it declares renamed
- * copies. `other` is the type of the method that this one is compared with, or
- * a list of references to type parameters. It can be NULL.
+ * reify_method_def, but the result also declares none of the type parameters
+ * that `other` mentions. `other` is the type of the method that this one is
+ * compared with, or a list of references to type parameters. It can be NULL.
  */
 ast_t* reify_method_def_apart(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   ast_t* other, pass_opt_t* opt);
@@ -495,6 +501,10 @@ ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
 ast_t* deferred_reify_constraint(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
 
+/**
+ * reify_method_def for `deferred`. The result declares no type parameter that
+ * the type arguments or the `thistype` of `deferred` mention.
+ */
 ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
 

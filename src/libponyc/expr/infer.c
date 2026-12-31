@@ -3922,8 +3922,8 @@ static bool typeargs_agree(ast_t* typearg, ast_t* other, pass_opt_t* opt)
   if(type_same_tree(typearg, other))
     return true;
 
-  // TODO(#9620): This has no answer for some types that are the same, so having
-  // no answer can't count as a difference yet.
+  // TODO(#9557): If ponyc can't tell, record that in the caller's
+  // call->questions instead of returning true.
   return is_eqtype_exact(typearg, other, NULL, opt) &&
     (guard_equivalent_types_merge_3val(typearg, other, opt) != GUARD_REL_NO);
 }
