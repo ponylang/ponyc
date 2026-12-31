@@ -207,9 +207,9 @@ given seed would produce.
 ## Property-Based Testing
 
 PonyTest includes property-based testing. A property test generates random
-inputs and verifies that a property holds for all of them. When a property
-fails, the failing input is automatically shrunk to a minimal reproducing
-case.
+inputs and verifies that a property holds for all of them. When a generated
+input fails and the generator recorded choices, PonyTest searches for a
+smaller input that reproduces the failure.
 
 ### Standalone property
 
@@ -254,6 +254,45 @@ class iso _MyTest is UnitTest
 `Property4[T1, T2, T3, T4]` test properties with multiple generated
 arguments. Corresponding `for_all2`, `for_all3`, and `for_all4` methods
 are available on `TestHelper`.
+
+### Fixed inputs
+
+Use `fixed_inputs` when a property must check specific values on every
+run. For example, check the empty list, a single element and a list
+with a repeated value before generating random lists.
+
+```pony
+fun tag tests(test: PonyTest) =>
+  test.property(_ListReverseProperty
+    where fixed_inputs = recover iso
+      [as Array[USize]: Array[USize]; [as USize: 1]; [as USize: 2; 1; 2]]
+    end)
+```
+
+For inline properties, pass the inputs with the function. Supply one
+tuple per call when the property takes several arguments.
+
+```pony
+let bytes = recover val Generators.u8() end
+h.for_all2[U8, U8](bytes, bytes)(
+  {(x, y, ph) => ph.assert_eq[U8](x.min(y), y.min(x)) }
+  where fixed_inputs = recover iso [as (U8, U8): (0, 255); (42, 42)] end)?
+```
+
+PonyTest consumes the isolated array and can empty it. Keep any data
+the property needs to inspect separate from this array. Mutable inputs
+can share state, so a change to one input can affect a later call.
+
+PonyTest replays saved failures first. It then checks each fixed input
+in order, including duplicates and values outside the generator's range.
+Finally, it generates the full number of random samples. Set
+`num_samples` to zero to skip random generation.
+
+The first failing fixed input stops the test, even in multi-failure mode.
+PonyTest reports the position (starting at 1) and shows the value when
+possible. Otherwise it shows the input's identity. PonyTest does not
+shrink or save fixed inputs. Only generated samples contribute to
+statistics, coverage and targeting.
 
 ### Stateful properties
 
@@ -489,12 +528,17 @@ actor PonyTest
     _all_tests_applied()
 
   fun tag property[T](prop: Property[T] iso,
-    name': (String | None) = None)
+    name': (String | None) = None,
+    fixed_inputs: (Array[T] iso | None) = None)
   =>
     """
-    Register a property test.
+    Register a property test. After replaying stored failures, PonyTest
+    checks each value in `fixed_inputs` in order before generating samples.
+    A fixed input can be outside the generator's range. The first fixed
+    input that fails stops the test. See the package documentation for
+    examples and the effect on statistics.
     """
-    this(_PropertyTest[T](consume prop, name'))
+    this(_PropertyTest[T](consume prop, name', consume fixed_inputs))
 
   fun tag stateful_property[S, M, Cmd: Stringable val](
     prop: StatefulProperty[S, M, Cmd] iso,

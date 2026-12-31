@@ -4,6 +4,7 @@ interface ref _PropertyExecution
   """
   Non-generic interface for property execution, driven by _TestRunner.
   """
+  fun ref run_fixed_input(h: PropertyHelper): (USize | None)
   fun ref run_sample(h: PropertyHelper)
   fun ref last_sample_passed(): Bool
   fun timeout(): U64
@@ -66,13 +67,32 @@ class ref _PropertyExec[T] is _PropertyExecution
   var _regressions: Array[Array[_Choice val] val] val =
     recover val Array[Array[_Choice val] val] end
   var _regression_idx: USize = 0
+  let _fixed_inputs: (Array[T] | None)
+  var _fixed_count: USize = 0
 
   new create(
     prop: Property[T] iso,
     params: PropertyParams,
     logger: TestHelper,
-    env: Env)
+    env: Env,
+    fixed_inputs: (Array[T] iso | None) = None)
   =>
+    // An input can refer to the supplied array. Keep the remaining
+    // calls separate so the property cannot clear or reorder them.
+    let source: (Array[T] | None) = consume fixed_inputs
+    _fixed_inputs =
+      match source
+      | let inputs: Array[T] if inputs.size() > 0 =>
+        iftype T <: #alias then
+          inputs.reverse()
+        else
+          let pending = Array[T](inputs.size())
+          while inputs.size() > 0 do
+            try pending.push(inputs.pop()?) else _Unreachable() end
+          end
+          pending
+        end
+      end
     _prop = consume prop
     _params = params
     _logger = logger
@@ -152,6 +172,24 @@ class ref _PropertyExec[T] is _PropertyExecution
     // arrive as deferred `fail` behaviors after this method returns.
     // The runner defers and calls `clear_regression` if no failure
     // arrived.
+
+  fun ref run_fixed_input(h: PropertyHelper): (USize | None) =>
+    match _fixed_inputs
+    | let inputs: Array[T] =>
+      if inputs.size() == 0 then return None end
+      var arg: T =
+        try
+          inputs.pop()?
+        else
+          _Unreachable()
+          return None
+        end
+      (arg, _sample_repr) = _Stringify.apply[T](consume arg)
+      _fixed_count = _fixed_count + 1
+      _pass = true
+      try _prop.property(consume arg, h)? else _pass = false end
+      _fixed_count
+    end
 
   fun ref run_sample(h: PropertyHelper) =>
     _has_error = false

@@ -475,8 +475,9 @@ class val TestHelper
     : ForAll[T]
   =>
     """
-    Run an inline property check with one generated argument.
+    Run an inline property check with one argument.
     Pass `params` to override the default `PropertyParams`.
+    Supply `fixed_inputs` when you call the returned checker.
     """
     ForAll[T](gen, this, params)
 
@@ -487,8 +488,9 @@ class val TestHelper
     : ForAll2[T1, T2]
   =>
     """
-    Run an inline property check with two generated arguments.
+    Run an inline property check with two arguments.
     Pass `params` to override the default `PropertyParams`.
+    Supply `fixed_inputs` when you call the returned checker.
     """
     ForAll2[T1, T2](gen1, gen2, this, params)
 
@@ -500,8 +502,9 @@ class val TestHelper
     : ForAll3[T1, T2, T3]
   =>
     """
-    Run an inline property check with three generated arguments.
+    Run an inline property check with three arguments.
     Pass `params` to override the default `PropertyParams`.
+    Supply `fixed_inputs` when you call the returned checker.
     """
     ForAll3[T1, T2, T3](gen1, gen2, gen3, this, params)
 
@@ -514,8 +517,9 @@ class val TestHelper
     : ForAll4[T1, T2, T3, T4]
   =>
     """
-    Run an inline property check with four generated arguments.
+    Run an inline property check with four arguments.
     Pass `params` to override the default `PropertyParams`.
+    Supply `fixed_inputs` when you call the returned checker.
     """
     ForAll4[T1, T2, T3, T4](gen1, gen2, gen3, gen4, this, params)
 

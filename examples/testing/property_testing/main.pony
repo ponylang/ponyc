@@ -7,7 +7,10 @@ actor \nodoc\ Main is TestList
   new make() => None
 
   fun tag tests(test: PonyTest) =>
-    test.property(_ListReverseProperty)
+    test.property(_ListReverseProperty
+      where fixed_inputs = recover iso
+        [as Array[USize]: Array[USize]; [as USize: 1]; [as USize: 2; 1; 2]]
+      end)
     test.property(_ListReverseOneProperty)
     test(_ListReverseMultipleProperties)
     test.property(_CustomClassFlatMapProperty)

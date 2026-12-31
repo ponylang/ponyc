@@ -15,9 +15,15 @@ class ForAll[T]
     _helper = h
     _params = params'
 
-  fun ref apply(prop: {(T, PropertyHelper) ?} val) ? =>
+  fun ref apply(
+    prop: {(T, PropertyHelper) ?} val,
+    fixed_inputs: (Array[T] iso | None) = None)
+    ?
+  =>
     """
-    Run `prop` against generated samples from this generator.
+    Check `fixed_inputs` in order before generating samples for `prop`.
+    Each value supplies the argument for one call.
+    See `PonyTest.property` for the order of checks and failure handling.
     """
     _PropertyTest[T](
       object iso is Property[T]
@@ -30,6 +36,7 @@ class ForAll[T]
         fun ref property(arg1: T, h: PropertyHelper) ? =>
           prop(consume arg1, h)?
       end
+      where fixed_inputs = consume fixed_inputs
     ).apply(_helper)?
 
 class ForAll2[T1, T2]
@@ -52,9 +59,15 @@ class ForAll2[T1, T2]
     _helper = h
     _params = params'
 
-  fun ref apply(prop: {(T1, T2, PropertyHelper) ?} val) ? =>
+  fun ref apply(
+    prop: {(T1, T2, PropertyHelper) ?} val,
+    fixed_inputs: (Array[(T1, T2)] iso | None) = None)
+    ?
+  =>
     """
-    Run `prop` against generated samples from these generators.
+    Check `fixed_inputs` in order before generating samples for `prop`.
+    Each tuple supplies all 2 arguments for one call.
+    See `PonyTest.property` for the order of checks and failure handling.
     """
     _PropertyTest[(T1, T2)](
       object iso is Property2[T1, T2]
@@ -65,6 +78,7 @@ class ForAll2[T1, T2]
         fun ref property2(arg1: T1, arg2: T2, h: PropertyHelper) ? =>
           prop(consume arg1, consume arg2, h)?
       end
+      where fixed_inputs = consume fixed_inputs
     ).apply(_helper)?
 
 class ForAll3[T1, T2, T3]
@@ -90,9 +104,15 @@ class ForAll3[T1, T2, T3]
     _helper = h
     _params = params'
 
-  fun ref apply(prop: {(T1, T2, T3, PropertyHelper) ?} val) ? =>
+  fun ref apply(
+    prop: {(T1, T2, T3, PropertyHelper) ?} val,
+    fixed_inputs: (Array[(T1, T2, T3)] iso | None) = None)
+    ?
+  =>
     """
-    Run `prop` against generated samples from these generators.
+    Check `fixed_inputs` in order before generating samples for `prop`.
+    Each tuple supplies all 3 arguments for one call.
+    See `PonyTest.property` for the order of checks and failure handling.
     """
     _PropertyTest[(T1, T2, T3)](
       object iso is Property3[T1, T2, T3]
@@ -104,6 +124,7 @@ class ForAll3[T1, T2, T3]
         fun ref property3(arg1: T1, arg2: T2, arg3: T3, h: PropertyHelper) ? =>
           prop(consume arg1, consume arg2, consume arg3, h)?
       end
+      where fixed_inputs = consume fixed_inputs
     ).apply(_helper)?
 
 class ForAll4[T1, T2, T3, T4]
@@ -132,9 +153,15 @@ class ForAll4[T1, T2, T3, T4]
     _helper = h
     _params = params'
 
-  fun ref apply(prop: {(T1, T2, T3, T4, PropertyHelper) ?} val) ? =>
+  fun ref apply(
+    prop: {(T1, T2, T3, T4, PropertyHelper) ?} val,
+    fixed_inputs: (Array[(T1, T2, T3, T4)] iso | None) = None)
+    ?
+  =>
     """
-    Run `prop` against generated samples from these generators.
+    Check `fixed_inputs` in order before generating samples for `prop`.
+    Each tuple supplies all 4 arguments for one call.
+    See `PonyTest.property` for the order of checks and failure handling.
     """
     _PropertyTest[(T1, T2, T3, T4)](
       object iso is Property4[T1, T2, T3, T4]
@@ -159,4 +186,5 @@ class ForAll4[T1, T2, T3, T4]
             consume arg4,
             h)?
       end
+      where fixed_inputs = consume fixed_inputs
     ).apply(_helper)?

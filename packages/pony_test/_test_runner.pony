@@ -32,6 +32,7 @@ actor _TestRunner
     Array[_PropertyExecution iso]
   var _property_phase: _PropertyPhase val = _PropertyIdle
   var _prop_sample_id: U64 = 0
+  var _fixed_input: (USize | None) = None
   embed _prop_actions: Set[String] = Set[String]
   var _prop_sample_pass: Bool = true
   var _prop_explicit: Bool = false
@@ -346,6 +347,10 @@ actor _TestRunner
     end
 
     _log("Test timed out without completing", false)
+    match (_fixed_input, _property_exec)
+    | (let n: USize, let exec: _PropertyExecution) =>
+      _log(_fixed_failure(n, exec), false)
+    end
     for action in _expect_actions.values() do
       _log("Action never completed: " + action, false)
     end
@@ -426,11 +431,16 @@ actor _TestRunner
         else _SyncRegressionReplay
         end
       let helper = _sample_helper()
-      if exec.check_regression(helper) then
-        _property_sample_done(_prop_sample_id)
-      else
-        _run_property_sample(exec, helper)
+      // Fixed inputs and stored failures both run outside the random
+      // sample budget and skip statistics, targeting and shrinking.
+      if not exec.check_regression(helper) then
+        _fixed_input = exec.run_fixed_input(helper)
+        if _fixed_input is None then
+          _run_property_sample(exec, helper)
+          return
+        end
       end
+      _property_sample_done(_prop_sample_id)
     end
 
   fun _sample_helper(): PropertyHelper =>
@@ -517,14 +527,25 @@ actor _TestRunner
     _log(msg, false)
     _complete_test(false)
 
+  fun _fixed_failure(n: USize, exec: _PropertyExecution): String =>
+    "Property failed for fixed input " + n.string() + ": " + exec.sample_repr()
+
   fun ref _finish_regression_replay(exec: _PropertyExecution) =>
-    if not _prop_sample_pass then
-      _abort_property(
-        "Stored regression still fails for \"" + _test.name() +
-          "\": " + exec.regression_repr())
-      return
+    match _fixed_input = None
+    | let n: USize =>
+      if (not _prop_sample_pass) or (not exec.last_sample_passed()) then
+        _abort_property(_fixed_failure(n, exec))
+        return
+      end
+    else
+      if not _prop_sample_pass then
+        _abort_property(
+          "Stored regression still fails for \"" + _test.name() +
+            "\": " + exec.regression_repr())
+        return
+      end
+      exec.clear_regression()
     end
-    exec.clear_regression()
     if _property_phase is _AsyncRegressionReplay then
       _property_phase = _AsyncSampling
       _next_property_sample()
