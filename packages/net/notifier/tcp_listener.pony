@@ -4,7 +4,7 @@ use net = ".."
 actor TCPListener is net.TCPListenerActor
   """
   A TCP listener actor driven by a
-  [`TCPListenNotify`](/net/notifier-TCPListenNotify/).
+  [`TCPListenNotify`](net-notifier-TCPListenNotify.md).
 
   Wraps `TCPListener` and `TCPListenerActor` into a single
   actor. When a client connects, the listener asks the notifier for a

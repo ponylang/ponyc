@@ -3,7 +3,7 @@ use net = ".."
 actor UDPSocket is (net.UDPSocketActor & net.UDPLifecycleEventReceiver)
   """
   A UDP socket actor driven by a
-  [`UDPSocketNotify`](/net/notifier-UDPSocketNotify/).
+  [`UDPSocketNotify`](net-notifier-UDPSocketNotify.md).
 
   Wraps the net package's `UDPSocket` class, `UDPSocketActor` trait, and
   `UDPLifecycleEventReceiver` trait into a single actor.

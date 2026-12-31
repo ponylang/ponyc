@@ -43,3 +43,16 @@ Hello, Ryan.
 $ ./helloworld
 Hello, world.
 ```
+
+## Build the documentation with Starlight
+
+Run these commands from this directory with `pony-doc`, Node.js 22.23.4 or later, and npm on your path.
+
+```sh
+pony-doc --backend starlight .
+cd helloworld-starlight
+npm install
+npm run dev
+```
+
+Open the local URL that Astro prints. Select the `helloworld` module. Follow `Main.create` to the constructor, then follow its source link to the line that declares it.

@@ -44,6 +44,12 @@ class \nodoc\ _TestPagesOfSimilarPackages is UnitTest
       _check_page(h, pages, uses, "of_slash", "With a slash.")?
       _check_page(h, pages, uses, "of_dash", "With a dash.")?
 
+      doc.StarlightBackend.generate(docs, output, false)?
+      let root = output.join(docs.name + "-starlight")?
+      let content = root.join("src")?.join("content")?.join("docs")?
+      _check_page(h, content, uses, "of_slash", "With a slash.")?
+      _check_page(h, content, uses, "of_dash", "With a dash.")?
+
       doc.InfoBackend.generate(docs, output, false)?
       let info = _InfoTestHelper.read_file(output, docs.name + ".info")?
       for mod in docs.modules.values() do
