@@ -132,6 +132,14 @@ class _Markdown
     end
 
     content.append(
+      _links.implementors(
+        entity,
+        include_private,
+        "#### Known implementors\n\n",
+        "* ",
+        "\n---\n\n"))
+
+    content.append(
       _render_methods(
         entity.constructors,
         "Constructors",

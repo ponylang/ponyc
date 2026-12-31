@@ -5,21 +5,44 @@ class val DocProgram
   """
   let name: String
   let modules: Array[DocModule] val
+  let _matches: _Matches
   let _context: (_Library | None)
 
   new val create(name': String, modules': Array[DocModule] val) =>
+    _matches = _Matches
     _context = None
     name = name'
     modules = modules'
 
-  new val _library(
+  new val _extracted(
     name': String,
     modules': Array[DocModule] val,
-    project: _Library)
+    project: (_Library | None),
+    matches: _Matches)
   =>
+    _matches = matches
     _context = project
     name = name'
     modules = modules'
+
+  fun implementors(tqfn: String): Array[DocEntity] val =>
+    """
+    Return the documented types that implement this trait or interface.
+    Pass the declaration's `DocEntity.tqfn`. The result follows module and
+    type order. The compiler ignores the capabilities of the two types.
+    A match for one set of type arguments suffices. For example, a type
+    that matches `Get[U32]` appears under `Get[A]`.
+
+    The compiler can miss a match if it cannot infer type arguments
+    or reaches its work limit.
+
+    `Extractor.compile` builds this index. `Extractor.apply` and
+    `DocProgram.create` leave it empty. For an unknown name,
+    `implementors` returns an empty array.
+    """
+    _matches(tqfn)
+
+  fun _index(): _Matches => _matches
 
   fun _project(): (_Library | None) => _context
 

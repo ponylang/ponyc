@@ -170,12 +170,9 @@ actor Main
         end
       end
 
-    match \exhaustive\ ast.Compiler.compile(
-      target_fp where module_search_paths = module_paths,
-      limit = ast.PassTraits)
-    | let program: ast.Program val =>
-      // Extract documentation IR
-      let doc_program = Extractor._extract(program, include_private, project)
+    match \exhaustive\ Extractor._compile(
+      target_fp, include_private, module_paths, project)
+    | let doc_program: DocProgram =>
       let output_fp = FilePath(file_auth, output_dir_path)
       if project isnt None then
         if doc_program.modules.size() == 0 then

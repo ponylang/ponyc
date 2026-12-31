@@ -33,6 +33,7 @@ actor \nodoc\ Main is TestList
     test(_TestExternal)
     test(_TestStarlight)
     test(_TestStarlightPrivateMembers)
+    test(_TestImplementors)
     test(_TestStarlightWriteFailure)
 
     // EntityKind tests

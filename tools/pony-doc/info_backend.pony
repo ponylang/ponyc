@@ -347,6 +347,10 @@ primitive InfoBackend is Backend
           include_private))
     end
 
+    result.append(
+      links.implementors(
+        entity, include_private, "Known implementors\n\n", "  ", "\n"))
+
     // Member sections
     result.append(
       _render_methods(

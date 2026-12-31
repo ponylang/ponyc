@@ -36,7 +36,7 @@ Multiple definitions of the same method distinguished by `iftype` guards on type
 
 ### [ephemeral-capability-sets](language-features/ephemeral-capability-sets/)
 
-Moves values through a generic `Stack` and `Collect` that have the capability set `#any*` in their constraints. They work for a `Page iso^`, which nothing else refers to, and for a shared `Page val`. Shows where a type can be `A`, where it has to be `A!`, and the type alias that gives the type of a consumed `A!`.
+Moves values through a generic `Stack` and `Collect` that have the capability set `#any*` in their constraints. They work for a `Page iso^`, which nothing else refers to, and for a shared `Page val`. Shows where a type can be `A`, where it has to be `A!`, and the type alias that gives the type of a consumed `A!`. Run `pony-doc --external omit` in `language-features/ephemeral-capability-sets` to find both implementations of `Source`.
 
 ### [capability-set-constraints](language-features/capability-set-constraints/)
 

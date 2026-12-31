@@ -10,13 +10,19 @@ primitive _Targets
         for e in mod.private_types.values() do pages.set(e.tqfn) end
       end
     end
-    _Pages(consume pages, program._project())
+    _Pages(consume pages, program._project(), program._index())
 
 class val _Pages
+  let implementors: _Matches
   let _library: (_Library | None)
   let _pages: Set[String] val
 
-  new val create(pages: Set[String] val, library: (_Library | None)) =>
+  new val create(
+    pages: Set[String] val,
+    library: (_Library | None),
+    matches: _Matches)
+  =>
+    implementors = matches
     _library = library
     _pages = pages
 
@@ -99,6 +105,50 @@ class val _PageLinks is LinkFormat
       end
     end
     name
+
+  fun implementors(
+    entity: DocEntity box,
+    include_private: Bool,
+    heading: String,
+    bullet: String,
+    ending: String)
+    : String
+  =>
+    let result = recover iso String end
+    for e in pages.implementors(entity.tqfn).values() do
+      if (not include_private) and Filter.is_private(e.name) then continue end
+      if not pages.local(e.tqfn) then continue end
+      if result.size() == 0 then result.append(heading) end
+      result
+        .> append(bullet)
+        .> append(_implementor_link(e.tqfn))
+        .> push('\n')
+    end
+    if result.size() > 0 then result.append(ending) end
+    consume result
+
+  fun _implementor_link(tqfn: String): String =>
+    if _format is InfoLinkFormat then
+      // A colon ends the label in an Info cross-reference.
+      let label: String = tqfn.clone() .> replace(":", "-")
+      InfoLinkFormat.link(label, tqfn)
+    else
+      // Both sites need a URL here, even for a directory such as a#b.
+      _StarlightLinks.link(_label(tqfn), tqfn)
+    end
+
+  fun _label(name: String): String =>
+    // A directory name can contain Markdown punctuation.
+    let result = recover iso String(name.size()) end
+    for c in name.values() do
+      match c
+      | '\\' | '[' | ']' | '*' | '_' | '`' | '~' => result.push('\\')
+      | '<' => result.append("&lt;"); continue
+      | '&' => result.append("&amp;"); continue
+      end
+      result.push(c)
+    end
+    consume result
 
   fun open_bracket(): String => _format.open_bracket()
   fun close_bracket(): String => _format.close_bracket()
