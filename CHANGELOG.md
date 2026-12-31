@@ -1094,6 +1094,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Use box for this when calling a fun box method on a non-ephemeral trn ([PR #9577](https://github.com/ponylang/ponyc/pull/9577))
 - Reject matching empty interfaces against unconstrained or bare capability-set type parameters that can be unsafe tuples ([PR #9547](https://github.com/ponylang/ponyc/pull/9547))
 - Change how `ListNode` and `Iter` take an optional value ([PR #9625](https://github.com/ponylang/ponyc/pull/9625))
+- Give an error when `ponyc` can't decide whether to remove a `this->` ([PR #9674](https://github.com/ponylang/ponyc/pull/9674))
 
 ## [0.78.2] - 2026-11-12
 
