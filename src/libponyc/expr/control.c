@@ -4212,7 +4212,8 @@ bool expr_recover(pass_opt_t* opt, ast_t* ast)
     return true;
   }
 
-  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL };
+  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL,
+    false };
   ast_t* r_type = recover_type_checked(type, ast_id(cap), ast, opt, &refused);
 
   if(r_type == NULL)
@@ -4221,6 +4222,12 @@ bool expr_recover(pass_opt_t* opt, ast_t* ast)
     {
       typeparam_error_refused_cap(opt, NULL, ast, expr,
         "recover to capability", "on", &refused, type);
+    } else if(refused.undecided_union) {
+      ast_error(opt->check.errors, ast, "can't recover this: ponyc can't tell "
+        "whether a union in %s has a member that is a subtype of another one",
+        ast_print_type(type, opt->strtab));
+      ast_error_continue(opt->check.errors, expr,
+        "write the capability to recover to");
     } else {
       ast_error(opt->check.errors, ast, "can't recover to this capability");
       ast_error_continue(opt->check.errors, expr, "expression type is %s",

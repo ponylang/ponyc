@@ -943,3 +943,41 @@ primitive AL21Run
     else
       out.push(label, "wrong type")
     end
+
+// A value of type (AL22Sub ref | AL22Super box) is always an AL22Super box.
+trait AL22Super
+  fun box m(x: U8 = 1, y: U8 = 2): String =>
+    x.string() + "-" + y.string()
+
+class AL22Sub is AL22Super
+  let n: U8 = 7
+  fun box m(y: U8 = 3, x: U8 = 4): String =>
+    y.string() + "/" + x.string()
+
+actor AL22Actor
+  be take(x: (AL22Sub ref | AL22Sub tag), collector: _Collector,
+    same: AL22Sub tag)
+  =>
+    collector.record(3, "union-that-can-be-sent", (x is same).string())
+
+primitive AL22Run
+  fun apply(collector: _Collector, out: _SyncOut) =>
+    let label = "method-of-union-with-redundant-member"
+    let c: (AL22Sub ref | AL22Super box) = AL22Sub
+    out.push(label, c.m(where y = 5) + " " + (c~m(where y = 5))())
+    out.push(label, (c.>m(where y = 5) is c).string())
+
+    // Only an alias of this one has a member that includes the other one.
+    let t: (AL22Sub ref | AL22Super trn) = AL22Sub
+    out.push(label, (t~m(where y = 6))())
+
+    let pair: (AL22Sub val, AL22Sub val) =
+      recover
+        let u: (AL22Sub ref | AL22Sub box) = AL22Sub
+        (u, u)
+      end
+    out.push("recover-union-with-redundant-member",
+      (pair._1.n + pair._2.n).string())
+
+    let sub: AL22Sub = AL22Sub
+    AL22Actor.take(sub, collector, sub)

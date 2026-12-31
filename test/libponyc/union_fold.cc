@@ -104,6 +104,13 @@ protected:
     return
       "class C\n"
       "  fun tag id() => None\n"
+      "  fun ref n[A: Any val](x: U8, z: U8 = 1) => None\n"
+      "  fun val v(x: U8) => None\n"
+      "class More\n"
+      "  fun ref n[A: Any val](x: U8, z: U8 = 1) => None\n"
+      "class Most is Super2\n"
+      "  fun box m(x: U8 = 1, z: U8 = 2): U8 => x\n"
+      "class D\n"
       "class Holds[A]\n"
       "  new create(x: A) => None\n"
       "primitive Two\n"
@@ -113,6 +120,19 @@ protected:
       "type Wide is (U8, (U16 | U32))\n"
       "type Unused[X, Z] is (None | {(X): Array[Unused[X, Z]]})\n"
       "type Generic[X, Z] is (None | {[Y](Y): Array[Generic[Y, Z]]})\n"
+      "trait Super\n"
+      "  fun box m(x: U8 = 1): U8 => x\n"
+      "  be b(x: U8 = 1) => None\n"
+      "class Sub is Super2\n"
+      "  fun box m(w: U8 = 1): U8 => w\n"
+      "trait Super2\n"
+      "  fun box m(x: U8 = 1): U8 => x\n"
+      "actor ActorSub is Super\n"
+      "  be b(w: U8 = 1) => None\n"
+      "type SubOrSuper is (Sub ref | Super2 box)\n"
+      "type SubOrSuperBox is (Sub box | Super2 box)\n"
+      "primitive Make\n"
+      "  fun apply[A: Any #any*](): A => apply[A]()\n"
       "interface Grow1[T]\n"
       "  fun f(): Grow1[Array[T] val]\n"
       "interface Grow2[T] is Grow1[T]\n"
@@ -1185,6 +1205,152 @@ TEST_F(UnionFoldTest, MemberThatARecursiveAliasMakesRedundant)
 
   for(const method_case_t& c : cases)
     DO(check_method(c));
+}
+
+
+// Without a capability in the source, only what a value can be counts.
+TEST_F(UnionFoldTest, RecoverOfAUnion)
+{
+  static const local_case_t cases[] =
+  {
+    // A union that can be sent stays. The local then drops the C trn^.
+    { "", "let y = recover Make[(C ref | C tag)]() end", "(C ref | C tag)" },
+    { "", "let y = recover Make[(C val | C val)]() end", "(C val | C val)" },
+    { "", "let y = recover Make[(C trn^ | C val)]() end", "C val" },
+
+    { "", "let y = recover Make[(C ref | C box | None)]() end",
+      "(C val | None val)" },
+    { "", "let y = recover Make[(Sub box | Super2 box)]() end", "Super2 val" },
+    { "", "let y = recover Make[SubOrSuperBox]() end", "Super2 val" },
+    { "", "let y = recover Make[((C ref, C ref) | (C box, C box))]() end",
+      "(C val, C val)" },
+    { "", "let y = recover Make[((C ref, C ref) | (C box, C box) | D ref)]() "
+      "end", "((C val, C val) | D iso)" },
+
+    // A capability in the source applies to each member.
+    { "", "let y = recover val Make[(Sub box | Super2 box)]() end",
+      "(Sub val | Super2 val)" },
+    { "", "let y = recover val Make[(C ref | C box)]() end", "C val" },
+    { "", "let y = recover val Make[(Grow2[U8] ref | Grow1[U8] ref)]() end",
+      "(Grow2[U8 val] val | Grow1[U8 val] val)" },
+
+    // A union is one element of a tuple.
+    { "", "let y = recover (Make[(C ref | D ref)](), U8(1)) end",
+      "((C iso | D iso), U8 val)" },
+    { "", "let y = recover (Make[(C ref | C tag)](), Make[D ref]()) end",
+      "((C ref | C tag), D iso)" },
+    { "", "let y = recover (Make[(C ref | C box)](), Make[D box]()) end",
+      "(C val, D val)" },
+    { "", "let y = recover ((Make[(C ref | D ref)](), U8(1)), U8(2)) end",
+      "(((C iso | D iso), U8 val), U8 val)" },
+    { "", "let y = recover iso (Make[(C ref | D ref)](), Make[D iso^]()) end",
+      "((C iso | D iso), D iso)" },
+    { "", "let y = recover trn (Make[(C ref | D ref)](), Make[D iso^]()) end",
+      "((C trn | D trn), D trn)" }
+  };
+
+  for(const local_case_t& c : cases)
+    DO(check_local(c));
+
+  static const char* const refused = "can't recover to this capability";
+  static const method_case_t errors[] =
+  {
+    // Both elements can have the same object.
+    { "  fun f() => recover (Make[(C ref | D ref)](), Make[C ref]()) end\n",
+      refused },
+    { "  fun f() => recover (Make[(C ref | D box)](), Make[C box]()) end\n",
+      refused },
+    { "  fun f() => recover (Make[(D box | C ref)](), Make[C box]()) end\n",
+      refused },
+    { "  fun f[A: C #alias]() =>\n"
+      "    recover (Make[(C ref | D ref)](), Make[A]()) end\n", refused },
+    { "  fun f() => recover (Make[(C ref | D ref)](), Make[(C ref | D ref)]())"
+      " end\n", refused },
+
+    // These compile, or can't be decided.
+    { "  fun f[A: C #send]() =>\n"
+      "    recover (Make[(C ref | D ref)](), Make[A]()) end\n", NULL },
+    { "  fun f[A: Any ref](): Any val => recover Make[(A | Any box)]() end\n",
+      NULL },
+    { "  fun f() => recover Make[(Grow2[U8] ref | Grow1[U8] ref)]() end\n",
+      "can't recover this: ponyc can't tell whether" },
+    { "  fun f() =>\n"
+      "    recover (Make[(Grow2[U8] ref | Grow1[U8] ref)](), U8(1)) end\n",
+      "ponyc can't tell whether a union in ((Grow2[U8 val] ref | " }
+  };
+
+  for(const method_case_t& c : errors)
+    DO(check_method(c));
+}
+
+
+// Rec has a C tag, so it includes a C ref or a C box next to it.
+TEST_F(UnionFoldTest, ValueOfARecursiveAliasAndARedundantMember)
+{
+  static const char* const methods[] =
+  {
+    "class A\n  new val create(x: @) => None\n",
+    "actor A\n  be f(x: @) => None\n",
+    "primitive P\n  fun f(): Any tag => recover let u: @ = C; u end\n",
+    "primitive P\n  fun f(x: @): Any tag => recover x end\n"
+  };
+
+  for(const char* element : {"val", "tag"})
+  {
+    for(const char* type : {"(Rec | C ref)", "(C box | Rec)"})
+    {
+      for(const char* method : methods)
+      {
+        std::string src = std::string("class C\n"
+          "type Rec is (C tag | Array[Rec] ") + element + ")\n" + method;
+        src.replace(src.find('@'), 1, type);
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+
+// A method is looked up in the type of a value of the receiver. For a partial
+// application, that is the alias of the receiver that it holds.
+TEST_F(UnionFoldTest, MethodOfAUnionWithARedundantMember)
+{
+  static const char* const disagree = "can't pass 'x' by name";
+  static const method_case_t cases[] =
+  {
+    { "  fun f(c: (Sub ref | Super2 box)) => c.m(where x = 2)\n", NULL },
+    { "  fun f(c: (Sub ref | Super2 box)) => c.>m(where x = 2)\n", NULL },
+    { "  fun f(c: SubOrSuper) => c.>m(where x = 2)\n", NULL },
+    { "  fun f(c: (Sub ref | Super2 box)) => c.>m(where x = 2).>m()\n", NULL },
+    { "  fun f(c: (Sub ref | Super2 trn)) => c~m(where x = 2)()\n", NULL },
+    { "  fun f(c: (Super2 trn | Sub ref)) => c~m(where x = 2)()\n", NULL },
+    { "  fun f(c: (ActorSub ref | Super trn)) => c~b(where x = 2)()\n", NULL },
+    { "  fun f(c: (ActorSub ref | Super box)) => c.>b(where x = 2)\n", NULL },
+
+    // Most takes one more argument than Super2.
+    { "  fun f(c: (Most ref | Super2 trn)) => c~m()()\n", NULL },
+    { "  fun f(c: (C iso | More iso)) => (consume c)~n[U8](1 where z = 2)()\n",
+      NULL },
+    { "  fun f() => Make[(C trn^ | C val)]()~v(1)()\n", NULL },
+
+    // The members of a constraint all count.
+    { "  fun f[A: (Sub ref | Super2 box)](c: A) => c.>m(where x = 2)\n",
+      disagree },
+
+    // Neither member is redundant.
+    { "  fun f(c: (Sub ref | Super2 val)) => c.>m(where x = 2)\n", disagree },
+    { "  fun f(c: (Sub ref | Super2 val)) => c~m(where x = 2)()\n", disagree }
+  };
+
+  for(const method_case_t& c : cases)
+    DO(check_method(c));
+
+  // The result of the chain keeps the type that is stated for the receiver.
+  DO(check_local({ "c: (Sub ref | Super2 box)", "let y = c.>m(where x = 2)",
+    "(Sub ref | Super2 box)" }));
 }
 
 

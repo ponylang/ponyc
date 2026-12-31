@@ -1,8 +1,8 @@
 actor Main
   new create(env: Env) =>
-    this.frobnicate()
+    None
 
   be snotricate(badger: Badger) =>
-    foo = "Bar"
+    None
 
 class Badger

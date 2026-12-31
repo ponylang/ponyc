@@ -837,8 +837,7 @@ static member_graph_t* members_graph(members_t* members)
   {
     // Without a relation, a covered member makes no difference for the others.
     bool covered = members->list[i].covered == GUARD_REL_YES;
-    member_graph_set_droppable(graph, i,
-      covered ? GUARD_REL_NO : members->list[i].droppable);
+    member_graph_set_droppable(graph, i, members->list[i].droppable);
 
     for(size_t j = 0; j < members->count; j++)
     {

@@ -1139,8 +1139,7 @@ static bool check_method_ref(consumed_field_t* f, pass_opt_t* opt,
   AST_GET_CHILDREN(method_ref_unqualified(method_ref), receiver, method);
 
   ast_t* type = ast_type(receiver);
-  ast_t* effective_type = method_ref_effective_receiver_type(method_ref, type,
-    opt);
+  ast_t* effective_type = called_receiver_type(opt, method_ref, type);
   bool ok = check_call_as_written(f, opt, in, method_ref, receiver,
     effective_type, ast_name(method), method_ref_typeargs(method_ref), param);
 

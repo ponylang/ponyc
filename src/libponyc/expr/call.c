@@ -95,6 +95,56 @@ size_t written_typeargs(ast_t* typeargs)
   return count;
 }
 
+// The type of what `lhs` holds as its receiver, if the receiver has type
+// `type`. A partial application of a function or a behaviour holds an alias.
+// This leaves out the alias that an infix operator takes
+// (method_ref_effective_receiver_type). Returns `type`, a new type, or NULL if
+// the alias has no type. An alias of an alias can be another type, so don't
+// pass a result back in.
+static ast_t* captured_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type)
+{
+  if((ast_id(lhs) != TK_FUNAPP) && (ast_id(lhs) != TK_BEAPP))
+    return type;
+
+  // A bare method has no receiver to capture.
+  ast_t* fun_type = ast_type(lhs);
+
+  if((fun_type != NULL) && (ast_id(fun_type) == TK_FUNTYPE) &&
+    (ast_id(ast_child(fun_type)) == TK_AT))
+    return type;
+
+  return alias(type, opt);
+}
+
+// `used`, which is `type` or what an alias made from it, as the type of a
+// value. Frees `used` if it's neither `type` nor the result.
+static ast_t* value_of_receiver(pass_opt_t* opt, ast_t* type, ast_t* used)
+{
+  if(used == NULL)
+    return NULL;
+
+  ast_t* value = fold_as_value(used, NULL, opt);
+
+  if((value != used) && (used != type))
+    ast_free_unattached(used);
+
+  return value;
+}
+
+ast_t* partial_receiver_type(pass_opt_t* opt, ast_t* method, ast_t* type)
+{
+  bool captures = (ast_id(method) == TK_BE) ||
+    ((ast_id(method) == TK_FUN) && (ast_id(ast_child(method)) != TK_AT));
+  return value_of_receiver(opt, type, captures ? alias(type, opt) : type);
+}
+
+ast_t* called_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type)
+{
+  ast_t* captured = captured_receiver_type(opt, lhs, type);
+  return value_of_receiver(opt, type, (captured != type) ? captured :
+    method_ref_effective_receiver_type(lhs, type, opt));
+}
+
 bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs)
 {
   ast_t* type = ast_type(method);
@@ -115,9 +165,17 @@ bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs)
       AST_GET_CHILDREN(method, receiver, id);
       ast_t* r_type = ast_type(receiver);
 
-      return (r_type == NULL) || is_typecheck_error(r_type) ||
-        lookup_check_concrete(opt, method, r_type, ast_name(id), typeargs,
-          true);
+      if((r_type == NULL) || is_typecheck_error(r_type))
+        return true;
+
+      ast_t* called = called_receiver_type(opt, method, r_type);
+      bool ok = (called == NULL) || lookup_check_concrete(opt, method, called,
+        ast_name(id), typeargs, true);
+
+      if(called != r_type)
+        ast_free_unattached(called);
+
+      return ok;
     }
 
     default: {}
@@ -185,9 +243,17 @@ static deferred_reification_t* method_of_members(pass_opt_t* opt, ast_t* call,
     (ast_id(r_type) == TK_NOMINAL))
     return NULL;
 
+  ast_t* called = called_receiver_type(opt, lhs, r_type);
+
   // `x.f[U8]` has no arguments of its own to check.
-  return lookup_called(opt, (ast_id(call) == TK_CALL) ? call : NULL, lhs,
-    r_type, ast_name(id), typeargs, false, true);
+  deferred_reification_t* method = (called == NULL) ? NULL :
+    lookup_called(opt, (ast_id(call) == TK_CALL) ? call : NULL, lhs, called,
+      ast_name(id), typeargs, false, true);
+
+  if(called != r_type)
+    ast_free_unattached(called);
+
+  return method;
 }
 
 // Whether an argument can give a type parameter of `method`, or of a method
@@ -1063,15 +1129,6 @@ static ast_t* method_receiver_type(ast_t* method)
   return ast_type(method_receiver(method));
 }
 
-// The type that a method is called on when `lhs` refers to it through a
-// receiver of type `type`. A partial application calls the method on a field
-// that holds an alias of the receiver. Returns `type`, a new type, or NULL if
-// the alias has no type.
-static ast_t* called_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type)
-{
-  return (ast_id(lhs) == TK_FUNAPP) ? alias(type, opt) : type;
-}
-
 // Marks an argument that has_own_type is true for.
 #define OWN_TYPE_ANNOTATION "ponyint_own_type"
 
@@ -1081,7 +1138,8 @@ static bool args_safe_to_recover(pass_opt_t* opt, ast_t* positional,
 static bool recover_allows_method(pass_opt_t* opt, ast_t* call, token_id cap,
   ast_t* result, bool all);
 
-// Whether the receiver of `call` has the capability to run `m`. If the receiver
+// Whether the receiver of `call` has the capability to run `m`, which comes
+// from a lookup in the called_receiver_type of `call`. If the receiver
 // has to recover for that, the arguments that have a type of their own, and the
 // result, have to allow it. An object of a union can run any member's method,
 // so there they don't rule one out.
@@ -1101,15 +1159,10 @@ static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m)
   for(called_on_t* t = m->called_on; !ok && (t != NULL); t = t->next)
   {
     ast_t* type = called_on_type(t, opt);
-    ast_t* r_type = called_receiver_type(opt, lhs, type);
-
-    ok = (r_type == NULL) || (in_union ?
-      receiver_type_may_call(opt, call, lhs, r_type, ast_id(ast_child(fun)),
+    ok = in_union ?
+      receiver_type_may_call(opt, call, lhs, type, ast_id(ast_child(fun)),
         true) :
-      call_may_use_method(opt, call, r_type, fun, method_ref_typeargs(lhs)));
-
-    if(r_type != type)
-      ast_free_unattached(r_type);
+      call_may_use_method(opt, call, type, fun, method_ref_typeargs(lhs));
 
     if(type != t->type)
       ast_free_unattached(type);
@@ -1153,10 +1206,15 @@ static astlist_t* runnable_methods(pass_opt_t* opt, ast_t* call, bool fits)
     (ast_id(r_type) == TK_NOMINAL))
     return NULL;
 
+  ast_t* called = called_receiver_type(opt, lhs, r_type);
+
+  if(called == NULL)
+    return NULL;
+
   ast_t* typeargs = method_ref_typeargs(lhs);
   size_t count = ast_childcount((typeargs != NULL) ? typeargs :
     ast_childidx(ast_type(lhs), 1));
-  found_method_t* found = lookup_methods(opt, method, r_type, ast_name(id),
+  found_method_t* found = lookup_methods(opt, method, called, ast_name(id),
     typeargs, (fits && (typeargs != NULL)) ? count : 0);
   astlist_t* methods = NULL;
 
@@ -1168,6 +1226,10 @@ static astlist_t* runnable_methods(pass_opt_t* opt, ast_t* call, bool fits)
   }
 
   found_method_free(found);
+
+  if(called != r_type)
+    ast_free_unattached(called);
+
   return methods;
 }
 
@@ -2026,8 +2088,7 @@ static bool ensure_default_arg_ctx(pass_opt_t* opt, ast_t* lhs,
   if(ctx->effective != NULL)
     return true;
 
-  ctx->effective = method_ref_effective_receiver_type(lhs, ctx->receiver_type,
-    opt);
+  ctx->effective = called_receiver_type(opt, lhs, ctx->receiver_type);
 
   if(ctx->effective == NULL)
     return false;
@@ -4544,7 +4605,7 @@ static bool receiver_may_use(pass_opt_t* opt, ast_t* call, ast_t* fun)
 
   ast_t* lhs = ast_child(call);
   ast_t* type = ast_type(ast_child(method_ref_unqualified(lhs)));
-  ast_t* r_type = called_receiver_type(opt, lhs, type);
+  ast_t* r_type = captured_receiver_type(opt, lhs, type);
 
   if(r_type == NULL)
     return true;
@@ -4977,7 +5038,7 @@ static bool receiver_change_works(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       (ast_id(lhs) == TK_FUNAPP) ? NULL : positional);
   }
 
-  ast_t* called = called_receiver_type(opt, lhs, r_type);
+  ast_t* called = captured_receiver_type(opt, lhs, r_type);
   bool ok = (called != NULL) &&
     receiver_type_may_call(opt, ast, lhs, called, cap, can_recover);
 
@@ -5112,7 +5173,7 @@ static void suggest_consume_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   if(consumed == NULL)
     return;
 
-  ast_t* called = called_receiver_type(opt, lhs, consumed);
+  ast_t* called = captured_receiver_type(opt, lhs, consumed);
   ast_t* r_type = (called != NULL) ?
     method_ref_effective_receiver_type(lhs, called, opt) : NULL;
 
@@ -5545,8 +5606,7 @@ static deferred_reification_t* open_method_of_ref(pass_opt_t* opt, ast_t* call,
   AST_GET_CHILDREN(ref, receiver, id);
   ast_t* r_type = ast_type(receiver);
   ast_t* typeargs = method_ref_typeargs(lhs);
-  ast_t* effective = (ast_id(lhs) == TK_FUNAPP) ? alias(r_type, opt) :
-    method_ref_effective_receiver_type(ref, r_type, opt);
+  ast_t* effective = called_receiver_type(opt, lhs, r_type);
   deferred_reification_t* method = (effective == NULL) ? NULL :
     lookup_called(opt, call, ref, effective, ast_name(id), typeargs, false,
       true);
@@ -6494,8 +6554,7 @@ static void maybe_tag_short_circuit(pass_opt_t* opt, ast_t* ast)
   if(is_typecheck_error(recv_type))
     return;
 
-  ast_t* effective_recv = method_ref_effective_receiver_type(unqualified,
-    recv_type, opt);
+  ast_t* effective_recv = called_receiver_type(opt, unqualified, recv_type);
 
   if(effective_recv == NULL)
     return;
@@ -7358,9 +7417,14 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
   }
 
   // Look up the original method definition for this method call.
-  deferred_reification_t* method_def = lookup_call(opt, lhs,
-    ast_type(receiver), ast_name(method), type_args, true, false);
+  ast_t* looked_up = called_receiver_type(opt, lhs, ast_type(receiver));
+  pony_assert(looked_up != NULL);
+  deferred_reification_t* method_def = lookup_call(opt, lhs, looked_up,
+    ast_name(method), type_args, true, false);
   ast_t* method_ast = method_def->ast;
+
+  if(looked_up != ast_type(receiver))
+    ast_free_unattached(looked_up);
 
   pony_assert(ast_id(method_ast) == TK_FUN || ast_id(method_ast) == TK_BE ||
     ast_id(method_ast) == TK_NEW);
@@ -8950,7 +9014,7 @@ static bool resolves_to_string_add(pass_opt_t* opt, ast_t* method,
   ast_t* string_type)
 {
   ast_t* receiver_type = ast_type(ast_child(method));
-  ast_t* type = method_ref_effective_receiver_type(method, receiver_type, opt);
+  ast_t* type = called_receiver_type(opt, method, receiver_type);
 
   if(type == NULL)
     return false;

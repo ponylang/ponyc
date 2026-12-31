@@ -146,7 +146,10 @@ static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
 static void refused_cap_clear(refused_cap_t* info)
 {
   if(info != NULL)
+  {
     info->name = NULL;
+    info->undecided_union = false;
+  }
 }
 
 static ast_t* finalize_converted_typeparamref(ast_t* type, token_id cap,
@@ -2938,7 +2941,8 @@ static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
 static ast_t* consume_value_type(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt, refused_cap_t* refused)
 {
-  refused_cap_t local_refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL };
+  refused_cap_t local_refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL,
+    false };
   refused_cap_t* out = (refused != NULL) ? refused :
     &local_refused;
 
@@ -3078,7 +3082,10 @@ enum
 {
   RECOVER_CHECK_TUPLE = 1 << 0,
   RECOVER_CHECK_ISECT_VP = 1 << 1,
-  RECOVER_CHECK_REFUSED = 1 << 2
+  RECOVER_CHECK_REFUSED = 1 << 2,
+
+  // The type is a result of fold_as_value, or a member of one.
+  RECOVER_COLLAPSED = 1 << 3
 };
 
 static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
@@ -4973,17 +4980,8 @@ static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
   pass_opt_t* opt, recovery_t* tuple_elem_recover, unsigned flags,
   refused_cap_t* refused)
 {
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      break;
-
-    default:
-      pony_assert(false);
-      break;
-  }
+  pony_assert((ast_id(type) == TK_ISECTTYPE) ||
+    (ast_id(type) == TK_TUPLETYPE));
 
   ast_t* r_type = ast_from(type, ast_id(type));
   ast_t* child = ast_child(type);
@@ -5003,8 +5001,79 @@ static ast_t* recover_complex(ast_t* type, token_id cap, ast_t* pos,
     child = ast_sibling(child);
   }
 
+  return r_type;
+}
+
+// Recovers each member of the union `type`. A value has the type of one of
+// them, so for a tuple, the union is one element. It allows only what every
+// member allows next to it.
+static ast_t* recover_members(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt, recovery_t* tuple_elem_recover, unsigned flags,
+  refused_cap_t* refused)
+{
+  ast_t* r_type = ast_from(type, TK_UNIONTYPE);
+  recovery_t all = RECOVERY_NONE;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    recovery_t one = RECOVERY_NONE;
+    ast_t* member = recover_type_inner(child, cap, pos, opt,
+      (tuple_elem_recover != NULL) ? &one : NULL, flags, refused);
+
+    if(member == NULL)
+    {
+      ast_free_unattached(r_type);
+      return NULL;
+    }
+
+    ast_append(r_type, member);
+
+    // If two members allow different things, the union allows only sendable
+    // elements next to it, as one that was lifted to iso or trn does.
+    if(all == RECOVERY_NONE)
+      all = one;
+    else if((one != RECOVERY_NONE) && (one != all))
+      all = RECOVERY_LIFTED_MUTABLE;
+  }
+
+  if((all != RECOVERY_NONE) && !tuple_elem_add(tuple_elem_recover, all))
+  {
+    ast_free_unattached(r_type);
+    return NULL;
+  }
+
   merge_changed_union(type, &r_type, opt);
   return r_type;
+}
+
+// Recovers the union `type` without a capability in the source. If every value
+// of it can be sent, it stays as it is. Otherwise, it loses its redundant
+// members first.
+static ast_t* recover_value_union(ast_t* type, ast_t* pos, pass_opt_t* opt,
+  recovery_t* tuple_elem_recover, unsigned flags, refused_cap_t* refused)
+{
+  guard_rel_t can_send = sendable_3val(type, opt);
+
+  if(can_send == GUARD_REL_YES)
+    return ast_dup(type);
+
+  bool undecided = can_send == GUARD_REL_INDETERMINATE;
+  ast_t* folded = undecided ? type : fold_as_value(type, &undecided, opt);
+  ast_t* result = NULL;
+
+  if(undecided)
+    refused->undecided_union = true;
+  else if(ast_id(folded) == TK_UNIONTYPE)
+    result = recover_members(folded, TK_NONE, pos, opt, tuple_elem_recover,
+      flags | RECOVER_COLLAPSED, refused);
+  else
+    result = recover_type_inner(folded, TK_NONE, pos, opt, tuple_elem_recover,
+      flags | RECOVER_COLLAPSED, refused);
+
+  if((folded != type) && (folded != result))
+    ast_free_unattached(folded);
+
+  return result;
 }
 
 static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
@@ -5014,8 +5083,14 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-      return recover_complex(type, cap, pos, opt, tuple_elem_recover,
-        flags | RECOVER_CHECK_ISECT_VP, refused);
+      flags |= RECOVER_CHECK_ISECT_VP;
+
+      if((cap == TK_NONE) && ((flags & RECOVER_COLLAPSED) == 0))
+        return recover_value_union(type, pos, opt, tuple_elem_recover, flags,
+          refused);
+
+      return recover_members(type, cap, pos, opt, tuple_elem_recover, flags,
+        refused);
 
     case TK_ISECTTYPE:
     {
@@ -5077,7 +5152,8 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
 
     case TK_TUPLETYPE:
     {
-      unsigned elem_flags = flags | RECOVER_CHECK_ISECT_VP;
+      unsigned elem_flags = (flags | RECOVER_CHECK_ISECT_VP) &
+        ~(unsigned)RECOVER_COLLAPSED;
 
       if(tuple_elem_recover)
         return recover_complex(type, cap, pos, opt, tuple_elem_recover,
@@ -5135,7 +5211,8 @@ ast_t* recover_type_checked(ast_t* type, token_id cap, ast_t* pos,
 
 ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt)
 {
-  return recover_type_checked(type, cap, pos, opt, NULL);
+  refused_cap_t refused;
+  return recover_type_checked(type, cap, pos, opt, &refused);
 }
 
 // What a chain does to a receiver: `cap` and `eph` are the least capability

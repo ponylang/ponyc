@@ -779,7 +779,7 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
   }
 
   ast_t* type = ast_type(receiver);
-  ast_t* effective_type = method_ref_effective_receiver_type(lhs, type, opt);
+  ast_t* effective_type = called_receiver_type(opt, lhs, type);
   ast_t* args = (ast_id(ast) == TK_CALL) ? ast_childidx(ast, 1) : ast;
   int r = check_receiver_send(opt, effective_type, ast_name(method), typeargs,
     args, check);

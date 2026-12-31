@@ -2430,58 +2430,6 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
   return AST_OK;
 }
 
-static ast_result_t flatten_sendable_params(pass_opt_t* opt, ast_t* params)
-{
-  ast_t* param = ast_child(params);
-  ast_result_t r = AST_OK;
-
-  // The types that a program writes aren't ready for sendable yet. Those of an
-  // object literal are, because its class gets here in the expr pass.
-  bool in_expr = opt->program_pass >= PASS_EXPR;
-
-  while(param != NULL)
-  {
-    AST_GET_CHILDREN(param, id, type, def);
-
-    if(!(in_expr ? sendable(type, opt) : is_type_sendable(type, opt)))
-    {
-      ast_error(opt->check.errors, param,
-        "this parameter must be sendable (iso, val or tag)");
-      r = AST_ERROR;
-    }
-
-    param = ast_sibling(param);
-  }
-
-  return r;
-}
-
-static ast_result_t flatten_constructor(pass_opt_t* opt, ast_t* ast)
-{
-  AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard, can_error,
-    body, docstring);
-
-  switch(ast_id(cap))
-  {
-    case TK_ISO:
-    case TK_TRN:
-    case TK_VAL:
-      return flatten_sendable_params(opt, params);
-
-    default: {}
-  }
-
-  return AST_OK;
-}
-
-static ast_result_t flatten_async(pass_opt_t* opt, ast_t* ast)
-{
-  AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard, can_error,
-    body, docstring);
-
-  return flatten_sendable_params(opt, params);
-}
-
 // The code around `type` that can say that it never runs: the nearest TK_IFTYPE
 // with `type` in its branch, or the method with `type` outside its guard. NULL
 // if there's neither. Both have to stay in the tree until the deferred checks.
@@ -4402,30 +4350,11 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
     case TK_ISECTTYPE:
       return flatten_isect(options, ast);
 
-    case TK_NEW:
-    {
-      switch(ast_id(options->check.frame->type))
-      {
-        case TK_CLASS:
-        case TK_STRUCT:
-          return flatten_constructor(options, ast);
-
-        case TK_ACTOR:
-          return flatten_async(options, ast);
-
-        default: {}
-      }
-      break;
-    }
-
     case TK_FUN:
       // The sugar pass calls this too, but type aliases aren't resolved and
       // viewpoints aren't reduced there.
       sugar_fun_body(ast, options);
       break;
-
-    case TK_BE:
-      return flatten_async(options, ast);
 
     case TK_ARROW:
       return flatten_arrow(options, astp);

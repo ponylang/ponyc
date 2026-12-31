@@ -116,8 +116,8 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   }
 
   // Look up the original method definition for this method call.
-  ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
-    recv_type, opt);
+  ast_t* effective_recv_type = called_receiver_type(opt, ast,
+    recv_type);
   ast_t* typeargs = method_ref_typeargs(ast);
   deferred_reification_t* method_def = lookup_called(opt, call,
     method_ref_unqualified(ast), effective_recv_type, ast_name(method),

@@ -3378,7 +3378,7 @@ TEST_F(AliasTest, RepeatedAliasesInBehaviorParameterWithOneNotSendable)
     "  be f(x: (A40 | T3 ref)) => None\n");
 
   const char* errs[] = {"this parameter must be sendable", NULL};
-  DO(test_expected_errors(src.c_str(), "flatten", errs));
+  DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
 
@@ -3394,7 +3394,7 @@ TEST_F(AliasTest, BehaviorParameterWithSendableAndNonSendableAliasCaps)
     "  be f(x: (U val | U ref)) => None\n";
 
   const char* errs[] = {"this parameter must be sendable", NULL};
-  DO(test_expected_errors(src, "flatten", errs));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 
@@ -3408,7 +3408,7 @@ TEST_F(AliasTest, BehaviorParameterWithSendableAndNonSendableAliasTypeArgs)
     "  be f(x: (G[T1 val] | G[T1 ref])) => None\n";
 
   const char* errs[] = {"this parameter must be sendable", NULL};
-  DO(test_expected_errors(src, "flatten", errs));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 
@@ -6791,15 +6791,24 @@ TEST_F(AliasTest, AliasOfSendableUnionInObjectLiteral)
 }
 
 
-TEST_F(AliasTest, BehaviourParameterWithNonSendableMember)
+TEST_F(AliasTest, BehaviourParameterWithARedundantMember)
 {
-  // Whether one member of these unions includes the other one isn't known yet
-  // when the compiler checks the parameters of a behaviour.
-  for(const char* type : {"(C ref | I box)", "(C ref | C tag)", "R",
-    "Id[(C ref | C tag)]"})
+  // A value of one of the first three types is a C tag, so it can be sent. An
+  // I box can't, and a C ref isn't a D tag.
+  static const struct { const char* type; bool ok; } cases[] =
+  {
+    {"(C ref | C tag)", true},
+    {"R", true},
+    {"Id[(C ref | C tag)]", true},
+    {"(C ref | I box)", false},
+    {"(C ref | D tag)", false}
+  };
+
+  for(const auto& c : cases)
   {
     std::string src = std::string("class C\n"
       "  fun a(): U8 => 1\n"
+      "class D\n"
       "interface I\n"
       "  fun a(): U8\n"
       "type R is (C ref | C tag)\n"
@@ -6807,13 +6816,118 @@ TEST_F(AliasTest, BehaviourParameterWithNonSendableMember)
 
       "actor Main\n"
       "  new create(env: Env) => None\n"
-      "  be f(x: ") + type + ") => None";
+      "  be f(x: ") + c.type + ") => None";
 
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(src.c_str(),
-      "this parameter must be sendable (iso, val or tag)");
+
+    if(c.ok)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "this parameter must be sendable (iso, val or tag)");
+    }
+  }
+}
+
+
+// The compiler comes to T early, because an object literal provides it. That
+// doesn't repeat the error for the parameter, or hide the one in h.
+TEST_F(AliasTest, ParameterOfATraitThatObjectLiteralsProvide)
+{
+  std::string trait = "trait T\n  be b(x: C ref) => None\n";
+  std::string user =
+    "primitive P\n"
+    "  fun f(): Any tag => object is T let d: U8 = 1 end\n"
+    "  fun g(): Any tag => object is T let d: U8 = 1 end\n"
+    "  fun h(): U8 => \"s\"\n";
+  const char* errs[] = {"this parameter must be sendable",
+    "function body isn't the result type", NULL};
+
+  for(const std::string& src : {trait + user, user + trait})
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(("class C\n" + src).c_str(), "expr", errs));
+  }
+}
+
+
+// Each parameter with a valid type is checked, whatever is wrong with the other
+// ones. In an object literal, an invalid parameter type doesn't hide an error in
+// another method.
+TEST_F(AliasTest, ParametersNextToAnInvalidType)
+{
+  const char* errs[] = {"this parameter must be sendable",
+    "type argument is outside its constraint", NULL};
+  DO(test_expected_errors(
+    "class C\n"
+    "class G[A: U8 val]\n"
+    "actor X\n"
+    "  be b(x: C ref, y: G[U16] tag) => None\n", "expr", errs));
+
+  TearDown();
+  SetUp();
+
+  const char* literal_errs[] = {"type argument is outside its constraint",
+    "function body isn't the result type", NULL};
+  DO(test_expected_errors(
+    "class C\n"
+    "class G[A: Any val]\n"
+    "primitive P\n"
+    "  fun f(): Any tag =>\n"
+    "    object\n"
+    "      fun a(x: G[C ref]) => None\n"
+    "      fun b(): U8 => \"s\"\n"
+    "    end\n", "expr", literal_errs));
+}
+
+
+// A parameter has to be sendable where another actor can call the method, and
+// in a constructor of an iso, a trn or a val. Each one is reported once.
+TEST_F(AliasTest, ParametersThatHaveToBeSendable)
+{
+  static const struct { const char* method; bool sendable; } cases[] =
+  {
+    {"actor A\n  new create(x: @) => None\n", true},
+    {"actor A\n  be b(x: @) => None\n", true},
+    {"class K\n  new iso create(x: @) => None\n", true},
+    {"class K\n  new trn create(x: @) => None\n", true},
+    {"class K\n  new val create(x: @) => None\n", true},
+    {"struct K\n  new val create(x: @) => None\n", true},
+    {"class K\n  new ref create(x: @) => None\n", false},
+    {"class K\n  fun f(x: @) => None\n", false},
+    {"interface I\n  be b(x: @)\n", true},
+
+    // B gets the behaviour from T.
+    {"trait T\n  be b(x: @) => None\nactor B is T\n", true},
+    {"primitive P\n  fun f(): Any tag =>\n"
+      "    object\n      be b(x: @) => None\n    end\n", true},
+    {"primitive P\n  fun f(a: Any tag =\n"
+      "    object\n      be b(x: @) => None\n    end) => None\n", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* type : {"(C ref | C tag)", "(C ref | C box)"})
+    {
+      std::string src = std::string("class C\n") + c.method;
+      src.replace(src.find('@'), 1, type);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(!c.sendable || (strstr(type, "tag") != NULL))
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(),
+          "this parameter must be sendable (iso, val or tag)");
+      }
+    }
   }
 }
 

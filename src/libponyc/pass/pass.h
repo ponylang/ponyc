@@ -611,7 +611,8 @@ void pass_active_opt_pop(pass_opt_t* prev);
 /** Do the part of the expr pass that checks the types in the signatures,
  * fields, and `provides` clauses of `entity`, which has to have done the refer
  * pass. Use this for a class whose expr pass has to wait, so that other code
- * can already read them. Returns true on success, false on failure.
+ * can already read them. Also checks that parameters are sendable where they
+ * have to be. Returns true on success, false on failure.
  */
 bool ast_check_signatures(ast_t* entity, pass_opt_t* options);
 

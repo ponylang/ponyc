@@ -165,14 +165,17 @@ void note_star_typeparam(errorframe_t* frame, ast_t* pos, ast_t* type);
  * Returns NULL when type can't be recovered to cap. Otherwise returns a new
  * unattached type that the caller owns, except for a function, infer, error or
  * don't-care type, for which it returns type itself. `pos` is the expression
- * that recovers it, and the recorded change keeps its position.
+ * that recovers it, and the recorded change keeps its position. If `cap` is
+ * TK_NONE, a union of which every value can be sent stays as it is, and any
+ * other union loses its redundant members (fold_as_value) before the recovery.
  */
 ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt);
 
 /**
- * Like recover_type, and populates `refused` (when non-NULL) if recovery fails
- * because a type parameter can't take the capability. Otherwise
- * `refused->name` is NULL.
+ * Like recover_type, and populates `refused` if recovery fails because a type
+ * parameter can't take the capability. Otherwise `refused->name` is NULL. If it
+ * fails because the compiler can't tell which members of a union are redundant,
+ * `refused->undecided_union` is true.
  */
 ast_t* recover_type_checked(ast_t* type, token_id cap, ast_t* pos,
   pass_opt_t* opt, refused_cap_t* refused);
