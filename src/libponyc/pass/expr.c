@@ -1387,6 +1387,100 @@ static bool check_control_value(pass_opt_t* opt, ast_t* ast)
   return false;
 }
 
+// Whether `ast` is a whole type that's written in the source and that the pass
+// checks for undecided viewpoints when it gets to it.
+static bool is_checked_written_type(ast_t* ast)
+{
+  if(!typealias_is_type_node(ast))
+    return false;
+
+  ast_t* parent = ast_parent(ast);
+
+  if((parent != NULL) && (ast_id(parent) == TK_TYPEARGS))
+    parent = ast_parent(parent);
+
+  if(parent == NULL)
+    return true;
+
+  switch(ast_id(parent))
+  {
+    // Checked together with the expression.
+    case TK_AS:
+      return false;
+
+    // The compiler makes the constraint of a type parameter that an iftype
+    // narrows. The written types in it are in the condition.
+    case TK_TYPEPARAM:
+      return typeparam_origin(parent) == NULL;
+
+    default:
+      return !typealias_is_type_node(parent);
+  }
+}
+
+// Checks the parameter types of the eq methods that a case calls on the values
+// in `pattern`. `type` is the type of the case, which has those types. Reports
+// an error and returns false if the compiler can't decide whether a viewpoint
+// in one of them simplifies. The type of a capture is checked where it's
+// written.
+static bool check_eq_views(pass_opt_t* opt, ast_t* pattern, ast_t* type)
+{
+  pattern = pattern_unwrap_seq(pattern);
+
+  switch(ast_id(pattern))
+  {
+    case TK_NONE:
+    case TK_DONTCAREREF:
+    case TK_MATCH_CAPTURE:
+    case TK_MATCH_DONTCARE:
+      return true;
+
+    case TK_TUPLE:
+    {
+      ast_t* element = ast_child(pattern);
+
+      if(ast_sibling(element) == NULL)
+        return check_eq_views(opt, element, type);
+
+      bool ok = true;
+
+      for(ast_t* e_type = ast_child(type); element != NULL;
+        element = ast_sibling(element), e_type = ast_sibling(e_type))
+        ok = check_eq_views(opt, element, e_type) && ok;
+
+      return ok;
+    }
+
+    default:
+      return !viewpoint_report_undecided(opt, pattern, type);
+  }
+}
+
+// Whether the type of `ast` comes from another node, which is checked for
+// undecided viewpoints itself: the written type or the value of a declaration,
+// the written type of a capture, or the parts of a sequence or a tuple.
+static bool has_type_of_other_node(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_VAR:
+    case TK_LET:
+    case TK_PARAM:
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+    case TK_ID:
+    case TK_MATCH_CAPTURE:
+    case TK_MATCH_DONTCARE:
+    case TK_SEQ:
+    case TK_TUPLE:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
 static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
@@ -1491,6 +1585,14 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     case TK_DIGESTOF:   r = expr_digestof(options, ast); break;
 
     case TK_AS:
+      // This comes first, because expr_as copies the type.
+      if(viewpoint_report_undecided(options, ast_childidx(ast, 1),
+        ast_childidx(ast, 1)))
+      {
+        ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+        return AST_ERROR;
+      }
+
       if(!expr_as(options, astp))
         return AST_FATAL;
       break;
@@ -1546,6 +1648,10 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     return AST_ERROR;
   }
 
+  if(is_checked_written_type(*astp) &&
+    viewpoint_report_undecided(options, *astp, *astp))
+    return AST_ERROR;
+
   if(!check_control_value(options, *astp))
     return AST_ERROR;
 
@@ -1554,6 +1660,19 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
   // A type argument can put a type parameter in the place of one that has an
   // explicit capability in the type of a field or a method.
   if(type_report_undecided_cap(options, *astp, type))
+  {
+    ast_settype(*astp, ast_from(*astp, TK_ERRORTYPE));
+    return AST_ERROR;
+  }
+
+  bool decided = true;
+
+  if((ast_id(*astp) == TK_CASE) && (type != NULL) && !is_typecheck_error(type))
+    decided = check_eq_views(options, ast_child(*astp), type);
+  else if(!has_type_of_other_node(*astp))
+    decided = !viewpoint_report_undecided(options, *astp, type);
+
+  if(!decided)
   {
     ast_settype(*astp, ast_from(*astp, TK_ERRORTYPE));
     return AST_ERROR;

@@ -964,6 +964,14 @@ bool viewpoint_spine_contains_any_this(ast_t* type);
  */
 ast_t* viewpoint_simplify_in_type(ast_t* type, pass_opt_t* opt);
 
+/**
+ * Report an error at `pos` and return true if the compiler can't decide whether
+ * a viewpoint through `this` in `type` simplifies. `type` can be a TK_FUNTYPE.
+ * This covers its parameters, its result and the constraints of its type
+ * parameters, but not their defaults. Reports at most one error.
+ */
+bool viewpoint_report_undecided(pass_opt_t* opt, ast_t* pos, ast_t* type);
+
 /** Mark each `this` viewpoint in `type`, which goes into the text of a literal,
  * as the `this` of the method around the literal.
  */

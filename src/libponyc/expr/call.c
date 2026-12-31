@@ -153,6 +153,14 @@ bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs)
   if(!check_constraints(method, ast_childidx(type, 1), typeargs, true, opt))
     return false;
 
+  // The expr pass checks written type arguments where they're written.
+  for(ast_t* typearg = ast_childidx(typeargs, written_typeargs(typeargs));
+    typearg != NULL; typearg = ast_sibling(typearg))
+  {
+    if(viewpoint_report_undecided(opt, method, typearg))
+      return false;
+  }
+
   switch(ast_id(method))
   {
     case TK_FUNREF:

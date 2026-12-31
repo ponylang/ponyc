@@ -3887,6 +3887,10 @@ static fit_t typearg_fits_call(infer_call_t* call, ast_t* typeparam,
 // check_constraints accepts a type argument outside its constraint in code that
 // never runs only if it reports errors, so this throws the errors away. If the
 // check of a constraint has no answer, this uses the one in `call->questions`.
+// This doesn't refuse a type argument with a viewpoint that the compiler can't
+// decide on (viewpoint_report_undecided), because the call would then get other
+// type arguments instead of the error. check_method_typeargs skips that check
+// here, because `typeargs` count as written (see written_typeargs).
 static bool typeargs_are_valid(infer_call_t* call, ast_t* typeargs,
   ast_t* error_at, pass_opt_t* opt)
 {

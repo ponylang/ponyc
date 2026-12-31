@@ -9777,6 +9777,10 @@ bool viewpoint_contains_restricted_this(ast_t* type, pass_opt_t* opt)
   return found;
 }
 
+// Set when a check of the constraints for a viewpoint has no answer.
+// view_is_undecided clears it before each run, so it means nothing elsewhere.
+static __pony_thread_local bool undecided_view = false;
+
 static ast_t* viewpoint_simplify_in_type_impl(ast_t* type, bool defer_arrow,
   bool in_typeargs, pass_opt_t* opt);
 
@@ -10080,7 +10084,11 @@ static ast_t* viewpoint_simplify_in_type_impl(ast_t* type, bool defer_arrow,
       if(set_isect)
         opt->check.in_isect_norm = true;
 
+      // The alias might not use an argument, or change its capability. So an
+      // undecided viewpoint counts only in what the alias expands to.
+      bool saved_undecided = undecided_view;
       ast_t* res = simplify_typeargs_in_ref(type, 1, opt);
+      undecided_view = saved_undecided;
 
       if(set_isect)
         opt->check.in_isect_norm = saved_isect;
@@ -12737,6 +12745,7 @@ typedef struct view_guard_state_t
   subtype_isolated_state_t subtype;
   type_assume_saved_t viewpoint_assume;
   bool saved_undecided;
+  bool saved_undecided_view;
 } view_guard_state_t;
 
 static view_guard_state_t view_guard_begin(pass_opt_t* opt)
@@ -12746,6 +12755,7 @@ static view_guard_state_t view_guard_begin(pass_opt_t* opt)
   s.opt = opt;
   in_view_unsat_check = true;
   s.saved_undecided = opt->check.undecided_caps;
+  s.saved_undecided_view = undecided_view;
   s.subtype = subtype_isolate_begin(opt);
   opt->check.comparing_methods = s.subtype.comparing_methods;
   opt->check.in_isect_norm = s.subtype.in_isect_norm;
@@ -12758,6 +12768,7 @@ static void view_guard_end(view_guard_state_t s)
   type_assume_restore_state(TYPE_ASSUME_VIEWPOINT, s.viewpoint_assume);
   subtype_isolate_end(s.subtype, s.opt);
   s.opt->check.undecided_caps = s.saved_undecided;
+  undecided_view = s.saved_undecided_view;
   in_view_unsat_check = false;
 }
 
@@ -13410,24 +13421,26 @@ static bool single_declared_tp_simplify_unsat(ast_t* def, pass_opt_t* opt)
   return single_declared_tp_unsat_rel(def, true, NULL, opt) != GUARD_REL_NO;
 }
 
-static bool declared_unsat_from_walk(const unsat_walk_t* w,
+// Whether the declared constraints on the type parameters in a type can't be
+// met. One that can't be met is enough. A viewpoint simplifies only for
+// GUARD_REL_NO.
+static guard_rel_t declared_unsat_from_walk(const unsat_walk_t* w,
   bool preserve_alias_tp, pass_opt_t* opt)
 {
-  if(w->has_unresolved)
-    return true;
-
   if(opt == NULL)
     opt = pass_active_opt();
 
-  bool unsat = false;
+  guard_rel_t unsat = w->has_unresolved ? GUARD_REL_INDETERMINATE :
+    GUARD_REL_NO;
   bool guard_open = false;
   view_guard_state_t guard_state;
 
-  for(astlist_t* p = w->defs; (p != NULL) && !unsat; p = astlist_next(p))
+  for(astlist_t* p = w->defs; (p != NULL) && (unsat != GUARD_REL_YES);
+    p = astlist_next(p))
   {
-    if(single_declared_tp_unsat_rel_in(astlist_data(p), preserve_alias_tp,
-      &guard_open, &guard_state, NULL, opt) != GUARD_REL_NO)
-      unsat = true;
+    unsat = guard_rel_or(unsat, single_declared_tp_unsat_rel_in(
+      astlist_data(p), preserve_alias_tp, &guard_open, &guard_state, NULL,
+      opt));
   }
 
   if(guard_open)
@@ -13436,11 +13449,10 @@ static bool declared_unsat_from_walk(const unsat_walk_t* w,
   return unsat;
 }
 
-// Returns true if the active declared constraints or iftype/method-guard
-// narrowings for (a, b) are unsatisfiable or indeterminate; indeterminate
-// checks conservatively leave the viewpoint unsimplified.
-static bool narrowing_unsat_from_walk(const unsat_walk_t* w, ast_t* a, ast_t* b,
-  pass_opt_t* opt)
+// Whether the active declared constraints or iftype/method-guard narrowings for
+// (a, b) can't be met.
+static guard_rel_t narrowing_unsat_from_walk(const unsat_walk_t* w, ast_t* a,
+  ast_t* b, pass_opt_t* opt)
 {
   if(opt == NULL)
     opt = pass_active_opt();
@@ -13449,7 +13461,7 @@ static bool narrowing_unsat_from_walk(const unsat_walk_t* w, ast_t* a, ast_t* b,
     opt->check.frame->iftype_body : NULL;
 
   // Outside a guarded method's own guard (typeparams, params, or return type),
-  // iftype_body is NULL; use the method's params node so guard_never_runs_ex
+  // iftype_body is NULL; use the method's params node so guard_never_runs_rel
   // checks the method guard on the connected component of (a, b).
   if((check_at == NULL) && (opt != NULL) && (opt->check.frame != NULL) &&
     (opt->check.frame->method != NULL) &&
@@ -13462,16 +13474,17 @@ static bool narrowing_unsat_from_walk(const unsat_walk_t* w, ast_t* a, ast_t* b,
   }
 
   if(!w->has_narrowed_tp && (check_at == NULL))
-    return false;
+    return GUARD_REL_NO;
 
   if(in_view_unsat_check || !viewpoint_can_query_guard(opt))
-    return true;
+    return GUARD_REL_INDETERMINATE;
 
-  bool unsat = false;
+  guard_rel_t unsat = GUARD_REL_NO;
   astlist_t* origin_anchors = NULL;
   view_guard_state_t s = view_guard_begin(opt);
 
-  for(astlist_t* p = w->defs; (p != NULL) && !unsat; p = astlist_next(p))
+  for(astlist_t* p = w->defs; (p != NULL) && (unsat != GUARD_REL_YES);
+    p = astlist_next(p))
   {
     ast_t* def = astlist_data(p);
     ast_t* origin = typeparam_origin(def);
@@ -13481,14 +13494,10 @@ static bool narrowing_unsat_from_walk(const unsat_walk_t* w, ast_t* a, ast_t* b,
       ast_t* con = ast_childidx(def, 1);
 
       if((con != NULL) && (ast_id(con) != TK_NONE))
-      {
-        bool indet = false;
+        unsat = guard_rel_or(unsat,
+          guard_constraint_unsatisfiable_rel(con, opt));
 
-        if(guard_constraint_unsatisfiable_ex(con, &indet, opt) || indet)
-          unsat = true;
-      }
-
-      if(!unsat)
+      if(unsat != GUARD_REL_YES)
       {
         ast_t* anchor = NULL;
 
@@ -13511,8 +13520,11 @@ static bool narrowing_unsat_from_walk(const unsat_walk_t* w, ast_t* a, ast_t* b,
             (opt->check.frame->method == origin_method) &&
             (opt->check.frame->method_guard != NULL);
 
+          // A guard can't be the reason that a viewpoint in it simplifies. Such
+          // a viewpoint stays, without an error. So this is YES, even if the
+          // constraints can be met.
           if(in_own_guard)
-            unsat = true;
+            unsat = GUARD_REL_YES;
           else if(is_method)
             anchor = ast_childidx(origin_method, 3);
         }
@@ -13524,22 +13536,13 @@ static bool narrowing_unsat_from_walk(const unsat_walk_t* w, ast_t* a, ast_t* b,
     }
   }
 
-  if(!unsat && (check_at != NULL))
-  {
-    bool indet = false;
+  if((unsat != GUARD_REL_YES) && (check_at != NULL))
+    unsat = guard_rel_or(unsat, guard_never_runs_rel(check_at, a, b, opt));
 
-    if(guard_never_runs_ex(check_at, a, b, &indet, opt) || indet)
-      unsat = true;
-  }
-
-  for(astlist_t* p = origin_anchors; (p != NULL) && !unsat;
-    p = astlist_next(p))
-  {
-    bool indet = false;
-
-    if(guard_never_runs_ex(astlist_data(p), a, b, &indet, opt) || indet)
-      unsat = true;
-  }
+  for(astlist_t* p = origin_anchors;
+    (p != NULL) && (unsat != GUARD_REL_YES); p = astlist_next(p))
+    unsat = guard_rel_or(unsat,
+      guard_never_runs_rel(astlist_data(p), a, b, opt));
 
   view_guard_end(s);
   astlist_free(origin_anchors);
@@ -13581,14 +13584,17 @@ static bool type_simplify_unsatisfiable(ast_t* a, ast_t* b,
     return false;
   }
 
-  bool unsat = declared_unsat_from_walk(&w, true, opt);
+  guard_rel_t unsat = declared_unsat_from_walk(&w, true, opt);
 
-  if(!unsat && check_narrowing)
-    unsat = narrowing_unsat_from_walk(&w, a, b, opt);
+  if((unsat != GUARD_REL_YES) && check_narrowing)
+    unsat = guard_rel_or(unsat, narrowing_unsat_from_walk(&w, a, b, opt));
+
+  if(unsat == GUARD_REL_INDETERMINATE)
+    undecided_view = true;
 
   astlist_free(w.defs);
   view_opt_scope_end(opt_scope);
-  return unsat;
+  return unsat != GUARD_REL_NO;
 }
 
 static bool viewpoint_origin_simplify_unsatisfiable(ast_t* l_type,
@@ -13645,10 +13651,14 @@ static bool viewpoint_origin_simplify_unsatisfiable(ast_t* l_type,
     return false;
   }
 
-  bool unsat = declared_unsat_from_walk(&w, true, opt);
+  guard_rel_t unsat = declared_unsat_from_walk(&w, true, opt);
+
+  if(unsat == GUARD_REL_INDETERMINATE)
+    undecided_view = true;
+
   astlist_free(w.defs);
   view_opt_scope_end(opt_scope);
-  return unsat;
+  return unsat != GUARD_REL_NO;
 }
 
 static bool list_caps_in_mode(ast_t* type, possible_caps_mode_t mode,
@@ -14138,29 +14148,32 @@ static ast_t* view_simplify_nested_arrow(ast_t* l_type, ast_t* r_type,
   bool equal_direct = false;
   bool rep_non_eph = false;
   token_id rep_cap = TK_NONE;
-  bool invariant = false;
+  bool check_narrowing = false;
 
-  if(l_decl_ok && check_invariant_inner_caps(l_decl_caps, l_decl_ephs,
+  if(!l_decl_ok || !check_invariant_inner_caps(l_decl_caps, l_decl_ephs,
     l_decl_count, r_left, r_right, POSSIBLE_CAPS_DECLARED_SIMPLIFY,
     &equal_direct, &rep_non_eph, &rep_cap, opt))
   {
-    if(type_simplify_unsatisfiable(arrow, NULL, false, opt))
+    if((!type_can_differ_in_exact_mode(l_type, r_left) &&
+      !type_can_differ_in_exact_mode(r_right, NULL)) ||
+      !ensure_exact_origin_caps(l_type, l_decl_ok, l_decl_caps, l_decl_ephs,
+        l_decl_count, &l_exact_computed, &l_exact_ok, l_exact_caps,
+        l_exact_ephs, &l_exact_count, opt) ||
+      !check_invariant_inner_caps(l_exact_caps, l_exact_ephs, l_exact_count,
+        r_left, r_right, POSSIBLE_CAPS_EXACT, &equal_direct, &rep_non_eph,
+        &rep_cap, opt))
       return arrow;
 
-    invariant = true;
-  } else if((type_can_differ_in_exact_mode(l_type, r_left) ||
-    type_can_differ_in_exact_mode(r_right, NULL)) &&
-    ensure_exact_origin_caps(l_type, l_decl_ok, l_decl_caps, l_decl_ephs,
-      l_decl_count, &l_exact_computed, &l_exact_ok, l_exact_caps, l_exact_ephs,
-      &l_exact_count, opt) &&
-    check_invariant_inner_caps(l_exact_caps, l_exact_ephs, l_exact_count,
-      r_left, r_right, POSSIBLE_CAPS_EXACT, &equal_direct, &rep_non_eph,
-      &rep_cap, opt)) {
-    if(!type_simplify_unsatisfiable(arrow, NULL, true, opt))
-      invariant = true;
+    check_narrowing = true;
   }
 
-  if(!invariant)
+  // A viewpoint that stays whether or not the constraints can be met must not
+  // get as far as their check, because that check might have no answer.
+  if(!equal_direct &&
+    !(rep_non_eph && viewpoint_spine_contains_any_this(r_left)))
+    return arrow;
+
+  if(type_simplify_unsatisfiable(arrow, NULL, check_narrowing, opt))
     return arrow;
 
   if(equal_direct)
@@ -14179,32 +14192,28 @@ static ast_t* view_simplify_nested_arrow(ast_t* l_type, ast_t* r_type,
     return arrow;
   }
 
-  if(rep_non_eph && viewpoint_spine_contains_any_this(r_left))
+  ast_t* cap_ast = ast_from(r_left, rep_cap);
+  ast_t* new_right = adapt_reduced_right(cap_ast, r_right, opt);
+  ast_free_unattached(cap_ast);
+
+  if((new_right != NULL) && !type_same_tree(new_right, r_type))
   {
-    ast_t* cap_ast = ast_from(r_left, rep_cap);
-    ast_t* new_right = adapt_reduced_right(cap_ast, r_right, opt);
-    ast_free_unattached(cap_ast);
+    ast_t* res = adapt_reduced_right(l_type, new_right, opt);
+    ast_free_unattached(new_right);
 
-    if((new_right != NULL) && !type_same_tree(new_right, r_type))
+    if(res != NULL)
     {
-      ast_t* res = adapt_reduced_right(l_type, new_right, opt);
-      ast_free_unattached(new_right);
+      if(ast_parent(res) == NULL)
+        ast_set_scope(res, scope);
 
-      if(res != NULL)
-      {
-        if(ast_parent(res) == NULL)
-          ast_set_scope(res, scope);
-
-        ast_free_unattached(arrow);
-        return res;
-      }
-
-      return arrow;
+      ast_free_unattached(arrow);
+      return res;
     }
 
-    ast_free_unattached(new_right);
+    return arrow;
   }
 
+  ast_free_unattached(new_right);
   return arrow;
 }
 
@@ -16003,4 +16012,137 @@ bool viewpoint_arrow_origin_deferred_in_flatten(ast_t* arrow)
 
   astlist_free(w.defs);
   return deferred;
+}
+
+// Whether `type` has a viewpoint through `this` that the compiler can't decide
+// on. Doesn't look into the aliases in it, or at their type arguments.
+static bool view_is_undecided(ast_t* type, pass_opt_t* opt)
+{
+  undecided_view = false;
+  ast_t* simplified = viewpoint_simplify_in_type(type, opt);
+
+  if(simplified != type)
+    ast_free_unattached(simplified);
+
+  return undecided_view;
+}
+
+// A recursive alias can expand to itself with its arguments in every order, so
+// the number of types to look at can be the factorial of the number of
+// arguments. A viewpoint past this many of them gets no error.
+#define MAX_UNDECIDED_UNFOLDS 1024
+
+typedef struct undecided_walk_t
+{
+  alias_memo_t* seen;
+  // What the aliases expand to. `seen` uses these.
+  astlist_t* unfolded;
+  size_t unfold_count;
+} undecided_walk_t;
+
+// Whether an alias in `type` expands to a type that has an undecided viewpoint
+// through `this`.
+static bool alias_is_undecided(ast_t* type, undecided_walk_t* w,
+  pass_opt_t* opt)
+{
+  // The body of an alias can't name `this`.
+  if(!type_contains_any_this(type))
+    return false;
+
+  if(ast_id(type) != TK_TYPEALIASREF)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(alias_is_undecided(child, w, opt))
+        return true;
+    }
+
+    return false;
+  }
+
+  const void* ignored;
+
+  if(alias_memo_get(w->seen, type, &ignored))
+    return false;
+
+  alias_memo_add(&w->seen, type, NULL);
+
+  if(w->unfold_count == MAX_UNDECIDED_UNFOLDS)
+    return false;
+
+  ast_t* unfolded = typealias_unfold_nested(type);
+
+  if(unfolded == NULL)
+    return false;
+
+  w->unfold_count++;
+  w->unfolded = astlist_push(w->unfolded, unfolded);
+  return view_is_undecided(unfolded, opt) ||
+    alias_is_undecided(unfolded, w, opt);
+}
+
+bool viewpoint_report_undecided(pass_opt_t* opt, ast_t* pos, ast_t* type)
+{
+  if((type == NULL) || opt->check.ignore_undecided_views)
+    return false;
+
+  if(ast_id(type) == TK_FUNTYPE)
+  {
+    AST_GET_CHILDREN(type, cap, typeparams, params, result);
+
+    for(ast_t* typeparam = ast_child(typeparams); typeparam != NULL;
+      typeparam = ast_sibling(typeparam))
+    {
+      if(viewpoint_report_undecided(opt, pos, ast_childidx(typeparam, 1)))
+        return true;
+    }
+
+    for(ast_t* param = ast_child(params); param != NULL;
+      param = ast_sibling(param))
+    {
+      ast_t* p_type = (ast_id(param) == TK_PARAM) ? ast_childidx(param, 1) :
+        param;
+
+      if(viewpoint_report_undecided(opt, pos, p_type))
+        return true;
+    }
+
+    return viewpoint_report_undecided(opt, pos, result);
+  }
+
+  if(!type_contains_any_this(type))
+    return false;
+
+  // A viewpoint in `type` has no other type parameters than `type` does. So if
+  // all the constraints can be met, there is no need to look at each viewpoint.
+  if(!type_simplify_unsatisfiable(type, NULL, true, opt))
+    return false;
+
+  bool undecided = view_is_undecided(type, opt);
+
+  if(!undecided)
+  {
+    undecided_walk_t w = {NULL, NULL, 0};
+    undecided = alias_is_undecided(type, &w, opt);
+    alias_memo_free(w.seen);
+
+    for(astlist_t* p = w.unfolded; p != NULL; p = astlist_next(p))
+      ast_free_unattached(astlist_data(p));
+
+    astlist_free(w.unfolded);
+  }
+
+  if(undecided)
+  {
+    ast_error(opt->check.errors, pos,
+      "can't determine whether 'this->' can be removed from the type %s",
+      ast_print_type(type, opt->strtab));
+    ast_error_continue(opt->check.errors, pos,
+      "a check of the constraints on its type parameters stopped before it "
+      "decided. If an iftype applies here, its condition is one of those "
+      "constraints");
+  }
+
+  return undecided;
 }
