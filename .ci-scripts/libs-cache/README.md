@@ -46,8 +46,10 @@ change to builder-image naming is a one-place edit in `registry.py`.
 ## Package naming and cache identity
 
 The full package name is assembled in one place, `cache_package()`, as
-`ponyc-libs-cache/<platform>-<arch>`, and the tag is the `hashFiles` content
-hash.
+`ponyc-libs-cache/<platform>-<arch>`. The tag starts with the `hashFiles`
+content hash. On Windows, `cache_args()` appends `-msvc<version>` when
+it detects the MSVC toolchain version. This keeps runners with different
+MSVC versions from sharing incompatible LLVM libraries.
 
 The `ponyc-libs-cache/` path namespace keeps these packages apart from the
 distributable containers (which use `nightly/` and `releases/`) and fences the
@@ -109,9 +111,9 @@ A cold push — an LLVM-input change, when every platform cold-builds at once �
 would otherwise saturate the org-wide runner pool with rarely-used builds ahead
 of the most-used caches. So the build-outs run in three sequential stages:
 
-1. **PR platforms** (`x86_64-linux-pr`) start immediately.
+1. **PR platforms** (`x86_64-linux-pr` and `x86_64-windows`) start immediately.
 2. **Release and nightly platforms** (`x86_64-linux-release`, `arm64-linux`,
-   `x86_64-macos`, `arm64-macos`, `x86_64-windows`, and `arm64-windows`) cover
+   `x86_64-macos`, `arm64-macos`, and `arm64-windows`) cover
    the remaining caches that `release.yml` and `nightlies.yml` pull.
 3. **Everything else** (`x86_64-linux-other`, which is fedora plus the cross
    image; `freebsd`; `openbsd`; `dragonflybsd`; `i386-linux`; `nixos-linux`) —
@@ -179,8 +181,9 @@ fails the step instead of writing the marker.
 
 The accepted tradeoff: a permanent gap in the warmer's coverage is no longer
 surfaced loudly by these jobs on main, since a scheduled miss just skips. For
-x86-64 Linux glibc, PR jobs still show a gap: they cold-build LLVM on every run
-until the warmer fills the cache. Every other platform's remaining consumers
+x86-64 Linux glibc and x86-64 Windows, PR jobs build LLVM from source if
+they miss both caches. Fork PRs can use only the main cache.
+Every other platform's remaining consumers
 either skip on a miss or cold-build without failing, so a gap there shows only
 as skipped steps or slower scheduled builds. The daily, tier2, and tier3 `Send alert on
 failure or cancellation` steps fire on `failure()` for any run. A job that hits
@@ -306,8 +309,8 @@ The branch cache is a separate cache with its own namespace,
 (`branch_libs_cache.py`), and its own retention (`prune_branch_libs_cache.py`).
 
 It is tag-addressable: the package name is just the platform and arch, and the
-version is the same `hashFiles` content hash, so a branch package is **exactly
-the main cache's name under a different namespace prefix**. There is no `-pr<N>`
+tag follows the same rules as the [main cache](#package-naming-and-cache-identity).
+Only the namespace prefix differs. There is no `-pr<N>`
 component. That earlier partitioning is gone because it did no correctness work,
 and dropping it buys free cross-PR and cross-tier dedup — two builds that share a
 tag share identical content. It also means the warmer can construct the name by
@@ -369,27 +372,29 @@ pusher to `ponyc-libs-cache`.
 
 ### How pr.yml drives it
 
-One workflow drives the branch cache: `pr.yml`, the merged `PR` workflow that
-replaced `pr-ponyc.yml`, `pr-pony-compiler.yml`, and `pr-tools.yml`. The merge is
-what makes cross-workflow dedup possible. The three suites used to fire as three
-concurrent workflows, each cold-building the same shared LLVM platform on a cache
-miss, and `needs:` is intra-workflow only. Now every suite runs on Ubuntu glibc,
-so one `maybe-build-ubuntu` job runs `pr_libs_cache.py --ensure` once, and the
-consumer jobs `needs:` it and pull.
+For PRs from the same repository, `maybe-build-ubuntu` and
+`maybe-build-windows` run `pr_libs_cache.py --ensure` once per platform
+that the PR needs. Each build waits only for its own platform's
+preparation job. This avoids building LLVM several times when multiple
+jobs need the same libraries.
 
 ### Fork safety
 
-`--branch-cache` is gated to non-fork in the workflow expression itself. A
-consumer's `LIBS_BRANCH_CACHE` environment variable is
-`${{ head.repo.full_name == github.repository && '--branch-cache' || '' }}` — the
+`--branch-cache` is gated to non-fork in the workflow expression itself. An
+Ubuntu consumer's `LIBS_BRANCH_CACHE` environment variable is
+`${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }}` — the
 flag for a non-fork, empty for a fork, which suppresses the branch pull and push.
-Each consumer's `run:` line references it **unquoted** (`$LIBS_BRANCH_CACHE`), so
+Each Ubuntu consumer's `run:` line references it **unquoted** (`$LIBS_BRANCH_CACHE`), so
 a fork's empty value disappears rather than being passed as a stray empty
 argument. Quoting it would break forks: argparse would see an empty positional
 and exit 2.
 
-The maybe-build job's `if:` already requires non-fork, so it passes
-`--branch-cache` literally. `--branch-cache` is a boolean, and it is the only
+PowerShell passes an empty string as an argument. The Windows job puts
+the same expression directly in the command so that GitHub Actions omits
+the flag entirely for forks.
+
+Both preparation jobs skip fork PRs, so they pass `--branch-cache` literally.
+`--branch-cache` is a boolean, and it is the only
 non-fork signal the script reads; it carries no PR number, because the cache is
 tag-addressable.
 

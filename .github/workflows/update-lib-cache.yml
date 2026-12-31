@@ -13,25 +13,14 @@ permissions:
   packages: write
 
 jobs:
-  # The warmer pushes a freshly built LLVM ("libs") cache for every platform any
-  # CI consumer pulls. On a cold push (an LLVM-input change) every platform
-  # cold-builds LLVM at once, which would saturate the org-wide runner pool. To
-  # keep the most-used caches ahead of the rarely-used ones, the build-outs run
-  # in three sequential stages:
+  # A change to LLVM inputs can trigger builds on every platform. To keep
+  # the runner pool available for PRs, prepare the PR platforms first,
+  # then the remaining release and nightly platforms, then everything else.
+  # Start each platform in the earliest stage that needs it.
   #
-  #   Stage 1 - platforms PR CI pulls: x86_64-linux-pr
-  #   Stage 2 - platforms releases/nightlies pull: x86_64-linux-release,
-  #             arm64-linux, x86_64-macos, arm64-macos, x86_64-windows,
-  #             arm64-windows
-  #   Stage 3 - everything else: x86_64-linux-other (fedora + cross), freebsd,
-  #             openbsd, dragonflybsd, i386-linux, nixos-linux
-  #
-  # Each later stage gates (`needs:`) on the prior stage's FAST jobs only - Linux
-  # and macOS - and deliberately NOT on Windows, whose builds are slow: a Windows
-  # job kicks off in its stage but must never block the next one. Stages use
-  # `if: ${{ !cancelled() }}` so a prior-stage build FAILURE delays but does not
-  # cancel the later stages. The jobs below are not grouped by stage in file
-  # order; each job's `needs:` and comment state its stage.
+  # Windows builds take longer than the others. Let the next stage start
+  # as soon as the Linux and macOS jobs finish, even if one of them fails.
+  # Only cancellation should stop the later stages.
   #
   # Stage 3's seven builds - the two x86_64-linux-other matrix legs, the
   # three BSD VMs, the i386 VM, and the NixOS container - are each 2-3h, so
@@ -98,10 +87,6 @@ jobs:
           LIBS_TAG: ${{ hashFiles('lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --warm --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
 
-  # Stage 3 (everything else). Gate on stage-2 fast jobs only, never
-  # x86_64-windows or arm64-windows (slow). `max-parallel: 2` keeps at most 2
-  # of these legs running; the VM jobs then wait on this job, so stage 3 runs
-  # at most 2 builds at once (see the stage-3 cap note in the top comment).
   x86_64-linux-other:
     needs: [x86_64-linux-release, arm64-linux, x86_64-macos, arm64-macos]
     if: ${{ !cancelled() }}
@@ -285,9 +270,6 @@ jobs:
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --warm --platform arm64-macos-26 --tag "$LIBS_TAG" -- cmake -DJOBS=3 -P lib/build-libs.cmake
 
   x86_64-windows:
-    # Stage 2 (release/nightly). Slow, so no later stage gates on it.
-    needs: x86_64-linux-pr
-    if: ${{ !cancelled() }}
     runs-on: windows-2025-vs2026
 
     name: x86-64 Windows MSVC
