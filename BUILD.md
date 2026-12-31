@@ -441,7 +441,7 @@ cmake --preset debug-tsan
 cmake --build --preset debug-tsan
 ```
 
-The build lands in `build/debug-thread_sanitizer-undefined_behavior_sanitizer`. The instrumented `ponyc` needs no ThreadSanitizer runtime options to build the self-hosted tools or to compile your programs. To suppress ThreadSanitizer's reports from inside OpenSSL, run your programs with the suppressions file CI uses. Pass the symbolizer too, so that the reports name functions. From the repository root:
+The build lands in `build/debug-thread_sanitizer-undefined_behavior_sanitizer`. The instrumented `ponyc` needs no ThreadSanitizer runtime options to build the self-hosted tools or to compile your programs without `--thin-lto`. With `--thin-lto`, linking sometimes fails on a false report from inside LLVM. To suppress that report, run `ponyc` with the suppressions file CI uses. To suppress ThreadSanitizer's reports from inside OpenSSL, run your programs with the same file. Pass the symbolizer too. The LLVM suppression matches a function name, so it has no effect without the symbolizer. The symbolizer also makes the reports name functions. From the repository root:
 
 ```bash
 TSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer:suppressions=$PWD/.ci-scripts/tsan-suppressions.txt path/to/your/program
