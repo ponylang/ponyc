@@ -1,10 +1,12 @@
 #include "fold_tag_tests.h"
+#include "../common/lto_metadata.h"
 #include "../common/new_object_checks.h"
 #include "../common/object_tag.h"
 
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DataLayout.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
@@ -15,12 +17,20 @@ using namespace llvm;
 
 namespace pony {
 
-// Whether this value is the address of a global or of a new object, and so
-// can't be a tagged number. HeapToStack can have moved the object to the stack.
+// HeapToStack can have moved the object to the stack.
+static bool is_new_object(const Value* value)
+{
+  return isa<AllocaInst>(value) ||
+    RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(value);
+}
+
+// Whether this value is the address of a global or of a new object, or an
+// inbounds offset from one, such as the address of an embedded object. It can't
+// be a tagged number then.
 static bool is_object_address(const Value* value)
 {
-  return isa<GlobalValue>(value) || isa<AllocaInst>(value) ||
-    RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(value);
+  value = value->stripInBoundsOffsets();
+  return isa<GlobalValue>(value) || is_new_object(value);
 }
 
 bool is_tag_test_of_object(CmpInst::Predicate predicate, const Value* lhs,
@@ -46,13 +56,80 @@ bool is_tag_test_of_object(CmpInst::Predicate predicate, const Value* lhs,
     (DL.getPointerTypeSizeInBits(lhs->getType()) == 64);
 }
 
-static bool fold_tag_tests(Function& function)
+Constant* new_object_descriptor(const LoadInst& load,
+  function_ref<const DominatorTree&()> dominators)
 {
+  if(!load.isUnordered() || !load.getType()->isPointerTy())
+    return nullptr;
+
+  const DataLayout& DL = load.getModule()->getDataLayout();
+  auto split = [&](const Value* address) {
+    APInt offset(DL.getIndexTypeSizeInBits(address->getType()), 0);
+    const Value* object =
+      address->stripAndAccumulateInBoundsConstantOffsets(DL, offset);
+    return std::make_pair(object, offset);
+  };
+
+  const auto location = split(load.getPointerOperand());
+
+  if(!is_new_object(location.first))
+    return nullptr;
+
+  SmallVector<const Value*, 8> addresses{location.first};
+
+  while(!addresses.empty())
+  {
+    for(const User* user : addresses.pop_back_val()->users())
+    {
+      // An embedded object has its own descriptor.
+      if(isa<GetElementPtrInst>(user))
+      {
+        addresses.push_back(user);
+        continue;
+      }
+
+      auto store = dyn_cast<StoreInst>(user);
+
+      if((store == nullptr) ||
+        (split(store->getPointerOperand()) != location))
+        continue;
+
+      auto descriptor = dyn_cast<GlobalVariable>(store->getValueOperand());
+
+      if((descriptor != nullptr) &&
+        descriptor->hasMetadata(PONY_MD_DESCRIPTOR) &&
+        (descriptor->getType() == load.getType()) &&
+        dominators().dominates(store, &load))
+        return const_cast<GlobalVariable*>(descriptor);
+    }
+  }
+
+  return nullptr;
+}
+
+static bool fold_tag_tests(Function& function,
+  FunctionAnalysisManager& analyses)
+{
+  auto dominators = [&]() -> const DominatorTree& {
+    return analyses.getResult<DominatorTreeAnalysis>(function);
+  };
   const DataLayout& DL = function.getParent()->getDataLayout();
   bool changed = false;
 
   for(Instruction& inst : make_early_inc_range(instructions(function)))
   {
+    if(auto load = dyn_cast<LoadInst>(&inst))
+    {
+      if(Constant* descriptor = new_object_descriptor(*load, dominators))
+      {
+        load->replaceAllUsesWith(descriptor);
+        load->eraseFromParent();
+        changed = true;
+      }
+
+      continue;
+    }
+
     auto cmp = dyn_cast<ICmpInst>(&inst);
 
     if(cmp == nullptr)
@@ -75,9 +152,9 @@ PreservedAnalyses FoldTagTests::run(Function& function,
 {
   bool changed = false;
 
-  // Removing a branch can turn the operand of another tag test into an
-  // object's address.
-  while(fold_tag_tests(function))
+  // Removing a branch can turn the operand of another test into an object's
+  // address.
+  while(fold_tag_tests(function, analyses))
   {
     changed = true;
     analyses.invalidate(function, PreservedAnalyses::none());

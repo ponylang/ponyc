@@ -180,8 +180,9 @@
 // PONY_ATTR_TARGET_REACH_NOINLINE marker.
 //
 // In a user-noinline function, InlineHeldCheckedTargets also resolves targets
-// through comparisons, branches and arithmetic on constants. See its second
-// stage in src/libponylto/noalloc_check.h.
+// through comparisons, branches and arithmetic on constants, and through loads
+// of a new object's descriptor. See its second stage in
+// src/libponylto/noalloc_check.h.
 #define PONY_ATTR_TARGET_REACH_NOINLINE "pony.target_reach_noinline"
 
 // Call-site attribute. InlineHeldCheckedTargets puts it on each call in code

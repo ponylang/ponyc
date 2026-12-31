@@ -2781,7 +2781,8 @@ enum class EvalMode
 {
   // Follow loads, address arithmetic, aggregates, pointer casts and freezes.
   Values,
-  // Also follow comparisons, selects, branches, arithmetic and other casts.
+  // Also follow comparisons, selects, branches, arithmetic, other casts and
+  // loads of the descriptor of a new object.
   Choices
 };
 
@@ -3186,6 +3187,16 @@ static Constant* eval_const_value(const Value* V,
     if(!load->isUnordered())
       return nullptr;
 
+    if(state.mode == EvalMode::Choices)
+    {
+      auto dominators = [&]() -> const DominatorTree& {
+        return state.dominators_of(*load->getFunction());
+      };
+
+      if(Constant* descriptor = new_object_descriptor(*load, dominators))
+        return descriptor;
+    }
+
     const Value* ptr = load->getPointerOperand();
     APInt offset(DL.getIndexTypeSizeInBits(ptr->getType()), 0);
     const Value* base = ptr->stripAndAccumulateConstantOffsets(DL, offset,
@@ -3541,8 +3552,9 @@ using Stage = InlineHeldCheckedTargets::Stage;
 // and also passes an argument that isn't a constant to a call that can keep it
 // (uninlined_call_keeps_arg). The argument doesn't have to be the allocated
 // object. In the second stage, targets can also resolve through comparisons,
-// branches and arithmetic on constants, and through the calls that
-// InlineHeldCheckedTargets inlines after it releases this one.
+// branches and arithmetic on constants, through loads of a new object's
+// descriptor, and through the calls that InlineHeldCheckedTargets inlines after
+// it releases this one.
 class TargetReachAnalyzer
 {
 public:
