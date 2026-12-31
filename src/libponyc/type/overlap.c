@@ -1400,6 +1400,13 @@ static bool frame_owned(ctx_t* ctx, ast_t* t)
 //   (program_copy_typeparam) has its origin's key with a mark of its own and
 //   its place in the order in which the compiler made the copies.
 //
+//   When the compiler checks an inherited method, it can use a copy of the
+//   method, or of only its type parameters, that isn't in a type. The key of a
+//   type parameter there is a mark and its position. Two copies can have the
+//   same key, so one query must not get type parameters of two copies (see
+//   cmp_defs). guard_covers_alt (guard.c) uses one list for the two guards that
+//   it compares.
+//
 // An ordinal follows the order in which the compiler made the anonymous
 // definitions of one slot, which is the order they are written in. So two or
 // more lambda types in one union, intersection or provides list, or inside
@@ -1622,6 +1629,18 @@ static bool method_position(overlap_keys_t* keys, ast_t* def, ast_t* method,
   return true;
 }
 
+// The type that a method is in. NULL when the method is a copy that isn't in a
+// type, or when there is no method.
+static ast_t* method_type(ast_t* method)
+{
+  ast_t* members = (method != NULL) ? ast_parent(method) : NULL;
+
+  if((members != NULL) && (ast_id(members) == TK_METHODGROUP))
+    members = ast_parent(members);
+
+  return (members != NULL) ? ast_parent(members) : NULL;
+}
+
 static void build_key(overlap_keys_t* keys, def_key_t* k, ast_t* def)
 {
   switch(ast_id(def))
@@ -1695,25 +1714,27 @@ static void build_key(overlap_keys_t* keys, def_key_t* k, ast_t* def)
       ast_t* owner = ast_parent(params);
       key_tag(k, 'T');
 
-      if(program_is_method(owner))
+      if((owner != NULL) && !program_is_method(owner))
       {
-        ast_t* members = ast_parent(owner);
-
-        if(ast_id(members) == TK_METHODGROUP)
-          members = ast_parent(members);
-
-        ast_t* type = ast_parent(members);
-        size_t position = 0;
-
-        if(!method_position(keys, type, owner, &position))
-          limit_hit = true;
-
-        key_tag(k, 'M');
-        key_def(keys, k, type);
-        key_str(k, program_member_name(owner));
-        key_int(k, position);
-      } else {
         key_def(keys, k, owner);
+      } else {
+        ast_t* type = method_type(owner);
+
+        if(type != NULL)
+        {
+          size_t position = 0;
+
+          if(!method_position(keys, type, owner, &position))
+            limit_hit = true;
+
+          key_tag(k, 'M');
+          key_def(keys, k, type);
+          key_str(k, program_member_name(owner));
+          key_int(k, position);
+        } else {
+          // A copy that isn't in a type (see the Keys comment).
+          key_tag(k, 'D');
+        }
       }
 
       key_int(k, ast_index(def));
@@ -1793,8 +1814,8 @@ static int cmp_size(size_t a, size_t b)
   return (a < b) ? -1 : ((a > b) ? 1 : 0);
 }
 
-// Definitions by key. Two different definitions should never have the same
-// key. If they do, canon_members would keep only one of two different
+// Definitions by key. Two different definitions in one query should never have
+// the same key. If they do, canon_members would keep only one of two different
 // members, which could give a false NO, so the query stops with
 // OVERLAP_INDETERMINATE, and the comparison orders them by address, which
 // keeps the sort consistent until it ends.

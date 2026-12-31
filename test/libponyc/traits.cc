@@ -18104,6 +18104,109 @@ TEST_F(TraitsTest, InheritedGuardCapabilityAndEphemeralityMismatch)
   }
 }
 
+TEST_F(TraitsTest, InheritedGuardWithUnionOfMethodTypeParams)
+{
+  // The compiler orders the members of a union or an intersection inside
+  // another type by key. The key of a method's type parameter normally has the
+  // method's type in it. An inherited guard is also checked on copies that
+  // aren't in a type: of the method, or of only its type parameters.
+  const char* params = "Q: Any val, P: Any val, A: Any #any";
+  auto method = [&](const char* guard, const char* rest)
+  {
+    std::string src = "  fun f[" + std::string(params) + "](): U8";
+
+    if(guard != nullptr)
+      src += " iftype A <: Array[" + std::string(guard) + "]";
+
+    return src + rest + "\n";
+  };
+
+  std::string one = "trait T1\n" + method(nullptr, "") + method("(Q | P)", "");
+  std::string two = one + method("(Q | P | None)", "");
+  std::string other_order =
+    "trait T2\n" + method(nullptr, "") + method("(P | Q)", "");
+  std::string other_names =
+    "trait T2\n"
+    "  fun f[Y: Any val, X: Any val, A: Any #any](): U8\n"
+    "  fun f[Y: Any val, X: Any val, A: Any #any](): U8\n"
+    "    iftype A <: Array[(X | Y)]\n";
+  std::string other_guard =
+    "trait T2\n" + method(nullptr, "") + method("(Q | None)", "");
+  std::string either_guard = "trait T1\n" + method(nullptr, "") +
+    method("(Q | P)", " or A <: Array[(P | None)]");
+  std::string with_trait_param = "trait T1[Z: Any val]\n" +
+    method(nullptr, "") + method("(Q | Z | P)", "");
+  // The guard names one type parameter of its method, and gets compared with
+  // the guard of another generic method.
+  std::string other_method =
+    "interface J[T: Any #share]\n"
+    "  fun g[X: Any val, Y: Any val, Z: Any #any](): U8\n"
+    "  fun g[X: Any val, Y: Any val, Z: Any #any](): U8\n"
+    "    iftype Z <: Array[(X | Y | T)]\n"
+    "trait T1\n"
+    "  fun g[A: T2 #any, Q: Any val, P: Any val](): U8\n"
+    "  fun g[A: T2 #any, Q: Any val, P: Any val](): U8 iftype A <: J[P]\n"
+    "  fun g[A: T2 #any, Q: Any val, P: Any val](): U8\n"
+    "    iftype A <: J[(P | None)]\n";
+
+  // In these two, g compiles only if f has the result type U8 for the call.
+  // That needs the inherited specialization, or the local one in its place.
+  std::string call =
+    "class D\n"
+    "  fun g(): U8 => C.f[U8, String, Array[(U8 | String)] ref]()\n";
+  std::string wide = "  fun f[" + std::string(params) + "](): (U8 | U32)";
+  std::string inherited = "trait T1\n" + wide + " => U8(0)\n" +
+    method("(Q | P)", " => 1") + "class C is T1\n" + call;
+  std::string replaced = "trait T1\n" + wide + " => U8(0)\n" +
+    wide + " iftype A <: Array[(Q | P)] => U8(1)\n" +
+    "class C is T1\n" + method("(P | Q)", " => 2") + call;
+
+  const std::string valid[] =
+  {
+    one + "trait T2 is T1\n",
+    two + "trait T2 is T1\n",
+    one + "trait T2 is T1\ntrait T3 is T2\ntrait T4 is (T3 & T1)\n",
+    one + other_order + "trait T3 is (T1 & T2)\n",
+    one + other_names + "trait T3 is (T1 & T2)\n",
+    either_guard + "trait T2 is T1\n",
+    with_trait_param + "trait T2[W: Any val] is T1[W]\n",
+    other_method + "trait T2 is T1\n",
+    inherited,
+    replaced
+  };
+
+  for(const std::string& src : valid)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+
+  std::string differ = one + other_guard + "trait T3 is (T1 & T2)\n";
+  const char* differ_errs[] = {"provided types have different iftype "
+    "specializations of method 'f'", NULL};
+
+  {
+    SCOPED_TRACE(differ);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(differ.c_str(), "traits", differ_errs));
+  }
+
+  std::string isect = "trait T1\n" + method(nullptr, "") +
+    method("(Q & P)", "") + "trait T2 is T1\n";
+  const char* isect_errs[] = {"Q val is a type parameter, so it can't be a "
+    "member of an intersection type", NULL};
+
+  {
+    SCOPED_TRACE(isect);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(isect.c_str(), "expr", isect_errs));
+  }
+}
+
 TEST_F(TraitsTest, InheritedCapChangesMatch)
 {
   // Equivalent capability and ephemerality transformations on the same type
