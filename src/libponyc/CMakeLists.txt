@@ -97,6 +97,7 @@ add_library(libponyc STATIC
     type/compattype.c
     type/guard.c
     type/implements.c
+    type/intersect.c
     type/isect.c
     type/lookup.c
     type/matchtype.c

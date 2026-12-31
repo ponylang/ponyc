@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../pass/pass.h"
 #include "assemble.h"
+#include "intersect.h"
 #include "subtype.h"
 #include "typealias.h"
 

@@ -17,6 +17,7 @@
 #include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/assemble.h"
+#include "../type/intersect.h"
 #include "../type/isect.h"
 #include "../type/guard.h"
 #include "../type/lookup.h"

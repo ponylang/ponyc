@@ -13,6 +13,7 @@
 #include "viewpoint.h"
 #include "written_type.h"
 #include "assemble.h"
+#include "intersect.h"
 #include "alias.h"
 #include "../ast/frame.h"
 #include "../ast/token.h"

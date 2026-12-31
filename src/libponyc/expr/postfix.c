@@ -12,6 +12,7 @@
 #include "../type/alias.h"
 #include "../type/reify.h"
 #include "../type/assemble.h"
+#include "../type/intersect.h"
 #include "../type/lookup.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
