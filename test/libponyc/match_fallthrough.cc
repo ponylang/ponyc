@@ -7,6 +7,7 @@
 #include <type/overlap.h>
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -3194,4 +3195,159 @@ TEST_F(MatchFallthroughTest, StoppedReachabilityOfWholeOperandMayConflict)
   DO(test_expected_error_with_frame(src.c_str(), "expr",
     "this case may bind an element of the match operand as E ref while an "
     "earlier case exposes it as E val and falls through", reach_stopped));
+}
+
+// If another member of a union is a supertype of its ephemeral member, a
+// capture or a parameter never holds the ephemeral one. So the check gives the
+// same result for `(C iso^ | C val)` as for `C val`.
+TEST_F(MatchFallthroughTest, UnionWithEphemeralMemberIsTheTypeThatItHolds)
+{
+  struct
+  {
+    const char* earlier;
+    const char* later;
+
+    // A part of the error, or NULL if the match is valid.
+    const char* error;
+  } cases[] =
+  {
+    {"C val", "C val", NULL},
+    {"(C iso^ | C val)", "C val", NULL},
+    {"C val", "(C iso^ | C val)", NULL},
+    {"(C val | C iso^)", "(C iso^ | C val)", NULL},
+    {"Held", "C val", NULL},
+    {"(C iso^ | I val)", "C val", NULL},
+    {"(C iso^ | C box)", "C ref", NULL},
+    {"(C trn^ | C box)", "C ref", NULL},
+
+    {"C val", "C iso", "can expose it as C val and fall through"},
+    {"(C iso^ | C val)", "C iso", "can expose it as C val and fall through"},
+    {"(C iso^ | C val)", "C ref", "can expose it as C val and fall through"},
+    {"C ref", "(C iso^ | C val)",
+      "as C val, but an earlier case can expose it as C ref"}
+  };
+
+  // EARLIER and LATER are the types of the captures. EqEarlier takes an
+  // EARLIER, EqLater takes a LATER, and EqTuple takes an EARLIER in a tuple.
+  const char* matches[] =
+  {
+    "    match consume x\n"
+    "    | EqEarlier => None\n"
+    "    | let b: LATER => None\n"
+    "    end\n",
+
+    "    match (consume x, U8(1))\n"
+    "    | (EqEarlier, _) => None\n"
+    "    | (let b: LATER, _) => None\n"
+    "    end\n",
+
+    "    match consume x\n"
+    "    | let a: EARLIER if Steal(a) => None\n"
+    "    | let b: LATER => None\n"
+    "    end\n",
+
+    "    match (consume x, U8(1))\n"
+    "    | EqTuple => None\n"
+    "    | (let b: LATER, _) => None\n"
+    "    end\n",
+
+    "    match (consume x, U8(1))\n"
+    "    | (let a: EARLIER, Probe(a)) => None\n"
+    "    | (let b: LATER, _) => None\n"
+    "    end\n",
+
+    "    match (consume x, U8(1))\n"
+    "    | (let a: EARLIER, _) if Steal(a) => None\n"
+    "    | (let b: LATER, _) => None\n"
+    "    end\n",
+
+    "    match consume x\n"
+    "    | let a: EARLIER if Steal(a) => None\n"
+    "    | EqLater => None\n"
+    "    end\n"
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* match : matches)
+    {
+      std::string src = with_prelude((std::string("interface I\n"
+        "type Held is (C iso^ | C val)\n"
+        "primitive EqEarlier\n"
+        "  fun eq(that: EARLIER): Bool => false\n"
+        "  fun ne(that: EARLIER): Bool => true\n"
+        "primitive EqLater\n"
+        "  fun eq(that: LATER): Bool => false\n"
+        "  fun ne(that: LATER): Bool => true\n"
+        "primitive EqTuple\n"
+        "  fun eq(that: (EARLIER, U8)): Bool => false\n"
+        "  fun ne(that: (EARLIER, U8)): Bool => true\n"
+        "primitive Probe\n"
+        "  fun apply(x: Any tag): U8 => 0\n"
+        "primitive P\n"
+        "  fun f(x: C iso) =>\n") + match).c_str());
+
+      for(size_t at; (at = src.find("EARLIER")) != std::string::npos;)
+        src.replace(at, 7, c.earlier);
+
+      for(size_t at; (at = src.find("LATER")) != std::string::npos;)
+        src.replace(at, 5, c.later);
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+}
+
+TEST_F(MatchFallthroughTest, UnionWithEphemeralTypeParameterIsTheTypeThatItHolds)
+{
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f[T: C iso](x: T) =>\n"
+    "    match consume x\n"
+    "    | let a: (T^ | C val) if Steal(a) => None\n"
+    "    | let b: C val => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+// Without the ephemeral members, the tuples have the same type at C, and join.
+TEST_F(MatchFallthroughTest, UnionOfTuplesWithEphemeralMemberIsTheTypeThatItHolds)
+{
+  for(const char* later : {"C val", "C iso"})
+  {
+    std::string src = with_prelude((std::string(
+      "class A\n"
+      "class B\n"
+      "type Pair is ((A, (C iso^ | C val)) | (B, C val))\n"
+      "primitive Eq\n"
+      "  fun eq(that: Pair): Bool => false\n"
+      "  fun ne(that: Pair): Bool => true\n"
+      "primitive P\n"
+      "  fun f(x: ((A, C iso) | (B, C iso))) =>\n"
+      "    match consume x\n"
+      "    | Eq => None\n"
+      "    | (let a: A, let c: ") + later + ") => None\n"
+      "    | (let b: B, let c: " + later + ") => None\n"
+      "    end").c_str());
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(strcmp(later, "C val") == 0)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), conflict);
+    }
+  }
 }

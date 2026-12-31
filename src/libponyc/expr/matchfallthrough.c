@@ -7,6 +7,7 @@
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "../type/union_fold.h"
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -270,8 +271,8 @@ static void collect_accesses(ast_t* pattern, ast_t* type, path_t* path,
       return;
 
     case TK_MATCH_CAPTURE:
-      add_access(list, path, path, ast_type(pattern), pattern, ACCESS_CAPTURE,
-        false, owned, opt);
+      add_access(list, path, path, type, pattern, ACCESS_CAPTURE, false, owned,
+        opt);
       return;
 
     case TK_TUPLE:
@@ -393,13 +394,14 @@ static void drop_final_exposures(access_list_t* list, ast_t* pattern,
   }
 }
 
-static void case_accesses(ast_t* the_case, access_list_t* list, ast_t* owned,
-  pass_opt_t* opt)
+// `type` is the type of the case's pattern, from held_case_type.
+static void case_accesses(ast_t* the_case, ast_t* type, access_list_t* list,
+  ast_t* owned, pass_opt_t* opt)
 {
   AST_GET_CHILDREN(the_case, pattern, guard, body);
   path_t root;
   root.len = 0;
-  collect_accesses(pattern, ast_type(the_case), &root, list, owned, opt);
+  collect_accesses(pattern, type, &root, list, owned, opt);
 
   if(ast_id(guard) == TK_NONE)
   {
@@ -1134,8 +1136,8 @@ static ast_t* leaf_requirement(ast_t* pattern, ast_t* type,
 
 // The type a value must have for the case to make `access`: the type of
 // `pattern`, with a `_` for each part that the case doesn't test first.
-// `pattern` and `type` are the part of the case's pattern at `path` and its
-// type. Returns a new tree.
+// `pattern` is the part of the case's pattern at `path`, and `type` is the same
+// part of the type from held_case_type. Returns a new tree.
 static ast_t* required_type(access_t* access, ast_t* pattern, ast_t* type,
   path_t* path, pass_opt_t* opt)
 {
@@ -1988,6 +1990,19 @@ static bool any_exposed(access_list_t* accesses)
   return false;
 }
 
+// The type of the case's pattern, as the captures and the parameters of eq hold
+// it: a value in a `(C iso^ | C val)` is a `C val`. A new type is in `owned`.
+static ast_t* held_case_type(ast_t* the_case, ast_t* owned, pass_opt_t* opt)
+{
+  ast_t* type = ast_type(the_case);
+  ast_t* held = fold_as_held(type, NULL, opt);
+
+  if(held != type)
+    ast_append(owned, held);
+
+  return held;
+}
+
 bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
 {
   pony_assert(ast_id(match) == TK_MATCH);
@@ -2005,6 +2020,8 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
   access_list_t* accesses = (access_list_t*)ponyint_pool_alloc_size(
     case_count * sizeof(access_list_t));
   memset(accesses, 0, case_count * sizeof(access_list_t));
+  ast_t** types = (ast_t**)ponyint_pool_alloc_size(
+    case_count * sizeof(ast_t*));
   ast_t* owned = ast_from(cases, TK_TUPLETYPE);
   bool exposed = false;
   size_t i = 0;
@@ -2017,11 +2034,13 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
     if((ast_type(the_case) == NULL) || is_typecheck_error(ast_type(the_case)))
     {
       free_accesses(accesses, case_count);
+      ponyint_pool_free_size(case_count * sizeof(ast_t*), types);
       ast_free_unattached(owned);
       return true;
     }
 
-    case_accesses(the_case, &accesses[i], owned, opt);
+    types[i] = held_case_type(the_case, owned, opt);
+    case_accesses(the_case, types[i], &accesses[i], owned, opt);
 
     if((the_case != ast_childlast(cases)) && any_exposed(&accesses[i]))
       exposed = true;
@@ -2056,8 +2075,8 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
       for(size_t j = 0; j < accesses[i].count; j++)
       {
         access_t* access = &accesses[i].items[j];
-        access->required = required_type(access, ast_child(the_case),
-          ast_type(the_case), &root, opt);
+        access->required = required_type(access, ast_child(the_case), types[i],
+          &root, opt);
         ast_append(owned, access->required);
       }
     }
@@ -2142,6 +2161,7 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
   }
 
   free_accesses(accesses, case_count);
+  ponyint_pool_free_size(case_count * sizeof(ast_t*), types);
   ast_free_unattached(owned);
   return ok;
 }
