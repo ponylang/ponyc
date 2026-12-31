@@ -893,6 +893,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Show commands when a stateful PonyTest assertion fails ([PR #9738](https://github.com/ponylang/ponyc/pull/9738))
 - Use fresh random draws to mutate PonyTest samples ([PR #9739](https://github.com/ponylang/ponyc/pull/9739))
 - Keep failures when PonyTest cannot replay a saved input ([PR #9736](https://github.com/ponylang/ponyc/pull/9736))
+- Fix false errors for lambda types that need an `iftype` ([PR #9747](https://github.com/ponylang/ponyc/pull/9747))
 
 ### Added
 
