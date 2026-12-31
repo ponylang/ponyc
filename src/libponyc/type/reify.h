@@ -127,7 +127,12 @@ bool reify_alias_defs_hit_deferred(ast_t* const* defs, size_t count);
 bool reify_defaults_deferred(ast_t* typeparams, ast_t* typeargs, bool errors,
   bool defer_alias_arrows, pass_opt_t* opt);
 
-typedef enum
+// Any combination of the REIFY_DEFERRED_* flags. It isn't the enum type because
+// Windows builds compile this as C++, where `|` on two enum values gives an int
+// that doesn't convert back to the enum.
+typedef uint32_t reify_deferred_flags_t;
+
+enum
 {
   REIFY_DEFERRED_NONE = 0,
   // Restrict alias unfolding and viewpoint reduction to non-recursive aliases
@@ -148,7 +153,7 @@ typedef enum
   // Suppress diagnostics and failure returns on unresolved nodes, and skip
   // outer nodes whose children remain deferred.
   REIFY_DEFERRED_NO_ERRORS = 1 << 5
-} reify_deferred_flags_t;
+};
 
 typedef struct reify_deferred_stats_t
 {
