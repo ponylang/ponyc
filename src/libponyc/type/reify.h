@@ -636,9 +636,16 @@ bool typeargs_meet_constraints(ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt);
 
 /**
+ * Whether `type` is a union, or an alias for one, in which every member is the
+ * same concrete type. A constructable type parameter can take it.
+ */
+bool is_union_of_one_concrete(ast_t* type, pass_opt_t* opt);
+
+/**
  * Whether `typearg` is concrete, or `typeparam` doesn't need it to be. A
  * type parameter needs a concrete type argument if it is constructable
- * (is_constructable), whatever its constraint has been reified to. If it isn't
+ * (is_constructable), whatever its constraint has been reified to. A union in
+ * which every member is the same concrete type also counts then. If it isn't
  * constructable but its constraint admits only concrete types
  * (admits_only_concrete), the type argument has to admit only those too.
  */

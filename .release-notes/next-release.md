@@ -1,3 +1,127 @@
+## Accept a match on a type parameter that is constrained by another one
+
+With `B: A`, every value of type `B` is also an `A`. A `match` on a `B` with a pattern of type `A` was an error anyway: "this capture violates capabilities". This compiles now:
+
+```pony
+class C
+primitive P
+  fun f[A: C #read, B: A](x: B) =>
+    match x | let y: A => None end
+```
+
+## Accept a union of one concrete type as a type argument that has to be concrete
+
+A type parameter with a constraint such as `C tag`, for a class `C`, only takes concrete types. A union of two type parameters was an error in most cases, even if both always stand for the same concrete type with the same capability. This compiles now:
+
+```pony
+class C
+class Takes[X: C tag]
+primitive P
+  fun f[A: C tag, B: C tag](x: Takes[(A | B)]) => None
+```
+
+This also works with `A: C ref, B: A`. But with `A: C #read, B: A`, a `B` can be a `C val` where the `A` is a `C box`. `ponyc` accepted `(A | B)` for a type parameter with the constraint `C #read` then. That's an error now. Use `A`:
+
+```pony
+class Reads[X: C #read]
+
+// Before
+fun f[A: C #read, B: A](x: Reads[(A | B)]) => None
+
+// After
+fun f[A: C #read, B: A](x: Reads[A]) => None
+```
+
+## Fix slow compilation of programs with type aliases that use each other many times
+
+If each type alias in a chain uses the one before it more than once, with different type arguments, checking a function that uses the last one could take very long. With twelve aliases like `X1` and `X2`, this now takes about a quarter of the time:
+
+```pony
+type Opt[Q: Any #any] is (Q | None)
+type X0[Q: Any #any] is (T1 val | T2 val)
+type X1[Q: Any #any] is (X0[Q] | Opt[X0[Cell[Q] val]] | K1[Q] val)
+type X2[Q: Any #any] is (X1[Q] | Opt[X1[Cell[Q] val]] | K2[Q] val)
+```
+
+There are two exceptions, because a union now keeps all of its members (see "Keep all members of a union that you write"). Checking the program can take longer than before if the aliases in a long chain only repeat the same types, without a type such as `K1` that is new, or if each one has the one before it both as a member and in a tuple, as in `type A2 is (A1 | (A1, U8))`. With ten levels of the second kind, that can be several seconds.
+
+## Keep all members of a union that you write
+
+`ponyc` left out a member of a union if another member with the same capability was a supertype of it. So `(String | Any val)` was the same type as `Any val`. Now a union that you write keeps its members, also in a type alias. There are three exceptions: the constraint of a type parameter, tuples that are equivalent but not identical, which become one tuple, and an ephemeral member that another member makes redundant in the type of a field, a parameter or a local variable.
+
+`(String | Any val)` and `Any val` are still subtypes of each other, so you can use a `Box[(String | Any val)]` as a `Box[Any val]`.
+
+You can see the difference if a call infers one type argument from two arguments. Their types have to be the same. If they aren't, write the type argument:
+
+```pony
+primitive Two
+  fun apply[A](a: A, b: A) => None
+
+// Before
+fun f(x: (String | Any val), y: Any val) => Two(x, y)
+
+// After
+fun f(x: (String | Any val), y: Any val) => Two[Any val](x, y)
+```
+
+A call also can't infer a type argument any more from a union that only repeats the type parameter. With `fun f[A: Any #any](x: (A | A))` and `y: String`, write `f[String](y)` instead of `f(y)`.
+
+If a type alias has a viewpoint such as `X->C` of its own type parameter `X`, `ponyc` could leave out another member of a union with that alias. Now it keeps that member. If the methods of the members don't have the same names for their parameters, pass the arguments by position:
+
+```pony
+class C
+interface val WidthFirst
+  fun area(width: U8, height: U8): U8
+interface val HeightFirst
+  fun area(height: U8, width: U8): U8
+class val Cell[X: Any #any]
+  fun area(width: U8, height: U8): (U8 | None) => width
+type Shape[X: C #read] is (WidthFirst | Cell[X->C])
+
+// Before
+fun f[A: C #read](s: (Shape[A] | HeightFirst)) =>
+  s.area(where width = 1, height = 2)
+
+// After
+fun f[A: C #read](s: (Shape[A] | HeightFirst)) => s.area(1, 2)
+```
+
+## Report an error if `ponyc` can't decide on the type of an expression
+
+The type of an `if`, a `match` or another control structure is the union of the types of its branches, without the ones that are redundant. The same goes for the elements of an array literal without a type, and for a local that gets an element of one of several tuples. Sometimes `ponyc` can't decide whether one type is a subtype of another one, for example if the methods of two interfaces have ever larger types. It then kept both types without telling you. Now that's an error for an array literal, for such a local, and for a control structure whose value you use. This also happens if one of the values already has a type that you wrote as such a union, and the other one is, for example, `None`. Give the values the same type first:
+
+```pony
+interface Super[A: Any #any]
+  fun f(): Super[Array[A] val]
+interface Sub[A: Any #any] is Super[A]
+  fun f(): Sub[Array[A] val]
+
+// Before
+fun f(b: Bool, s: Sub[U8] val, t: Super[U8] val): Super[U8] val =>
+  if b then s else t end
+
+// After
+fun f(b: Bool, s: Sub[U8] val, t: Super[U8] val): Super[U8] val =>
+  let u: Super[U8] val = s
+  if b then u else t end
+```
+
+## Reject an object literal that provides a type alias for a union
+
+A type can only provide interfaces, traits and intersections of those. An object literal could also provide a type alias for a union if one member of the union was a supertype of the others. That's an error now, as it already was for a class, and for a union that you write in the object literal. Name the supertype:
+
+```pony
+trait T
+trait S is T
+type C is (S | T)
+
+// Before
+fun f() => object is C end
+
+// After
+fun f() => object is T end
+```
+
 ## Fix capability checks on unions with redundant members
 
 A value of type `(C iso | C tag)` can only be used as a `C tag`, because every `C iso` is also a `C tag`. When `ponyc` checks what code can do with a value of a union type, it has to leave out a member that another member makes redundant in this way. Several checks didn't, so valid programs failed to compile:
@@ -53,10 +177,12 @@ fun f(x: GrowBare[U8] iso): (GrowBare[U8] iso^ | LoopI tag) =>
 
 A lambda or an array literal can get the types that it leaves out from the type that it's assigned to or passed as. If that type is a union, `ponyc` used to leave out each member that has a supertype in the union. Now it only does that if the two members are the same type with different capabilities.
 
-An array literal can now get its element type from a member that has a supertype in the union. This compiles now:
+A lambda or an array literal can now get its types from a member that has a supertype in the union. These compile now:
 
 ```pony
 let xs: (Array[U8] ref | Any box) = []
+let ys: (Array[U8] val | Any val) = []
+let f: ({(U8): U8} val | Any val) = {(x) => x }
 ```
 
 If more than one member gives an array literal an element type, `ponyc` now uses the most specific one. So `[]` is an `Array[U8]` for `(Array[U8] ref | ReadSeq[(U8 | None)] box)`. It used to be an `Array[(U8 | None)]`. If no member is the most specific one, write the type of the array:
@@ -69,7 +195,19 @@ let xs: (Array[U8] ref | Array[U16] ref | ReadSeq[(U8 | U16)] box) = []
 let xs: (Array[U8] ref | Array[U16] ref | ReadSeq[(U8 | U16)] box) = Array[U8]
 ```
 
-A lambda can only get its types from a union if all members that it fits give it the same types and capability. If they don't, a lambda without parameter types doesn't compile any more. **A lambda that leaves out only its result type still compiles, but its result is now `None`.** Write the types of the parameters and the result:
+A lambda can only get its types from a union if all members that it fits give it the same types and capability. If they don't, a lambda without parameter types doesn't compile any more. That includes a lambda for two function types of which one is a subtype of the other. Write the types of its parameters:
+
+```pony
+type Handler is ({(String)} val | {(String box)} val)
+
+// Before
+let h: Handler = {(s) => None }
+
+// After
+let h: Handler = {(s: String box) => None }
+```
+
+**A lambda that leaves out only its result type still compiles, but its result is now `None`.** Write the types of the parameters and the result:
 
 ```pony
 // Before: `f(3)` is 3
@@ -1663,7 +1801,7 @@ There's one exception to both. If two types only differ where one has a type par
 
 ## Fix wrong memory access with unions of tuples
 
-If one tuple in a union includes all the others, the union is the same type as that tuple. In `((I2, U32) | (I1, U32))` below, every `I2` is an `I1`, so an `Array[(I1, U32)]` is also an `Array[((I2, U32) | (I1, U32))]`. But `ponyc` stored a tuple in place and a union as a pointer. This program wrote a pointer into the array where a tuple belongs, and printed `0`:
+If one tuple in a union includes all the others, the union and that tuple are subtypes of each other. In `((I2, U32) | (I1, U32))` below, every `I2` is an `I1`, so an `Array[(I1, U32)]` is also an `Array[((I2, U32) | (I1, U32))]`. But `ponyc` stored a tuple in place and a union as a pointer. This program wrote a pointer into the array where a tuple belongs, and printed `0`:
 
 ```pony
 interface val I1

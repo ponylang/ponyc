@@ -947,9 +947,9 @@ static ast_t* nominal_def(ast_t* type)
   return def;
 }
 
-// Whether a constraint or a type argument with the union that has `other`
-// doesn't need `member`. `other` has to admit every type that `member` does:
-// `C box` doesn't admit `C ref`.
+// Whether a constraint with the union that has `other` doesn't need `member`.
+// `other` has to admit every type that `member` does: `C box` doesn't admit
+// `C ref`.
 static bool is_redundant(ast_t* member, ast_t* other, pass_opt_t* opt)
 {
   // The subtype check can't compare such an arrow.
@@ -960,18 +960,10 @@ static bool is_redundant(ast_t* member, ast_t* other, pass_opt_t* opt)
     is_subtype_constraint(member, other, NULL, opt);
 }
 
-// Removes the members of the union `*astp` that a constraint or a type argument
-// doesn't need, and joins equivalent tuples.
-static void fold_union(pass_opt_t* opt, ast_t** astp)
+// Removes the members of the union `ast`, which is in a constraint, that the
+// constraint doesn't need.
+static void fold_constraint(pass_opt_t* opt, ast_t* ast, bool preserve_isects)
 {
-  ast_t* ast = *astp;
-  bool saved_isect = opt->check.in_isect_norm;
-  bool preserve_isects = isect_checks_deferred_at(opt, ast);
-
-  if(!saved_isect && viewpoint_entity_has_restricted_this(opt) &&
-    type_in_value_isect(ast))
-    opt->check.in_isect_norm = true;
-
   // The members that are left, and the definition of each one.
   size_t count = ast_childcount(ast);
   size_t size = count * sizeof(ast_t*);
@@ -1015,6 +1007,24 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
 
   ponyint_pool_free_size(size, members);
   ponyint_pool_free_size(size, defs);
+}
+
+// Joins equivalent tuples in the union `*astp`. A union in a constraint also
+// loses the members that it doesn't need. Any other union that the source
+// states keeps its members: `Box[(C ref | C box)]` and `Box[C box]` are
+// different types.
+static void fold_union(pass_opt_t* opt, ast_t** astp)
+{
+  ast_t* ast = *astp;
+  bool saved_isect = opt->check.in_isect_norm;
+  bool preserve_isects = isect_checks_deferred_at(opt, ast);
+
+  if(!saved_isect && viewpoint_entity_has_restricted_this(opt) &&
+    type_in_value_isect(ast))
+    opt->check.in_isect_norm = true;
+
+  if(type_in_constraint_position(ast))
+    fold_constraint(opt, ast, preserve_isects);
 
   // The subtype check can't compare a viewpoint of a whole tuple, union or
   // intersection (see is_redundant). Also skip joining when preserving
@@ -1044,15 +1054,15 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
         fold_unions(&c, opt);
     }
 
-    // A member of a union or an alias in `ast` is now a member of `joined`, and
-    // can make another one redundant. A joined tuple can be joined with one
-    // that its parts couldn't be joined with.
+    // A member of a union or an alias in `ast` is now a member of `joined`. In
+    // a constraint, it can make another one redundant. A joined tuple can be
+    // joined with one that its parts couldn't be joined with.
     fold_union(opt, astp);
     opt->check.in_isect_norm = saved_isect;
     return;
   }
 
-  child = ast_child(ast);
+  ast_t* child = ast_child(ast);
 
   if(ast_sibling(child) == NULL)
   {

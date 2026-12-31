@@ -6038,7 +6038,7 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
       "type A1 is (A0 | B0)\n"
       "type View[Y: C #any] is Y->U8\n"
       "class User\n  fun f(x: View[A1]) => None\n" MAIN, "verify"));
-    ASSERT_NE(ast_id(typealias_body(lookup_type("A1"))), TK_UNIONTYPE);
+    ASSERT_ID(TK_UNIONTYPE, typealias_body(lookup_type("A1")));
   }
   {
     TearDown();
@@ -6049,7 +6049,7 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
       "class User\n"
       "  fun f[Y: Holder[ValidIsect] #any](x: Y) => None\n"
       "  fun g(x: M) => f[M](x)\n" MAIN, "verify"));
-    ASSERT_NE(ast_id(typealias_body(lookup_type("M"))), TK_UNIONTYPE);
+    ASSERT_ID(TK_UNIONTYPE, typealias_body(lookup_type("M")));
   }
   VALID(DEF_DEFS
     "type Bad is (I1 val & (Both[C val, C val] | I1 val))\n" MAIN);

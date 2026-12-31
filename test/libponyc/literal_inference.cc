@@ -5240,7 +5240,10 @@ TEST_F(LiteralTest, NumberTypesThatCannotBeDecided)
     {"fun f[A: Any val](x: Exp[None]): Any val =>\n"
       "    iftype A <: U8 then 1 else x end", MULTIPLE_TYPES},
     {"fun f[A: Any val](x: Exp[None]): Adder =>\n"
-      "    iftype A <: U8 then x else 1 end", NULL},
+      "    iftype A <: U8 then x else 1 end",
+      "can't find the type of this expression: ponyc can't tell whether "
+      "(Exp[None val] val^ | U8 val) has a member that is a subtype of another "
+      "one"},
 
     // A default type argument stays, so the literal still reports it.
     {"fun t[X: Any val = (Exp[None] | U16)](x: X, y: X) => None\n"

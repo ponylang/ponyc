@@ -535,6 +535,12 @@ bool is_none(ast_t* type);
 
 bool is_env(ast_t* type);
 
+/**
+ * Whether `is_type` holds for `type`, or for each member of it if it's a union:
+ * a `(None | None)` is stored as a `None`. Aliases are opened.
+ */
+bool each_member_is(ast_t* type, bool (*is_type)(ast_t* type));
+
 bool is_runtime_options(ast_t* type);
 
 bool is_bool(ast_t* type);
@@ -583,7 +589,8 @@ bool is_constructable_constraint(ast_t* type);
 // If `type`, the type before the dot in `T.f`, is written as a union or is an
 // alias that stands for one, that union as it is written. The union can also be
 // a type argument of the alias. A union of one type with itself counts too,
-// although an unfold of the alias gives only that type. NULL if there is none.
+// also if a type argument makes the members the same and an unfold gives only
+// that type. NULL if there is none.
 ast_t* receiver_written_union(ast_t* type);
 
 // Whether is_constructable_constraint(type) is true if `typeparam`, a type
@@ -594,10 +601,11 @@ bool constructable_depends_on(ast_t* type, ast_t* typeparam);
 // isn't constructable, would have to be.
 void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt);
 
-// Whether `type` can be the type argument for a constructable type parameter.
-// A type parameter can if it is constructable. This is also whether `type` can
-// be T in `T.f(...)`, `T~f()` and `addressof T.f`, or the type of r in `r~f()`,
-// for a bare method f. That can't be a union, even one of a single class.
+// Whether `type` is concrete: a class, an actor, a primitive or a struct, or a
+// type parameter that is constructable. A union isn't, even one of a single
+// class, but typearg_concrete_if_required accepts that one. This is also
+// whether `type` can be T in `T.f(...)`, `T~f()` and `addressof T.f`, or the
+// type of r in `r~f()`, for a bare method f.
 bool is_concrete(ast_t* type);
 
 // Whether the constraint `type` leaves only concrete types, as a class does.

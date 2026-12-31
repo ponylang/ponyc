@@ -431,14 +431,33 @@ TEST_F(FFITest, UndecidedUnionOfTuples)
 }
 
 
+// A C function that takes any pointer.
+TEST_F(FFITest, PointerToAUnionInWhichEachMemberIsNone)
+{
+  TEST_COMPILE(
+    "use @foo[None](a: Pointer[(None | None)] tag)\n"
+    "class C\n"
+    "  fun f(x: Pointer[U8] tag) => @foo(x)\n");
+}
+
+// The two branches have the same type, so this comes to the check of the
+// layout.
+TEST_F(FFITest, UndecidedUnionOfTuplesInEachIftypeBranch)
+{
+  TEST_ERRORS_1(
+    undecided_union_call("@either(iftype A <: U8 then u else u end)").c_str(),
+    "can't decide whether one of the tuples in the union includes all the "
+    "others");
+}
+
 TEST_F(FFITest, UndecidedUnionOfTuplesInIftypeBranch)
 {
-  TEST_ERROR_FRAME(
+  TEST_ERRORS_1(
     undecided_union_call("@either(iftype A <: U8 then a else u end)").c_str(),
-    "argument not assignable to parameter",
-    "can't compile this type: the compiler can't decide whether one of the "
-    "tuples in the union includes all the others, and that decides how a value "
-    "is stored");
+    "can't find the type of this expression: ponyc can't tell whether "
+    "(Array[A #read] ref | (U8 val, Array[Grow1[U8 val] ref] val) | "
+    "(U8 val, Array[Grow2[U8 val] ref] val)) has a member that is a subtype of "
+    "another one");
 }
 
 

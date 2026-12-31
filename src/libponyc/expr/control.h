@@ -84,8 +84,18 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
   bool report_errors);
 
 /**
+ * Returns false and reports an error if the value of `control` is used and the
+ * compiler can't tell which members of its type are redundant
+ * (type_union_is_undecided). Returns true for an `elseif`, because the check of
+ * the whole `if` covers it, and for a type with an intersection that isn't
+ * valid, which has its own error.
+ */
+bool control_union_decided(pass_opt_t* opt, ast_t* control);
+
+/**
  * Whether the control-flow expression `control` has a valid type for its value.
- * Returns true if its own type is valid (control_type_members_ok). If its type
+ * Returns false and reports an error if control_union_decided does. Otherwise,
+ * returns true if its own type is valid (control_type_members_ok). If its type
  * is a union with a struct member, and the value is the result of a `recover`
  * that lifts the members to a valid type, sets the type of `control` to that
  * valid type and returns true. The value can also be an element of a tuple that

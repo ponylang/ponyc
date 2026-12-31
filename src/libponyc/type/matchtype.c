@@ -6384,6 +6384,12 @@ static matchtype_t match_typeparam_pattern(ast_t* operand, ast_t* pattern,
   if(ok != MATCHTYPE_REJECT)
     return ok;
 
+  // With B: A, each B is an A. The check of the constraints below can't tell
+  // that both have the same capability.
+  if((ast_id(operand) == TK_TYPEPARAMREF) && !in_mode(MODE_PARAM_PART) &&
+    is_subtype(operand, pattern, NULL, opt))
+    return MATCHTYPE_ACCEPT;
+
   ast_t* pattern_upper = typeparam_upper(pattern, opt);
 
   if(pattern_upper == NULL)

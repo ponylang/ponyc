@@ -10,6 +10,7 @@
 #include <pkg/package.h>
 #include <type/subtype.h>
 #include <type/subtype_cache.h>
+#include <type/typealias.h>
 #include <../libponyrt/pony.h>
 #include <../libponyrt/mem/pool.h>
 #include <ponyassert.h>
@@ -391,6 +392,10 @@ void PassTest::SetUp()
 
 void PassTest::TearDown()
 {
+  // Each scope has to be closed. An open one keeps its unfolds, which have the
+  // source positions of the first use of an alias.
+  EXPECT_EQ((size_t)0, unfold_scope_count());
+
   if(compile != NULL)
   {
     codegen_cleanup(compile);

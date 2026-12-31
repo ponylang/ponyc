@@ -215,6 +215,15 @@ static ast_t* union_of_elements(pass_opt_t* opt, bool exact, ast_t* a, ast_t* b)
     return only;
   }
 
+  // No part of the source states this union.
+  if(exact)
+  {
+    merge_same_members(&both, opt);
+
+    if(ast_id(both) != TK_UNIONTYPE)
+      return both;
+  }
+
   union_member_t kind;
 
   if(typeexpr_forbidden_member(both, opt, &kind, NULL) != NULL)
@@ -351,6 +360,9 @@ static bool has_tuple(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
+      if(!can_have_tuple(type))
+        return false;
+
       ast_t* unfolded = typealias_unfold(type);
       bool found = (unfolded != NULL) && has_tuple(unfolded);
       ast_free_unattached(unfolded);
@@ -707,8 +719,8 @@ static bool any_tuples_join(pass_opt_t* opt, bool exact, ast_t* a,
 // can have one.
 static bool may_have_tuple(ast_t* type)
 {
-  return (ast_id(type) == TK_TUPLETYPE) || (ast_id(type) == TK_UNIONTYPE) ||
-    (ast_id(type) == TK_TYPEALIASREF);
+  return ((ast_id(type) == TK_TUPLETYPE) || (ast_id(type) == TK_UNIONTYPE) ||
+    (ast_id(type) == TK_TYPEALIASREF)) && can_have_tuple(type);
 }
 
 bool type_join_keeps_aliases(ast_t* type)
@@ -929,27 +941,52 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
 
 ast_t* type_union_unstated(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 {
-  ast_t* joined = type_union(opt, l_type, r_type);
+  if(l_type == NULL)
+    return r_type;
 
-  if((l_type == NULL) || (r_type == NULL))
-    return joined;
+  if(r_type == NULL)
+    return l_type;
 
-  ast_t* folded = fold_as_value(joined, NULL, opt);
+  guard_rel_t same = is_same_written_type(l_type, r_type, opt);
 
-  if(folded == joined)
-    return joined;
+  // If one of them is undecided, the result is too, whatever the order.
+  if(same == GUARD_REL_YES)
+    return type_union_is_undecided(r_type) ? r_type : l_type;
 
-  if(type_same_tree(l_type, r_type) ||
-    is_eqtype_exact(l_type, r_type, NULL, opt))
-  {
-    ast_free_unattached(folded);
-    return joined;
-  }
+  // This also keeps only one of a recursive alias and what it names. The
+  // compiler can have put one in place of the other.
+  ast_t* united = type_union(opt, l_type, r_type);
+  ast_t* joined = ast_dup(united);
 
-  if((joined != l_type) && (joined != r_type))
-    ast_free_unattached(joined);
+  if((united != l_type) && (united != r_type))
+    ast_free_unattached(united);
 
-  return folded;
+  bool undecided = false;
+  fold_value(&joined, &undecided, opt);
+
+  // If one type is left, it doesn't matter whether both were the same.
+  if((undecided || ((same == GUARD_REL_INDETERMINATE) &&
+    (ast_id(joined) == TK_UNIONTYPE))) &&
+    ((ast_id(joined) == TK_UNIONTYPE) || (ast_id(joined) == TK_TUPLETYPE)))
+    ast_setflag(joined, AST_FLAG_UNDECIDED_UNION);
+
+  return joined;
+}
+
+bool type_union_is_undecided(ast_t* type)
+{
+  return ((ast_id(type) == TK_UNIONTYPE) || (ast_id(type) == TK_TUPLETYPE)) &&
+    ast_checkflag(type, AST_FLAG_UNDECIDED_UNION);
+}
+
+void report_undecided_union(pass_opt_t* opt, ast_t* pos, const char* what,
+  const char* fix, ast_t* type)
+{
+  ast_error(opt->check.errors, pos, "can't find the %s: ponyc can't tell "
+    "whether %s%s has a member that is a subtype of another one", what,
+    (ast_id(type) == TK_TUPLETYPE) ? "a union in " : "",
+    ast_print_type(type, opt->strtab));
+  ast_error_continue(opt->check.errors, pos, "%s", fix);
 }
 
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)

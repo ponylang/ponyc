@@ -182,7 +182,11 @@ TEST_F(WrittenTypeTest, KeepsViewpointThatFlattenReduces)
 TEST_F(WrittenTypeTest, KeepsMembersThatFoldingRemoves)
 {
   const char* src =
-    "type Two is (Any val | String val)\n"
+    "interface I1\n"
+    "  fun f(): U8\n"
+    "interface I2\n"
+    "  fun f(): U8\n"
+    "type Two is ((I1, U8) | (I2, U8))\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -191,7 +195,7 @@ TEST_F(WrittenTypeTest, KeepsMembersThatFoldingRemoves)
   TEST_COMPILE(src, "expr");
 
   ast_t* def = lookup_type("Two");
-  ASSERT_NE(TK_UNIONTYPE, ast_id(typealias_body(def)));
+  ASSERT_ID(TK_TUPLETYPE, typealias_body(def));
   ast_t* body = typealias_body(program_written_def(def));
   ASSERT_ID(TK_UNIONTYPE, body);
   ASSERT_EQ((size_t)2, ast_childcount(body));

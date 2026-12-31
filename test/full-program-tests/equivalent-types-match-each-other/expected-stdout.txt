@@ -1,3 +1,4 @@
+tuples of a recursive alias: true false
 union order: true true
 intersection order: true true
 union in a tuple: true true

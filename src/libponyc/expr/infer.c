@@ -1994,7 +1994,7 @@ static void collect_evidence(infer_record_t* records, ast_t* typeparams,
   ast_t* none = ast_from(arg, TK_NONE);
   ast_t* arg_type = reify(ast_type(arg), none, none, opt, true);
   ast_free(none);
-  ast_t* held = fold_as_held(arg_type, NULL, opt);
+  ast_t* held = fold_as_held_step(arg_type, opt);
 
   if(held != arg_type)
   {
@@ -2003,11 +2003,6 @@ static void collect_evidence(infer_record_t* records, ast_t* typeparams,
   }
 
   ast_t* evidence = alias(arg_type, opt);
-
-  // The alias of one member of a union can be the same type as another member,
-  // as with `C iso` and `C tag`.
-  if((evidence != NULL) && (evidence != arg_type))
-    fold_unions(&evidence, opt);
 
   // If alias introduces TK_ALIASED, use the argument's own type
   // so the missing consume is reported by check_arg_types.

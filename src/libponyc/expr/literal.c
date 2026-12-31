@@ -1261,12 +1261,12 @@ static bool coerce_branches(ast_t** astp, ast_t* target_type,
       return false;
     }
 
-    block_type = type_union(opt, prev_block, branch_type);
+    block_type = type_union_unstated(opt, prev_block, branch_type);
 
-    // type_union may return prev_block, branch_type, or a freshly-built
-    // tree. Free any input it did not return as-is: ast_free_unattached
-    // is a no-op on aliases (still parented) and on NULL, so no ownership
-    // tracking is needed.
+    // type_union_unstated may return prev_block, branch_type, or a
+    // freshly-built tree. Free any input it did not return as-is:
+    // ast_free_unattached is a no-op on aliases (still parented) and on NULL,
+    // so no ownership tracking is needed.
     if(block_type != prev_block)
       ast_free_unattached(prev_block);
     if(block_type != branch_type)
@@ -1315,6 +1315,14 @@ static bool coerce_branches(ast_t** astp, ast_t* target_type,
     block_type = ast_dup(block_type);
 
   ast_settype(literal_expr, block_type);
+
+  // control_value_type_ok doesn't check this while the type still has literals,
+  // because the type that they get can change the answer.
+  if(report_errors && !control_union_decided(opt, literal_expr))
+  {
+    ast_settype(literal_expr, ast_from(literal_expr, TK_ERRORTYPE));
+    return false;
+  }
 
   if(used_declared)
     iftype_mark_declared_target(literal_expr);

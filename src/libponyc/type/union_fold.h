@@ -40,6 +40,32 @@ PONY_EXTERN_C_BEGIN
 bool fold_value(ast_t** astp, bool* undecided, pass_opt_t* opt);
 
 /**
+ * Folds several types as fold_as_value does, and remembers what it finds out
+ * about the aliases in them. Each type parameter in those types has to stay
+ * until value_folder_free.
+ */
+typedef struct value_folder_t value_folder_t;
+
+value_folder_t* value_folder_make(pass_opt_t* opt);
+ast_t* value_folder_fold(value_folder_t* folder, ast_t* type);
+
+/** `folder` can be NULL. */
+void value_folder_free(value_folder_t* folder);
+
+/**
+ * Whether `type` can stand for a tuple, or for a union or an intersection with
+ * one in it. This doesn't open an alias. It goes by AST_FLAG_NO_TUPLE, so a
+ * true result can be wrong. A type parameter counts as a type without a tuple.
+ */
+bool can_have_tuple(ast_t* type);
+
+/**
+ * Set AST_FLAG_NO_TUPLE on the definitions of type aliases that need it. `defs`
+ * has the `count` aliases that don't have it yet.
+ */
+void mark_aliases_without_tuples(ast_t** defs, size_t count);
+
+/**
  * Set AST_FLAG_NEVER_RELATED, AST_FLAG_RELATED_MEMBERS and
  * AST_FLAG_UNDECIDED_MEMBERS on the definitions of type aliases that need them.
  * `defs` has the `count` aliases that don't have their flags yet. Their bodies
@@ -82,6 +108,30 @@ ast_t* fold_as_value(ast_t* type, bool* undecided, pass_opt_t* opt);
  * it.
  */
 ast_t* fold_as_held(ast_t* type, bool* undecided, pass_opt_t* opt);
+
+/**
+ * As fold_as_held, for a step that makes the type of a new value, such as an
+ * alias or a `.>`: a union that loses a member also keeps only one of the
+ * members that are the same type. So a `(C iso^ | C tag | C tag)` is a `C tag`.
+ */
+ast_t* fold_as_held_step(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Whether `a` and `b` are the same type, also as type arguments. Two types that
+ * are subtypes of each other can still be different ones, such as
+ * `(U8 | Any val)` and `Any val`.
+ */
+guard_rel_t is_same_written_type(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
+ * Keep one of the members of the union `*astp` that are the same type. An alias
+ * in it is replaced by its members if it shares one with the rest of the union.
+ * If one member is left, `*astp` becomes that member. If the compiler can't
+ * decide whether two are the same type, both stay. Use this only for a union in
+ * which a conversion changed the capability of a member, or left one out. Any
+ * other union keeps its members, as the source states them.
+ */
+void merge_same_members(ast_t** astp, pass_opt_t* opt);
 
 /**
  * `type`, an expected type, without each member that is a strict subtype of

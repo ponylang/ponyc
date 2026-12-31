@@ -117,6 +117,32 @@ TEST_F(VerifyTest, MainActorNewCreateParamWrongType)
   TEST_ERRORS_1(src, "must be of type Env");
 }
 
+// A union in which each member is the type that a method has to have is stored
+// as that type.
+TEST_F(VerifyTest, EntryPointWithAUnionOfTheRightType)
+{
+  TEST_COMPILE(
+    "type OnlyEnv is (Env | Env)\n"
+    "type OnlyNone is (None | None)\n"
+    "primitive P\n"
+    "  fun _init(): (None | None) => None\n"
+    "  fun _final(): OnlyNone => None\n"
+    "class C\n"
+    "  fun _final(): (None | OnlyNone) => None\n"
+    "actor Main\n"
+    "  new create(env: OnlyEnv) =>\n"
+    "    None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions): OnlyNone => None");
+
+  TearDown();
+  SetUp();
+
+  TEST_ERRORS_1(
+    "actor Main\n"
+    "  new create(env: (Env | None)) =>\n"
+    "    None", "must be of type Env");
+}
+
 TEST_F(VerifyTest, MainActorNoConstructor)
 {
   // From issue #1259
@@ -29689,7 +29715,7 @@ TEST_F(VerifyTest, ActorEventNotifyWidenedSecondParameter)
 
 TEST_F(VerifyTest, ActorEventNotifyUnionOfTheSameType)
 {
-  // The flatten pass turns (U32 | U32) into U32 before the check runs.
+  // A union in which each member is a U32 is stored as one.
   TEST_COMPILE(EVENT_NOTIFY_ACTOR(
     "be _event_notify(event: AsioEventID, flags: (U32 | U32), arg: U32)"));
 }

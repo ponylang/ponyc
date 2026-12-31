@@ -30,7 +30,8 @@
 // - in_enclosing_arrow_or_alias in flatten.c. If it misses a part, the flatten
 //   pass reduces a viewpoint before a capability set applies under it.
 // - fold_aliases in pass.c, which relies on a single capability replacing a
-//   viewpoint. If it doesn't, the fold removes a member that is still needed.
+//   viewpoint. If it doesn't, the fold joins two tuples that admit different
+//   types.
 static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
   ast_t* pos, bool* dropped_arrow)
 {
@@ -1994,6 +1995,11 @@ void unfold_scope_end()
 {
   unfold_leave();
   unfold_scopes--;
+}
+
+size_t unfold_scope_count()
+{
+  return unfold_scopes;
 }
 
 void unfold_temp_typeparam_enter()

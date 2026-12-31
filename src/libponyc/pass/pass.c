@@ -355,20 +355,31 @@ static alias_t** find_aliases(ast_t* ast, alias_t** end)
 }
 
 
-// Fold the unions in the bodies of the aliases. This only removes a member if
-// another one admits every type that it does. That also holds after a reference
-// to the alias applies a capability, because both members get the same one, and
-// a single capability replaces a viewpoint (apply_cap_to_type in typealias.c).
-// A capability set keeps the viewpoint, but that's an error. This only joins
-// two tuples if they admit the same types. So it doesn't change what an alias
-// admits, and the order of the aliases doesn't matter.
+// Fold the unions in the bodies of the aliases, which joins two equivalent
+// tuples if they admit the same types. A reference to the alias applies a
+// capability to both of them, and a single capability replaces a viewpoint
+// (apply_cap_to_type in typealias.c). A capability set keeps the viewpoint, but
+// that's an error. So folding doesn't change what an alias admits, and the
+// order of the aliases doesn't matter.
 static void fold_aliases(alias_t* aliases, pass_opt_t* options)
 {
   size_t count = 0;
 
   for(alias_t* a = aliases; a != NULL; a = a->next)
-  {
     count++;
+
+  size_t size = count * sizeof(ast_t*);
+  ast_t** defs = (ast_t**)ponyint_pool_alloc_size(size);
+  size_t i = 0;
+
+  for(alias_t* a = aliases; a != NULL; a = a->next)
+    defs[i++] = a->def;
+
+  // Do this first, so that folding doesn't open an alias without a tuple.
+  mark_aliases_without_tuples(defs, count);
+
+  for(alias_t* a = aliases; a != NULL; a = a->next)
+  {
     ast_t* body = typealias_body(a->def);
     fold_unions(&body, options);
 
@@ -378,13 +389,6 @@ static void fold_aliases(alias_t* aliases, pass_opt_t* options)
       program_alias_body_changed(a->def);
     }
   }
-
-  size_t size = count * sizeof(ast_t*);
-  ast_t** defs = (ast_t**)ponyint_pool_alloc_size(size);
-  size_t i = 0;
-
-  for(alias_t* a = aliases; a != NULL; a = a->next)
-    defs[i++] = a->def;
 
   mark_related_aliases(defs, count, options);
   ponyint_pool_free_size(size, defs);

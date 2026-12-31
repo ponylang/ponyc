@@ -3,6 +3,7 @@
 
 #include <string>
 
+#include <type/assemble.h>
 #include <type/typealias.h>
 
 #include "util.h"
@@ -13,7 +14,22 @@
 
 
 class RecursiveTypeAliasTest : public PassTest
-{};
+{
+protected:
+  // Whether an `if` with a branch for each of the two members of the union that
+  // `name` has as its type has one of them as its type.
+  bool joins_to_one(const char* name)
+  {
+    ast_t* type = type_of(name);
+    EXPECT_EQ(TK_UNIONTYPE, ast_id(type));
+    ast_t* first = ast_child(type);
+    ast_t* second = ast_sibling(first);
+    ast_t* joined = type_union_unstated(&opt, first, second);
+    bool one = ast_id(joined) == TK_NOMINAL;
+    ast_free_unattached(joined);
+    return one;
+  }
+};
 
 
 TEST_F(RecursiveTypeAliasTest, MutualWithUnionBaseCase)
@@ -1803,7 +1819,7 @@ TEST_F(RecursiveTypeAliasTest, UnionOfViewsFromADefaultTypeArgument)
 TEST_F(RecursiveTypeAliasTest, EqualRecursiveAliasesInAUnion)
 {
   // L and M name equal types, with the members in another order. So the two
-  // members of the union are equal, and only one of them stays.
+  // members of the union are equal.
   TEST_COMPILE(
     "type L is (String iso | K[(None | L)])\n"
     "type M is (K[(M | None)] | String iso)\n"
@@ -1813,7 +1829,7 @@ TEST_F(RecursiveTypeAliasTest, EqualRecursiveAliasesInAUnion)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    None");
-  ASSERT_ID(TK_NOMINAL, type_of("a"));
+  EXPECT_TRUE(joins_to_one("a"));
 }
 
 TEST_F(RecursiveTypeAliasTest, DifferentRecursiveAliasesInAUnion)
@@ -1835,8 +1851,8 @@ TEST_F(RecursiveTypeAliasTest, DifferentRecursiveAliasesInAUnion)
     "    None";
 
   TEST_COMPILE(src);
-  ASSERT_ID(TK_UNIONTYPE, type_of("two"));
-  ASSERT_ID(TK_NOMINAL, type_of("one"));
+  EXPECT_FALSE(joins_to_one("two"));
+  EXPECT_TRUE(joins_to_one("one"));
 }
 
 TEST_F(RecursiveTypeAliasTest, EqualRecursiveIntersectionsInAUnion)
@@ -1852,7 +1868,7 @@ TEST_F(RecursiveTypeAliasTest, EqualRecursiveIntersectionsInAUnion)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    None");
-  ASSERT_ID(TK_NOMINAL, type_of("a"));
+  EXPECT_TRUE(joins_to_one("a"));
 }
 
 TEST_F(RecursiveTypeAliasTest, EqualRecursiveAliasesOfLambdaTypesInAUnion)
@@ -1869,7 +1885,7 @@ TEST_F(RecursiveTypeAliasTest, EqualRecursiveAliasesOfLambdaTypesInAUnion)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    None");
-  ASSERT_ID(TK_NOMINAL, type_of("a"));
+  EXPECT_TRUE(joins_to_one("a"));
 }
 
 TEST_F(RecursiveTypeAliasTest, LargeUnionsWithAnAliasInEachMember)

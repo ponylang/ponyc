@@ -294,7 +294,7 @@ static bool verify_main_runtime_override_defaults(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  if(!is_none(result))
+  if(!each_member_is(result, is_none))
   {
     ast_error(opt->check.errors, result,
       "the runtime_override_defaults method of the Main actor must return None");
@@ -378,7 +378,7 @@ static bool verify_main_create(pass_opt_t* opt, ast_t* ast)
   {
     ast_t* p_type = ast_childidx(param, 1);
 
-    if(!is_env(p_type))
+    if(!each_member_is(p_type, is_env))
     {
       ast_error(opt->check.errors, p_type, "must be of type Env");
       ok = false;
@@ -435,7 +435,7 @@ static bool verify_primitive_init(pass_opt_t* opt, ast_t* ast)
     ok = false;
   }
 
-  if(!is_none(result))
+  if(!each_member_is(result, is_none))
   {
     ast_error(opt->check.errors, result,
       "a primitive _init method must return None");
@@ -505,7 +505,7 @@ static bool verify_any_final(pass_opt_t* opt, ast_t* ast)
     ok = false;
   }
 
-  if(!is_none(result))
+  if(!each_member_is(result, is_none))
   {
     ast_error(opt->check.errors, result, "a _final method must return None");
     ok = false;
@@ -524,9 +524,9 @@ static bool verify_any_final(pass_opt_t* opt, ast_t* ast)
 // Whether type is exactly the builtin type name with capability cap. Type
 // aliases are unfolded first. An ephemeral or alias marker does not match.
 // When typearg is not NULL, type must have one type argument: the builtin
-// type typearg with capability typearg_cap. A union, intersection, tuple,
-// arrow or type parameter never matches, even when it is equivalent to that
-// type.
+// type typearg with capability typearg_cap. A union matches if each of its
+// members does. An intersection, tuple, arrow or type parameter never matches,
+// even when it is equivalent to that type.
 static bool is_exact_builtin(ast_t* type, const char* name, token_id cap,
   const char* typearg, token_id typearg_cap)
 {
@@ -540,6 +540,17 @@ static bool is_exact_builtin(ast_t* type, const char* name, token_id cap,
     bool r = is_exact_builtin(unfolded, name, cap, typearg, typearg_cap);
     ast_free_unattached(unfolded);
     return r;
+  }
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+    {
+      if(!is_exact_builtin(m, name, cap, typearg, typearg_cap))
+        return false;
+    }
+
+    return true;
   }
 
   if(ast_id(type) != TK_NOMINAL)

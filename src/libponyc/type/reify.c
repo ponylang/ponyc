@@ -10733,6 +10733,98 @@ bool typeargs_meet_constraints(ast_t* typeparams, ast_t* typeargs,
   return true;
 }
 
+// Whether `b`, which is a subtype of `a`, is the same type because both are
+// concrete and always have one and the same capability. With B: A, each B is an
+// A.
+static bool has_same_single_cap(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  ast_t* a_open = viewpoint_or_alias_open(a, opt);
+  ast_t* b_open = viewpoint_or_alias_open(b, opt);
+
+  if((a_open != NULL) || (b_open != NULL))
+  {
+    bool same = has_same_single_cap((a_open != NULL) ? a_open : a,
+      (b_open != NULL) ? b_open : b, opt);
+    ast_free_unattached(a_open);
+    ast_free_unattached(b_open);
+    return same;
+  }
+
+  // One viewpoint does the same to the same type.
+  if((ast_id(a) == TK_ARROW) && (ast_id(b) == TK_ARROW))
+    return type_same_tree(ast_child(a), ast_child(b)) &&
+      has_same_single_cap(ast_childidx(a, 1), ast_childidx(b, 1), opt);
+
+  if(((ast_id(a) != TK_NOMINAL) && (ast_id(a) != TK_TYPEPARAMREF)) ||
+    ((ast_id(b) != TK_NOMINAL) && (ast_id(b) != TK_TYPEPARAMREF)))
+    return false;
+
+  token_id a_cap = type_cap(a);
+  token_id a_eph = type_eph(a);
+  token_id b_cap = type_cap(b);
+  token_id b_eph = type_eph(b);
+  cap_aliasing(&a_cap, &a_eph);
+  cap_aliasing(&b_cap, &b_eph);
+
+  if((a_cap != b_cap) || (a_eph != b_eph))
+    return false;
+
+  switch(a_cap)
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether `a` and `b`, which are concrete, are the same type. A subtype of a
+// concrete type is that type with the same capability or a stronger one.
+static bool is_same_concrete(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return (a == b) || types_are_equivalent(a, b, opt) ||
+    (is_subtype(b, a, NULL, opt) && has_same_single_cap(a, b, opt));
+}
+
+bool is_union_of_one_concrete(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* opened = viewpoint_or_alias_open(type, opt);
+  ast_t* u = (opened != NULL) ? opened : type;
+  ast_t* flat = typealias_flatten(u);
+
+  if(flat != NULL)
+    u = flat;
+
+  bool found = false;
+
+  if(ast_id(u) == TK_UNIONTYPE)
+  {
+    bool concrete = true;
+
+    for(ast_t* m = ast_child(u); concrete && (m != NULL); m = ast_sibling(m))
+      concrete = is_concrete(m);
+
+    for(ast_t* a = ast_child(u); concrete && !found && (a != NULL);
+      a = ast_sibling(a))
+    {
+      found = true;
+
+      for(ast_t* b = ast_child(u); found && (b != NULL); b = ast_sibling(b))
+        found = is_same_concrete(a, b, opt);
+    }
+  }
+
+  ast_free_unattached(flat);
+  ast_free_unattached(opened);
+  return found;
+}
+
 bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
   pass_opt_t* opt)
 {
@@ -10740,7 +10832,7 @@ bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
     return true;
 
   if(is_constructable(typeparam))
-    return false;
+    return is_union_of_one_concrete(typearg, opt);
 
   return !admits_only_concrete(ast_childidx(typeparam, 1), opt) ||
     admits_only_concrete(typearg, opt);
@@ -11114,19 +11206,23 @@ static bool check_constraints_impl(ast_t* orig, ast_t* typeparams,
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt)
 {
+  ast_t* args = typeargs;
+  unfold_scope_begin();
+
   if(reify_has_any_arrow(typeargs))
   {
-    ast_t* reduced_args = ast_dup(typeargs);
-    reify_reduce_all_arrows(&reduced_args, true, opt);
-    fold_unions(&reduced_args, opt);
-    bool ok = check_constraints_impl(orig, typeparams, reduced_args,
-      report_errors, opt);
-    ast_free_unattached(reduced_args);
-    return ok;
+    args = ast_dup(typeargs);
+    reify_reduce_all_arrows(&args, true, opt);
+    fold_unions(&args, opt);
   }
 
-  return check_constraints_impl(orig, typeparams, typeargs, report_errors,
-    opt);
+  bool ok = check_constraints_impl(orig, typeparams, args, report_errors, opt);
+  unfold_scope_end();
+
+  if(args != typeargs)
+    ast_free_unattached(args);
+
+  return ok;
 }
 
 // Reports an error if the type argument of `ast`, a type with one plain type

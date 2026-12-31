@@ -1815,28 +1815,6 @@ static bool is_abstract(reach_type_t* t)
   }
 }
 
-// Whether `type` is a union of equal concrete types, such as
-// (W[(A | B)] | W[(B | A)]).
-static bool is_union_of_equal_types(ast_t* type, pass_opt_t* opt)
-{
-  ast_t* unfolded = viewpoint_or_alias_open(type, opt);
-  ast_t* u = (unfolded != NULL) ? unfolded : type;
-  bool equal = false;
-
-  if(ast_id(u) == TK_UNIONTYPE)
-  {
-    ast_t* first = ast_child(u);
-    equal = is_concrete(first);
-
-    for(ast_t* m = ast_sibling(first); equal && (m != NULL);
-      m = ast_sibling(m))
-      equal = is_eqtype(first, m, NULL, opt);
-  }
-
-  ast_free_unattached(unfolded);
-  return equal;
-}
-
 // A copy of one member if `type`, the type of a constructor call's receiver, is
 // a union, or NULL. The caller frees it.
 //
@@ -1889,7 +1867,7 @@ static bool needs_concrete_typearg(ast_t* typeparams, ast_t* typeargs,
   {
     if(is_constructable_with_typeargs(typeparam, owner_typeparams,
       owner_typeargs) && !is_concrete(typearg) &&
-      !is_union_of_equal_types(typearg, opt))
+      !is_union_of_one_concrete(typearg, opt))
       return true;
 
     typeparam = ast_sibling(typeparam);
@@ -3862,6 +3840,23 @@ static bool has_alias(ast_t* type)
   return false;
 }
 
+// Adds type, a tuple that is written in another way than t->ast, to t, its
+// reach type. An element can have another name on its own than the element of
+// t->ast at that place, because the name of a recursive alias depends on what
+// is around it. Code generation finds the reach type of an element by its name.
+static void add_tuple_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt)
+{
+  add_type_with_same_name(r, t, type, opt);
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(reach_type(r, child, opt) == NULL)
+      add_unused_type(r, child, opt);
+  }
+}
+
 // Adds each nominal type and tuple inside type, a union, intersection or tuple,
 // to its reach type, unfolding aliases. When type's reach type already exists,
 // the types inside type can be written in another way than those in that reach
@@ -3901,7 +3896,7 @@ static void add_members_to_reach_types(reach_t* r, ast_t* type,
         reach_type_t* t = reach_type(r, member, opt);
 
         if(t != NULL)
-          add_type_with_same_name(r, t, member, opt);
+          add_tuple_with_same_name(r, t, member, opt);
 
         add_members_to_reach_types(r, member, opt);
         break;
@@ -4019,7 +4014,7 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   {
     if(has_alias(type) || has_alias(t->ast))
     {
-      add_type_with_same_name(r, t, type, opt);
+      add_tuple_with_same_name(r, t, type, opt);
       add_members_to_reach_types(r, type, opt);
     }
 

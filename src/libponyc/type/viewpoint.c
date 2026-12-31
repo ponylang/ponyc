@@ -13004,6 +13004,10 @@ enum
 static bool active_def_at_limit(const view_active_def_t* active, ast_t* def,
   ast_t* def_tps, size_t depth)
 {
+  // Only a recursive alias can expand without end.
+  if((ast_id(def) == TK_TYPE) && !typealias_is_recursive(def))
+    return false;
+
   if(depth >= VIEW_ACTIVE_DEPTH_LIMIT)
     return true;
 

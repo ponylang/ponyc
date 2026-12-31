@@ -71,17 +71,9 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
 
     case TK_UNIONTYPE:
     {
+      // The local gets every member that the source states.
       if(path == NULL)
-      {
-        // The members that only a type argument needs stay.
-        ast_t* flat = typealias_flatten(type);
-
-        if(flat == NULL)
-          return type;
-
-        fold_unions(&flat, opt);
-        return flat;
-      }
+        return type;
 
       // Infer all children
       ast_t* u_type = NULL;
@@ -192,9 +184,9 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
 }
 
 // Returns the type of the element that `path` leads to in `type`, or the whole
-// type without a path. A union that is stated for that value keeps the members
-// that only a type argument needs, and has no alias or union as a member. Any
-// other union or intersection is rebuilt without its redundant members.
+// type without a path. Without a path, a union keeps the members and the
+// aliases that the source states. With one, the types that the members of a
+// union have for the element are joined with type_union_unstated.
 static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
 {
   size_t count = 1;
@@ -317,6 +309,15 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
           ast_settype(left, ast_from(left, TK_ERRORTYPE));
           return INFER_ERROR;
         }
+      }
+
+      if((path->root->next != NULL) && type_union_is_undecided(infer_type))
+      {
+        report_undecided_union(opt, left, "type of this local",
+          "write the type of the local", infer_type);
+        ast_free_unattached(infer_type);
+        ast_settype(left, ast_from(left, TK_ERRORTYPE));
+        return INFER_ERROR;
       }
 
       // Variable type is the alias of the inferred type

@@ -2945,12 +2945,53 @@ static ast_t* type_after_recover(pass_opt_t* opt, ast_t* control, ast_t* type,
   return result;
 }
 
+// Whether `control` is an `elseif` with what follows it. That's a node of its
+// own, and the else clause of the node before it. An `if` in an `else` is in a
+// TK_SEQ. An `ifdef` can have become a TK_IF (resolve_ifdef).
+static bool is_elseif(ast_t* control)
+{
+  if(ast_id(control) == TK_IFTYPE_SET)
+    return iftype_is_elseif(control);
+
+  ast_t* outer = ast_parent(control);
+  return ((ast_id(control) == TK_IF) || (ast_id(control) == TK_IFDEF)) &&
+    (outer != NULL) &&
+    ((ast_id(outer) == TK_IF) || (ast_id(outer) == TK_IFDEF)) &&
+    (ast_childidx(outer, 2) == control);
+}
+
+bool control_union_decided(pass_opt_t* opt, ast_t* control)
+{
+  ast_t* type = ast_type(control);
+
+  if((type == NULL) || !type_union_is_undecided(type) ||
+    !is_result_needed(control, opt))
+    return true;
+
+  // The branches of an elseif are branches of the whole control structure, and
+  // another one of those can make both types redundant.
+  if(is_elseif(control))
+    return true;
+
+  // An intersection that isn't valid has an error where it's written, and can
+  // be what the compiler can't decide on.
+  if(!isect_types_valid(type, opt))
+    return true;
+
+  report_undecided_union(opt, control, "type of this expression",
+    "give the values of its branches the same type first", type);
+  return false;
+}
+
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
 {
   ast_t* type = ast_type(control);
 
   if(type == NULL)
     return true;
+
+  if(!control_union_decided(opt, control))
+    return false;
 
   if(ast_id(type) == TK_LITERAL)
   {
