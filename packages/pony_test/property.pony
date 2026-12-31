@@ -111,7 +111,7 @@ class val PropertyParams is Stringable
 
 trait Property[T]
   """
-  A property test over one generated argument of type `T`.
+  A property test over one argument of type `T`.
 
   Implement `name()`, `gen()`, and `property()`. Register with
   `test.property(MyProperty)`.
@@ -131,5 +131,5 @@ trait Property[T]
 
   fun ref property(arg1: T, h: PropertyHelper) ?
     """
-    The property to verify for each generated sample.
+    The property to verify for each input.
     """

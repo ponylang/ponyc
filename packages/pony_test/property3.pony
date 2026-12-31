@@ -1,6 +1,6 @@
 trait Property3[T1, T2, T3] is Property[(T1, T2, T3)]
   """
-  A property with three generated arguments.
+  A property with three arguments.
   """
 
   fun gen1(): Generator[T1]
@@ -30,5 +30,5 @@ trait Property3[T1, T2, T3] is Property[(T1, T2, T3)]
 
   fun ref property3(arg1: T1, arg2: T2, arg3: T3, h: PropertyHelper) ?
     """
-    The property to verify for each generated sample.
+    The property to verify for each input.
     """

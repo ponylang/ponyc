@@ -44,6 +44,8 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     _max_steps = _prop.max_steps()
     _engine = _GenerationEngine(params, _prop.name(), env)
 
+  fun ref run_fixed_input(h: PropertyHelper): (USize | None) => None
+
   fun ref check_regression(h: PropertyHelper): Bool =>
     if not _engine.regression_checked() then
       _engine.mark_regression_checked()

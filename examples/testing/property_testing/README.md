@@ -2,6 +2,8 @@
 
 A program showing example property-based tests using the PonyTest package.
 
+The `list/reverse` property checks that reversing a list twice gives back the original list. The registration in `main.pony` uses `fixed_inputs` to check an empty list, a single element and a list with a repeated value on every run. PonyTest then runs the full set of random samples.
+
 ## How to compile
 
 With a minimal Pony installation, in the same directory as this README file, run `ponyc`. You should see content building the necessary packages, which ends with:

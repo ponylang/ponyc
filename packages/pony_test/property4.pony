@@ -1,6 +1,6 @@
 trait Property4[T1, T2, T3, T4] is Property[(T1, T2, T3, T4)]
   """
-  A property with four generated arguments.
+  A property with four arguments.
   """
 
   fun gen1(): Generator[T1]
@@ -42,5 +42,5 @@ trait Property4[T1, T2, T3, T4] is Property[(T1, T2, T3, T4)]
     h: PropertyHelper)
     ?
     """
-    The property to verify for each generated sample.
+    The property to verify for each input.
     """

@@ -242,6 +242,7 @@ actor \nodoc\ Main is TestList
     test(_MultipleForAllAsyncTest)
     test(_AsyncFailingPropertyTest)
     test(_AsyncStatefulPropertyTest)
+    _FixedInputTests.tests(test)
 
     // Health check warning unit tests
     test(_HealthCheckFilterWarningTest)

@@ -2,10 +2,10 @@ class val PropertyHelper
   """
   Per-sample helper for property-based tests.
 
-  Each instance is scoped to a single sample. Classification calls
-  (`classify`, `tabulate`, `cover`) count toward that sample, and
-  `complete`/`expect_action`/`complete_action` complete the sample,
-  not the overall test.
+  Each instance applies to one input. Only generated samples contribute
+  to statistics, coverage and targeting. Fixed inputs and saved inputs
+  use the same async completion rules as generated samples. Call
+  `long_test` before you register any actions for an input.
   """
   let _h: TestHelper
   let _sample_id: U64
@@ -44,7 +44,10 @@ class val PropertyHelper
 
   fun target(score: F64, label: String = "") =>
     """
-    Bias future generation toward inputs that maximize `score`.
+    PonyTest ignores this call for fixed inputs and saved inputs.
+
+    For generated samples, bias future generation toward inputs that
+    maximize `score`.
     Call with different labels to track multiple independent
     objectives. To minimize, negate the score.
 
