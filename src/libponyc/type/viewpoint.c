@@ -13781,6 +13781,23 @@ static bool view_is_identity(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
   return false;
 }
 
+ast_t* viewpoint_drop_identity_origin(ast_t* arrow, pass_opt_t* opt)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  AST_GET_CHILDREN(arrow, left, right);
+
+  if(((ast_id(right) != TK_TYPEPARAMREF) && (ast_id(right) != TK_ARROW)) ||
+    (viewpoint_arrow_downgrade(arrow, opt) != VIEWPOINT_DOWNGRADE_NEVER) ||
+    !view_is_identity(left, right, opt))
+    return NULL;
+
+  cap_eph_op_t ops[2];
+  size_t count = arrow_mods_ops(arrow, ops);
+  ast_t* result = add_steps(right, ops, count, opt);
+  ast_set_scope(result, ast_scope_parent(arrow));
+  return result;
+}
+
 static bool is_single_concrete_cap(token_id cap)
 {
   return (cap != TK_NONE) && !is_cap_set(cap);

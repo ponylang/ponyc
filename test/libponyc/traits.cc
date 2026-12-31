@@ -20328,3 +20328,131 @@ TEST_F(TraitsTest, InheritedIftypeConstraintsWithGenericLambdaInsideItself)
     "of method 'f', local unguarded method and specialization required", NULL};
   DO(test_expected_errors(src, "traits", errs));
 }
+
+TEST_F(TraitsTest, InheritedIftypeGuardsWithViewpointThatChangesNothing)
+{
+  // `As[iso->Q]` puts a `!` on the whole viewpoint. `(iso->Q)!` is a syntax
+  // error.
+  struct { const char* params; const char* a; const char* b; bool same; }
+    rows[] =
+  {
+    {"Q: Any val", "Q", "val->Q", true},
+    {"Q: Any val", "Q", "box->Q", true},
+    {"Q: Any val", "val->Q", "box->Q", true},
+    {"Q: Any tag", "Q", "box->Q", true},
+    {"Q: Any #share", "Q", "val->Q", true},
+    {"Q: Any box", "Q", "box->Q", true},
+    {"Q: Any iso", "Q", "iso->Q", true},
+    {"Q: Any trn", "Q", "trn->Q", true},
+    {"Q: Any val, T: Boxed #read", "Q", "T->Q", true},
+    {"Q: Any #send, T: Boxed iso", "Q", "T->Q", true},
+    {"Q: (Boxed val | String val)", "Q", "box->Q", true},
+
+    {"Q: Any val, T: Boxed #read", "Q", "T->(val->Q)", true},
+    {"Q: Any ref", "val->Q", "box->(val->Q)", true},
+    {"Q: Any val", "Q", "val->Same[Q]", true},
+    {"Q: Any val, T: Boxed #read", "Q", "Same[T]->Q", true},
+    {"Q: Any val", "(Q | None)", "(val->Q | None)", true},
+    {"Q: Any val", "(Q, U8)", "(val->Q, U8)", true},
+    {"Q: Any val", "{(Q): Q}", "{(val->Q): box->Q}", true},
+    {"Q: Any val", "{[Z: Array[Q]](Z)}", "{[Z: Array[val->Q]](Z)}", true},
+
+    // A viewpoint that names a type parameter of a lambda type counts, because
+    // it can change which calls are valid. One that only names Q doesn't. A
+    // call can infer Z from `Array[Z]`, but not from `Array[val->Z]`.
+    {"Q: Any val", "{[Z: Any val](Z)}", "{[Z: Any val](val->Z)}", false},
+    {"Q: Any val", "{[Z: Any val](Array[Z])}",
+      "{[Z: Any val](Array[val->Z])}", false},
+    {"Q: Any val", "{[Z: Any val]((Z, Z))}",
+      "{[Z: Any val]((Z, val->Z))}", false},
+    {"Q: Any val", "{[Z: Any val](): Z}", "{[Z: Any val](): val->Z}", false},
+    {"Q: Any val", "{[Z: Any val]({(Z)})}", "{[Z: Any val]({(val->Z)})}",
+      false},
+    // A call can give `[]` a type from `Array[Q]`, but not from `Array[Z->Q]`.
+    {"Q: Any val", "{[Z: Boxed #read](Z, (Array[Q] | None))}",
+      "{[Z: Boxed #read](Z, (Array[Z->Q] | None))}", false},
+    {"Q: Any val", "{[Z: Any val](Z, Q)}", "{[Z: Any val](Z, val->Q)}", true},
+
+    // The `!` still counts: `Q!` is a tag for an iso, and a box for a trn.
+    {"Q: Any iso", "Q!", "As[iso->Q]", true},
+    {"Q: Any trn", "Q!", "As[trn->Q]", true},
+    {"Q: Any iso", "Q", "As[iso->Q]", false},
+    {"Q: Any trn", "Q", "As[trn->Q]", false},
+
+    // So does the `^`.
+    {"Q: Any iso", "{(): Q^}", "{(): Eph[iso->Q]}", true},
+    {"Q: Any iso", "{(): Q}", "{(): Eph[iso->Q]}", false},
+
+    // The viewpoint changes at least one capability.
+    {"Q: Any ref", "Q", "box->Q", false},
+    {"Q: Any iso", "Q", "val->Q", false},
+    {"Q: Any trn", "Q", "box->Q", false},
+    {"Q: Any #read", "Q", "val->Q", false},
+    {"Q: Any #send", "Q", "val->Q", false},
+    {"Q: Any #any", "Q", "box->Q", false},
+    {"Q: Any ref, T: Boxed #read", "Q", "T->Q", false},
+    {"Q: NonEmpty trn, T: Boxed iso", "{(): Q^}", "{(): T^->Q^}", false},
+
+    // A `trn^` left side makes the elements of a `trn` tuple `val`. A type
+    // argument for `Q: NonEmpty trn` can't be a tuple.
+    {"Q: Any trn, T: Boxed trn", "{(): Q^}", "{(): T^->Q^}", false},
+    {"B: Any trn, Q: B, T: Boxed trn", "{(): Q^}", "{(): T^->Q^}", false},
+    {"Q: NonEmpty trn, T: Boxed trn", "{(): Q^}", "{(): T^->Q^}", true},
+    {"Q: NonEmpty trn, T: Boxed trn", "{(): (Q^, U8)}", "{(): T^->(Q^, U8)}",
+      true},
+    {"Q: Any iso, T: Boxed iso", "{(): Q^}", "{(): T^->Q^}", true}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string params = row.params;
+    std::string names;
+
+    for(const char* name : {"B", "Q", "T"})
+    {
+      if(params.find(std::string(name) + ": ") != std::string::npos)
+        names += (names.empty() ? "" : ", ") + std::string(name);
+    }
+
+    for(bool in_method : {false, true})
+    {
+      std::string of_trait = in_method ? "" : ("[" + params + "]");
+      std::string of_method = in_method ? (params + ", ") : "";
+      std::string args = in_method ? "" : ("[" + names + "]");
+
+      for(bool swap : {false, true})
+      {
+        std::string first = swap ? row.b : row.a;
+        std::string second = swap ? row.a : row.b;
+        std::string src =
+          "class Boxed\n"
+          "interface NonEmpty\n"
+          "  fun g()\n"
+          "type As[X: Any #any] is X!\n"
+          "type Eph[X: Any #any] is X^\n"
+          "type Same[X: Any #any] is X\n"
+          "trait T1" + of_trait + "\n"
+          "  fun f[" + of_method + "A: Any #any](): U8\n"
+          "  fun f[" + of_method + "A: Any #any](): U8\n"
+          "    iftype A <: Array[" + first + "]\n"
+          "trait T2" + of_trait + "\n"
+          "  fun f[" + of_method + "A: Any #any](): U8\n"
+          "  fun f[" + of_method + "A: Any #any](): U8\n"
+          "    iftype A <: Array[" + second + "]\n"
+          "trait T3" + of_trait + " is (T1" + args + " & T2" + args + ")\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(row.same)
+        {
+          DO(test_compile(src.c_str(), "expr"));
+        } else {
+          const char* errs[] = {"provided types have different iftype "
+            "specializations of method 'f'", NULL};
+          DO(test_expected_errors(src.c_str(), "traits", errs));
+        }
+      }
+    }
+  }
+}
