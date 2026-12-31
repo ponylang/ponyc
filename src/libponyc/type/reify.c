@@ -10932,24 +10932,78 @@ void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
   explain_not_concrete(typearg, opt);
 }
 
-// Whether `typeparam` is the B of Array.init[B], the type of an element. It
-// takes each type that Array itself does, see check_nominal_constraints. That
-// includes a struct and a bare type, which a value of type B can be only
-// because init does nothing with it that such a type doesn't allow, see
-// array.pony.
-static bool is_array_init_typeparam(ast_t* typeparam, pass_opt_t* opt)
+// A value of a struct or a bare type has no type descriptor. So a type or
+// method can take one as a type argument only if it never puts a value of its
+// type parameter in a union, matches on it, or boxes it outside a tuple. It
+// also can't use the type parameter as a type argument of a type or method that
+// doesn't take one. ponyc doesn't check any of that in the builtin types and
+// methods listed below, which take one for their first type parameter.
+// Don't add one from another package that can take a bare type:
+// can_become_bare in pass/finalisers.c looks only for types in builtin, so a
+// _final could then send a message.
+bool typeparam_takes(ast_t* typeparam, union_member_t kind)
 {
-  ast_t* method = typeparam_method(typeparam_source(typeparam));
+  // Each use of an alias is checked for what the alias expands to, see
+  // written_type.h.
+  if(is_alias_typeparam(typeparam))
+    return true;
 
-  if((method == NULL) ||
-    (ast_name(ast_childidx(method, 1)) != stringtab(opt->strtab, "init")))
+  static const char* const types[] = {"Array", "ArrayKeys", "ArrayPairs",
+    "ArrayValues", "Iterator", "Pointer", "ReadElement", "ReadSeq",
+    "ResizableSeq", "Seq"};
+  static const char* const methods[][2] = {{"Array", "init"},
+    {"Pointer", "_convert"}};
+
+  ast_t* source = typeparam_source(typeparam);
+  ast_t* typeparams = ast_parent(source);
+
+  if((typeparams == NULL) || (ast_child(typeparams) != source))
     return false;
 
-  ast_t* entity = ast_parent(ast_parent(method));
+  ast_t* method = typeparam_method(source);
+  ast_t* entity = (method != NULL) ? ast_parent(ast_parent(method)) :
+    ast_parent(typeparams);
 
-  return (entity != NULL) && (ast_id(entity) == TK_CLASS) &&
-    (ast_name(ast_child(entity)) == stringtab(opt->strtab, "Array")) &&
-    ast_in_builtin(entity);
+  if((entity == NULL) || !ast_in_builtin(entity))
+    return false;
+
+  switch(ast_id(entity))
+  {
+    case TK_CLASS:
+    case TK_STRUCT:
+    case TK_INTERFACE:
+      break;
+
+    default:
+      return false;
+  }
+
+  const char* name = ast_name(ast_child(entity));
+
+  if(method != NULL)
+  {
+    const char* method_name = ast_name(ast_childidx(method, 1));
+
+    for(size_t i = 0; i < (sizeof(methods) / sizeof(methods[0])); i++)
+    {
+      if((strcmp(name, methods[i][0]) == 0) &&
+        (strcmp(method_name, methods[i][1]) == 0))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(strcmp(name, "NullablePointer") == 0)
+    return kind == UNION_MEMBER_STRUCT;
+
+  for(size_t i = 0; i < (sizeof(types) / sizeof(types[0])); i++)
+  {
+    if(strcmp(name, types[i]) == 0)
+      return true;
+  }
+
+  return false;
 }
 
 // Whether `typearg` is `typeparam` itself. An iftype can narrow a type
@@ -10985,16 +11039,12 @@ static bool names_replaced_typeparam(ast_t* type, ast_t* typeparams,
 typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt)
 {
-  if(!is_array_init_typeparam(typeparam, opt))
-  {
-    if(is_bare(typearg, opt))
-      return TYPEARG_BARE;
+  // A tuple with a struct or a bare type in it is fine: a boxed tuple has a
+  // type descriptor.
+  union_member_t kind = type_union_member(typearg, opt);
 
-    // A type parameter can be a member of a union type, so a type argument
-    // can't be a struct.
-    if(type_union_member(typearg, opt) == UNION_MEMBER_STRUCT)
-      return TYPEARG_STRUCT;
-  }
+  if((kind != UNION_MEMBER_OK) && !typeparam_takes(typeparam, kind))
+    return (kind == UNION_MEMBER_STRUCT) ? TYPEARG_STRUCT : TYPEARG_BARE;
 
   // A type parameter meets its own constraint, unless other type arguments
   // change what the constraint means. The check below is stricter: it can reject
@@ -11333,6 +11383,35 @@ static bool names_struct(ast_t* type, pass_opt_t* opt)
   }
 }
 
+// Whether `type` is a type parameter of an alias, also through another alias or
+// a viewpoint.
+static bool names_alias_typeparam(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return is_alias_typeparam((ast_t*)ast_data(type));
+
+    case TK_ARROW:
+      return names_alias_typeparam(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = names_alias_typeparam(unfolded);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+}
+
 bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_NOMINAL);
@@ -11341,20 +11420,18 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
   if(def == NULL)
     return false;
 
-  // For a struct S, the methods of Array[S] have types such as
-  // ArrayValues[S, ...], which is valid only when the compiler writes it.
+  // The types in the signature of an addressof interface are already checked.
+  // Some of them are valid only where an iftype or a guard narrows a type
+  // parameter, so don't check them again here.
   if(is_addressof_type(def, opt) || is_addressof_type(opt->check.frame->type,
     opt))
     return true;
 
-  // Special case: don't check the constraint of a Pointer or an Array. These
-  // builtin types have no constraint on their type parameter, and it is safe
-  // to bind a struct as a type argument (which is not safe on any user defined
-  // type, as that type might then be used for pattern matching). A type
-  // parameter with #send* or #any* still can't be one, as in
-  // typearg_meets_constraint. A bare lambda can be one too. If a type outside
-  // the builtin package could have one, can_become_bare in pass/finalisers.c
-  // would miss it, and a _final could send a message.
+  // The type parameter of Pointer and of Array has no constraint, and it takes
+  // a struct or a bare type. So the only type argument to reject is one that
+  // can be an iso^ or a trn^. check_constraints would report an unsatisfiable
+  // intersection a second time, because Array has an iftype specialization and
+  // isect.c reports it too.
   if(is_pointer(ast) || is_literal(ast, "Array"))
     return check_no_ephemeral_typearg(ast, opt);
 
@@ -11369,11 +11446,12 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
 
   if(is_nullable_pointer(ast))
   {
-    // NullablePointer[A] must be bound to a struct.
+    // NullablePointer[A] must be bound to a struct. Each use of an alias is
+    // checked for that with its own type arguments, see written_type.h.
     pony_assert(ast_childcount(typeargs) == 1);
     ast_t* typeparam = ast_child(typeparams);
     ast_t* typearg = ast_child(typeargs);
-    bool ok = names_struct(typearg, opt) ||
+    bool ok = names_struct(typearg, opt) || names_alias_typeparam(typearg) ||
       ((ast_id(typearg) == TK_TYPEPARAMREF) &&
       (ast_data(typearg) == typeparam));
 

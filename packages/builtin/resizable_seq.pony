@@ -5,6 +5,9 @@ interface ResizableSeq[A]
   The `create` constructor and `reserve` method accept capacity hints.
   Implementations that don't use a pre-allocated buffer may ignore them.
   """
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
   new create(len: USize = 0)
     """
     Create a sequence. The `len` parameter is a capacity hint for initial

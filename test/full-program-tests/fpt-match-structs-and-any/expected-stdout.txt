@@ -200,3 +200,17 @@ match-type-provided-except-for-ephemeral: eph: else ClassEph
 match-type-provided-except-for-ephemeral: plain: else ClassPlain
 match-type-provided-except-for-ephemeral: eph: else HasTraitEph
 match-type-provided-except-for-ephemeral: plain: else HasTraitPlain
+struct-as-type-argument: Iterator: 1
+struct-as-type-argument: Iterator: 2
+struct-as-type-argument: pairs: 0 1
+struct-as-type-argument: pairs: 1 2
+struct-as-type-argument: Seq: 2
+struct-as-type-argument: NullablePointer: 4
+bare-lambda-as-type-argument: Iterator: 11
+bare-lambda-as-type-argument: Iterator: 30
+bare-lambda-as-type-argument: pairs: 0 21
+bare-lambda-as-type-argument: pairs: 1 60
+bare-lambda-as-type-argument: ReadSeq: 31
+bare-lambda-in-tuple-type-argument: field: 10
+bare-lambda-in-tuple-type-argument: match on a union: 12
+bare-lambda-in-tuple-type-argument: match on a boxed tuple: 14

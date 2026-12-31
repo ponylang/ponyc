@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../pass/pass.h"
 #include "assemble.h"
+#include "subtype.h"
 #include "typealias.h"
 
 PONY_EXTERN_C_BEGIN
@@ -692,6 +693,15 @@ typedef enum
 } typearg_fault_t;
 
 /**
+ * Whether the type argument for `typeparam` can be a type of `kind`: a struct
+ * or a bare type. This doesn't check the constraint of `typeparam`. It's true
+ * for each type parameter of an alias, but what the alias expands to can still
+ * have such a type where it can't be. A tuple that has one in it only has to
+ * meet the constraint.
+ */
+bool typeparam_takes(ast_t* typeparam, union_member_t kind);
+
+/**
  * Why `typearg` can't be the type argument for `typeparam`, one of
  * `typeparams`, with the others in `typeargs`. This doesn't look for
  * intersections that no type satisfies; see guard_type_has_unsatisfiable_isect.
@@ -727,8 +737,9 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
 /**
  * Check a nominal type's type arguments against its definition's
  * constraints, after filling in default type arguments. Reports errors.
- * Pointer and Array accept any type argument, and NullablePointer's type
- * argument must be a struct.
+ * Pointer and Array accept any type argument that can't be an iso^ or a trn^.
+ * NullablePointer's type argument must be a struct, or a type parameter of an
+ * alias.
  */
 bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast);
 

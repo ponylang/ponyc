@@ -604,8 +604,9 @@ static int check_named_method_send(pass_opt_t* opt, ast_t* type,
 }
 
 // Whether `type`, written in the builtin package, is a bare lambda for some
-// type arguments. Only types of that package can have a bare lambda as a type
-// argument, see check_nominal_constraints.
+// type arguments. Outside of that package, only an alias and the interface of a
+// lambda type in one can have a bare lambda as a type argument, and neither has
+// a method body. See typeparam_takes.
 static bool can_become_bare(ast_t* type)
 {
   switch(ast_id(type))

@@ -1629,3 +1629,68 @@ primitive MS28Run
         out.push(case_label, "eph: " + MS28Match.eph(t))
       end
     end
+
+// A struct and a bare lambda as type arguments of builtin types and of aliases,
+// and in a tuple in a class of the program.
+type MS29F is @{(U64): U64}
+type MS29Many[A] is Array[A]
+type MS29Null[A] is NullablePointer[A]
+
+struct MS29S
+  var n: U64
+  new create(n': U64) => n = n'
+
+class MS29Holder[A]
+  let value: A
+  new create(value': A) => value = consume value'
+  fun any(): (this->A | None) => value
+
+primitive MS29Run
+  fun apply(out: _SyncOut) =>
+    _structs(out, "struct-as-type-argument")
+    _bare_lambdas(out, "bare-lambda-as-type-argument")
+    _tuples(out, "bare-lambda-in-tuple-type-argument")
+
+  fun _structs(out: _SyncOut, case_label: String) =>
+    let structs: MS29Many[MS29S] = [MS29S(1); MS29S(2)]
+    let values: Iterator[MS29S] = structs.values()
+    for s in values do
+      out.push(case_label, "Iterator: " + s.n.string())
+    end
+    let pairs: Iterator[(USize, MS29S)] = structs.pairs()
+    for (i, s) in pairs do
+      out.push(case_label, "pairs: " + i.string() + " " + s.n.string())
+    end
+    let seq: Seq[MS29S] = structs
+    try out.push(case_label, "Seq: " + seq(1)?.n.string()) end
+    let null = MS29Null[MS29S](MS29S(4))
+    try out.push(case_label, "NullablePointer: " + null()?.n.string()) end
+
+  fun _bare_lambdas(out: _SyncOut, case_label: String) =>
+    let lambdas: MS29Many[MS29F] = [@{(x: U64): U64 => x + 1}
+      @{(x: U64): U64 => x * 3}]
+    let values: Iterator[MS29F] = lambdas.values()
+    for f in values do
+      out.push(case_label, "Iterator: " + f(10).string())
+    end
+    let pairs: Iterator[(USize, MS29F)] = lambdas.pairs()
+    for (i, f) in pairs do
+      out.push(case_label, "pairs: " + i.string() + " " + f(20).string())
+    end
+    let seq: ReadSeq[MS29F] = lambdas
+    try out.push(case_label, "ReadSeq: " + seq(0)?(30).string()) end
+
+  fun _tuples(out: _SyncOut, case_label: String) =>
+    let twice: MS29F = @{(x: U64): U64 => x * 2}
+    let held = MS29Holder[(MS29F, U8)]((twice, 5))
+    let either = MS29Holder[((MS29F, U8) | None)]((twice, 6))
+    out.push(case_label, "field: " +
+      held.value._1(held.value._2.u64()).string())
+    match either.value
+    | (let f: MS29F, let n: U8) =>
+      out.push(case_label, "match on a union: " + f(n.u64()).string())
+    end
+    match held.any()
+    | (let f: MS29F, let n: U8) =>
+      out.push(case_label, "match on a boxed tuple: " + f(n.u64() + 2).string())
+    end

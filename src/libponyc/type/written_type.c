@@ -1,6 +1,8 @@
 #include "written_type.h"
 #include "alias.h"
 #include "cap.h"
+#include "reify.h"
+#include "subtype.h"
 #include "typealias.h"
 #include "typeparam.h"
 #include "../pkg/program.h"
@@ -13,8 +15,10 @@
 // What a type is, as far as the rules for written types need it. Each fact is
 // about the type itself and its parts, through unions, intersections, tuples,
 // the right side of a viewpoint, and aliases. The type arguments of a class and
-// the signature of a lambda type aren't parts of the type.
-typedef uint8_t facts_t;
+// the signature of a lambda type aren't parts of the type. FACT_NOT_STRUCT and
+// the FACT_HEAD_ facts are only about the type itself, through viewpoints and
+// aliases.
+typedef uint16_t facts_t;
 
 // The most entries that one check can make for one definition. An alias with
 // many type parameters can otherwise need one for each mix of their facts.
@@ -34,8 +38,20 @@ enum
   // constraint of another one.
   FACT_OPEN = 1 << 4,
   // A bare type.
-  FACT_BARE = 1 << 5
+  FACT_BARE = 1 << 5,
+  // The type itself is a struct, or a viewpoint of one.
+  FACT_HEAD_STRUCT = 1 << 6,
+  // The type itself is a bare type, or a viewpoint of one.
+  FACT_HEAD_BARE = 1 << 7,
+  // The type itself isn't a struct or a viewpoint of one. The type parameter of
+  // an alias has neither this nor FACT_HEAD_STRUCT until it has a type
+  // argument. Only a written_types_t with has_not_struct has this fact.
+  FACT_NOT_STRUCT = 1 << 8
 };
+
+// The facts that a member doesn't give to the union, intersection or tuple that
+// it is in.
+#define HEAD_FACTS (FACT_HEAD_TUPLE | FACT_HEAD_STRUCT | FACT_HEAD_BARE)
 
 // What the constraint of a type parameter can't have.
 #define NOT_IN_CONSTRAINT (FACT_TUPLE | FACT_HAT | FACT_ARROW)
@@ -183,8 +199,16 @@ struct written_types_t
   size_t walks;
   // An entry is missing, so the facts can be incomplete.
   bool over_limit;
-  // A check went over the limit, so the program has an error.
+  // A check with these entries went over the limit. Only whole_type_facts and
+  // written_type_can_be_constraint_live read this, and never for the entries
+  // of with_not_struct.
   bool has_limit_error;
+  // Whether types have FACT_NOT_STRUCT. Almost every type has that fact, but an
+  // alias's type parameter without a type argument doesn't. So with it, a
+  // recursive alias can need an entry for each mix of the two.
+  bool has_not_struct;
+  // For the checks that need FACT_NOT_STRUCT. NULL if there was none yet.
+  written_types_t* with_not_struct;
   // Use live definitions when program_written_def has not been saved yet.
   bool use_live_defs;
 };
@@ -212,6 +236,8 @@ written_types_t* written_types_create()
   types->walks = 0;
   types->over_limit = false;
   types->has_limit_error = false;
+  types->has_not_struct = false;
+  types->with_not_struct = NULL;
   types->use_live_defs = false;
   return types;
 }
@@ -221,6 +247,7 @@ void written_types_free(written_types_t* types)
   if(types == NULL)
     return;
 
+  written_types_free(types->with_not_struct);
   entry_map_destroy(&types->entries);
   use_counts_destroy(&types->counts);
   POOL_FREE(written_types_t, types);
@@ -239,6 +266,22 @@ static void start_over(written_types_t* types)
   types->queue_tail = NULL;
   types->over_limit = false;
   types->has_limit_error = true;
+}
+
+static written_types_t* with_not_struct(written_types_t* types)
+{
+  if(types->with_not_struct == NULL)
+  {
+    types->with_not_struct = written_types_create();
+    types->with_not_struct->has_not_struct = true;
+  }
+
+  return types->with_not_struct;
+}
+
+static facts_t not_struct(const written_types_t* types)
+{
+  return types->has_not_struct ? FACT_NOT_STRUCT : 0;
 }
 
 static bool within_limit(written_types_t* types, ast_t* def)
@@ -476,7 +519,8 @@ static facts_t* args_of(written_types_t* types, ast_t* def, ast_t* typeargs,
 
 // The facts of the type parameter that `ref` names, without what is written on
 // `ref`.
-static facts_t param_facts(ast_t* ref, const env_t* env)
+static facts_t param_facts(const written_types_t* types, ast_t* ref,
+  const env_t* env)
 {
   ast_t* root = typeparam_root((ast_t*)ast_data(ref));
 
@@ -498,13 +542,11 @@ static facts_t param_facts(ast_t* ref, const env_t* env)
   if(ast_checkflag(root, AST_FLAG_ALIAS_TYPEPARAM))
     return 0;
 
-  facts_t facts = FACT_OPEN;
+  if((env->only_open != NULL) && (env->only_open != ref))
+    return 0;
 
-  if((params != NULL) && (ast_parent(params) != NULL) &&
-    (ast_id(ast_parent(params)) == TK_TYPE))
-    facts = env->declared;
-
-  return ((env->only_open == NULL) || (env->only_open == ref)) ? facts : 0;
+  return is_alias_typeparam(root) ? env->declared :
+    (FACT_OPEN | not_struct(types));
 }
 
 // The facts of what `ref` names, without what is written on `ref`.
@@ -512,7 +554,7 @@ static facts_t operand_facts(written_types_t* types, ast_t* ref,
   const env_t* env, entry_t* reader)
 {
   if(ast_id(ref) == TK_TYPEPARAMREF)
-    return param_facts(ref, env);
+    return param_facts(types, ref, env);
 
   ast_t* def = alias_def(types, ref);
 
@@ -549,7 +591,7 @@ static facts_t facts_of(written_types_t* types, ast_t* type, const env_t* env,
         child = ast_sibling(child))
         facts |= facts_of(types, child, env, reader);
 
-      return facts & (facts_t)~FACT_HEAD_TUPLE;
+      return (facts & (facts_t)~HEAD_FACTS) | not_struct(types);
     }
 
     case TK_TUPLETYPE:
@@ -560,7 +602,8 @@ static facts_t facts_of(written_types_t* types, ast_t* type, const env_t* env,
         child = ast_sibling(child))
         facts |= facts_of(types, child, env, reader);
 
-      return facts | FACT_TUPLE | FACT_HEAD_TUPLE;
+      return (facts & (facts_t)~HEAD_FACTS) | FACT_TUPLE | FACT_HEAD_TUPLE |
+        not_struct(types);
     }
 
     case TK_ARROW:
@@ -575,7 +618,13 @@ static facts_t facts_of(written_types_t* types, ast_t* type, const env_t* env,
 
     case TK_NOMINAL:
     {
-      facts_t facts = is_bare_nominal(type) ? FACT_BARE : 0;
+      facts_t facts = is_bare_nominal(type) ? (FACT_BARE | FACT_HEAD_BARE) : 0;
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def != NULL)
+        facts |= (ast_id(def) == TK_STRUCT) ? FACT_HEAD_STRUCT :
+          not_struct(types);
+
       return has_written_hat(type) ? (facts | FACT_HAT) : facts;
     }
 
@@ -672,6 +721,9 @@ typedef struct walk_t
   ast_t* root;
   // The entry that is being checked, or NULL in the checked type itself.
   entry_t* entry;
+  // Whether a NullablePointer is right depends on FACT_NOT_STRUCT, which
+  // `types` doesn't have.
+  bool needs_not_struct;
   written_error_t error;
   // If an earlier walk recorded the error in an entry, that entry and the
   // reference that led to it.
@@ -758,6 +810,140 @@ static bool check_cap(walk_t* w, ast_t* ref, const env_t* env)
     fail(w, WRITTEN_ERROR_SET_ON_PARAM, ref, cap);
 }
 
+// The facts that `type` has whatever the type arguments in `env` are.
+static facts_t facts_as_declared(written_types_t* types, ast_t* type,
+  const env_t* env)
+{
+  facts_t* none = args_alloc(env->count);
+
+  if(env->count > 0)
+    memset(none, 0, env->count * sizeof(facts_t));
+
+  env_t declared = *env;
+  declared.args = none;
+  facts_t facts = complete_facts(types, type, &declared);
+  args_free(none, env->count);
+  return facts;
+}
+
+// Which of `facts` `type` has because of the type arguments in `env`.
+static facts_t facts_from_args(written_types_t* types, ast_t* type,
+  const env_t* env, facts_t facts)
+{
+  facts_t given = 0;
+
+  for(size_t i = 0; i < env->count; i++)
+    given |= env->args[i];
+
+  // `facts` are only about the type itself, so `type` can get one from the type
+  // arguments only if one of them has it.
+  if((given & facts) == 0)
+    return 0;
+
+  facts &= complete_facts(types, type, env);
+
+  return (facts == 0) ? 0 :
+    (facts & (facts_t)~facts_as_declared(types, type, env));
+}
+
+// Whether `type`, a type argument of NullablePointer, is a struct as far as the
+// type arguments in `env` decide that. If this can need FACT_NOT_STRUCT and
+// doesn't have it, it gives true and sets `needs_not_struct`.
+static bool check_nullable_typearg(walk_t* w, ast_t* type, const env_t* env)
+{
+  if(w->types->has_not_struct)
+    return (facts_from_args(w->types, type, env, FACT_NOT_STRUCT) == 0) ||
+      fail(w, WRITTEN_ERROR_NOT_STRUCT_TYPEARG, type, TK_NONE);
+
+  if(w->needs_not_struct || (env->count == 0) ||
+    ((complete_facts(w->types, type, env) & FACT_HEAD_STRUCT) != 0))
+    return true;
+
+  written_types_t* types = with_not_struct(w->types);
+  types->walks++;
+  facts_t facts = facts_as_declared(types, type, env);
+
+  // Going over the limit takes long. This can be reached many times in a walk,
+  // so let the check that needs the fact find that out, instead of doing it
+  // again here.
+  w->needs_not_struct = types->over_limit || ((facts & FACT_NOT_STRUCT) == 0);
+  start_over(types);
+  return true;
+}
+
+// False if the type arguments in `env` put a struct or a bare type where it
+// can't be, or give NullablePointer another type than a struct. A place that is
+// wrong for all type arguments gives true, because that error is reported where
+// the type is written. A wrong NullablePointer can also give true, see
+// check_nullable_typearg.
+static bool check_place(walk_t* w, ast_t* type, const env_t* env)
+{
+  ast_t* parent = ast_parent(type);
+  written_error_kind_t if_struct = WRITTEN_ERROR_STRUCT_MEMBER;
+  written_error_kind_t if_bare = WRITTEN_ERROR_BARE_MEMBER;
+  facts_t wrong = FACT_HEAD_STRUCT | FACT_HEAD_BARE;
+
+  switch(ast_id(parent))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      break;
+
+    case TK_TYPEARGS:
+    {
+      ast_t* nominal = ast_parent(parent);
+      ast_t* def = (ast_id(nominal) == TK_NOMINAL) ?
+        (ast_t*)ast_data(nominal) : NULL;
+
+      if(def == NULL)
+        return true;
+
+      if(is_nullable_pointer(nominal))
+        return check_nullable_typearg(w, type, env);
+
+      ast_t* typeparam = ast_childidx(ast_childidx(def, 1), ast_index(type));
+
+      if(typeparam == NULL)
+        return true;
+
+      if(typeparam_takes(typeparam, UNION_MEMBER_STRUCT))
+        wrong &= (facts_t)~FACT_HEAD_STRUCT;
+
+      if(typeparam_takes(typeparam, UNION_MEMBER_BARE))
+        wrong &= (facts_t)~FACT_HEAD_BARE;
+
+      if_struct = WRITTEN_ERROR_STRUCT_TYPEARG;
+      if_bare = WRITTEN_ERROR_BARE_TYPEARG;
+      break;
+    }
+
+    default:
+      return true;
+  }
+
+  facts_t facts = facts_from_args(w->types, type, env, wrong);
+
+  if((facts & FACT_HEAD_STRUCT) != 0)
+    return fail(w, if_struct, type, TK_NONE);
+
+  return ((facts & FACT_HEAD_BARE) == 0) || fail(w, if_bare, type, TK_NONE);
+}
+
+static bool check_places(walk_t* w, ast_t* parent, const env_t* env)
+{
+  for(ast_t* child = ast_child(parent); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!ast_checkflag(child, AST_FLAG_BUILT_TYPE) &&
+      !check_place(w, child, env))
+      return false;
+  }
+
+  return true;
+}
+
+// If a type has an error inside it and also can't be where it is, this reports
+// the one inside it.
 static bool check_type(walk_t* w, ast_t* type, const env_t* env)
 {
   switch(ast_id(type))
@@ -772,7 +958,7 @@ static bool check_type(walk_t* w, ast_t* type, const env_t* env)
           return false;
       }
 
-      return true;
+      return (ast_id(type) == TK_TUPLETYPE) || check_places(w, type, env);
 
     case TK_ARROW:
     {
@@ -799,6 +985,9 @@ static bool check_type(walk_t* w, ast_t* type, const env_t* env)
           !check_type(w, arg, env))
           return false;
       }
+
+      if(!check_places(w, typeargs, env))
+        return false;
 
       // The body of an alias is checked where it is written, and so is the
       // interface of a lambda type in it.
@@ -958,10 +1147,10 @@ static bool check_entry(walk_t* w, pending_t* p)
   return ok;
 }
 
-static void start_walk(walk_t* w, ast_t* root, ast_t* anchor)
+static void start_walk(walk_t* w, written_types_t* types, ast_t* root)
 {
   memset(w, 0, sizeof(walk_t));
-  w->types = program_written_types(anchor);
+  w->types = types;
   w->root = root;
   w->id = ++w->types->walks;
 }
@@ -1003,6 +1192,10 @@ static bool run_walk(walk_t* w, bool ok)
 
   if(!ok || w->types->over_limit)
     return false;
+
+  // Whether these entries are good isn't known yet.
+  if(w->needs_not_struct)
+    return true;
 
   for(entry_t* e = visited; e != NULL; e = e->next_visited)
     e->result = RESULT_OK;
@@ -1065,6 +1258,14 @@ static bool has_error(written_types_t* types, const written_error_t* error,
     case WRITTEN_ERROR_EPHEMERAL:
     case WRITTEN_ERROR_ARROW:
       ok = check_constraint(&w, error->node, &env);
+      break;
+
+    case WRITTEN_ERROR_STRUCT_MEMBER:
+    case WRITTEN_ERROR_BARE_MEMBER:
+    case WRITTEN_ERROR_STRUCT_TYPEARG:
+    case WRITTEN_ERROR_BARE_TYPEARG:
+    case WRITTEN_ERROR_NOT_STRUCT_TYPEARG:
+      ok = check_place(&w, error->node, &env);
       break;
 
     default:
@@ -1187,12 +1388,24 @@ static bool finish_check(walk_t* w, bool ok, written_error_t* error)
 
 bool written_type_check(ast_t* type, bool constraint, written_error_t* error)
 {
-  walk_t w;
-  start_walk(&w, type, type);
+  written_types_t* types = program_written_types(type);
   env_t env = declared_env(type);
-  bool ok = constraint ? check_written_constraint(&w, type, &env) :
-    check_type(&w, type, &env);
-  return finish_check(&w, ok, error);
+
+  while(true)
+  {
+    walk_t w;
+    start_walk(&w, types, type);
+    bool ok = constraint ? check_written_constraint(&w, type, &env) :
+      check_type(&w, type, &env);
+
+    if(!finish_check(&w, ok, error))
+      return false;
+
+    if(!w.needs_not_struct)
+      return true;
+
+    types = with_not_struct(types);
+  }
 }
 
 bool written_alias_check(ast_t* def, ast_t* typeargs, ast_t* at,
@@ -1201,11 +1414,22 @@ bool written_alias_check(ast_t* def, ast_t* typeargs, ast_t* at,
   if(program_written_def(def) == NULL)
     return true;
 
-  walk_t w;
-  start_walk(&w, at, def);
+  written_types_t* types = program_written_types(def);
   env_t env = declared_env(at);
-  bool ok = visit_alias(&w, at, def, typeargs, &env);
-  return finish_check(&w, ok, error);
+
+  while(true)
+  {
+    walk_t w;
+    start_walk(&w, types, at);
+
+    if(!finish_check(&w, visit_alias(&w, at, def, typeargs, &env), error))
+      return false;
+
+    if(!w.needs_not_struct)
+      return true;
+
+    types = with_not_struct(types);
+  }
 }
 
 static facts_t whole_type_facts(ast_t* type)

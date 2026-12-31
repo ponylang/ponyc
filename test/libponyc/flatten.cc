@@ -4511,10 +4511,9 @@ TEST_F(FlattenTest, ExplicitCapBareAliasDefaultsAndConstraints)
   TEST_ERRORS_1(def_lam_open_bad,
     "can't apply a capability set to type parameter 'T'");
 
-  // The constraint of the alias's type parameter Y can apply to X a capability
-  // that a bare type can't have. A use of the alias doesn't check that
-  // constraint again. The error for a bare type argument is about the argument
-  // itself.
+  // The constraint of the alias's type parameter Y can apply a capability to X.
+  // A bare type argument breaks the constraint of X itself, because no bare
+  // type is a subtype of Any.
   const char* con_only_decls =
     "type Fn is @{(U8): U8}\n"
     "type ConOnlyRef[X: Any #any, Y: X ref = String ref] is X\n";
@@ -4532,8 +4531,7 @@ TEST_F(FlattenTest, ExplicitCapBareAliasDefaultsAndConstraints)
       "primitive BadConOnlyBare\n"
       "  fun f(x: ConOnlyRef[Fn]) => None\n";
 
-    const char* errs[] = {
-      "a bare type cannot be used as a type argument", NULL };
+    const char* errs[] = {"type argument is outside its constraint", NULL};
     TearDown();
     SetUp();
     DO(test_expected_errors(con_only_bare_bad.c_str(), "expr", errs));
