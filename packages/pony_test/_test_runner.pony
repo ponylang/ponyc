@@ -511,7 +511,7 @@ actor _TestRunner
     end
 
   fun ref _finish_rejected_sample(exec: _PropertyExecution) =>
-    if _prop_sample_pass and not exec.has_error() then
+    if _prop_sample_pass and exec.last_sample_passed() then
       _next_property_sample()
       return
     end
@@ -522,10 +522,10 @@ actor _TestRunner
       exec.report_all_failures()
       exec.save_all_regressions()
     end
-    if not _prop_sample_pass then
-      _abort_property("Property failed before StepReject" + exec.sample_repr())
-    else
+    if _prop_sample_pass and exec.has_error() then
       _abort_property(exec.error_message())
+    else
+      _abort_property("Property failed before StepReject" + exec.sample_repr())
     end
 
   fun ref _finish_sync_sample(exec: _PropertyExecution) =>

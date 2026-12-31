@@ -184,8 +184,6 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
         _consecutive_rejections = _consecutive_rejections + 1
         if _failed_at_step isnt None then
           _pass = false
-          _has_error = true
-          _error_msg = "Property failed before StepReject" + sample_repr()
           return
         end
         if _consecutive_rejections > _params.max_generator_retries then

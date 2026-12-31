@@ -7,9 +7,10 @@ primitive StepReject
   """
   Returned from `step()` when a command is invalid for the current state.
   If a generated sample has already failed, PonyTest reports the failure
-  and stops. This includes a failed assertion or invariant in an earlier
-  step, a failed action or an explicit `complete(false)`. PonyTest does
-  not shrink or save a rejected sample.
+  and stops. This includes failed assertions and invariants from
+  earlier steps. In async mode, it also includes a failed action or
+  a call to `complete(false)`. PonyTest does not shrink or save a
+  rejected sample.
 
   A retry starts without any actions, completions, coverage or target
   scores from the rejected sample. PonyTest keeps the log and the
@@ -59,8 +60,8 @@ trait StatefulProperty[S, M, Cmd: Stringable val]
   `initial_model()`, draws a step count uniformly from
   [1, max_steps()], then for each step calls `step` to generate and
   execute a command, followed by `invariant` to check model-SUT
-  agreement. After all steps, `final_check` runs once. When a sample
-  fails without a rejection, PonyTest tries shorter or simpler inputs.
+  agreement. After all steps, `final_check` runs once. PonyTest can
+  shrink a failing sample unless a step rejects it.
 
   `step()` returns `StepResult[Cmd]`. Return the command
   on success, `StepReject` when the command is invalid for the current

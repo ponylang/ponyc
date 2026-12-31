@@ -231,7 +231,7 @@ class \nodoc\ iso _RejectFailedInvariant
 
   fun params(): PropertyParams =>
     // Seed 42 gives the first sample two steps.
-    PropertyParams(2, 42, 0, _limit where regression_db' = false)
+    PropertyParams(2, 42, 1, _limit where regression_db' = false)
 
   fun initial_sut(): USize => 0
   fun initial_model(): USize => 0
