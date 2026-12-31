@@ -541,6 +541,17 @@ bool is_env(ast_t* type);
  */
 bool each_member_is(ast_t* type, bool (*is_type)(ast_t* type));
 
+/**
+ * The primitive that `type` is written as: a concrete primitive, or a union of
+ * the same one with different capabilities. Looks through aliases and
+ * viewpoints. `G[A]` and `G[B]` are the same if `A` and `B` are equivalent.
+ *
+ * Returns a copy of the first member, which the caller frees with
+ * ast_free_unattached. Returns NULL for any other type, and for a type
+ * parameter whatever its constraint is.
+ */
+ast_t* one_primitive(ast_t* type, pass_opt_t* opt);
+
 bool is_runtime_options(ast_t* type);
 
 bool is_bool(ast_t* type);

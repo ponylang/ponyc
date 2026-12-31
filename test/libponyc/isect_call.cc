@@ -1965,6 +1965,54 @@ TEST_F(IsectCallTest, QuestionMarkWhenOnlyOneMethodIsPartial)
   }
 }
 
+TEST_F(IsectCallTest, PatternWhoseEqReturnsATypeThatHasToBeBool)
+{
+  std::string prelude = "class Box[A]\n"
+    "interface val PA[R]\n  fun eq(that: U8): R\n"
+    "interface val PB[R]\n  fun eq(that: U8): R\n"
+    "primitive P\n"
+    "  fun f[A, T, B: Box[A]](p: ";
+  const char* match = "match U8(1) | p => None end";
+
+  for(const std::string& type : in_each_order({"PA[A]", "PB[T]"}, " & "))
+  {
+    std::string head = prelude + type + ") =>\n    ";
+    std::string src = head + "iftype B <: Box[Bool] then " + match + " end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+
+    // Without the iftype, A can be any type.
+    src = head + match + "\n";
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "can't match on this pattern: the 'eq' methods");
+  }
+}
+
+
+TEST_F(IsectCallTest, PatternWhoseEqMayReturnABool)
+{
+  // ponyc can't tell whether A is a Bool, and PB's eq can return a None.
+  const char* src =
+    "class W[A]\n"
+    "interface Grow1[A]\n  fun f(): Grow1[W[A]]\n"
+    "interface Grow2[A]\n  fun f(): Grow2[W[A]]\n"
+    "class Impl\n  fun f(): Grow1[W[U8]] => f()\n"
+    "interface val PA[R]\n  fun eq(that: U8): R\n"
+    "interface val PB\n  fun eq(that: U8): (Bool | None)\n"
+    "primitive P\n"
+    "  fun g[A: Impl val](p: (PA[A] & PB)) =>\n"
+    "    iftype A <: Grow2[U8] val then\n"
+    "      match U8(1) | p => None end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "can't match on this pattern: the 'eq' methods");
+  DO(check_frame_contains(0, "ponyc can't tell whether"));
+}
+
+
 TEST_F(IsectCallTest, PatternWhoseEqReturnsBoolInOneMember)
 {
   // Any object of an intersection follows EqBool's `eq`, so it returns a Bool.

@@ -14641,6 +14641,67 @@ bool each_member_is(ast_t* type, bool (*is_type)(ast_t* type))
   return true;
 }
 
+// Whether `type` is the concrete primitive `*first`, or a union with only that
+// primitive, whatever the capabilities. If `*first` is NULL, sets it to a copy
+// of the first primitive in `type`.
+static bool is_written_as(ast_t* type, ast_t** first, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = counted_unfold(type);
+      bool r = (unfolded != NULL) && is_written_as(unfolded, first, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_ARROW:
+      return is_written_as(ast_childidx(type, 1), first, opt);
+
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(!is_written_as(m, first, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def == NULL) || (ast_id(def) != TK_PRIMITIVE))
+        return false;
+
+      if(*first == NULL)
+      {
+        *first = ast_dup(type);
+        return true;
+      }
+
+      return (def == (ast_t*)ast_data(*first)) &&
+        is_subtype_ignore_cap(type, *first, NULL, opt) &&
+        is_subtype_ignore_cap(*first, type, NULL, opt);
+    }
+
+    default:
+      return false;
+  }
+}
+
+ast_t* one_primitive(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* first = NULL;
+
+  if(is_written_as(type, &first, opt))
+    return first;
+
+  ast_free_unattached(first);
+  return NULL;
+}
+
 bool is_runtime_options(ast_t* type)
 {
   return is_literal(type, "RuntimeOptions");

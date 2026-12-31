@@ -26,4 +26,7 @@ actor Main
     MC23Run(out)
     MC24Run(out)
     MC25Run(out)
+    MC26Run(out)
+    MC27Run(out)
+    MC28Run(out)
     out.print_all(env.out)

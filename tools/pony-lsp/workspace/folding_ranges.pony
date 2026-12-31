@@ -233,7 +233,8 @@ primitive FoldingRanges
     Note: tk_for is not matched here because sugar_for() in
     src/libponyc/pass/sugar.c replaces the for node with let bindings
     and a while loop before the AST reaches the LSP. Fold ranges for for
-    expressions are produced via the tk_while arm.
+    expressions are produced via the tk_while arm. The `if` and the `try` that
+    sugar_for() adds have no range.
     """
     let collector =
       object ref is ASTVisitor
@@ -248,7 +249,7 @@ primitive FoldingRanges
           | TokenIds.tk_recover() =>
             let sl = n.line().i64() - 1
             let el = FoldingRanges._end_line(n, cap).i64() - 1
-            if el > sl then
+            if (el > sl) and not SelectionRanges.is_part_of_loop(n) then
               ranges.push(
                 JSONObject.update("startLine", sl).update("endLine", el))
             end

@@ -3727,6 +3727,29 @@ TEST_F(GenMutateCodegenTest, ConstantBitwiseNoBor)
 }
 
 
+TEST_F(GenMutateCodegenTest, LoopOverTwoIteratorsHasNoMutant)
+{
+  // The source has no `and` and no `if`.
+  const char* src =
+    "class It\n"
+    "  new create() => None\n"
+    "  fun ref has_next(): Bool => false\n"
+    "  fun ref next(): U8 => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = It\n"
+    "    let y = It\n"
+    "    for (a, b) in (x, y) do None end\n";  // line 9
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_ALL;
+  DO(test_compile(src, "ir"));
+
+  for(const char* category : {"bor", "ror", "cr", "uoi"})
+    ASSERT_EQ(count_category_at(9, category), 0u) << category;
+}
+
+
 TEST_F(GenMutateCodegenTest, VariableCmpHasRor)
 {
   const char* src =

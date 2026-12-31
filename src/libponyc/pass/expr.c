@@ -1132,69 +1132,34 @@ static void fold_expr_type(ast_t** astp, pass_opt_t* opt)
   }
 }
 
-static bool is_bool_value_seen(ast_t* type, astlist_t* seen)
+guard_rel_t is_bool_value(ast_t* type, ast_t* pos, pass_opt_t* opt)
 {
-  if(type == NULL)
-    return false;
+  ast_t* bool_type = type_builtin(opt, pos, "Bool");
 
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-      bool result = (unfolded != NULL) && is_bool_value_seen(unfolded, seen);
-      ast_free_unattached(unfolded);
-      return result;
-    }
+  if(bool_type == NULL)
+    return GUARD_REL_NO;
 
-    case TK_UNIONTYPE:
-      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      {
-        if(!is_bool_value_seen(c, seen))
-          return false;
-      }
-
-      return true;
-
-    case TK_ISECTTYPE:
-      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      {
-        if(is_bool_value_seen(c, seen))
-          return true;
-      }
-
-      return false;
-
-    case TK_ARROW:
-      return is_bool_value_seen(ast_childidx(type, 1), seen);
-
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* root = typeparam_root((ast_t*)ast_data(type));
-
-      if(astlist_find(seen, root) != NULL)
-        return false;
-
-      ast_t* constraint = typeparam_constraint(type);
-
-      if(constraint == NULL)
-        return false;
-
-      seen = astlist_push(seen, root);
-      bool result = is_bool_value_seen(constraint, seen);
-      ast_t* popped;
-      astlist_pop(seen, &popped);
-      return result;
-    }
-
-    default:
-      return is_bool(type);
-  }
+  guard_rel_t result = satisfies_ignore_cap(type, bool_type, pos, opt);
+  ast_free_unattached(bool_type);
+  return result;
 }
 
-bool is_bool_value(ast_t* type)
+bool check_bool_value(pass_opt_t* opt, ast_t* ast, ast_t* type,
+  const char* message)
 {
-  return is_bool_value_seen(type, NULL);
+  guard_rel_t result = is_bool_value(type, ast, opt);
+
+  if(result == GUARD_REL_YES)
+    return true;
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, ast, "%s", message);
+
+  if(result == GUARD_REL_INDETERMINATE)
+    add_undecided_value_note(opt, &frame, ast, type, "Bool");
+
+  errorframe_report(&frame, opt->check.errors);
+  return false;
 }
 
 // `type`, an expected type, as fold_as_expected gives it. If it's a union of

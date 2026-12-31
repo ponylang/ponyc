@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <string>
+
 #include "util.h"
 
 #include <string.h>
@@ -179,6 +181,51 @@ TEST_F(FinalThisTest, ReadsAUnionOfOnePrimitive)
     "    let b = {()(_x): U64 box => _x}\n";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(FinalThisTest, ReadsAUnionOfOnePrimitiveWithTwoCapabilities)
+{
+  // Neither capability covers the other, so the union keeps both of them.
+  for(const char* type : {"(P ref | P val)", "(P val | P ref)", "Both",
+    "(P ref | (P val | P ref))", "(G[P] ref | G[Same] val)",
+    "(box->P | P val | P ref)"})
+  {
+    std::string src = std::string("primitive P\n"
+      "type Same is P\n"
+      "primitive G[A: Any val]\n"
+      "type Both is (P ref | P val)\n"
+      "class C\n"
+      "  let _p: ") + type + "\n"
+      "  new create(p: " + type + ") => _p = p\n"
+      "  fun _final() =>\n"
+      "    let p = _p";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(FinalThisTest, CantReadAUnionOfPrimitivesWithTwoCapabilities)
+{
+  for(const char* type : {"(P ref | Q val)", "(P ref | P val | Q val)",
+    "(G[P] ref | G[Q] val)", "(P ref | A)"})
+  {
+    std::string src = std::string("primitive P\n"
+      "primitive Q\n"
+      "primitive G[A: Any val]\n"
+      "class C[A: P]\n"
+      "  let _p: ") + type + "\n"
+      "  new create(p: " + type + ") => _p = p\n"
+      "  fun _final() =>\n"
+      "    let p = _p";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), read_error);
+    ASSERT_TRUE(has_note(0,
+      "only allowed here if its members are all the same primitive"));
+  }
 }
 
 TEST_F(FinalThisTest, ReadsAPrimitiveThroughAViewpoint)

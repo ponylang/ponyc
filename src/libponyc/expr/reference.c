@@ -503,16 +503,10 @@ ast_t* final_field_read_type(pass_opt_t* opt, ast_t* pos, const char* name,
   if(folded != f_type)
     ast_free_unattached(folded);
 
-  bool primitive = false;
-  bool pointer = false;
-
-  if((underlying != NULL) && (ast_id(underlying) == TK_NOMINAL))
-  {
-    ast_t* def = (ast_t*)ast_data(underlying);
-    primitive = (def != NULL) && (ast_id(def) == TK_PRIMITIVE) &&
-      !is_bare(underlying, opt);
-    pointer = is_pointer(underlying);
-  }
+  ast_t* one = (underlying != NULL) ? one_primitive(underlying, opt) : NULL;
+  bool primitive = (one != NULL) && !is_bare(one, opt);
+  bool pointer = (underlying != NULL) && is_pointer(underlying);
+  ast_free_unattached(one);
 
   if(!primitive && !pointer)
   {
@@ -535,8 +529,9 @@ ast_t* final_field_read_type(pass_opt_t* opt, ast_t* pos, const char* name,
         case TK_TUPLETYPE:
         case TK_TYPEPARAMREF:
           ast_error_frame(&frame, pos,
-            "a union, intersection, tuple or type parameter is never allowed "
-            "here, even when it is made of or constrained to primitive "
+            "a union is only allowed here if its members are all the same "
+            "primitive; an intersection, a tuple or a type parameter is never "
+            "allowed, even when it is made of or constrained to primitive "
             "types");
           break;
 

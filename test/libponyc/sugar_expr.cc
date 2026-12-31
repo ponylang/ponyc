@@ -4122,6 +4122,53 @@ TEST_F(SugarExprTest, MatchExhaustivePrimitiveWithAnotherCapability)
 }
 
 
+TEST_F(SugarExprTest, MatchExhaustiveUnionOfOnePrimitive)
+{
+  struct
+  {
+    const char* operand;
+    const char* pattern;
+    bool exhaustive;
+  } cases[] =
+  {
+    {"K", "(K ref | K val)", true},
+    {"K", "(K val | K ref)", true},
+    {"K", "Both", true},
+    {"G[K]", "(G[K] ref | G[Other] val)", true},
+    {"(K | L)", "(K ref | L val)", false},
+    {"(G[K] | G[L])", "(G[K] ref | G[L] val)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("trait val Same\n"
+      "  fun tag eq(that: Any tag): Bool => this is that\n"
+      "  fun tag ne(that: Any tag): Bool => not eq(that)\n"
+      "primitive K is Same\n"
+      "primitive L is Same\n"
+      "type Other is K\n"
+      "type Both is (K ref | K val)\n"
+      "primitive G[A: Any val] is Same\n"
+      "primitive Test\n"
+      "  fun f(x: ") + c.operand + ", k: " + c.pattern + ") =>\n"
+      "    match \\exhaustive\\ x\n"
+      "    | k => None\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.exhaustive)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "match marked \\exhaustive\\ is not exhaustive");
+    }
+  }
+}
+
+
 TEST_F(SugarExprTest, MatchExhaustivePrimitiveWhoseTraitHasTheEq)
 {
   const char* src =

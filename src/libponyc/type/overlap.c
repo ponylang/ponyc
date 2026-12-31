@@ -1407,6 +1407,10 @@ static bool frame_owned(ctx_t* ctx, ast_t* t)
 //   cmp_defs). guard_covers_alt (guard.c) uses one list for the two guards that
 //   it compares.
 //
+//   A check of the constraints of type parameters can use copies that aren't in
+//   a list (clone_tp_graph and forced_copies in alias.c). The key of one is a
+//   mark and its name.
+//
 // An ordinal follows the order in which the compiler made the anonymous
 // definitions of one slot, which is the order they are written in. So two or
 // more lambda types in one union, intersection or provides list, or inside
@@ -1704,7 +1708,15 @@ static void build_key(overlap_keys_t* keys, def_key_t* k, ast_t* def)
       if(params == NULL)
       {
         ast_t* origin = program_alpha_origin(def);
-        pony_assert(origin != NULL);
+
+        if(origin == NULL)
+        {
+          // A copy for one check (see the Keys comment).
+          key_tag(k, 'C');
+          key_str(k, ast_name(ast_child(def)));
+          return;
+        }
+
         key_tag(k, 'X');
         key_def(keys, k, origin);
         key_int(k, program_alpha_index(def));

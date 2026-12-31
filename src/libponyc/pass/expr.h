@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/guard.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -117,13 +118,19 @@ ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
 void fold_unions(ast_t** astp, pass_opt_t* opt);
 
 /**
- * Whether a value of `type` is a Bool, whatever its capability is. That is also
- * true for a `(Bool | Bool box)`, a `this->Bool box` (the type of a `Bool box`
- * field in a `fun box`), an intersection with a member for which this holds,
- * or a type parameter whose constraint satisfies this (false for cyclic
- * constraints).
+ * Whether every value of `type` is a Bool, whatever its capability
+ * (satisfies_ignore_cap). `pos` is where the program uses the value, and can't
+ * be NULL.
  */
-bool is_bool_value(ast_t* type);
+guard_rel_t is_bool_value(ast_t* type, ast_t* pos, pass_opt_t* opt);
+
+/**
+ * Whether `type`, the type of a value that `ast` uses, is a Bool as
+ * is_bool_value says. Otherwise reports the error `message` at `ast` and
+ * returns false, also if the compiler can't tell.
+ */
+bool check_bool_value(pass_opt_t* opt, ast_t* ast, ast_t* type,
+  const char* message);
 
 // Whether `call`, a TK_CALL whose receiver has its type, calls a bare function
 // or a bare lambda.

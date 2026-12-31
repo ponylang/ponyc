@@ -256,7 +256,8 @@ LLVMValueRef gen_iftype(compile_t* c, ast_t* ast)
     }
 
     if((LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMIntegerTypeKind) &&
-      ffi_void_star_param(t->ast, branch_type, c->opt))
+      (ffi_void_star_param(t->ast, branch_type, NULL, c->opt) ==
+        GUARD_REL_YES))
     {
       // A USize branch of an iftype retyped to a fixed FFI Pointer[None]
       // parameter is an address, not a value to box.

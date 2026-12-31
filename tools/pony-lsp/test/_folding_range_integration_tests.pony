@@ -325,15 +325,22 @@ class \nodoc\ iso _FoldingRangeForExpressionsTest is UnitTest
   FoldingRange for for_expressions.pony: verifies that for loops produce
   fold ranges via the tk_while arm after sugar_for() desugaring.
 
-  Tests a multi-statement for body and a nested if inside a for body.
+  Tests a multi-statement for body, a nested if inside a for body, and a for
+  with iterators on separate lines, which has one range, also when `has_next` is
+  a field.
 
   for_expressions.pony layout (0-indexed lines):
-    line  0: class ForExpressions                  → (0, 21)
+    line  0: class ForExpressions                  → (0, 38)
     line  6:   fun with_multi_statement_for        → (6, 12)
     line  8:     for i in Range[U32](0, n) do      → (8, 10)  via tk_while
     line 14:   fun with_nested_for(n: U32): U32    → (14, 21)
     line 16:     for i in Range[U32](0, n) do      → (16, 19)  via tk_while
     line 17:       if (i % 2) == 0 then            → (17, 18)  nested inside for
+    line 23:   fun with_two_iterators              → (23, 31)
+    line 25:     for (x, y) in                     → (25, 29)  via tk_while
+    line 33:   fun with_has_next_fields            → (33, 38)
+    line 34:     for (x, y) in                     → (34, 38)  via tk_while
+    line 41: class ForField                        → (41, 44)
   """
   let _server: _LspTestServer
 
@@ -349,12 +356,17 @@ class \nodoc\ iso _FoldingRangeForExpressionsTest is UnitTest
       _server,
       "folding_range/for_expressions.pony",
       [ _FoldingRangeChecker(
-          [ (0, 21)
+          [ (0, 38)
             (6, 12)
             (8, 10)
             (14, 21)
             (16, 19)
-            (17, 18)])])
+            (17, 18)
+            (23, 31)
+            (25, 29)
+            (33, 38)
+            (34, 38)
+            (41, 44)])])
 
 class \nodoc\ iso _FoldingRangeInheritedLiteralTest is UnitTest
   """

@@ -130,9 +130,9 @@ static bool eq_takes(deferred_reification_t* eq, ast_t* method, ast_t* type,
   return r;
 }
 
-// Whether `type` is a primitive whose eq compares identity, or a union of
-// equivalent ones. Then a value pattern of the type takes no value of another
-// type. If `takes_all` is set, it must also take each value of the type.
+// Whether `type` is one primitive (one_primitive) whose eq compares identity.
+// Then a value pattern of the type takes no value of another type. If
+// `takes_all` is set, it must also take each value of the type.
 static bool is_identity_primitive(pass_opt_t* opt, ast_t* type, bool takes_all)
 {
   // A value pattern matches on structural equality. A primitive that isn't a
@@ -150,45 +150,37 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type, bool takes_all)
   if(is_typecheck_error(type))
     return false;
 
-  if(ast_id(type) == TK_UNIONTYPE)
+  // The members of a union are the same primitive, so they have the same eq.
+  // Their capabilities make no difference to it, or to eq_takes.
+  ast_t* primitive = one_primitive(type, opt);
+
+  if((primitive == NULL) || is_machine_word(primitive))
   {
-    ast_t* first = ast_child(type);
-
-    for(ast_t* child = first; child != NULL; child = ast_sibling(child))
-    {
-      if((ast_id(child) != TK_NOMINAL) || !is_eqtype(child, first, NULL, opt) ||
-        !is_identity_primitive(opt, child, takes_all))
-        return false;
-    }
-
-    return true;
+    ast_free_unattached(primitive);
+    return false;
   }
 
-  if(ast_id(type) != TK_NOMINAL)
-    return false;
-
-  ast_t* def = (ast_t*)ast_data(type);
-
-  if((def == NULL) || (ast_id(def) != TK_PRIMITIVE) || is_machine_word(type))
-    return false;
-
   // Not every primitive has an eq function.
-  deferred_reification_t* eq = lookup_try(opt, NULL, type,
+  deferred_reification_t* eq = lookup_try(opt, NULL, primitive,
     stringtab(opt->strtab, "eq"), false);
 
   if(eq == NULL)
+  {
+    ast_free_unattached(primitive);
     return false;
+  }
 
   astlist_t* methods = lookup_reachable_methods(opt, eq, NULL);
   bool r = true;
 
   for(astlist_t* m = methods; r && (m != NULL); m = astlist_next(m))
     r = (eq_compares_identity(astlist_data(m), opt) &&
-      (!takes_all || eq_takes(eq, astlist_data(m), type, opt))) ||
+      (!takes_all || eq_takes(eq, astlist_data(m), primitive, opt))) ||
       guard_never_holds(astlist_data(m), opt);
 
   astlist_free(methods);
   deferred_reify_free(eq);
+  ast_free_unattached(primitive);
   return r;
 }
 
@@ -1862,12 +1854,9 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern, bool element)
     ok = false;
   }
 
-  if(!is_bool_value(result))
-  {
-    ast_error(opt->check.errors, pattern,
-      "eq must return Bool when pattern matching");
+  if(!check_bool_value(opt, pattern, result,
+    "eq must return Bool when pattern matching"))
     ok = false;
-  }
 
   if(ast_id(deferred_reify_can_error(fun)) == TK_QUESTION)
   {
@@ -4250,9 +4239,8 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     if(is_typecheck_error(guard_type))
     {
       ok = false;
-    } else if(!is_bool_value(guard_type)) {
-      ast_error(opt->check.errors, guard,
-        "guard must be a boolean expression");
+    } else if(!check_bool_value(opt, guard, guard_type,
+      "guard must be a boolean expression")) {
       ok = false;
     }
   }

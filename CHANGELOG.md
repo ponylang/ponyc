@@ -6,6 +6,10 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Accept each type whose values are all `Bool` ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
+- Accept a union of one primitive where a primitive is needed ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
+- Don't mutate a `for` with more than one iterator as an `and` ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
+- Fix extra folding ranges for a `for` in pony-lsp ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
 - Recover a union by the types that its values can have ([PR #9673](https://github.com/ponylang/ponyc/pull/9673))
 - Accept a union that can be sent as a parameter of a behaviour ([PR #9673](https://github.com/ponylang/ponyc/pull/9673))
 - Fix method lookup on a union for `.>` and partial application ([PR #9673](https://github.com/ponylang/ponyc/pull/9673))
@@ -899,6 +903,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Require a `Bool` from `has_next` in a `for` with more than one iterator ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
 - Keep all members of a union that you write ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
 - Report an error if `ponyc` can't decide on the type of an expression ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
 - Reject an object literal that provides a type alias for a union ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))

@@ -4575,6 +4575,41 @@ static bool eval_forced_copies(ast_t* ref, ast_t* pos,
   return found;
 }
 
+// Fill `f` with the types that guard_forced_typeargs finds for the component
+// `cs`. The answer is that of guard_forced_typeargs. `base` can be NULL, and
+// gets the index in `f` of the base of `cs`. Free `f` with
+// forced_typeargs_free, whatever the answer.
+static guard_rel_t forced_typeargs_find(const connected_sibs_t* cs,
+  forced_typeargs_t* f, size_t* base, pass_opt_t* opt)
+{
+  f->defs = (ast_t**)ponyint_pool_alloc_size(cs->count * sizeof(ast_t*));
+  f->count = 0;
+  f->params = ast_from(cs->base, TK_TYPEPARAMS);
+  f->args = ast_from(cs->base, TK_TYPEARGS);
+  f->same_as = (size_t*)ponyint_pool_alloc_size(cs->count * sizeof(size_t));
+
+  for(size_t i = 0; i < cs->count; i++)
+  {
+    if((i == cs->base_idx) && (base != NULL))
+      *base = f->count;
+
+    if(cs->in_comp[i])
+      f->defs[f->count++] = cs->active_sibs[i];
+  }
+
+  return guard_forced_typeargs(f->defs, f->count, f->params, f->args,
+    f->same_as, opt);
+}
+
+static void forced_typeargs_free(const connected_sibs_t* cs,
+  forced_typeargs_t* f)
+{
+  ast_free_unattached(f->params);
+  ast_free_unattached(f->args);
+  ponyint_pool_free_size(cs->count * sizeof(ast_t*), f->defs);
+  ponyint_pool_free_size(cs->count * sizeof(size_t), f->same_as);
+}
+
 // Whether eval_tp_cap_step finds a single capability after this replaces type
 // parameters by the types that guard_forced_typeargs finds for them. Then a
 // constraint that fixes one type parameter also counts where another constraint
@@ -4584,33 +4619,12 @@ static bool eval_tp_cap_forced(ast_t* ref, ast_t* pos,
   const connected_sibs_t* cs, token_id* out_cap, token_id* out_eph,
   pass_opt_t* opt)
 {
-  size_t defs_size = cs->count * sizeof(ast_t*);
-  size_t same_size = cs->count * sizeof(size_t);
-  forced_typeargs_t f = {
-    (ast_t**)ponyint_pool_alloc_size(defs_size), 0,
-    ast_from(cs->base, TK_TYPEPARAMS), ast_from(cs->base, TK_TYPEARGS),
-    (size_t*)ponyint_pool_alloc_size(same_size)
-  };
+  forced_typeargs_t f;
   size_t base = 0;
-
-  for(size_t i = 0; i < cs->count; i++)
-  {
-    if(i == cs->base_idx)
-      base = f.count;
-
-    if(cs->in_comp[i])
-      f.defs[f.count++] = cs->active_sibs[i];
-  }
-
-  bool found = (guard_forced_typeargs(f.defs, f.count, f.params, f.args,
-    f.same_as, opt) == GUARD_REL_YES) && (ast_child(f.params) != NULL) &&
-    forced_typeargs_fit(&f, opt) &&
+  bool found = (forced_typeargs_find(cs, &f, &base, opt) == GUARD_REL_YES) &&
+    (ast_child(f.params) != NULL) && forced_typeargs_fit(&f, opt) &&
     eval_forced_copies(ref, pos, &f, base, out_cap, out_eph, opt);
-
-  ast_free_unattached(f.params);
-  ast_free_unattached(f.args);
-  ponyint_pool_free_size(defs_size, f.defs);
-  ponyint_pool_free_size(same_size, f.same_as);
+  forced_typeargs_free(cs, &f);
   return found;
 }
 
@@ -5906,4 +5920,245 @@ ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)
   cap_eph_op_t ops[CAP_EPH_OPS_MAX];
   int count = cap_series_eph_ops(from, ops);
   return add_steps(type, ops, (size_t)count, opt);
+}
+
+// Whether `type` is or has a literal without a type of its own, or an error.
+// The subtype check can't take one.
+static bool has_no_type_yet(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_LITERAL:
+    case TK_OPERATORLITERAL:
+    case TK_ERRORTYPE:
+    case TK_INFERTYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(has_no_type_yet(c))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+// The first type parameter reference in `type` whose type parameter isn't in
+// `done`, or NULL.
+static ast_t* next_typeparamref(ast_t* type, astlist_t* done)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    bool next = (def != NULL) &&
+      (astlist_find(done, typeparam_root(def)) == NULL);
+    return next ? type : NULL;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    ast_t* ref = next_typeparamref(c, done);
+
+    if(ref != NULL)
+      return ref;
+  }
+
+  return NULL;
+}
+
+// Put a copy of `super` in place of each type parameter of `f` in `*astp` for
+// which `is_super` is true.
+static void put_super(ast_t** astp, ast_t* super, const forced_typeargs_t* f,
+  const bool* is_super)
+{
+  if(ast_id(*astp) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(*astp));
+
+    for(size_t i = 0; i < f->count; i++)
+    {
+      if(is_super[i] && (typeparam_root(f->defs[i]) == root))
+      {
+        ast_replace(astp, ast_dup(super));
+        return;
+      }
+    }
+
+    return;
+  }
+
+  for(ast_t* c = ast_child(*astp); c != NULL; c = ast_sibling(c))
+    put_super(&c, super, f, is_super);
+}
+
+static guard_rel_t satisfies_with_supers(ast_t* type, ast_t* super,
+  const forced_typeargs_t* f, const bool* is_super, pass_opt_t* opt)
+{
+  if((type == NULL) || (ast_id(type) == TK_NONE))
+    return GUARD_REL_NO;
+
+  bool stopped = false;
+  ast_t* copy = ast_dup(type);
+  put_super(&copy, super, f, is_super);
+  bool ok = is_subtype_ignore_cap_noting_guard(copy, super, &stopped, opt);
+  ast_free_unattached(copy);
+
+  if(ok)
+    return GUARD_REL_YES;
+
+  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
+// Find the type parameters of `f` whose type arguments always satisfy `super`,
+// apart from capabilities. One does if its constraint does, if the type that it
+// has to be does, or if another one that has to be the same does. That can
+// depend on other type parameters, so repeat it until it finds no more. Returns
+// false if a check stopped for a type parameter that it didn't find.
+static bool find_supers(const forced_typeargs_t* f, ast_t* super,
+  bool* is_super, pass_opt_t* opt)
+{
+  bool found;
+  bool decided;
+
+  do
+  {
+    found = false;
+    decided = true;
+
+    for(size_t i = 0; i < f->count; i++)
+    {
+      if(is_super[i])
+        continue;
+
+      ast_t* def = f->defs[i];
+      guard_rel_t rel = guard_rel_or(
+        satisfies_with_supers(ast_childidx(def, 1), super, f, is_super, opt),
+        satisfies_with_supers(guard_forced_typearg(def, f->params, f->args),
+          super, f, is_super, opt));
+
+      for(size_t j = 0; j < f->count; j++)
+      {
+        if((f->same_as[j] == i) && is_super[j])
+          rel = GUARD_REL_YES;
+      }
+
+      if(rel == GUARD_REL_YES)
+      {
+        is_super[i] = true;
+        found = true;
+      } else if(rel == GUARD_REL_INDETERMINATE) {
+        decided = false;
+      }
+    }
+  } while(found);
+
+  return decided;
+}
+
+// Whether `type` satisfies `super`, apart from capabilities, because of the
+// types that its type parameters have to be at `pos` (guard_forced_typeargs). It
+// also does if those types contradict each other, because then there is no
+// value. For the same reason, this doesn't check whether such a type can be the
+// type argument.
+static guard_rel_t satisfies_when_forced(ast_t* type, ast_t* super, ast_t* pos,
+  pass_opt_t* opt)
+{
+  ast_t* forced = ast_dup(type);
+  astlist_t* done = NULL;
+  guard_rel_t result = GUARD_REL_NO;
+  ast_t* ref;
+
+  while((result != GUARD_REL_YES) &&
+    ((ref = next_typeparamref(forced, done)) != NULL))
+  {
+    ast_t* def = (ast_t*)ast_data(ref);
+    done = astlist_push(done, typeparam_root(def));
+    connected_sibs_t cs;
+
+    if(!connected_sibs_collect(def, pos, opt->strtab, false, &cs))
+      continue;
+
+    for(size_t i = 0; i < cs.count; i++)
+    {
+      if(cs.in_comp[i])
+        done = astlist_push(done, typeparam_root(cs.sibs[i]));
+    }
+
+    forced_typeargs_t f;
+    guard_rel_t found = forced_typeargs_find(&cs, &f, NULL, opt);
+
+    if(found == GUARD_REL_NO)
+    {
+      // No type arguments satisfy the constraints, so there is no value.
+      result = GUARD_REL_YES;
+    } else if(found == GUARD_REL_INDETERMINATE) {
+      result = GUARD_REL_INDETERMINATE;
+    } else if(ast_child(f.params) != NULL) {
+      size_t size = f.count * sizeof(bool);
+      bool* is_super = (bool*)ponyint_pool_alloc_size(size);
+      memset(is_super, 0, size);
+
+      if(!find_supers(&f, super, is_super, opt))
+        result = GUARD_REL_INDETERMINATE;
+
+      put_super(&forced, super, &f, is_super);
+      ponyint_pool_free_size(size, is_super);
+    }
+
+    forced_typeargs_free(&cs, &f);
+    connected_sibs_free(&cs);
+  }
+
+  bool stopped = false;
+
+  if(is_subtype_ignore_cap_noting_guard(forced, super, &stopped, opt))
+    result = GUARD_REL_YES;
+  else if(stopped)
+    result = guard_rel_or(result, GUARD_REL_INDETERMINATE);
+
+  ast_free_unattached(forced);
+  astlist_free(done);
+  return result;
+}
+
+void add_undecided_value_note(pass_opt_t* opt, errorframe_t* frame, ast_t* ast,
+  ast_t* type, const char* super)
+{
+  ast_error_frame(frame, ast,
+    "ponyc can't tell whether every value of %s is a %s",
+    ast_print_type(type, opt->strtab), super);
+}
+
+guard_rel_t satisfies_ignore_cap(ast_t* type, ast_t* super, ast_t* pos,
+  pass_opt_t* opt)
+{
+  pony_assert((type == NULL) || (pos != NULL) ||
+    (next_typeparamref(type, NULL) == NULL));
+
+  if((type == NULL) || has_no_type_yet(type))
+    return GUARD_REL_NO;
+
+  bool stopped = false;
+
+  if(is_subtype_ignore_cap_noting_guard(type, super, &stopped, opt))
+    return GUARD_REL_YES;
+
+  guard_rel_t result = guard_rel_or(
+    stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO,
+    type_has_unsatisfiable_typeparam(type, pos, opt));
+
+  if((result == GUARD_REL_YES) || (pos == NULL))
+    return result;
+
+  bool saved_undecided = opt->check.undecided_caps;
+  result = guard_rel_or(result, satisfies_when_forced(type, super, pos, opt));
+  opt->check.undecided_caps = saved_undecided;
+  return result;
 }
