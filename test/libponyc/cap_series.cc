@@ -6310,13 +6310,6 @@ TEST_F(CapSeriesTest, EphemeralTypeParamRefNarrowingsValid)
     "      None\n"
     "    end\n",
 
-    "  fun ok_partial_iso[R, T](t: T): (A iso | None) =>\n"
-    "    iftype (R, T) <: ((A iso{^} | B val), (R! | C ref)) then\n"
-    "      iftype T <: Any iso then consume t else None end\n"
-    "    else\n"
-    "      None\n"
-    "    end\n",
-
     "  fun ok_consume_alias_collision[R, T, U](u: U):\n"
     "    (A iso^ | B tag | C tag | U8 | None)\n"
     "  =>\n"
@@ -6349,6 +6342,22 @@ TEST_F(CapSeriesTest, EphemeralTypeParamRefNarrowingsValid)
   };
 
   DO(ephemeral_narrowings_valid(prelude, fns));
+
+  // Without the `^`, R! is a tag. So T is never an iso, and there is no value.
+  std::string no_value = std::string(prelude) +
+    "  fun ok_partial_iso[R, T](t: T): (A iso | None) =>\n"
+    "    iftype (R, T) <: ((A iso{^} | B val), (R! | C ref)) then\n"
+    "      iftype T <: Any iso then consume t else None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  for(bool ephemeral : {true, false})
+  {
+    TearDown();
+    SetUp();
+    TEST_COMPILE(eph_variant(no_value.c_str(), ephemeral).c_str());
+  }
 }
 
 TEST_F(CapSeriesTest, NonCommutingAliasAndConsumeChainsValid)

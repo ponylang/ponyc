@@ -122,5 +122,23 @@ value-with-a-union-in-its-constraint: 21
 transitive-interface-subtyping-union-constraint: 8 3
 transitive-interface-subtyping-cap-isect: 8 3
 transitive-interface-subtyping-empty-isect: 8 3
+value-fits-because-of-another-type-parameter: 1
+value-fits-because-of-another-type-parameter: 2
+value-fits-because-of-another-type-parameter: 3
+value-fits-because-of-another-type-parameter: 4
+value-fits-because-of-another-type-parameter: 5
+value-fits-because-of-another-type-parameter: 8
+value-fits-because-of-another-type-parameter: 6/7
+value-fits-because-of-another-type-parameter: 8s
+value-fits-because-of-another-type-parameter: 10
+value-fits-because-of-another-type-parameter: text
+value-fits-because-of-another-type-parameter: 11t1
+value-fits-because-of-another-type-parameter: 12/None
+value-fits-because-of-another-type-parameter: None/12
+value-fits-because-of-another-type-parameter: None/12
+value-fits-because-of-another-type-parameter: 13
+value-fits-because-of-another-type-parameter: 14/None/14
+value-fits-because-of-another-type-parameter: 14/14/None
+value-fits-because-of-another-type-parameter: 15
 generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
 capability-on-alias-in-message: 5

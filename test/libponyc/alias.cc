@@ -5184,7 +5184,7 @@ TEST_F(AliasTest, ChecksOfTypeParametersThatRepeatATypeTakeLittleWork)
       "primitive P\n"
       "  fun f[A: TOP](): A => recover iso D end\n", NULL },
 
-    { "lower bound with a class beside the alias", false, false,
+    { "lower bound with a class beside the alias", false, true,
       "(T1 val | T2 val)", "(BELOW & (BELOW | T3 val))",
       "primitive P\n"
       "  fun f[A: (C val & TOP)](): A => recover val E end\n", NULL },
@@ -5316,13 +5316,13 @@ TEST_F(AliasTest, LowerBoundWithAliasesNamesTheElementThatDoesntFit)
     { "(S0 & T val)", "val C", "C val^ is not a subtype of A val: it isn't a "
       "subtype of D val, an element of (C val | D val)" },
 
-    { "(C val & S2)", "val F", "F val^ is not a subtype of A val: it isn't a "
+    { "(T val & S2)", "val F", "F val^ is not a subtype of A val: it isn't a "
       "subtype of D val, an element of (D val | E val)" },
 
     { "(S3 | F val)", "val G", "G val^ is not a subtype of A val: it isn't a "
       "subtype of C val, a member of S3, an element of (S3 | F val)" },
 
-    { "(S3 & T val)", "val F", "F val^ is not a subtype of A val: it isn't a "
+    { "(S4 & T val)", "val F", "F val^ is not a subtype of A val: it isn't a "
       "subtype of D val, an element of (D val | E val)" },
 
     // D fits the intersection, though not every type in it.
@@ -5350,6 +5350,7 @@ TEST_F(AliasTest, LowerBoundWithAliasesNamesTheElementThatDoesntFit)
       "type S1 is ((S0 & D val) | S0)\n"
       "type S2 is (D val | E val)\n"
       "type S3 is (C val & S2)\n"
+      "type S4 is (T val & S2)\n"
       "primitive P\n"
       "  fun f[A: ";
     src += b.constraint;

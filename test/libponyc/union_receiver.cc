@@ -820,7 +820,8 @@ TEST_F(UnionReceiverTest, OpenIntersectionInUnion)
     "      Holder[String box]\n"
     "    end\n"), RESULT));
 
-  DO(fails(with_classes(member_common +
+  // No A is a tag, so nothing takes the branch.
+  DO(compiles(with_classes(member_common +
     "primitive P\n"
     "  fun narrow_tag[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
     "    Holder[String box]\n"
@@ -829,7 +830,7 @@ TEST_F(UnionReceiverTest, OpenIntersectionInUnion)
     "      x.st()\n"
     "    else\n"
     "      Holder[String box]\n"
-    "    end\n"), RESULT));
+    "    end\n")));
 
   DO(fails(with_classes(member_common +
     "primitive P\n"
@@ -874,7 +875,7 @@ TEST_F(UnionReceiverTest, OpenIntersectionInUnion)
     "      Holder[String box]\n"
     "    end\n"), RESULT));
 
-  DO(fails(with_classes(member_common +
+  DO(compiles(with_classes(member_common +
     "primitive P\n"
     "  fun narrow_tag[A: (HasSt trn | HasSt ref)](x: (A | D ref)):\n"
     "    Holder[String ref]\n"
@@ -883,7 +884,7 @@ TEST_F(UnionReceiverTest, OpenIntersectionInUnion)
     "      x.st()\n"
     "    else\n"
     "      Holder[String ref]\n"
-    "    end\n"), RESULT));
+    "    end\n")));
 
   DO(fails(with_classes(member_common +
     "primitive P\n"

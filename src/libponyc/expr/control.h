@@ -301,10 +301,27 @@ bool control_check_branches(pass_opt_t* opt, ast_t* value, branch_check_t check,
 ast_t* consumed_value_type(pass_opt_t* opt, ast_t* value, ast_t* target);
 
 /**
+ * Whether `value`, which has the type `type`, fits `target` because of what the
+ * constraints of the type parameters say together (fits_by_constraints). Call
+ * it after every other way for the value to fit. If the value fits, discards
+ * `errorf`, which can be NULL. If the compiler can't tell, adds a note to it.
+ */
+bool value_fits_by_constraints(pass_opt_t* opt, ast_t* value, ast_t* type,
+  ast_t* target, errorframe_t* errorf);
+
+/**
+ * Whether `type`, a type that `value` could have, fits `target`: is_subtype or
+ * value_fits_by_constraints. Only the second one changes `errorf`.
+ */
+bool value_fits_type(pass_opt_t* opt, ast_t* value, ast_t* type,
+  ast_t* target, errorframe_t* errorf);
+
+/**
  * Adds EPHEMERAL_CAP_HINT to `errorf` if `value`, which doesn't fit `target`,
- * would fit with its consumed_value_type. Adds nothing for an iftype. The
- * caller must already have checked its branches with control_or_newref_fits or
- * control_retype_to_fit, which add the note to the branches that need it.
+ * would fit with its consumed_value_type (value_fits_type). Adds nothing for an
+ * iftype. The caller must already have checked its branches with
+ * control_or_newref_fits or control_retype_to_fit, which add the note to the
+ * branches that need it.
  */
 void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
   errorframe_t* errorf);
@@ -314,7 +331,8 @@ void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
  * via direct subtyping (checking `unnarrowed_target` first for diagnostics
  * when non-NULL, then `target`), automatic constructor recovery, optional
  * `assume_complete_this` when `check_complete_this` is true (updating
- * `*value_type` if applied), or control-flow branch retyping. Also checks
+ * `*value_type` if applied), control-flow branch retyping, or what the
+ * constraints say together (value_fits_by_constraints). Also checks
  * already-fitting direct constructor calls and control-flow expressions for
  * indeterminate constructor-recovery targets.
  *

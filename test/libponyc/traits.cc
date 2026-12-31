@@ -14426,10 +14426,9 @@ TEST_F(ProvidedSpecializationsTest,
 {
   // Covered IFTYPE_TRUE fallback P <: Q => 2 does not replace K's unguarded
   // default, so K's effective default stays (U8 | String) for both `this`
-  // inside K and an external K[Z, Y, A]. These conversions are valid under the
-  // language design and rejected only until cross-method guard_conj_covered_by
-  // uses shared type arguments (ponylang/ponyc#7983).
-  const char* identity_reject =
+  // inside K and an external K[Z, Y, A]. K fits I because the type arguments of
+  // Z and Y are the same.
+  const char* identity =
     "class C\n"
     "interface Empty\n"
     "trait T[P, Q, A]\n"
@@ -14443,12 +14442,11 @@ TEST_F(ProvidedSpecializationsTest,
     "  fun box f(): U8 iftype A <: Empty box\n"
     "class K[Z: C #read, Y: Z, A: Any #any] is T[Y, Z, A]\n"
     "  fun box as_i(): I[Z, Y, A] box => this\n";
-  const char* conv_errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(identity_reject, "expr", conv_errs));
+  DO(test_compile(identity, "expr"));
 
   TearDown();
   SetUp();
-  const char* reified_reject =
+  const char* reified =
     "class C\n"
     "interface Empty\n"
     "trait T[P, Q, A]\n"
@@ -14466,7 +14464,7 @@ TEST_F(ProvidedSpecializationsTest,
     "    : I[Z, Y, A] box\n"
     "  =>\n"
     "    k\n";
-  DO(test_expected_errors(reified_reject, "expr", conv_errs));
+  DO(test_compile(reified, "expr"));
 
   // A dropped bodyless covered IFTYPE_TRUE specialization (P <: Q) still cuts
   // off later specializations, so B <: I2[Q] val is never evaluated.
@@ -14576,9 +14574,8 @@ TEST_F(ProvidedSpecializationsTest,
 
   // An empty subtrait SubT[Z, Y] is T[Y, Z] keeps the unguarded signature
   // (U8 | String) when P <: Q => 2 is covered, matching T[Y, Z] for provides
-  // checking and interface subtyping. The interface conversions below are
-  // valid under the language design and rejected only until cross-method
-  // guard_conj_covered_by uses shared type arguments (ponylang/ponyc#7983).
+  // checking and interface subtyping. A value fits I because the type arguments
+  // of Z and Y are the same.
   TearDown();
   SetUp();
   const char* empty_subtrait_provides =
@@ -14598,7 +14595,7 @@ TEST_F(ProvidedSpecializationsTest,
 
   TearDown();
   SetUp();
-  const char* empty_subtrait_iface_reject =
+  const char* empty_subtrait_iface =
     "class C\n"
     "trait T[P: Any #any, Q: Any #any]\n"
     "  fun box f(): (U8 | String)\n"
@@ -14610,11 +14607,7 @@ TEST_F(ProvidedSpecializationsTest,
     "primitive Use\n"
     "  fun up_t[Z: C #read, Y: Z](x: T[Y, Z] box): I box => x\n"
     "  fun up_sub[Z: C #read, Y: Z](x: SubT[Z, Y] box): I box => x\n";
-  const char* two_conv_errs[] = {
-    "function body isn't the result type",
-    "function body isn't the result type",
-    NULL};
-  DO(test_expected_errors(empty_subtrait_iface_reject, "expr", two_conv_errs));
+  DO(test_compile(empty_subtrait_iface, "expr"));
 
   // A local specialization combined with an inherited trailing
   // AST_FLAG_COVERED_SHARED fallback compiles cleanly through verify.

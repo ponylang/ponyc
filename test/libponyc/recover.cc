@@ -4863,7 +4863,7 @@ TEST_F(RecoverTest, CantAutoRecover_VaryingOrNonQualifyingTarget)
   SetUp();
 
   // Dependent narrowing with an empty narrowed capability set reaches
-  // PASS_EXPR and does not recover.
+  // PASS_EXPR. There is no value there, so there is nothing to recover.
   const char* src7 =
     "class Key\n"
     "class Foo\n"
@@ -4872,7 +4872,7 @@ TEST_F(RecoverTest, CantAutoRecover_VaryingOrNonQualifyingTarget)
     "  fun make(y: B->Foo ref): B->Foo ref =>\n"
     "    iftype A <: Key iso then Foo else y end";
 
-  TEST_ERRORS_1(src7, "function body isn't the result type");
+  TEST_COMPILE(src7);
 
   TearDown();
   SetUp();
@@ -7649,15 +7649,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingUnionOrNonUniformOriginTarget)
     "  new ref create() => None\n"
     "type Rec is (Foo val | Box[Rec] val)\n"
     "primitive P\n"
-    "  fun f(): Rec => Foo\n",
-    // `(Foo val | T)` with `T: Foo val` does not merge the type parameter.
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasTP[X: Key #read, T: Foo val] is (X->Foo ref | T)\n"
-    "class G[A: Key #any, B: (A & Key val), T: Foo val]\n"
-    "  fun f(y: (AliasTP[B, T] | Foo val)): (AliasTP[B, T] | Foo val) =>\n"
-    "    iftype A <: Key iso then Foo else y end\n",
+    "  fun f(): Rec => Foo\n"
   };
 
   for(const char* src : cases)
@@ -8775,51 +8767,6 @@ TEST_F(RecoverTest, CanAutoRecover_AliasDagInBoundedTime)
 TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
 {
   const char* cases[] = {
-    // Cross-branch declared cap/class conflict:
-    // B: ((Key iso | Boxed val) & Key val) has zero instantiations.
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "primitive P\n"
-    "  fun f[A: (Key iso | Boxed val), B: (A & Key val)](): AliasView[B] =>\n"
-    "    Foo\n",
-    // Same cross-branch conflict hidden behind an alias whose body compacts
-    // X->Foo val.
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasVal[X: Key #read] is X->Foo val\n"
-    "primitive P\n"
-    "  fun f[A: (Key iso | Boxed val), B: (A & Key #read)](): AliasVal[B] =>\n"
-    "    Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "primitive P\n"
-    "  fun f[U: (Key val & Boxed val)](): AliasView[U] => Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasVal[X: Key #read] is X->Foo val\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)](): AliasVal[U] => Foo\n",
-    // Declared-unsatisfiable TK_ARROW under iftype narrowing: declared
-    // constraints are also unsatisfiable, so auto-recovery fails.
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[A: (Key iso | Boxed #read), B: (A & Key #read)](y: B->Foo ref):\n"
-    "    B->Foo ref\n"
-    "  =>\n"
-    "    iftype B <: Key val then Foo else y end\n",
     // Undecided declared constraint satisfiability blocks auto-recovery on
     // both narrowed and declared paths.
     "class W[A]\n"
@@ -8835,20 +8782,6 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     "type AliasView[X: Impl #read] is X->Foo ref\n"
     "primitive P\n"
     "  fun f[A: Undecided, B: (A & Impl val)](): AliasView[B] => Foo\n",
-    "class W[A]\n"
-    "interface GrowTwo[A]\n"
-    "  fun f(): GrowTwo[W[A]]\n"
-    "interface GrowThree[A]\n"
-    "  fun f(): GrowThree[W[A]]\n"
-    "class Impl\n"
-    "  fun f(): GrowThree[W[U8]] => f()\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
-    "type AliasView[X: Impl #read] is X->Foo ref\n"
-    "class G[A: Undecided, B: (A & Impl val)]\n"
-    "  fun f(y: AliasView[B]): AliasView[B] =>\n"
-    "    iftype A <: Impl iso then Foo else y end\n",
     // Bare TK_ARROW undecided-constraint check on the narrowed path.
     "class W[A]\n"
     "interface GrowTwo[A]\n"
@@ -8862,28 +8795,6 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     "class G[A: (Impl #read & GrowTwo[U8] #read), B: (A & Impl #read)]\n"
     "  fun f(y: B->Foo ref): B->Foo ref =>\n"
     "    iftype B <: Impl val then Foo else y end\n",
-    // Viewpoints (bare, aliased, wrapped in Bang[...]/Id[...], in nominal
-    // type arguments, or in unions, intersections, tuples, and recursive
-    // aliases) with unsatisfiable or undecided origins block auto-recovery.
-    "class Key\n"
-    "class Boxed\n"
-    "class GenFoo[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
-    "    U->GenFoo[U] iso^\n"
-    "  =>\n"
-    "    GenFoo[U]\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class GenFoo[X]\n"
-    "  new ref create() => None\n"
-    "type Id[X: Any #any*] is X\n"
-    "primitive P\n"
-    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
-    "    Id[U->GenFoo[U] iso^]\n"
-    "  =>\n"
-    "    GenFoo[U]\n",
     "class W[A]\n"
     "interface GrowTwo[A]\n"
     "  fun f(): GrowTwo[W[A]]\n"
@@ -8898,60 +8809,6 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     "    B: (A & (Impl trn | Impl ref))](): B->GenFoo[B] iso^\n"
     "  =>\n"
     "    GenFoo[B]\n",
-    "class Key\n"
-    "class Boxed\n"
-    "trait SuperI[X]\n"
-    "trait SubI is SuperI[Key val]\n"
-    "class Foo is SubI\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (SubI val & SuperI[U->Key ref] val)\n"
-    "  =>\n"
-    "    Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "trait SuperI[X]\n"
-    "trait SubI is SuperI[Key val]\n"
-    "class Foo is SubI\n"
-    "  new ref create() => None\n"
-    "type Id[X] is X\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    Id[(SubI val & SuperI[U->Key ref] val)]\n"
-    "  =>\n"
-    "    Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "trait SuperI[X]\n"
-    "trait SubI is SuperI[Key val]\n"
-    "class Foo is SubI\n"
-    "  new ref create() => None\n"
-    "type CompactedSuper[X: Key #read] is SuperI[X->Key ref] val\n"
-    "primitive P\n"
-    "  fun f[U: (Key val & Boxed val)]():\n"
-    "    (SubI val & CompactedSuper[U])\n"
-    "  =>\n"
-    "    Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class GenFoo[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (GenFoo[U->Key ref] val | GenFoo[Key val] iso^)\n"
-    "  =>\n"
-    "    GenFoo[Key val]\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class GenFoo[X]\n"
-    "  new ref create() => None\n"
-    "type CompactedGen[X: Key #read] is GenFoo[X->Key ref] val\n"
-    "primitive P\n"
-    "  fun f[U: (Key val & Boxed val)]():\n"
-    "    (CompactedGen[U] | GenFoo[Key val] iso^)\n"
-    "  =>\n"
-    "    GenFoo[Key val]\n",
     "class W[A]\n"
     "interface GrowTwo[A]\n"
     "  fun f(): GrowTwo[W[A]]\n"
@@ -8969,58 +8826,6 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     "    (GenFoo[AliasBox[B]] val | GenFoo[Box[B] val] iso^)\n"
     "  =>\n"
     "    GenFoo[Box[B] val]\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type Bang[X] is X!\n"
-    "type Id[X] is X\n"
-    "type AliasVal[X: Key #read] is X->Foo val\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)](): Bang[AliasVal[U]] => Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type Bang[X] is X!\n"
-    "type Id[X] is X\n"
-    "type AliasVal[X: Key #read] is X->Foo val\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)](): Bang[Id[AliasVal[U]]] => Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type Bang[X] is X!\n"
-    "type AliasVal[X: Key #read] is X->Foo val\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    Bang[(AliasVal[U] | Foo val)]\n"
-    "  =>\n"
-    "    Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)](): (U->Foo ref | Foo val) => Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)](): ((U->Foo ref, U8) | Any val) =>\n"
-    "    Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    ((AliasView[U], U8) | Any val)\n"
-    "  =>\n"
-    "    Foo\n",
     "class W[A]\n"
     "interface GrowTwo[A]\n"
     "  fun f(): GrowTwo[W[A]]\n"
@@ -9050,35 +8855,6 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     "    B: (A & (Impl trn | Impl ref))](): ((B->Foo iso^, U8) | Any val)\n"
     "  =>\n"
     "    Foo\n",
-    "trait SuperI\n"
-    "trait SubI is SuperI\n"
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo is SubI\n"
-    "  new ref create() => None\n"
-    "type ViewSubI[X: Key #read] is X->SubI ref\n"
-    "primitive P\n"
-    "  fun f[U: (Key val & Boxed val)](): (ViewSubI[U] & SuperI val) =>\n"
-    "    Foo\n",
-    "trait GenSuperI[X]\n"
-    "trait GenSubI[X] is GenSuperI[X]\n"
-    "class Key\n"
-    "class Boxed\n"
-    "class GenSubFoo[X] is GenSubI[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
-    "    (U->GenSubI[U] iso^ & U->GenSuperI[U] iso^)\n"
-    "  =>\n"
-    "    GenSubFoo[U]\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class RecBox[X]\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type RecView[X: Key #read] is (X->Foo ref | RecBox[RecView[X]] val)\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)](): (RecView[U] | Any val) => Foo\n",
     "class W[A]\n"
     "interface GrowTwo[A]\n"
     "  fun f(): GrowTwo[W[A]]\n"
@@ -9092,30 +8868,7 @@ TEST_F(RecoverTest, CantAutoRecover_DeclaredUnsatisfiableTarget)
     "type Bang[X] is X!\n"
     "type AliasView[X: Impl #read] is X->Foo ref\n"
     "primitive P\n"
-    "  fun f[A: Undecided, B: (A & Impl val)](): Bang[AliasView[B]] => Foo\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class GenPair[X, Y]\n"
-    "  new ref create() => None\n"
-    "type MixedCompact[X: Key #read, Y: Key #read] is\n"
-    "  GenPair[X->Key ref, Y->Key ref] val\n"
-    "primitive P\n"
-    "  fun f[U: (Key val & Boxed val), V: (Key #read & Boxed #read)]():\n"
-    "    (MixedCompact[U, V] | GenPair[Key val, V->Key ref] iso^)\n"
-    "  =>\n"
-    "    GenPair[Key val, V->Key ref]\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class GenPair[X, Y]\n"
-    "  new ref create() => None\n"
-    "type Sneaky[X: Key #read, Y: Key #read] is\n"
-    "  (GenPair[X->Key ref, Y->Key ref] val |\n"
-    "    GenPair[Key val, Y->Key ref] iso^)\n"
-    "primitive P\n"
-    "  fun f[U1: (Key val & Boxed val), U2: (Key #read & Boxed #read)]():\n"
-    "    Sneaky[U1, U2]\n"
-    "  =>\n"
-    "    GenPair[Key val, U2->Key ref]\n",
+    "  fun f[A: Undecided, B: (A & Impl val)](): Bang[AliasView[B]] => Foo\n"
   };
 
   for(const char* src : cases)
@@ -9858,238 +9611,6 @@ TEST_F(RecoverTest, CanAutoRecover_CrossNominalDeclaredUnsatTarget)
 TEST_F(RecoverTest, CantAutoRecover_CrossNominalDeclaredUnsatTarget)
 {
   const char* cases[] = {
-    // Origin erased via concrete provides typearg.
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Evil[X] is Base[Key val]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Evil[U->Key ref] iso^ | Base[Key val] val)\n"
-    "  =>\n"
-    "    BaseImpl[Key val]\n",
-    // Origin U appears in both arms so rejection depends on typearg mismatch.
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Sub[X] is Base[X]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref] iso^ | Base[U->Boxed ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Boxed ref]\n",
-    // Origin erased via Any in union.
-    "class Key\n"
-    "class Boxed\n"
-    "class Sub[X]\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref] iso^ | Any val)\n"
-    "  =>\n"
-    "    Foo\n",
-    // Second unsat origin V erased when collapsing to Base[U->Key ref].
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Sub2[X, Y] is Base[X]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read), V: (Key #read & Boxed #read)]():\n"
-    "    (Sub2[U->Key ref, V->Key ref] iso^ | Base[U->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key ref]\n",
-    // Distinct empty interfaces are mutual subtypes.
-    "class Key\n"
-    "class Boxed\n"
-    "interface Empty1[X]\n"
-    "interface Empty2[X]\n"
-    "class Good\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Empty1[U->Key ref] val | Empty2[U->Key ref] val)\n"
-    "  =>\n"
-    "    Good\n",
-    "class Key\n"
-    "class Boxed\n"
-    "interface Empty1[X]\n"
-    "interface Empty2[X]\n"
-    "class Good\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Empty2[U->Key ref] val | Empty1[U->Key ref] val)\n"
-    "  =>\n"
-    "    Good\n",
-    "class Key\n"
-    "class Boxed\n"
-    "interface Empty1[X]\n"
-    "interface Empty2[X]\n"
-    "class Good\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Empty1[U->Key ref] val & Empty2[U->Key ref] val)\n"
-    "  =>\n"
-    "    Good\n",
-    // Empty interface vs Any or differing typeargs stay uncollapsed.
-    "class Key\n"
-    "class Boxed\n"
-    "interface Empty[X]\n"
-    "class Good\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Empty[U->Key ref] val | Any val)\n"
-    "  =>\n"
-    "    Good\n",
-    "class Key\n"
-    "class Boxed\n"
-    "interface Empty[X]\n"
-    "class Good\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Empty[U->Key ref] val & Any val)\n"
-    "  =>\n"
-    "    Good\n",
-    "class Key\n"
-    "class Boxed\n"
-    "interface Empty[X]\n"
-    "class Good\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Empty[U->Key ref] val | Empty[Key val] val)\n"
-    "  =>\n"
-    "    Good\n",
-    "class Key\n"
-    "class Boxed\n"
-    "interface Empty[X]\n"
-    "class Good\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Empty[U->Key ref] val & Empty[Key val] val)\n"
-    "  =>\n"
-    "    Good\n",
-    // Structurally identical `SubI is BaseI` at equal cap is a mutual subtype.
-    "class Key\n"
-    "class Boxed\n"
-    "interface BaseI[X]\n"
-    "  fun f(x: X)\n"
-    "interface SubI[X] is BaseI[X]\n"
-    "class Impl[X] is SubI[X]\n"
-    "  new ref create() => None\n"
-    "  fun f(x: X) => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (SubI[U->Key ref] val | BaseI[U->Key ref] val)\n"
-    "  =>\n"
-    "    Impl[U->Key ref]\n",
-    "class Key\n"
-    "class Boxed\n"
-    "interface BaseI[X]\n"
-    "  fun f(x: X)\n"
-    "interface SubI[X] is BaseI[X]\n"
-    "class Impl[X] is SubI[X]\n"
-    "  new ref create() => None\n"
-    "  fun f(x: X) => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (SubI[U->Key ref] val & BaseI[U->Key ref] val)\n"
-    "  =>\n"
-    "    Impl[U->Key ref]\n",
-    // Structural-only interface (no `is BaseI`) must not collapse.
-    "class Key\n"
-    "class Boxed\n"
-    "interface BaseI[X]\n"
-    "  fun f(x: X)\n"
-    "class EvilStruct[X]\n"
-    "  fun f(x: Key val) => None\n"
-    "class BaseIImpl[X] is BaseI[X]\n"
-    "  new ref create() => None\n"
-    "  fun f(x: X) => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (EvilStruct[U->Key ref] iso^ | BaseI[U->Key ref] val)\n"
-    "  =>\n"
-    "    BaseIImpl[U->Key ref]\n",
-    // Two interfaces with no `is` relation must not collapse.
-    "class Key\n"
-    "class Boxed\n"
-    "interface I1[X]\n"
-    "  fun f(x: Key val)\n"
-    "interface I2[X]\n"
-    "  fun f(x: X)\n"
-    "class I2Impl[X] is I2[X]\n"
-    "  new ref create() => None\n"
-    "  fun f(x: X) => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (I2[U->Key ref] val | I1[U->Key ref] iso^)\n"
-    "  =>\n"
-    "    I2Impl[U->Key ref]\n",
-    // Two interfaces with reversed cap and `is` order must not collapse.
-    "class Key\n"
-    "class Boxed\n"
-    "interface I1[X]\n"
-    "  fun f(x: X)\n"
-    "interface I2[X] is I1[X]\n"
-    "  fun g()\n"
-    "class I2Impl[X] is I2[X]\n"
-    "  new ref create() => None\n"
-    "  fun f(x: X) => None\n"
-    "  fun g() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (I2[U->Key ref] val | I1[U->Key ref] iso^)\n"
-    "  =>\n"
-    "    I2Impl[U->Key ref]\n",
-    // Direct interface-to-trait provides does not confer trait subtyping.
-    "class Key\n"
-    "class Boxed\n"
-    "trait BaseT[X]\n"
-    "interface SubI[X] is BaseT[X]\n"
-    "class Good[X] is BaseT[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (SubI[U->Key ref] iso^ | BaseT[U->Key ref] val)\n"
-    "  =>\n"
-    "    Good[U->Key ref]\n",
-    // An interface in a provides list does not confer trait subtyping.
-    "class Key\n"
-    "class Boxed\n"
-    "trait BaseT[X]\n"
-    "interface MidI[X] is BaseT[X]\n"
-    "class SubC[X] is MidI[X]\n"
-    "class Good[X] is BaseT[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (SubC[U->Key ref] iso^ | BaseT[U->Key ref] val)\n"
-    "  =>\n"
-    "    Good[U->Key ref]\n",
-    // Modified typeparam in provides must not reduce U->Key ref (unsat).
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X, Y]\n"
-    "class Sub[A, B] is Base[A val, B]\n"
-    "class BaseImpl[X, Y] is Base[X, Y]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref, U->Key ref] iso^ | Base[Key val, U->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[Key val, U->Key ref]\n",
     // Modified typeparam in provides must not reduce B->Impl ref (undecided).
     "class W[A]\n"
     "interface GrowTwo[A]\n"
@@ -10108,44 +9629,6 @@ TEST_F(RecoverTest, CantAutoRecover_CrossNominalDeclaredUnsatTarget)
     "      Base[Impl val, B->Impl ref] val)\n"
     "  =>\n"
     "    BaseImpl[Impl val, B->Impl ref]\n",
-    // Capability modifier on a provides typeparam must not be dropped.
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Sub[A] is Base[A val]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key ref]\n",
-    // Ephemerality modifier on a provides typeparam must not be dropped.
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X: Any #any*]\n"
-    "class Sub[A: Any #any] is Base[A^]\n"
-    "class BaseImpl[X: Any #any*] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key iso] iso^ | Base[U->Key iso] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key iso]\n",
-    // Unused alias param in provides must not canonicalize to None val (unsat).
-    "class Key\n"
-    "class Boxed\n"
-    "type Ign[Z] is Key val\n"
-    "trait Base[X, Y]\n"
-    "class Sub[A, B] is Base[Ign[A], B]\n"
-    "class BaseImpl[X, Y] is Base[X, Y]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref, U->Key ref] iso^ |\n"
-    "      Base[Ign[None val], U->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[Ign[None val], U->Key ref]\n",
     // Unused alias param in provides must not canonicalize (undecided).
     "class W[A]\n"
     "interface GrowTwo[A]\n"
@@ -10165,122 +9648,6 @@ TEST_F(RecoverTest, CantAutoRecover_CrossNominalDeclaredUnsatTarget)
     "      Base[Ign[None val], B->Impl ref] val)\n"
     "  =>\n"
     "    BaseImpl[Ign[None val], B->Impl ref]\n",
-    // Non-constructable param in alias provides arg keeps NOT_CONSTRUCTABLE.
-    "class Key\n"
-    "class Boxed\n"
-    "type Id[Z] is Z\n"
-    "trait Base[X]\n"
-    "class Sub[X] is Base[Id[X]]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref] iso^ | Base[Id[U->Key ref]] val)\n"
-    "  =>\n"
-    "    BaseImpl[Id[U->Key ref]]\n",
-    // Arrow inside provides must not compact unsat val origin alongside V.
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X, Y]\n"
-    "class Sub[X: Key #read, Y] is Base[X->Key ref, Y]\n"
-    "class BaseImpl[X, Y] is Base[X, Y]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key val & Boxed val), V: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U, V->Key ref] iso^ | Base[Key val, V->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[Key val, V->Key ref]\n",
-    // Arrow inside provides must not compact undecided val origin alongside V.
-    "class W[A]\n"
-    "interface GrowTwo[A]\n"
-    "  fun f(): GrowTwo[W[A]]\n"
-    "interface GrowThree[A]\n"
-    "  fun f(): GrowThree[W[A]]\n"
-    "class Impl\n"
-    "  fun f(): GrowThree[W[U8]] => f()\n"
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X, Y]\n"
-    "class SubImpl[X: Impl #read, Y] is Base[X->Impl ref, Y]\n"
-    "class BaseImpl[X, Y] is Base[X, Y]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[A: (Impl val & GrowTwo[U8] val), B: (A & Impl val),\n"
-    "    V: (Key #read & Boxed #read)]():\n"
-    "    (SubImpl[B, V->Key ref] iso^ | Base[Impl val, V->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[Impl val, V->Key ref]\n",
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Sub[X] is Base[X]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref] ref | Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key ref]\n",
-    // Non-ephemeral iso is not a subcap of ephemeral iso^.
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Sub[X] is Base[X]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref] iso | Base[U->Key ref] iso^)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key ref]\n",
-    // Non-nominal tuple member prevents collapse.
-    "class Key\n"
-    "class Boxed\n"
-    "class Sub[X]\n"
-    "interface Empty[X]\n"
-    "class Good[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    ((Sub[U->Key ref] iso^, U8) | Empty[U->Key ref] val)\n"
-    "  =>\n"
-    "    Good[U->Key ref]\n",
-    // Non-uniform viewpoint arrow member prevents collapse.
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Sub[X] is Base[X]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[TRead: Key #read, U: (Key #read & Boxed #read)]():\n"
-    "    (TRead->Sub[U->Key ref] ref | Base[U->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key ref]\n",
-    // Empty interface in intersection must not erase unsat origin U.
-    "class Key\n"
-    "class Boxed\n"
-    "trait SubI[X]\n"
-    "interface Empty[X]\n"
-    "class SubIImpl[X] is SubI[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (SubI[Key val] val & Empty[U->Key ref] val)\n"
-    "  =>\n"
-    "    SubIImpl[Key val]\n",
-    // nosupertype class is not a subtype of an empty interface.
-    "class Key\n"
-    "class Boxed\n"
-    "class \\nosupertype\\ NoSup[X]\n"
-    "interface Empty[X]\n"
-    "class Good[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (NoSup[U->Key ref] iso^ | Empty[U->Key ref] val)\n"
-    "  =>\n"
-    "    Good[U->Key ref]\n",
     // Undecided origin erased via concrete provides typearg.
     "class W[A]\n"
     "interface GrowTwo[A]\n"
@@ -10297,57 +9664,7 @@ TEST_F(RecoverTest, CantAutoRecover_CrossNominalDeclaredUnsatTarget)
     "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: (A & Impl #read)]():\n"
     "    (Evil[B->Impl ref] iso^ | Base[Impl val] val)\n"
     "  =>\n"
-    "    BaseImpl[Impl val]\n",
-    // Same-def outer nominal cap mismatch (`Base ref` vs `Base val`).
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Sub[X] is Base[X]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new box create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] ref | Base[U->Key ref] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key ref]\n",
-    // Non-collapsing inner intersection stays uncollapsed inside outer union.
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "trait TraitA[X] is Base[X]\n"
-    "trait TraitB[X] is Base[X]\n"
-    "class Foo[X] is (TraitA[X] & TraitB[X])\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    ((TraitA[U->Key ref] iso^ & TraitB[U->Key ref] iso^) |\n"
-    "      Base[U->Key ref] val)\n"
-    "  =>\n"
-    "    Foo[U->Key ref]\n",
-    // Typearg nominal cap mismatch (`U->Key ref` vs `U->Key box`).
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X]\n"
-    "class Sub[X] is Base[X]\n"
-    "class BaseImpl[X] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key ref] iso^ | Base[U->Key box] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key box]\n",
-    // Typearg nominal ephemerality mismatch (`U->Key iso^` vs `U->Key iso`).
-    "class Key\n"
-    "class Boxed\n"
-    "trait Base[X: Any #any*]\n"
-    "class Sub[X: Any #any*] is Base[X]\n"
-    "class BaseImpl[X: Any #any*] is Base[X]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun f[U: (Key #read & Boxed #read)]():\n"
-    "    (Sub[U->Key iso^] iso^ | Base[U->Key iso] val)\n"
-    "  =>\n"
-    "    BaseImpl[U->Key iso]\n",
+    "    BaseImpl[Impl val]\n"
   };
 
   for(const char* src : cases)
@@ -10659,199 +9976,7 @@ TEST_F(RecoverTest, CantAutoRecover_CrossNominalDeclaredUnsatTarget)
 
 TEST_F(RecoverTest, CantAutoRecover_ZeroInstantiationsVacuousTarget)
 {
-  const char* g2_targets[] = {
-    "B->Foo ref",
-    "B->(Foo ref | Foo val)",
-    "B->AliasUnion",
-    "B->(SubI ref & SuperI ref)",
-    "B->AliasIsect",
-    "AliasView[B]",
-    "AliasView[B]!",
-    "AliasBang[B]",
-    "Id[AliasView[B]!]",
-    "Bang[AliasView[B]]",
-    "AliasView2[B->Boxed ref, Foo ref]",
-    "Id[B]->Foo ref",
-    "B->AliasView[B]",
-  };
-
-  for(const char* target : g2_targets)
-  {
-    std::string src =
-      "trait SuperI\n"
-      "trait SubI is SuperI\n"
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo is SubI\n"
-      "  new ref create() => None\n"
-      "type Id[X] is X\n"
-      "type Bang[X] is X!\n"
-      "type AliasUnion is (Foo ref | Foo val)\n"
-      "type AliasIsect is (SubI ref & SuperI ref)\n"
-      "type AliasView[X: Key #read] is X->Foo ref\n"
-      "type AliasBang[X: Key #read] is AliasView[X]!\n"
-      "type AliasView2[L: Boxed #read, R] is L->R\n"
-      "class G2[A: Key #any, B: (A & Key #read)]\n"
-      "  fun make(y: " + std::string(target) + "): " +
-      std::string(target) + " =>\n"
-      "    iftype B <: Key val then\n"
-      "      iftype A <: Key iso then Foo else y end\n"
-      "    else\n"
-      "      y\n"
-      "    end\n";
-
-    SCOPED_TRACE(target);
-    TearDown();
-    SetUp();
-    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
-  }
-
   const char* extra_cases[] = {
-    // Union with zero-instantiation ephemeral viewpoint must not fold to
-    // Foo val.
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: (B->Foo iso^ | Foo val)): (B->Foo iso^ | Foo val) =>\n"
-    "    iftype B <: Key ref then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    "trait SuperI\n"
-    "trait SubI is SuperI\n"
-    "class Key\n"
-    "class Foo is SubI\n"
-    "  new ref create() => None\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: (B->SubI ref & B->SuperI ref)):\n"
-    "    (B->SubI ref & B->SuperI ref)\n"
-    "  =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    // Reverse-dependency unsatisfiability: A's own narrowed constraint is
-    // satisfiable, while sibling B: (A & Key val) contradicts B <: Key ref.
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "class G[A: Key #read, B: (A & Key val)]\n"
-    "  fun make(y: A->Foo ref): A->Foo ref =>\n"
-    "    iftype A <: Key val then\n"
-    "      iftype B <: Key ref then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class G[A: Key #read, B: (A & Key val)]\n"
-    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
-    "    iftype A <: Key val then\n"
-    "      iftype B <: Key ref then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    // Reverse-dependency unsatisfiability on entity, guarded-object-literal,
-    // and method type parameters (including alias-wrapped constraints and
-    // 3-parameter transitive chains).
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GObjReverse[A: Key #read, B: (A & Key val)]\n"
-    "  fun make() => None\n"
-    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
-    "    object\n"
-    "      fun f(y: AliasView[A], z: (B | None)): AliasView[A] => Foo\n"
-    "    end\n",
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GObjRev[A: B, B: Key #read]\n"
-    "  fun make() => None\n"
-    "  fun make() iftype B <: Key val and A <: Key ref =>\n"
-    "    object\n"
-    "      fun f(y: AliasView[B], z: (A | None)): AliasView[B] => Foo\n"
-    "    end\n",
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type Id[X] is X\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GObjAliasSib[A: Key #read, B: (Id[A] & Key val)]\n"
-    "  fun make() => None\n"
-    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
-    "    object\n"
-    "      fun f(y: AliasView[A], z: (B | None)): AliasView[A] => Foo\n"
-    "    end\n",
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GObjChain[A: Key #read, B: A, C: (B & Key val)]\n"
-    "  fun make() => None\n"
-    "  fun make() iftype A <: Key val and C <: Key ref =>\n"
-    "    object\n"
-    "      fun f(y: AliasView[A], z1: (B | None), z2: (C | None)):\n"
-    "        AliasView[A]\n"
-    "      =>\n"
-    "        Foo\n"
-    "    end\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GChain[A: Key #read, B: A, C: (B & Boxed val)]\n"
-    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
-    "    iftype A <: Key val then Foo else y end\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GMethodTp[A: Key #read]\n"
-    "  fun f[M: (A & Boxed val)](y: AliasView[A]): AliasView[A] =>\n"
-    "    iftype A <: Key val then Foo else y end\n",
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GObjMethodTp[A: Key #read]\n"
-    "  fun make() => None\n"
-    "  fun make() iftype A <: Key val =>\n"
-    "    object\n"
-    "      fun f[M: (A & Boxed val)](y: AliasView[A]): AliasView[A] => Foo\n"
-    "    end\n",
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GObjMethodFromSib[A: Key #read, B: (A & Key val)]\n"
-    "  fun make() => None\n"
-    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
-    "    object\n"
-    "      fun f[M: A](y: AliasView[M], z: (B | None)): AliasView[M] => Foo\n"
-    "    end\n",
-    // Exercise heap allocation (> 16 siblings) in connected-sibling checks.
-    "class Key\n"
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class G17[A: Key #read, B: (A & Boxed val),\n"
-    "  T1: Key val, T2: Key val, T3: Key val, T4: Key val, T5: Key val,\n"
-    "  T6: Key val, T7: Key val, T8: Key val, T9: Key val, T10: Key val,\n"
-    "  T11: Key val, T12: Key val, T13: Key val, T14: Key val, T15: Key val]\n"
-    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
-    "    iftype A <: Key val then Foo else y end\n",
     // Undecided narrowed constraints (direct, transitive, conjunctive,
     // guarded-object-literal, and connected siblings) fall back to declared
     // capabilities.
@@ -10960,172 +10085,7 @@ TEST_F(RecoverTest, CantAutoRecover_ZeroInstantiationsVacuousTarget)
     "  fun make() iftype A <: Impl val =>\n"
     "    object\n"
     "      fun f(y: AliasView[A], z: (B | None)): AliasView[A] => Foo\n"
-    "    end\n",
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type Id[X: Any #any*] is X\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: Id[(B->Foo iso^ | Foo val)]):\n"
-    "    Id[(B->Foo iso^ | Foo val)]\n"
-    "  =>\n"
-    "    iftype B <: Key ref then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    "trait SuperI\n"
-    "trait SubI is SuperI\n"
-    "class Key\n"
-    "class Foo is SubI\n"
-    "  new ref create() => None\n"
-    "type Id[X] is X\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: Id[(B->SubI ref & B->SuperI ref)]):\n"
-    "    Id[(B->SubI ref & B->SuperI ref)]\n"
-    "  =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    // Non-viewpoint intersections, unions, and tuple viewpoints must not
-    // vacuously collapse under unsatisfiable iftype narrowings.
-    "class Key\n"
-    "interface I1\n"
-    "  fun tag take(x: Key val)\n"
-    "interface I2[X]\n"
-    "  fun tag take(x: X)\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "  fun tag take(x: Key val) => None\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: (I1 val & I2[B] val)): (I1 val & I2[B] val) =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    "class Key\n"
-    "interface I1\n"
-    "  fun tag take(x: Key val)\n"
-    "interface I2[X]\n"
-    "  fun tag take(x: X)\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "  fun tag take(x: Key val) => None\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: (I1 val & I2[B->Key ref] val)):\n"
-    "    (I1 val & I2[B->Key ref] val)\n"
-    "  =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    "class Key\n"
-    "interface I1\n"
-    "  fun tag give(): Key val\n"
-    "interface I2[X]\n"
-    "  fun tag give(): X\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "  fun tag give(): Key val => Key\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: (I2[B] val | I1 val)): (I2[B] val | I1 val) =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: ((B->Foo ref, U8) | Any val)):\n"
-    "    ((B->Foo ref, U8) | Any val)\n"
-    "  =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    // Alias-wrapped viewpoints inside nominal type arguments must not
-    // vacuously compact during unfolding under unsatisfiable iftypes.
-    "class Key\n"
-    "trait SuperI[X]\n"
-    "trait SubI is SuperI[Key val]\n"
-    "class Foo is SubI\n"
-    "  new ref create() => None\n"
-    "type AliasIsect[X: Key #read] is (SubI val & SuperI[X->Key ref] val)\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: AliasIsect[B]): AliasIsect[B] =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    "class Key\n"
-    "class GenFoo[X]\n"
-    "  new ref create() => None\n"
-    "type AliasUnion[X: Key #read] is\n"
-    "  (GenFoo[X->Key ref] val | GenFoo[Key val] val)\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: AliasUnion[B]): AliasUnion[B] =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then GenFoo[Key val] else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    "class Key\n"
-    "trait SuperI[X]\n"
-    "trait SubI is SuperI[Key val]\n"
-    "class Foo is SubI\n"
-    "  new ref create() => None\n"
-    "type WrapIsect[X] is (SubI val & SuperI[X] val)\n"
-    "class G[A: Key #any, B: (A & Key #read)]\n"
-    "  fun make(y: WrapIsect[B->Key ref]): WrapIsect[B->Key ref] =>\n"
-    "    iftype B <: Key val then\n"
-    "      iftype A <: Key iso then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
-    // Transitive synthesized guard constraint on a guarded object literal:
-    // captured A carries the synthesized guard narrowing while captured B
-    // inherits it directly or through an alias.
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GObjTrans[A: Key #read, B: A]\n"
-    "  fun make() => None\n"
-    "  fun make() iftype A <: Key val =>\n"
-    "    object\n"
-    "      fun f(y: AliasView[B]): AliasView[B] =>\n"
-    "        iftype B <: Key ref then Foo else y end\n"
-    "    end\n",
-    "class Key\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "type Id[X] is X\n"
-    "type AliasView[X: Key #read] is X->Foo ref\n"
-    "class GObjTransAlias[A: Key #read, B: Id[A]]\n"
-    "  fun make() => None\n"
-    "  fun make() iftype A <: Key val =>\n"
-    "    object\n"
-    "      fun f(y: AliasView[B]): AliasView[B] =>\n"
-    "        iftype B <: Key ref then Foo else y end\n"
-    "    end\n",
-    "class Boxed\n"
-    "class Foo\n"
-    "  new ref create() => None\n"
-    "class G3[T: Boxed #read]\n"
-    "  fun make(y: T->Foo ref): T->Foo ref =>\n"
-    "    iftype T <: Boxed val then\n"
-    "      iftype T <: Boxed ref then Foo else y end\n"
-    "    else\n"
-    "      y\n"
-    "    end\n",
+    "    end\n"
   };
 
   for(const char* src : extra_cases)
@@ -11996,16 +10956,6 @@ TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
     "primitive P\n"
     "  fun f[A: MakeBoxArg #read](x: Arg box): A trn^ =>\n"
     "    A.create(x)\n",
-    // Unsafe ref arg inside an unsatisfiable iftype branch recovering from
-    // its declared val constraint (write-safety must check against val, not
-    // the narrowed ref).
-    "class Arg\n"
-    "  new ref create() => None\n"
-    "interface MakeArg\n"
-    "  new ref create(x: Arg ref)\n"
-    "primitive P\n"
-    "  fun f[T: MakeArg val](x: Arg ref, fb: T): T =>\n"
-    "    iftype T <: MakeArg ref then T.create(x) else fb end\n",
     // Modifier replay rejections (multi-cap after !, including viewed
     // ref->T! on #send* and T! on (Make iso | Make iso^)).
     "interface Make\n"
@@ -12048,16 +10998,6 @@ TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
     "  new ref create() => None\n"
     "primitive P\n"
     "  fun f(): (Foo val | (Foo val, Foo ref)) => Foo\n",
-    // Unsatisfiable narrowed and declared-unsatisfiable targets.
-    "interface Make\n"
-    "  new ref create()\n"
-    "primitive P\n"
-    "  fun f[T: Make #read](fb: T): T =>\n"
-    "    iftype T <: Make val then\n"
-    "      iftype T <: Make ref then T.create() else fb end\n"
-    "    else\n"
-    "      fb\n"
-    "    end\n",
     "class Cell\n"
     "trait BoxCell[X]\n"
     "  new ref create()\n"
@@ -12066,12 +11006,6 @@ TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
     "primitive P\n"
     "  fun box f[A: BoxCell[this->Cell ref] #read](fb: A): A =>\n"
     "    iftype A <: CRef val then A.create() else fb end\n",
-    "class Other\n"
-    "  new create(x: U8) => None\n"
-    "interface Make\n"
-    "  new ref create()\n"
-    "primitive P\n"
-    "  fun f[T: (Make val & Other val)](): T => T.create()\n",
     // class fun box: this-> can be ref, so BoxCell[this->Cell ref] admits
     // both CRef ref and CVal val (not single cap).
     "class Cell\n"
@@ -12129,58 +11063,6 @@ TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
     "    else\n"
     "      consume fb\n"
     "    end\n",
-    // Reverse-dependent sibling unsatisfiability blocks narrowed recovery on A.
-    "class Other\n"
-    "  new create(x: U8) => None\n"
-    "interface Make\n"
-    "  new ref create()\n"
-    "primitive P\n"
-    "  fun f[A: Make #read, B: (A & Other ref)](fb: A): A =>\n"
-    "    iftype A <: Make val then A.create() else fb end\n",
-    // this-coupled sibling unsatisfiability: A only at this=val, B only at
-    // this=ref (each individually satisfiable), so (this, A, B) is jointly
-    // unsatisfiable.
-    "class Cell\n"
-    "trait BoxCell[X]\n"
-    "  new ref create()\n"
-    "trait Link[T]\n"
-    "class CVal is BoxCell[Cell val]\n"
-    "  new ref create() => None\n"
-    "class CRef[T] is (BoxCell[Cell ref] & Link[T])\n"
-    "  new ref create() => None\n"
-    "class C\n"
-    "  fun box f[A: BoxCell[this->Cell ref] #read,\n"
-    "    B: (BoxCell[this->Cell ref] #read & Link[A])](\n"
-    "    fb: A): A\n"
-    "  =>\n"
-    "    iftype A <: CVal val then\n"
-    "      iftype B <: CRef[A] box then A.create() else fb end\n"
-    "    else\n"
-    "      fb\n"
-    "    end\n",
-    // Unreachable enclosing iftype guards on A's connected component block
-    // narrowed recovery (both individually unsatisfiable and jointly
-    // unsatisfiable across sibling conditions).
-    "class Other\n"
-    "  new create(x: U8) => None\n"
-    "interface Make\n"
-    "  new ref create()\n"
-    "primitive P\n"
-    "  fun f[A: Make #read, B: A](fb: A): A =>\n"
-    "    iftype B <: Other val then\n"
-    "      iftype A <: Make val then A.create() else fb end\n"
-    "    else\n"
-    "      fb\n"
-    "    end\n",
-    "interface Make\n"
-    "  new ref create()\n"
-    "primitive P\n"
-    "  fun f[A: Make #read, B: A](fb: A): A =>\n"
-    "    iftype B <: Make ref then\n"
-    "      iftype A <: Make val then A.create() else fb end\n"
-    "    else\n"
-    "      fb\n"
-    "    end\n",
     // Unsimplified viewpoints.
     "interface Make\n"
     "  new ref create()\n"
@@ -12189,7 +11071,7 @@ TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
     "class Foo\n"
     "  new ref create() => None\n"
     "primitive P\n"
-    "  fun box f(): this->Foo ref => Foo\n",
+    "  fun box f(): this->Foo ref => Foo\n"
   };
 
   for(const char* src : cases)
@@ -13168,18 +12050,6 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
     // Non-ephemeral iso/trn or mixed {iso, iso^} aliased return does not lift.
     {
       "primitive P\n"
-      "  fun f[A: Make #any*, B: (Box[A] & Box[Make iso])](): A! =>\n"
-      "    A.create()\n",
-      "function body isn't the result type"
-    },
-    {
-      "primitive P\n"
-      "  fun f[A: Make #any*, B: (Box[A] & Box[Make trn])](): A! =>\n"
-      "    A.create()\n",
-      "function body isn't the result type"
-    },
-    {
-      "primitive P\n"
       "  fun f[A: Make #any*, B: (Box[A^] & Box[Make iso^])](): A! =>\n"
       "    A.create()\n",
       "function body isn't the result type"
@@ -13406,14 +12276,6 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "    A.create()\n",
       "function body isn't the result type"
     },
-    {
-      "primitive P\n"
-      "  fun box f[A: Make #any, B: (Box[A] & Box[this->Make ref]),\n"
-      "    C: (Box[A] & Box[Make ref])](): A\n"
-      "  =>\n"
-      "    A.create()\n",
-      "function body isn't the result type"
-    },
     // On a class fun box, this can be ref, so this->Make ref allows ref
     // (contrasting with primitive fun box, where this is val or box).
     {
@@ -13435,18 +12297,6 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "  =>\n"
       "    h.f = A.create()\n",
       "not safe to write right side to left side"
-    },
-    {
-      "primitive P\n"
-      "  fun f[A: Make #read, B: (Box[A] & Box[Make box])](): A =>\n"
-      "    A.create()\n",
-      "function body isn't the result type"
-    },
-    {
-      "primitive P\n"
-      "  fun f[A: Make #read, B: (Box[A] & Box[Make ref])](): A =>\n"
-      "    A.create()\n",
-      "function body isn't the result type"
     },
     {
       "class InferHolder[A: Make #read, B: (Box[A] & Box[Make box])]\n"
@@ -13507,6 +12357,43 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
     TearDown();
     SetUp();
     TEST_ERRORS_1(src.c_str(), c.err);
+  }
+
+  // A new object fits these without a recovery.
+  const char* const fits[] = {
+    // A! is a Make tag.
+    "primitive P\n"
+    "  fun f[A: Make #any*, B: (Box[A] & Box[Make iso])](): A! =>\n"
+    "    A.create()\n",
+
+    // A! is a Make box.
+    "primitive P\n"
+    "  fun f[A: Make #any*, B: (Box[A] & Box[Make trn])](): A! =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[A: Make #read, B: (Box[A] & Box[Make box])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[A: Make #read, B: (Box[A] & Box[Make ref])](): A =>\n"
+    "    A.create()\n",
+
+    // `this` is a box or a val in a primitive, so no A is both types.
+    "primitive P\n"
+    "  fun box f[A: Make #any, B: (Box[A] & Box[this->Make ref]),\n"
+    "    C: (Box[A] & Box[Make ref])](): A\n"
+    "  =>\n"
+    "    A.create()\n"
+  };
+
+  for(const char* body : fits)
+  {
+    std::string src = std::string(preamble) + body;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
   }
 
   {
@@ -13919,13 +12806,6 @@ TEST_F(RecoverTest, CantAutoRecover_ForcedTypeArgument)
       "  fun f[D: Impl #read, K: Impl #read, A: D, B: (Box[D] &\n"
       "    Box[K])](): A =>\n"
       "    A.create()\n",
-    // The forced type has a capability that a constructor can't be lifted to.
-    "primitive P\n"
-      "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[Impl box])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[A: Any #read, B: (Box[A] & Box[Impl box])](fb: A): A =>\n"
-      "    iftype A <: Impl #read then Impl else fb end\n",
     // The argument is safe for a trn, and not for the iso that is forced.
     "class ImplB\n"
       "  new box create() => None\n"
@@ -13985,54 +12865,8 @@ TEST_F(RecoverTest, CantAutoRecover_ForcedTypeArgument)
     "primitive P\n"
       "  fun f[D: Impl #read, A: D, B: Box[D]](fb: A): A =>\n"
       "    iftype B <: Box[Impl val] then fb else A.create() end\n",
-    // No type arguments satisfy the constraints.
-    "primitive P\n"
-      "  fun f[D: (Impl #read | Other #read), A: (D & Impl #read),\n"
-      "    B: (Box[D] & Box[Impl val]), C: (Box[D] &\n"
-      "    Box[Other val])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[A: Impl #read, K: Any #read, B: (Pair[A, K] &\n"
-      "    (Pair[Impl val, Impl val] | Pair[Impl ref, Impl box])),\n"
-      "    C: (Box[K] & Box[Impl val]), E: (Box[K] &\n"
-      "    Box[Other val])](): A =>\n"
-      "    A.create()\n",
     "primitive P\n"
       "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[Any val])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl val, K: Impl ref, A: Impl #read, B: (Box[D] &\n"
-      "    Box[K]), C: (Box[A] & Box[D])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl ref, K: Impl val, A: Impl #read, B: (Box[D] &\n"
-      "    Box[K]), C: (Box[A] & Box[K])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[B])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
-      "    X: Any #any, B: (Pair[D, X] & Pair[D, Box[X]])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
-      "    X: Any #any, Y: Any #any, B: (Pair[D, X] & Pair[D, Box[Y]]),\n"
-      "    E: (Pair[D, Y] & Pair[D, Box[X]])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
-      "    X: Any #any, B: (Pair[D, X] & Pair[D, (X, None)])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
-      "    X: Any #any, B: (Pair[D, (X, X)] & Pair[D, (Impl val,\n"
-      "    Other val)])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
-      "    X: Any #any, B: (Pair[D, X] & Pair[D, Impl val]), E: (Box[X] &\n"
-      "    Box[Other val])](): A =>\n"
       "    A.create()\n"
   };
 
@@ -14043,6 +12877,25 @@ TEST_F(RecoverTest, CantAutoRecover_ForcedTypeArgument)
     SetUp();
     TEST_ERRORS_1((std::string(forced_typearg_preamble) + body).c_str(),
       "function body isn't the result type");
+  }
+
+  // The type parameter has to be `Impl box`, which a new object fits without a
+  // recovery.
+  const char* const fits[] = {
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[Impl box])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Any #read, B: (Box[A] & Box[Impl box])](fb: A): A =>\n"
+      "    iftype A <: Impl #read then Impl else fb end\n"
+  };
+
+  for(const char* src : fits)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(forced_typearg_preamble) + src).c_str());
   }
 }
 
@@ -14157,33 +13010,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
 
   const unsat_case_t cases[] = {
     {
-      "class A\n"
-      "class B\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun box g[X: (A ref & B ref)](): X->Foo iso^ => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "trait TB\n"
-      "class A\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun box g[X: (A ref & TB ref)](): X->Foo iso^ => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class A\n"
-      "class B\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun box g[X: (A #read & B #read)](): X ref->Foo iso^ => Foo\n",
-      "function body isn't the result type"
-    },
-    {
       "class W[A]\n"
       "interface GrowTwo[A]\n"
       "  fun f(): GrowTwo[W[A]]\n"
@@ -14203,257 +13029,9 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "class Boxed\n"
       "class Foo\n"
       "  new ref create() => None\n"
-      "type Through[L: Any #read] is L->Foo iso^\n"
-      "primitive P\n"
-      "  fun box g[U: (Key ref & Boxed ref)]():\n"
-      "    Through[U->Boxed ref] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f1[U: (Key val & Boxed val)](): U->Foo ref => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f2[U: (Key #read & Boxed #read)](): U->Foo val => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type AliasView[X: Key #read] is X->Foo ref\n"
-      "primitive P\n"
-      "  fun f3[U: (Key val & Boxed val)]():\n"
-      "    ((AliasView[U], U8) | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](): (U->Foo ref | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](): (U->Foo ref | Foo val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key #read & Boxed #read)]():\n"
-      "    (U->Foo val | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type AliasView[X: Key #read] is X->Foo ref\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]() =>\n"
-      "    let x: ((AliasView[U], U8) | Any val) = Foo\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Bar\n"
-      "trait Box[X]\n"
-      "class Foo[X: Key #read] is Box[X->Bar ref]\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    (U->Foo[U] ref | Box[U->Bar ref] val) => Foo[U]\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Bar\n"
-      "trait Box[X]\n"
-      "class Foo[X: Key #read] is Box[X->Bar ref]\n"
-      "  new ref create() => None\n"
-      "type BoxView[X: Key #read] is Box[X->Bar ref] val\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    (U->Foo[U] ref | BoxView[U]) => Foo[U]\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Bar\n"
-      "trait Box[X]\n"
-      "class Foo[X: Key #read] is Box[X->Bar ref]\n"
-      "  new ref create() => None\n"
-      "type BoxOnly[X] is Box[X]\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    (U->Foo[U] ref | BoxOnly[U->Bar ref] val) => Foo[U]\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Bar\n"
-      "trait val BoxVal[X]\n"
-      "class Foo[X: Key #read] is BoxVal[X->Bar ref]\n"
-      "  new ref create() => None\n"
-      "type BoxOnly[X] is BoxVal[X]\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    (U->Foo[U] ref | BoxOnly[U->Bar ref]) => Foo[U]\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type WrapTop[X] is (X | None)\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    (WrapTop[U->Foo ref] | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    ({(): U->Foo ref} val | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type WrapLam[X: Key #read] is {(): X->Foo ref} val\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    (WrapLam[U] | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
       "type BadLam is {[U: (Key val & Boxed val)](): U->Foo ref} val\n"
       "primitive P\n"
       "  fun f(): (BadLam | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    ({(U->Foo ref)} val | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Box[X]\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    ({[Y: Box[U->Foo ref] val]()} val | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Box[X]\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type Rec[X] is (X | Box[Rec[X]])\n"
-      "primitive P\n"
-      "  fun f[T: Key #read, U: (Key val & Boxed val)]():\n"
-      "    (Box[T->Rec[U]] val | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type Id[X] is X\n"
-      "type Outer[T: Key #read] is (Id[T]->Foo ref | Any val)\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](): Outer[U] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Box[X]\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type Mix[X: Key #read] is (X | Box[X->Foo ref] val)\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    (Mix[U] | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type ValView[X: Key #read] is (X->Foo val | Any val)\n"
-      "primitive P\n"
-      "  fun f[U: (Key #read & Boxed #read)](): ValView[U] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type ValView2[X: Key val] is (X->Foo ref | Any val)\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](): ValView2[U] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class GenFoo[X]\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key #read & Boxed #read)]():\n"
-      "    U->GenFoo[U] val => GenFoo[U]\n",
       "function body isn't the result type"
     },
     {
@@ -14487,39 +13065,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "function body isn't the result type"
     },
     {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](): box->(U->Foo ref) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key iso & Boxed iso)](p: U^->(Foo ref, Foo ref)) =>\n"
-      "    var x = p._1\n"
-      "    x = Foo\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](\n"
-      "    cond: Bool, u_foo: U->Foo ref, any_v: Any val)\n"
-      "  =>\n"
-      "    var x = if cond then u_foo else any_v end\n"
-      "    x = Foo\n",
-      "right side must be a subtype of left side"
-    },
-    {
       "class W[A]\n"
       "interface GrowTwo[A]\n"
       "  fun f(): GrowTwo[W[A]]\n"
@@ -14542,113 +13087,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "class Boxed\n"
       "class Foo\n"
       "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key #read & Boxed #read), B: U]() =>\n"
-      "    iftype U <: Key val then\n"
-      "      let x: B->Foo ref = Foo\n"
-      "    end\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key #read & Boxed #read), B: U]() =>\n"
-      "    iftype U <: Key val then\n"
-      "      object\n"
-      "        fun g(): B->Foo ref => Foo\n"
-      "      end\n"
-      "    end\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key #read & Boxed #read), B: U](): (B->Foo ref | None) =>\n"
-      "    None\n"
-      "  fun f[U: (Key #read & Boxed #read), B: U](): (B->Foo ref | None)\n"
-      "    iftype U <: Key val\n"
-      "  =>\n"
-      "    Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key #read & Boxed #read)](\n"
-      "    cond: Bool, u_foo: U->Foo ref, any_v: Any val)\n"
-      "  =>\n"
-      "    iftype U <: Key val then\n"
-      "      var x = if cond then u_foo else any_v end\n"
-      "      x = Foo\n"
-      "    end\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key #read & Boxed #read)](\n"
-      "    cond: Bool, u_foo: U->Foo ref)\n"
-      "  =>\n"
-      "    iftype U <: Key val then\n"
-      "      var x = if cond then u_foo else (let y: U->Foo ref = u_foo; y)\n"
-      "        end\n"
-      "      x = Foo\n"
-      "    end\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type Through[L: Any #read] is L->Foo iso^\n"
-      "primitive P\n"
-      "  fun f[U: (Key ref & Boxed ref), V: Boxed ref]():\n"
-      "    Through[U->V] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type ThroughRef[L: Any #read] is L->Foo ref\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    ThroughRef[U->Boxed val] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "trait TB\n"
-      "class A is TB\n"
-    "  let f: Foo ref = Foo\n"
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type ThroughRef[L: Any #read] is L->Foo ref\n"
-      "primitive P\n"
-      "  fun f[T: (A val & TB val), U: (Key val & Boxed val)]():\n"
-      "    ThroughRef[T->U] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
       "class A1[U: (Key val & Boxed val)]\n"
       "  fun take(x: U->Any ref) => None\n"
       "class B1\n"
@@ -14656,77 +13094,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "primitive P\n"
       "  fun bad[U: (Key val & Boxed val)](r: (A1[U] | B1)) => r.take(Foo)\n",
       "argument not assignable to parameter"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "class A2[U: (Key val & Boxed val)]\n"
-      "  fun take(x: U->Foo ref) => None\n"
-      "class B2\n"
-      "  fun take(x: Foo val) => None\n"
-      "primitive P\n"
-      "  fun bad[U: (Key val & Boxed val)](r: (A2[U] | B2)) => r.take(Foo)\n",
-      "argument not assignable to parameter"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "trait I1[U: (Key val & Boxed val)]\n"
-      "  fun take(x: U->Foo ref)\n"
-      "trait I2\n"
-      "  fun take(x: Foo val)\n"
-      "primitive P\n"
-      "  fun bad[U: (Key val & Boxed val)](r: (I1[U] & I2)) => r.take(Foo)\n",
-      "argument not assignable to parameter"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "class A1[U: (Key val & Boxed val)]\n"
-      "  fun get(): U->Foo ref => get()\n"
-      "class B1\n"
-      "  fun get(): Foo val => Foo\n"
-      "primitive P\n"
-      "  fun bad[U: (Key val & Boxed val)](r: (A1[U] | B1)) =>\n"
-      "    var x = r.get()\n"
-      "    x = Foo\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "trait I1[U: (Key val & Boxed val)]\n"
-      "  fun get(): U->Foo ref\n"
-      "trait I2\n"
-      "  fun get(): Foo val\n"
-      "primitive P\n"
-      "  fun bad[U: (Key val & Boxed val)](r: (I1[U] & I2)) =>\n"
-      "    var x = r.get()\n"
-      "    x = Foo\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "trait I1[U: (Key val & Boxed val)]\n"
-      "  fun get(): U->Any ref\n"
-      "trait I2\n"
-      "  fun get(): Foo val\n"
-      "primitive P\n"
-      "  fun bad[U: (Key val & Boxed val)](r: (I1[U] & I2)) =>\n"
-      "    var x = r.get()\n"
-      "    x = Foo\n",
-      "right side must be a subtype of left side"
     },
     {
       "class Key\n"
@@ -14748,97 +13115,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "    | (r) => None\n"
       "    end\n",
       "take types that can't be combined into one type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "trait I1[U: (Key val & Boxed val)]\n"
-      "  fun take(x: U->Foo ref)\n"
-      "trait I2\n"
-      "  fun take(x: Foo val)\n"
-      "trait I3\n"
-      "  fun take(x: Any val)\n"
-      "primitive P\n"
-      "  fun bad[U: (Key val & Boxed val)](r: ((I1[U] & I2) | I3)) =>\n"
-      "    r.take(Foo)\n",
-      "argument not assignable to parameter"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "class C\n"
-      "  fun box f[U: (Key val & Boxed val)](): this->(U->Foo ref) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "trait TB\n"
-      "class Key is TB\n"
-      "class Boxed is TB\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type Inner[X: TB #read] is X->Foo val\n"
-      "type Outer[Y: TB #read] is (Inner[Y] | Any val)\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](): Outer[U] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type GenericLam[X: Key #read] is {[U: X](): U->Foo ref} val\n"
-      "primitive P\n"
-      "  fun f[X: (Key val & Boxed val)](): (GenericLam[X] | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "trait TB\n"
-      "  new create()\n"
-      "class A is TB\n"
-    "  let f: Foo ref = Foo\n"
-      "  new create() => None\n"
-      "class Key is TB\n"
-      "  new create() => None\n"
-      "class Boxed is TB\n"
-      "  new create() => None\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type GenericLam[X: TB #read] is {[U: X](): U->Foo ref} val\n"
-      "primitive P\n"
-      "  fun f[T: (A val & TB val), X: (Key val & Boxed val)]():\n"
-      "    (GenericLam[T] | GenericLam[X] | Any val)\n"
-      "  =>\n"
-      "    Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    ({[Y: Any #any = U->Foo ref]()} val | Any val) => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "trait TB\n"
-      "class A is TB\n"
-    "  let f: Foo ref = Foo\n"
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type Through[L: Any #read] is L->Foo iso^\n"
-      "primitive P\n"
-      "  fun f[T: (A ref & TB ref), U: (Key ref & Boxed ref)]():\n"
-      "    Through[T->U] => Foo\n",
-      "function body isn't the result type"
     },
     {
       "class Key\n"
@@ -14871,70 +13147,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "  =>\n"
       "    r.get()\n",
       "the 'get' methods return types that can't be combined into one type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key iso & Boxed iso), A: Any #any](\n"
-      "    p: U^->(Foo ref, A), any_v: Any val)\n"
-      "  =>\n"
-      "    var x =\n"
-      "      iftype A <: (Foo ref | Foo val) then\n"
-      "        p._1\n"
-      "      else\n"
-      "        any_v\n"
-      "      end\n"
-      "    x = Foo\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key iso & Boxed iso), A: Any #any](\n"
-      "    p: U^->(Foo ref, A), any_v: Any val)\n"
-      "  =>\n"
-      "    var x =\n"
-      "      iftype A <: Foo ref then\n"
-      "        p._1\n"
-      "      else\n"
-      "        any_v\n"
-      "      end\n"
-      "    x = Foo\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[U: (Key iso & Boxed iso), A: Any #any](\n"
-      "    p: U^->(A, Foo ref), any_v: Any val)\n"
-      "  =>\n"
-      "    var x =\n"
-      "      iftype A <: Foo ref then\n"
-      "        p._1\n"
-      "      else\n"
-      "        any_v\n"
-      "      end\n"
-      "    x = Foo\n",
-      "right side must be a subtype of left side"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type AliasLam[X: Key val] is {[V: X](): V->Foo ref} val\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](): (AliasLam[U] | Any val) => Foo\n",
-      "function body isn't the result type"
     },
     {
       "class Key\n"
@@ -14975,29 +13187,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "class Boxed\n"
       "class Foo\n"
       "  new ref create() => None\n"
-      "type ViewLeft[L: Any #read] is L->Foo ref\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)]():\n"
-      "    ViewLeft[(U->Key val | U->Key val)]\n"
-      "  =>\n"
-      "    Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "type AliasLamU[X: Key val] is ({[V: X](): V->Foo ref} val | Any val)\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](): AliasLamU[U] => Foo\n",
-      "function body isn't the result type"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
       "class A1[U: (Key ref & Boxed ref)]\n"
       "  fun take(x: U->Foo ref) => None\n"
       "class B1\n"
@@ -15023,20 +13212,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "        None\n"
       "      end\n",
       "its type is valid only where the iftype's condition holds"
-    },
-    {
-      "class Key\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "trait I1\n"
-      "  fun box get(): this->Foo ref\n"
-      "trait I2\n"
-      "primitive P\n"
-      "  fun f[U: (Key val & Boxed val)](x: (U->I1 ref & I2 val)) =>\n"
-      "    var y = x.get()\n"
-      "    y = Foo\n",
-      "right side must be a subtype of left side"
     },
     {
       "class W[X]\n"
@@ -15074,7 +13249,7 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "  =>\n"
       "    Foo\n",
       "function body isn't the result type"
-    },
+    }
   };
 
   for(const auto& c : cases)
@@ -15082,6 +13257,7 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
     SCOPED_TRACE(c.src);
     TearDown();
     SetUp();
+
     TEST_ERRORS_1(c.src, c.err);
   }
 }
@@ -15382,4 +13558,1797 @@ TEST_F(RecoverTest, DeclarationOrderProvidesArrowReReduced)
   TearDown();
   SetUp();
   TEST_ERRORS_1(bad_src, "type argument is outside its constraint");
+}
+
+// No type arguments fit where the value is, so there is no value. Then it fits
+// any target, whether or not the constructor call could be recovered.
+TEST_F(RecoverTest, ValueWithNoTypeArgumentsFitsAnyTarget)
+{
+  const char* const cases[] = {
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasTP[X: Key #read, T: Foo val] is (X->Foo ref | T)\n"
+    "class G[A: Key #any, B: (A & Key val), T: Foo val]\n"
+    "  fun f(y: (AliasTP[B, T] | Foo val)): (AliasTP[B, T] | Foo val) =>\n"
+    "    iftype A <: Key iso then Foo else y end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[A: (Key iso | Boxed val), B: (A & Key val)](): AliasView[B] =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[A: (Key iso | Boxed val), B: (A & Key #read)](): AliasVal[B] =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): AliasView[U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): AliasVal[U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Key iso | Boxed #read), B: (A & Key #read)](y: B->Foo ref):\n"
+    "    B->Foo ref\n"
+    "  =>\n"
+    "    iftype B <: Key val then Foo else y end\n",
+
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Undecided is (Impl val & GrowTwo[U8] val)\n"
+    "type AliasView[X: Impl #read] is X->Foo ref\n"
+    "class G[A: Undecided, B: (A & Impl val)]\n"
+    "  fun f(y: AliasView[B]): AliasView[B] =>\n"
+    "    iftype A <: Impl iso then Foo else y end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
+    "    U->GenFoo[U] iso^\n"
+    "  =>\n"
+    "    GenFoo[U]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "type Id[X: Any #any*] is X\n"
+    "primitive P\n"
+    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
+    "    Id[U->GenFoo[U] iso^]\n"
+    "  =>\n"
+    "    GenFoo[U]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI val & SuperI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    Id[(SubI val & SuperI[U->Key ref] val)]\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type CompactedSuper[X: Key #read] is SuperI[X->Key ref] val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (SubI val & CompactedSuper[U])\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (GenFoo[U->Key ref] val | GenFoo[Key val] iso^)\n"
+    "  =>\n"
+    "    GenFoo[Key val]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "type CompactedGen[X: Key #read] is GenFoo[X->Key ref] val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (CompactedGen[U] | GenFoo[Key val] iso^)\n"
+    "  =>\n"
+    "    GenFoo[Key val]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Bang[X] is X!\n"
+    "type Id[X] is X\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): Bang[AliasVal[U]] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Bang[X] is X!\n"
+    "type Id[X] is X\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): Bang[Id[AliasVal[U]]] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Bang[X] is X!\n"
+    "type AliasVal[X: Key #read] is X->Foo val\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    Bang[(AliasVal[U] | Foo val)]\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): (U->Foo ref | Foo val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): ((U->Foo ref, U8) | Any val) =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    ((AliasView[U], U8) | Any val)\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type ViewSubI[X: Key #read] is X->SubI ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): (ViewSubI[U] & SuperI val) =>\n"
+    "    Foo\n",
+
+    "trait GenSuperI[X]\n"
+    "trait GenSubI[X] is GenSuperI[X]\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class GenSubFoo[X] is GenSubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Key #any & Boxed #any), U: (A & (Key trn | Key ref))]():\n"
+    "    (U->GenSubI[U] iso^ & U->GenSuperI[U] iso^)\n"
+    "  =>\n"
+    "    GenSubFoo[U]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class RecBox[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type RecView[X: Key #read] is (X->Foo ref | RecBox[RecView[X]] val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): (RecView[U] | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class GenPair[X, Y]\n"
+    "  new ref create() => None\n"
+    "type MixedCompact[X: Key #read, Y: Key #read] is\n"
+    "  GenPair[X->Key ref, Y->Key ref] val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val), V: (Key #read & Boxed #read)]():\n"
+    "    (MixedCompact[U, V] | GenPair[Key val, V->Key ref] iso^)\n"
+    "  =>\n"
+    "    GenPair[Key val, V->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class GenPair[X, Y]\n"
+    "  new ref create() => None\n"
+    "type Sneaky[X: Key #read, Y: Key #read] is\n"
+    "  (GenPair[X->Key ref, Y->Key ref] val |\n"
+    "    GenPair[Key val, Y->Key ref] iso^)\n"
+    "primitive P\n"
+    "  fun f[U1: (Key val & Boxed val), U2: (Key #read & Boxed #read)]():\n"
+    "    Sneaky[U1, U2]\n"
+    "  =>\n"
+    "    GenPair[Key val, U2->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Evil[X] is Base[Key val]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Evil[U->Key ref] iso^ | Base[Key val] val)\n"
+    "  =>\n"
+    "    BaseImpl[Key val]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Boxed ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Boxed ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Sub[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Any val)\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub2[X, Y] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read), V: (Key #read & Boxed #read)]():\n"
+    "    (Sub2[U->Key ref, V->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty1[X]\n"
+    "interface Empty2[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty1[U->Key ref] val | Empty2[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty1[X]\n"
+    "interface Empty2[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty2[U->Key ref] val | Empty1[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty1[X]\n"
+    "interface Empty2[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty1[U->Key ref] val & Empty2[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty[U->Key ref] val | Any val)\n"
+    "  =>\n"
+    "    Good\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty[U->Key ref] val & Any val)\n"
+    "  =>\n"
+    "    Good\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty[U->Key ref] val | Empty[Key val] val)\n"
+    "  =>\n"
+    "    Good\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface Empty[X]\n"
+    "class Good\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Empty[U->Key ref] val & Empty[Key val] val)\n"
+    "  =>\n"
+    "    Good\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "interface SubI[X] is BaseI[X]\n"
+    "class Impl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val | BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Impl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "interface SubI[X] is BaseI[X]\n"
+    "class Impl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] val & BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    Impl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface BaseI[X]\n"
+    "  fun f(x: X)\n"
+    "class EvilStruct[X]\n"
+    "  fun f(x: Key val) => None\n"
+    "class BaseIImpl[X] is BaseI[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (EvilStruct[U->Key ref] iso^ | BaseI[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseIImpl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface I1[X]\n"
+    "  fun f(x: Key val)\n"
+    "interface I2[X]\n"
+    "  fun f(x: X)\n"
+    "class I2Impl[X] is I2[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (I2[U->Key ref] val | I1[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    I2Impl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "interface I1[X]\n"
+    "  fun f(x: X)\n"
+    "interface I2[X] is I1[X]\n"
+    "  fun g()\n"
+    "class I2Impl[X] is I2[X]\n"
+    "  new ref create() => None\n"
+    "  fun f(x: X) => None\n"
+    "  fun g() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (I2[U->Key ref] val | I1[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    I2Impl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait BaseT[X]\n"
+    "interface SubI[X] is BaseT[X]\n"
+    "class Good[X] is BaseT[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[U->Key ref] iso^ | BaseT[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait BaseT[X]\n"
+    "interface MidI[X] is BaseT[X]\n"
+    "class SubC[X] is MidI[X]\n"
+    "class Good[X] is BaseT[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubC[U->Key ref] iso^ | BaseT[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X, Y]\n"
+    "class Sub[A, B] is Base[A val, B]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref, U->Key ref] iso^ | Base[Key val, U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Key val, U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[A] is Base[A val]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X: Any #any*]\n"
+    "class Sub[A: Any #any] is Base[A^]\n"
+    "class BaseImpl[X: Any #any*] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key iso] iso^ | Base[U->Key iso] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key iso]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "type Ign[Z] is Key val\n"
+    "trait Base[X, Y]\n"
+    "class Sub[A, B] is Base[Ign[A], B]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref, U->Key ref] iso^ |\n"
+    "      Base[Ign[None val], U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Ign[None val], U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "type Id[Z] is Z\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[Id[X]]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[Id[U->Key ref]] val)\n"
+    "  =>\n"
+    "    BaseImpl[Id[U->Key ref]]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X, Y]\n"
+    "class Sub[X: Key #read, Y] is Base[X->Key ref, Y]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val), V: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U, V->Key ref] iso^ | Base[Key val, V->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Key val, V->Key ref]\n",
+
+    "class W[A]\n"
+    "interface GrowTwo[A]\n"
+    "  fun f(): GrowTwo[W[A]]\n"
+    "interface GrowThree[A]\n"
+    "  fun f(): GrowThree[W[A]]\n"
+    "class Impl\n"
+    "  fun f(): GrowThree[W[U8]] => f()\n"
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X, Y]\n"
+    "class SubImpl[X: Impl #read, Y] is Base[X->Impl ref, Y]\n"
+    "class BaseImpl[X, Y] is Base[X, Y]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: (Impl val & GrowTwo[U8] val), B: (A & Impl val),\n"
+    "    V: (Key #read & Boxed #read)]():\n"
+    "    (SubImpl[B, V->Key ref] iso^ | Base[Impl val, V->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[Impl val, V->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] ref | Sub[U->Key ref] iso^ | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso | Base[U->Key ref] iso^)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Sub[X]\n"
+    "interface Empty[X]\n"
+    "class Good[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    ((Sub[U->Key ref] iso^, U8) | Empty[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[TRead: Key #read, U: (Key #read & Boxed #read)]():\n"
+    "    (TRead->Sub[U->Key ref] ref | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait SubI[X]\n"
+    "interface Empty[X]\n"
+    "class SubIImpl[X] is SubI[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (SubI[Key val] val & Empty[U->Key ref] val)\n"
+    "  =>\n"
+    "    SubIImpl[Key val]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class \\nosupertype\\ NoSup[X]\n"
+    "interface Empty[X]\n"
+    "class Good[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (NoSup[U->Key ref] iso^ | Empty[U->Key ref] val)\n"
+    "  =>\n"
+    "    Good[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new box create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key ref] ref | Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "trait TraitA[X] is Base[X]\n"
+    "trait TraitB[X] is Base[X]\n"
+    "class Foo[X] is (TraitA[X] & TraitB[X])\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    ((TraitA[U->Key ref] iso^ & TraitB[U->Key ref] iso^) |\n"
+    "      Base[U->Key ref] val)\n"
+    "  =>\n"
+    "    Foo[U->Key ref]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X]\n"
+    "class Sub[X] is Base[X]\n"
+    "class BaseImpl[X] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key ref] iso^ | Base[U->Key box] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key box]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "trait Base[X: Any #any*]\n"
+    "class Sub[X: Any #any*] is Base[X]\n"
+    "class BaseImpl[X: Any #any*] is Base[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (Sub[U->Key iso^] iso^ | Base[U->Key iso] val)\n"
+    "  =>\n"
+    "    BaseImpl[U->Key iso]\n",
+
+    "class Arg\n"
+    "  new ref create() => None\n"
+    "interface MakeArg\n"
+    "  new ref create(x: Arg ref)\n"
+    "primitive P\n"
+    "  fun f[T: MakeArg val](x: Arg ref, fb: T): T =>\n"
+    "    iftype T <: MakeArg ref then T.create(x) else fb end\n",
+
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[T: Make #read](fb: T): T =>\n"
+    "    iftype T <: Make val then\n"
+    "      iftype T <: Make ref then T.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+
+    "class Other\n"
+    "  new create(x: U8) => None\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[T: (Make val & Other val)](): T => T.create()\n",
+
+    "class Other\n"
+    "  new create(x: U8) => None\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #read, B: (A & Other ref)](fb: A): A =>\n"
+    "    iftype A <: Make val then A.create() else fb end\n",
+
+    "class Cell\n"
+    "trait BoxCell[X]\n"
+    "  new ref create()\n"
+    "trait Link[T]\n"
+    "class CVal is BoxCell[Cell val]\n"
+    "  new ref create() => None\n"
+    "class CRef[T] is (BoxCell[Cell ref] & Link[T])\n"
+    "  new ref create() => None\n"
+    "class C\n"
+    "  fun box f[A: BoxCell[this->Cell ref] #read,\n"
+    "    B: (BoxCell[this->Cell ref] #read & Link[A])](\n"
+    "    fb: A): A\n"
+    "  =>\n"
+    "    iftype A <: CVal val then\n"
+    "      iftype B <: CRef[A] box then A.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+
+    "class Other\n"
+    "  new create(x: U8) => None\n"
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #read, B: A](fb: A): A =>\n"
+    "    iftype B <: Other val then\n"
+    "      iftype A <: Make val then A.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+
+    "interface Make\n"
+    "  new ref create()\n"
+    "primitive P\n"
+    "  fun f[A: Make #read, B: A](fb: A): A =>\n"
+    "    iftype B <: Make ref then\n"
+    "      iftype A <: Make val then A.create() else fb end\n"
+    "    else\n"
+    "      fb\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (B->Foo iso | Foo val)): (B->Foo iso^ | Foo val) =>\n"
+    "    iftype B <: Key ref then\n"
+    "      iftype A <: Key iso then Foo else consume y end\n"
+    "    else\n"
+    "      consume y\n"
+    "    end\n",
+
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "class Key\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (B->SubI ref & B->SuperI ref)):\n"
+    "    (B->SubI ref & B->SuperI ref)\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G[A: Key #read, B: (A & Key val)]\n"
+    "  fun make(y: A->Foo ref): A->Foo ref =>\n"
+    "    iftype A <: Key val then\n"
+    "      iftype B <: Key ref then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class G[A: Key #read, B: (A & Key val)]\n"
+    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Key val then\n"
+    "      iftype B <: Key ref then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjReverse[A: Key #read, B: (A & Key val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[A], z: (B | None)): AliasView[A] => Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjRev[A: B, B: Key #read]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype B <: Key val and A <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[B], z: (A | None)): AliasView[B] => Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjAliasSib[A: Key #read, B: (Id[A] & Key val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[A], z: (B | None)): AliasView[A] => Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjChain[A: Key #read, B: A, C: (B & Key val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and C <: Key ref =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[A], z1: (B | None), z2: (C | None)):\n"
+    "        AliasView[A]\n"
+    "      =>\n"
+    "        Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GChain[A: Key #read, B: A, C: (B & Boxed val)]\n"
+    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Key val then Foo else y end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GMethodTp[A: Key #read]\n"
+    "  fun f[M: (A & Boxed val)](y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Key val then Foo else y end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjMethodTp[A: Key #read]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val =>\n"
+    "    object\n"
+    "      fun f[M: (A & Boxed val)](y: AliasView[A]): AliasView[A] => Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjMethodFromSib[A: Key #read, B: (A & Key val)]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val and B <: Key ref =>\n"
+    "    object\n"
+    "      fun f[M: A](y: AliasView[M], z: (B | None)): AliasView[M] => Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class G17[A: Key #read, B: (A & Boxed val),\n"
+    "  T1: Key val, T2: Key val, T3: Key val, T4: Key val, T5: Key val,\n"
+    "  T6: Key val, T7: Key val, T8: Key val, T9: Key val, T10: Key val,\n"
+    "  T11: Key val, T12: Key val, T13: Key val, T14: Key val, T15: Key val]\n"
+    "  fun make(y: AliasView[A]): AliasView[A] =>\n"
+    "    iftype A <: Key val then Foo else y end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Id[X: Any #any*] is X\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: Id[(B->Foo iso | Foo val)]):\n"
+    "    Id[(B->Foo iso^ | Foo val)]\n"
+    "  =>\n"
+    "    iftype B <: Key ref then\n"
+    "      iftype A <: Key iso then Foo else consume y end\n"
+    "    else\n"
+    "      consume y\n"
+    "    end\n",
+
+    "trait SuperI\n"
+    "trait SubI is SuperI\n"
+    "class Key\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: Id[(B->SubI ref & B->SuperI ref)]):\n"
+    "    Id[(B->SubI ref & B->SuperI ref)]\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "interface I1\n"
+    "  fun tag take(x: Key val)\n"
+    "interface I2[X]\n"
+    "  fun tag take(x: X)\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "  fun tag take(x: Key val) => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (I1 val & I2[B] val)): (I1 val & I2[B] val) =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "interface I1\n"
+    "  fun tag take(x: Key val)\n"
+    "interface I2[X]\n"
+    "  fun tag take(x: X)\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "  fun tag take(x: Key val) => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (I1 val & I2[B->Key ref] val)):\n"
+    "    (I1 val & I2[B->Key ref] val)\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "interface I1\n"
+    "  fun tag give(): Key val\n"
+    "interface I2[X]\n"
+    "  fun tag give(): X\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "  fun tag give(): Key val => Key\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: (I2[B] val | I1 val)): (I2[B] val | I1 val) =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: ((B->Foo ref, U8) | Any val)):\n"
+    "    ((B->Foo ref, U8) | Any val)\n"
+    "  =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type AliasIsect[X: Key #read] is (SubI val & SuperI[X->Key ref] val)\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: AliasIsect[B]): AliasIsect[B] =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "type AliasUnion[X: Key #read] is\n"
+    "  (GenFoo[X->Key ref] val | GenFoo[Key val] val)\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: AliasUnion[B]): AliasUnion[B] =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then GenFoo[Key val] else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "trait SuperI[X]\n"
+    "trait SubI is SuperI[Key val]\n"
+    "class Foo is SubI\n"
+    "  new ref create() => None\n"
+    "type WrapIsect[X] is (SubI val & SuperI[X] val)\n"
+    "class G[A: Key #any, B: (A & Key #read)]\n"
+    "  fun make(y: WrapIsect[B->Key ref]): WrapIsect[B->Key ref] =>\n"
+    "    iftype B <: Key val then\n"
+    "      iftype A <: Key iso then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjTrans[A: Key #read, B: A]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[B]): AliasView[B] =>\n"
+    "        iftype B <: Key ref then Foo else y end\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "class GObjTransAlias[A: Key #read, B: Id[A]]\n"
+    "  fun make() => None\n"
+    "  fun make() iftype A <: Key val =>\n"
+    "    object\n"
+    "      fun f(y: AliasView[B]): AliasView[B] =>\n"
+    "        iftype B <: Key ref then Foo else y end\n"
+    "    end\n",
+
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class G3[T: Boxed #read]\n"
+    "  fun make(y: T->Foo ref): T->Foo ref =>\n"
+    "    iftype T <: Boxed val then\n"
+    "      iftype T <: Boxed ref then Foo else y end\n"
+    "    else\n"
+    "      y\n"
+    "    end\n",
+
+    "class A\n"
+    "class B\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun box g[X: (A ref & B ref)](): X->Foo iso^ => Foo\n",
+
+    "trait TB\n"
+    "class A\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun box g[X: (A ref & TB ref)](): X->Foo iso^ => Foo\n",
+
+    "class A\n"
+    "class B\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun box g[X: (A #read & B #read)](): X ref->Foo iso^ => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Through[L: Any #read] is L->Foo iso^\n"
+    "primitive P\n"
+    "  fun box g[U: (Key ref & Boxed ref)]():\n"
+    "    Through[U->Boxed ref] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f1[U: (Key val & Boxed val)](): U->Foo ref => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f2[U: (Key #read & Boxed #read)](): U->Foo val => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f3[U: (Key val & Boxed val)]():\n"
+    "    ((AliasView[U], U8) | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): (U->Foo ref | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): (U->Foo ref | Foo val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    (U->Foo val | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasView[X: Key #read] is X->Foo ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]() =>\n"
+    "    let x: ((AliasView[U], U8) | Any val) = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Bar\n"
+    "trait Box[X]\n"
+    "class Foo[X: Key #read] is Box[X->Bar ref]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (U->Foo[U] ref | Box[U->Bar ref] val) => Foo[U]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Bar\n"
+    "trait Box[X]\n"
+    "class Foo[X: Key #read] is Box[X->Bar ref]\n"
+    "  new ref create() => None\n"
+    "type BoxView[X: Key #read] is Box[X->Bar ref] val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (U->Foo[U] ref | BoxView[U]) => Foo[U]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Bar\n"
+    "trait Box[X]\n"
+    "class Foo[X: Key #read] is Box[X->Bar ref]\n"
+    "  new ref create() => None\n"
+    "type BoxOnly[X] is Box[X]\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (U->Foo[U] ref | BoxOnly[U->Bar ref] val) => Foo[U]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Bar\n"
+    "trait val BoxVal[X]\n"
+    "class Foo[X: Key #read] is BoxVal[X->Bar ref]\n"
+    "  new ref create() => None\n"
+    "type BoxOnly[X] is BoxVal[X]\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (U->Foo[U] ref | BoxOnly[U->Bar ref]) => Foo[U]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type WrapTop[X] is (X | None)\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (WrapTop[U->Foo ref] | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    ({(): U->Foo ref} val | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type WrapLam[X: Key #read] is {(): X->Foo ref} val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (WrapLam[U] | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    ({(U->Foo ref)} val | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Box[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    ({[Y: Box[U->Foo ref] val]()} val | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Box[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Rec[X] is (X | Box[Rec[X]])\n"
+    "primitive P\n"
+    "  fun f[T: Key #read, U: (Key val & Boxed val)]():\n"
+    "    (Box[T->Rec[U]] val | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Id[X] is X\n"
+    "type Outer[T: Key #read] is (Id[T]->Foo ref | Any val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): Outer[U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Box[X]\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Mix[X: Key #read] is (X | Box[X->Foo ref] val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    (Mix[U] | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type ValView[X: Key #read] is (X->Foo val | Any val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](): ValView[U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type ValView2[X: Key val] is (X->Foo ref | Any val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): ValView2[U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class GenFoo[X]\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)]():\n"
+    "    U->GenFoo[U] val => GenFoo[U]\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): box->(U->Foo ref) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key iso & Boxed iso)](p: U->(Foo ref, Foo ref)) =>\n"
+    "    var x = p._1\n"
+    "    x = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](\n"
+    "    cond: Bool, u_foo: U->Foo ref, any_v: Any val)\n"
+    "  =>\n"
+    "    var x = if cond then u_foo else any_v end\n"
+    "    x = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read), B: U]() =>\n"
+    "    iftype U <: Key val then\n"
+    "      let x: B->Foo ref = Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read), B: U]() =>\n"
+    "    iftype U <: Key val then\n"
+    "      object\n"
+    "        fun g(): B->Foo ref => Foo\n"
+    "      end\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read), B: U](): (B->Foo ref | None) =>\n"
+    "    None\n"
+    "  fun f[U: (Key #read & Boxed #read), B: U](): (B->Foo ref | None)\n"
+    "    iftype U <: Key val\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](\n"
+    "    cond: Bool, u_foo: U->Foo ref, any_v: Any val)\n"
+    "  =>\n"
+    "    iftype U <: Key val then\n"
+    "      var x = if cond then u_foo else any_v end\n"
+    "      x = Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key #read & Boxed #read)](\n"
+    "    cond: Bool, u_foo: U->Foo ref)\n"
+    "  =>\n"
+    "    iftype U <: Key val then\n"
+    "      var x = if cond then u_foo else (let y: U->Foo ref = u_foo; y)\n"
+    "        end\n"
+    "      x = Foo\n"
+    "    end\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Through[L: Any #read] is L->Foo iso^\n"
+    "primitive P\n"
+    "  fun f[U: (Key ref & Boxed ref), V: Boxed ref]():\n"
+    "    Through[U->V] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type ThroughRef[L: Any #read] is L->Foo ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    ThroughRef[U->Boxed val] => Foo\n",
+
+    "trait TB\n"
+    "class A is TB\n"
+    "  let f: Foo ref = Foo\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type ThroughRef[L: Any #read] is L->Foo ref\n"
+    "primitive P\n"
+    "  fun f[T: (A val & TB val), U: (Key val & Boxed val)]():\n"
+    "    ThroughRef[T->U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class A2[U: (Key val & Boxed val)]\n"
+    "  fun take(x: U->Foo ref) => None\n"
+    "class B2\n"
+    "  fun take(x: Foo val) => None\n"
+    "primitive P\n"
+    "  fun bad[U: (Key val & Boxed val)](r: (A2[U] | B2)) => r.take(Foo)\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "trait I1[U: (Key val & Boxed val)]\n"
+    "  fun take(x: U->Foo ref)\n"
+    "trait I2\n"
+    "  fun take(x: Foo val)\n"
+    "primitive P\n"
+    "  fun bad[U: (Key val & Boxed val)](r: (I1[U] & I2)) => r.take(Foo)\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class A1[U: (Key val & Boxed val)]\n"
+    "  fun get(): U->Foo ref => get()\n"
+    "class B1\n"
+    "  fun get(): Foo val => Foo\n"
+    "primitive P\n"
+    "  fun bad[U: (Key val & Boxed val)](r: (A1[U] | B1)) =>\n"
+    "    var x = r.get()\n"
+    "    x = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "trait I1[U: (Key val & Boxed val)]\n"
+    "  fun get(): U->Foo ref\n"
+    "trait I2\n"
+    "  fun get(): Foo val\n"
+    "primitive P\n"
+    "  fun bad[U: (Key val & Boxed val)](r: (I1[U] & I2)) =>\n"
+    "    var x = r.get()\n"
+    "    x = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "trait I1[U: (Key val & Boxed val)]\n"
+    "  fun get(): U->Any ref\n"
+    "trait I2\n"
+    "  fun get(): Foo val\n"
+    "primitive P\n"
+    "  fun bad[U: (Key val & Boxed val)](r: (I1[U] & I2)) =>\n"
+    "    var x = r.get()\n"
+    "    x = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "trait I1[U: (Key val & Boxed val)]\n"
+    "  fun take(x: U->Foo ref)\n"
+    "trait I2\n"
+    "  fun take(x: Foo val)\n"
+    "trait I3\n"
+    "  fun take(x: Any val)\n"
+    "primitive P\n"
+    "  fun bad[U: (Key val & Boxed val)](r: ((I1[U] & I2) | I3)) =>\n"
+    "    r.take(Foo)\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "class C\n"
+    "  fun box f[U: (Key val & Boxed val)](): this->(U->Foo ref) => Foo\n",
+
+    "trait TB\n"
+    "class Key is TB\n"
+    "class Boxed is TB\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Inner[X: TB #read] is X->Foo val\n"
+    "type Outer[Y: TB #read] is (Inner[Y] | Any val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): Outer[U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type GenericLam[X: Key #read] is {[U: X](): U->Foo ref} val\n"
+    "primitive P\n"
+    "  fun f[X: (Key val & Boxed val)](): (GenericLam[X] | Any val) => Foo\n",
+
+    "trait TB\n"
+    "  new create()\n"
+    "class A is TB\n"
+    "  let f: Foo ref = Foo\n"
+    "  new create() => None\n"
+    "class Key is TB\n"
+    "  new create() => None\n"
+    "class Boxed is TB\n"
+    "  new create() => None\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type GenericLam[X: TB #read] is {[U: X](): U->Foo ref} val\n"
+    "primitive P\n"
+    "  fun f[T: (A val & TB val), X: (Key val & Boxed val)]():\n"
+    "    (GenericLam[T] | GenericLam[X] | Any val)\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    ({[Y: Any #any = U->Foo ref]()} val | Any val) => Foo\n",
+
+    "trait TB\n"
+    "class A is TB\n"
+    "  let f: Foo ref = Foo\n"
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type Through[L: Any #read] is L->Foo iso^\n"
+    "primitive P\n"
+    "  fun f[T: (A ref & TB ref), U: (Key ref & Boxed ref)]():\n"
+    "    Through[T->U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key iso & Boxed iso), A: Any #any](\n"
+    "    p: U->(Foo ref, A), any_v: Any val)\n"
+    "  =>\n"
+    "    var x =\n"
+    "      iftype A <: (Foo ref | Foo val) then\n"
+    "        p._1\n"
+    "      else\n"
+    "        any_v\n"
+    "      end\n"
+    "    x = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key iso & Boxed iso), A: Any #any](\n"
+    "    p: U->(Foo ref, A), any_v: Any val)\n"
+    "  =>\n"
+    "    var x =\n"
+    "      iftype A <: Foo ref then\n"
+    "        p._1\n"
+    "      else\n"
+    "        any_v\n"
+    "      end\n"
+    "    x = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[U: (Key iso & Boxed iso), A: Any #any](\n"
+    "    p: U->(A, Foo ref), any_v: Any val)\n"
+    "  =>\n"
+    "    var x =\n"
+    "      iftype A <: Foo ref then\n"
+    "        p._1\n"
+    "      else\n"
+    "        any_v\n"
+    "      end\n"
+    "    x = Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasLam[X: Key val] is {[V: X](): V->Foo ref} val\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): (AliasLam[U] | Any val) => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type ViewLeft[L: Any #read] is L->Foo ref\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)]():\n"
+    "    ViewLeft[(U->Key val | U->Key val)]\n"
+    "  =>\n"
+    "    Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "type AliasLamU[X: Key val] is ({[V: X](): V->Foo ref} val | Any val)\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](): AliasLamU[U] => Foo\n",
+
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "trait I1\n"
+    "  fun box get(): this->Foo ref\n"
+    "trait I2\n"
+    "primitive P\n"
+    "  fun f[U: (Key val & Boxed val)](x: (U->I1 ref & I2 val)) =>\n"
+    "    var y = x.get()\n"
+    "    y = Foo\n"
+  };
+
+  for(const char* src : cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "verify"));
+  }
+
+  const char* const forced[] = {
+    "primitive P\n"
+    "  fun f[D: (Impl #read | Other #read), A: (D & Impl #read),\n"
+    "    B: (Box[D] & Box[Impl val]), C: (Box[D] &\n"
+    "    Box[Other val])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[A: Impl #read, K: Any #read, B: (Pair[A, K] &\n"
+    "    (Pair[Impl val, Impl val] | Pair[Impl ref, Impl box])),\n"
+    "    C: (Box[K] & Box[Impl val]), E: (Box[K] &\n"
+    "    Box[Other val])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[D: Impl val, K: Impl ref, A: Impl #read, B: (Box[D] &\n"
+    "    Box[K]), C: (Box[A] & Box[D])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[D: Impl ref, K: Impl val, A: Impl #read, B: (Box[D] &\n"
+    "    Box[K]), C: (Box[A] & Box[K])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[B])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+    "    X: Any #any, B: (Pair[D, X] & Pair[D, Box[X]])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+    "    X: Any #any, Y: Any #any, B: (Pair[D, X] & Pair[D, Box[Y]]),\n"
+    "    E: (Pair[D, Y] & Pair[D, Box[X]])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+    "    X: Any #any, B: (Pair[D, X] & Pair[D, (X, None)])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+    "    X: Any #any, B: (Pair[D, (X, X)] & Pair[D, (Impl val,\n"
+    "    Other val)])](): A =>\n"
+    "    A.create()\n",
+
+    "primitive P\n"
+    "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+    "    X: Any #any, B: (Pair[D, X] & Pair[D, Impl val]), E: (Box[X] &\n"
+    "    Box[Other val])](): A =>\n"
+    "    A.create()\n"
+  };
+
+  for(const char* body : forced)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+    DO(test_compile((std::string(forced_typearg_preamble) + body).c_str(),
+      "verify"));
+  }
+
+  const char* g2_targets[] = {
+    "B->Foo ref",
+    "B->(Foo ref | Foo val)",
+    "B->AliasUnion",
+    "B->(SubI ref & SuperI ref)",
+    "B->AliasIsect",
+    "AliasView[B]",
+    "AliasView[B]!",
+    "AliasBang[B]",
+    "Id[AliasView[B]!]",
+    "Bang[AliasView[B]]",
+    "AliasView2[B->Boxed ref, Foo ref]",
+    "Id[B]->Foo ref",
+    "B->AliasView[B]",
+  };
+
+  for(const char* target : g2_targets)
+  {
+    std::string src =
+      "trait SuperI\n"
+      "trait SubI is SuperI\n"
+      "class Key\n"
+      "class Boxed\n"
+      "class Foo is SubI\n"
+      "  new ref create() => None\n"
+      "type Id[X] is X\n"
+      "type Bang[X] is X!\n"
+      "type AliasUnion is (Foo ref | Foo val)\n"
+      "type AliasIsect is (SubI ref & SuperI ref)\n"
+      "type AliasView[X: Key #read] is X->Foo ref\n"
+      "type AliasBang[X: Key #read] is AliasView[X]!\n"
+      "type AliasView2[L: Boxed #read, R] is L->R\n"
+      "class G2[A: Key #any, B: (A & Key #read)]\n"
+      "  fun make(y: " + std::string(target) + "): " +
+      std::string(target) + " =>\n"
+      "    iftype B <: Key val then\n"
+      "      iftype A <: Key iso then Foo else y end\n"
+      "    else\n"
+      "      y\n"
+      "    end\n";
+
+    SCOPED_TRACE(target);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
 }

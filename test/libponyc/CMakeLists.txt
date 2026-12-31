@@ -122,6 +122,7 @@ add_executable(libponyc.tests
     use.cc
     userflags.cc
     util.cc
+    value_fits.cc
     verify.cc
     viewpoint_context.cc
     viewpoint_downgrade.cc

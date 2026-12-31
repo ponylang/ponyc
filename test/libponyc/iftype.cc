@@ -13879,6 +13879,8 @@ static std::string no_capability_left(const char* method)
     "class C is T\n"
     "  new trn create() => None\n"
     "  fun box me(): this->C => this\n"
+    "  fun tag id(): C tag => this\n"
+    "class Within[S, R: S]\n"
     "interface Get[X: Any #any]\n"
     "  fun get(): this->X\n"
     "class H[X: Any #any]\n"
@@ -13919,7 +13921,8 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
     "  fun f() => iftype A <: (C box & T #read) then this end\n"
     "  fun g() => iftype A! <: (C box & T #read) then x.me() end",
 
-    "(a: A) => iftype A <: (C box & T #read) then let g: box->A = a end",
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let g: box->A = a; g.me() end",
     "(a: A) => iftype A <: (C box & T #read) then recover tag a end end",
     "(a: A) => iftype A <: (C box & T #read) then\n"
     "    let y: box->A = a; [y] end",
@@ -13958,13 +13961,14 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
     // The type parameter has a set of capabilities.
     "() => None\n"
     "  fun g[B: C #send](b: B) =>\n"
-    "    iftype B <: (C box & T #read) then let y: C tag = b end",
+    "    iftype B <: (C box & T #read) then b.id() end",
 
     // The enclosing narrowing has another capability than the type parameter.
     "() => None\n"
     "  fun g[B: C #any](b: B) =>\n"
     "    iftype B <: C trn then\n"
-    "      iftype B <: (C box & T #read) then let y: box->B = b end end",
+    "      iftype B <: (C box & T #read) then\n"
+    "        let y: box->B = b; y.me() end end",
 
     // Another type parameter whose constraint names the narrowed one.
     "() => None\n"
@@ -13973,10 +13977,10 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
     "      iftype D <: B then d.me() end end",
 
     // A type parameter whose constraint has a `this`, in a structural check.
-    "(h: H[A]) => iftype A <: (C box & I[this->T] #read) then\n"
-    "    let g: Get[A] box = h end",
-    "(h: H[A]) => iftype A! <: (C box & I[this->T] #read) then\n"
-    "    let g: Get[A] box = h end",
+    "() => iftype A <: (C box & I[this->T] #read) then\n"
+    "    let g = Within[Get[A] box, H[A] box] end",
+    "() => iftype A! <: (C box & I[this->T] #read) then\n"
+    "    let g = Within[Get[A] box, H[A] box] end",
 
     // A method guard.
     "(a: A) => None\n"
@@ -14110,14 +14114,6 @@ TEST_F(IftypeTest, NoCapabilityLeftInLiteralIsStillATrn)
     "(a: A) => iftype A <: (C box & T #read) then\n"
     "    let x = {(b: A) => let c: A = b} end",
 
-    // The result of the literal, outside it.
-    "(a: A) => iftype A <: (C box & T #read) then\n"
-    "    let x = {(b: A): A^ => consume b}\n"
-    "    let c: C iso = x(consume a) end",
-    "(a: A) => iftype A <: (C box & T #read) then\n"
-    "    let x = {(b: A!): A! => b}\n"
-    "    let c: C val = x(a) end",
-
     // A C trn takes this branch.
     "(a: A) => iftype A! <: (C box & T #read) then\n"
     "    let x = {(b: A!): A! => b}\n"
@@ -14130,6 +14126,25 @@ TEST_F(IftypeTest, NoCapabilityLeftInLiteralIsStillATrn)
     TearDown();
     SetUp();
     TEST_ERROR(no_capability_left(method).c_str(), not_subtype);
+  }
+
+  // Nothing takes the branch, so the literal has no result outside it.
+  const char* no_value[] =
+  {
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = {(b: A): A^ => consume b}\n"
+    "    let c: C iso = x(consume a) end",
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = {(b: A!): A! => b}\n"
+    "    let c: C val = x(a) end"
+  };
+
+  for(const char* method : no_value)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(no_capability_left(method).c_str());
   }
 }
 
@@ -14815,33 +14830,33 @@ TEST_F(IftypeTest, BranchThatNoTypeArgumentTakesKeepsCapabilities)
 
     // The branch uses A as the condition says.
     "[A: Foo box](a: A) =>\n"
-    "    iftype A <: Foo val then let v: Foo val = a end\n",
+    "    iftype A <: Foo val then a.on_val() end\n",
     "[A: Foo tag](a: A) =>\n"
-    "    iftype A <: Foo iso then let i: Foo tag = a end\n",
+    "    iftype A <: Foo iso then a.on_tag() end\n",
 
     // A keeps the capability that it has outside.
     "[A: Foo val](a: A) =>\n"
-    "    iftype A <: J ref then let v: Foo val = a end\n",
+    "    iftype A <: J ref then a.on_val() end\n",
     "[A: Foo val](a: A) =>\n"
     "    iftype A <: J ref then\n"
-    "      let x = {(b: A): Foo val => b}\n"
+    "      let x = {(b: A) => b.on_val()}\n"
     "      let y = object let h: (Array[A] | None) = None end\n"
     "    end\n",
 
     // The condition doesn't name B.
     "[Z: Foo #read, B: Foo #send](b: B) =>\n"
     "    iftype Z <: (Foo ref | Foo tag) then\n"
-    "      iftype B <: Z then let t: Foo tag = b end\n"
+    "      iftype B <: Z then b.on_tag() end\n"
     "    end\n",
 
     // The inner condition changes the capability.
     "[A: Foo #read](a: A) =>\n"
     "    iftype A <: Foo tag then\n"
-    "      iftype A^ <: Foo #send then let v: Foo val = a end\n"
+    "      iftype A^ <: Foo #send then a.on_val() end\n"
     "    end\n",
     "[A: Foo #read](a: A) =>\n"
     "    iftype A <: Foo tag then\n"
-    "      iftype A! <: Foo #send then let v: Foo val = a end\n"
+    "      iftype A! <: Foo #send then a.on_val() end\n"
     "    end\n"
   };
 
@@ -14852,6 +14867,8 @@ TEST_F(IftypeTest, BranchThatNoTypeArgumentTakesKeepsCapabilities)
     SetUp();
 
     std::string src = std::string("trait J\n"
+      "  fun val on_val() => None\n"
+      "  fun tag on_tag() => None\n"
       "class Foo is J\n"
       "primitive P\n"
       "  fun f") + method +
@@ -14861,19 +14878,37 @@ TEST_F(IftypeTest, BranchThatNoTypeArgumentTakesKeepsCapabilities)
   }
 }
 
-TEST_F(IftypeTest, TypeParamOutsideTheConditionKeepsItsCapabilities)
+TEST_F(IftypeTest, ValueInABranchThatNothingTakesFitsAnyType)
 {
-  // Nothing takes the branch, and that doesn't make B a val.
-  const char* src =
-    "class Foo\n"
-    "primitive P\n"
-    "  fun f[Z: Foo #read, B: Foo #send](b: B) =>\n"
-    "    iftype Z <: (Foo ref | Foo tag) then\n"
-    "      iftype B <: Z then let v: Foo val = b end\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) => None\n";
-  TEST_ERROR(src, "right side must be a subtype of left side");
+  // It fits a Foo val, but that doesn't make B a val.
+  const char* cases[][2] =
+  {
+    {"let v: Foo val = b", NULL},
+    {"b.on_val()", "receiver type is not a subtype of target type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class Foo\n"
+      "  fun val on_val() => None\n"
+      "primitive P\n"
+      "  fun f[Z: Foo #read, B: Foo #send](b: B) =>\n"
+      "    iftype Z <: (Foo ref | Foo tag) then\n"
+      "      iftype B <: Z then ") + c[0] + " end\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c[1] == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), c[1]);
+    }
+  }
 }
 
 TEST_F(IftypeTest, LiteralInAGuardedMethod)
@@ -17687,13 +17722,13 @@ TEST_F(IftypeTest, OrGuardOnTypeParamsThatLeadToEachOther)
 {
   // The bounds that the iftypes give A and B lead back to the guard, so a check
   // that starts again for each clause would never end. No A is a C1 and a Bag,
-  // so no clause can hold.
+  // so no clause can hold, and there is no value.
   std::string src = or_guard_program("A: Any #any, B: A", "(b: Bag[A])",
     "A <: C1 ref or A <: C2 ref",
     "iftype A <: B then iftype A <: Bag[B] ref then "
       "let x: (Bag[C1] | Bag[C2]) = b end end");
 
-  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+  TEST_COMPILE(src.c_str());
 }
 
 
@@ -17785,12 +17820,11 @@ TEST_F(IftypeTest, OrGuardClauseThatTheConstraintRulesOut)
     {"A: (C1 val | C2 val)", "A <: C2 val or A <: C1 val",
       "let x: Bag[C1 val] = b", false},
 
-    // No clause is left. The body is still checked, as it is with one clause
-    // that can't hold.
+    // No clause is left, so there is no value.
     {"A: (C1 val | C2 val)", "A <: C3 val or A <: C1 ref",
-      "let x: Bag[C1 val] = b", false},
+      "let x: Bag[C1 val] = b", true},
     {"A: Any val", "A <: C1 val or A <: C2 val",
-      "iftype A <: C3 val then let x: Bag[C1 val] = b end", false},
+      "iftype A <: C3 val then let x: Bag[C1 val] = b end", true},
 
     // With an A that's a C1 iso, A! is a C1 tag.
     {"A: Any #send", "A! <: C1 tag or A <: C2 val", "let x: Bag[C2 val] = b",

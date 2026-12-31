@@ -8749,7 +8749,7 @@ TEST_F(ViewpointOriginTest, DeferredNoneReturnAndConstructorRef)
       "  fun f(): U->None =>\n"
       "    let y: U32 = 1\n"
       "class BadImplNoneU[U: (Key val & Boxed val)] is TNoneU[U]\n",
-      "function body isn't the result type"
+      "the left side is undefined but its value is used"
     },
     {
       "class Key\n"
@@ -8759,7 +8759,7 @@ TEST_F(ViewpointOriginTest, DeferredNoneReturnAndConstructorRef)
       "  fun f(): ViewNone[U] =>\n"
       "    let y: U32 = 1\n"
       "class BadImplViewNoneU[U: (Key val & Boxed val)] is TViewNoneU[U]\n",
-      "function body isn't the result type"
+      "the left side is undefined but its value is used"
     },
     {
       "class Key\n"
@@ -8767,7 +8767,7 @@ TEST_F(ViewpointOriginTest, DeferredNoneReturnAndConstructorRef)
       "primitive P\n"
       "  fun f[U: (Key val & Boxed val)](): U->None =>\n"
       "    let y: U8 = 1\n",
-      "function body isn't the result type"
+      "the left side is undefined but its value is used"
     },
     {
       "class Key\n"
@@ -8776,7 +8776,7 @@ TEST_F(ViewpointOriginTest, DeferredNoneReturnAndConstructorRef)
       "primitive P\n"
       "  fun f[U: (Key val & Boxed val)](): Id[U->None] =>\n"
       "    let y: U8 = 1\n",
-      "function body isn't the result type"
+      "the left side is undefined but its value is used"
     },
     {
       "class Key\n"
@@ -8784,7 +8784,7 @@ TEST_F(ViewpointOriginTest, DeferredNoneReturnAndConstructorRef)
       "class C\n"
       "  fun box f[U: (Key val & Boxed val)](): this->U->None =>\n"
       "    let y: U8 = 1\n",
-      "function body isn't the result type"
+      "the left side is undefined but its value is used"
     },
     {
       "trait TParam[X]\n"
@@ -9473,13 +9473,14 @@ TEST_F(ViewpointOriginTest, CapsetOverLimitSetsSatUndecidedAndBlocksSimplify)
     guard_constraint_capset_unsat((ast_t*)ast_data(d_tp), &opt));
   EXPECT_EQ(TK_ARROW, ast_id(type_of("d_view")));
 
-  std::string bad_src = decls +
+  std::string no_value_src = decls +
     "primitive P\n"
-    "  fun bad[D: (C val & " + big + ")](): D->Foo ref => Foo\n";
+    "  fun f[D: (C val & " + big + ")](): D->Foo ref => Foo\n";
 
   TearDown();
   SetUp();
-  TEST_ERRORS_1(bad_src.c_str(), "function body isn't the result type");
+  // C doesn't provide K30 or K31, so nothing fits D and there is no value.
+  TEST_COMPILE(no_value_src.c_str());
 }
 
 TEST_F(ViewpointOriginTest, DeferredCompoundRightArrowSpineReReduced)

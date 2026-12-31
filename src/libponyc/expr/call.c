@@ -1413,24 +1413,18 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
     (is_bare ? CONTROL_FIT_BARE_MEMBER : CONTROL_FIT_MEMBER) :
     (is_bare ? CONTROL_FIT_BARE : CONTROL_FIT_NORMAL);
 
-  if(retype_control)
-  {
-    control_value_fit_t res = control_retype_to_fit_ex(opt, arg, *required,
-      fit, false, errorf);
-
-    if(res == CONTROL_VALUE_FIT_OK)
-      return ARG_FIT_OK;
-
-    return (res == CONTROL_VALUE_FIT_ERROR) ? ARG_FIT_ERROR : ARG_FIT_NONE;
-  }
-
-  control_value_fit_t res = iftype_fits_ex(opt, arg, *required, fit, false,
-    errorf);
+  control_value_fit_t res = retype_control ?
+    control_retype_to_fit_ex(opt, arg, *required, fit, false, errorf) :
+    iftype_fits_ex(opt, arg, *required, fit, false, errorf);
 
   if(res == CONTROL_VALUE_FIT_OK)
-    return ARG_FIT_IFTYPE_UNRETYPED;
+    return retype_control ? ARG_FIT_OK : ARG_FIT_IFTYPE_UNRETYPED;
 
-  return (res == CONTROL_VALUE_FIT_ERROR) ? ARG_FIT_ERROR : ARG_FIT_NONE;
+  if(res == CONTROL_VALUE_FIT_ERROR)
+    return ARG_FIT_ERROR;
+
+  return (!no_own_type && value_fits_by_constraints(opt, arg, ast_type(arg),
+    *required, errorf)) ? ARG_FIT_OK : ARG_FIT_NONE;
 }
 
 // Whether an alias of a value of type `type` fits in `need`.
@@ -1443,6 +1437,33 @@ static bool alias_fits(pass_opt_t* opt, ast_t* type, ast_t* need)
     ast_free_unattached(aliased);
 
   return ok;
+}
+
+// Whether the field in which a partial application stores `arg` has the type of
+// the parameter instead of the argument's own type. `type` is the type of the
+// argument, and `own` the type that the field would have for it, or NULL if the
+// lambda's class can't have such a field. The parameter's type is `inside`
+// where the call is, and `written` in the lambda's class. `narrowed` is whether
+// `inside` names a type parameter that an enclosing iftype narrows, and the
+// argument's type isn't over a limit.
+//
+// It does in three cases:
+// - `arg` is an iftype whose own type wasn't valid, but that waited for a type
+//   argument, or whose branches fit its declared target or each of the types
+//   that a union's members take.
+// - It is `narrowed`, and either the lambda's class can't name the argument's
+//   type or a read of that field wouldn't fit in the parameter outside the
+//   iftype.
+// - The argument only fits because of what the constraints of its type
+//   parameters say together. The lambda's class only has the type parameters
+//   that it names, so the argument might not fit there.
+static bool field_takes_param_type(pass_opt_t* opt, ast_t* arg, ast_t* type,
+  ast_t* own, ast_t* inside, ast_t* written, bool narrowed)
+{
+  return iftype_used_declared_target(arg) ||
+    (narrowed && ((own == NULL) || !alias_fits(opt, own, written))) ||
+    ((own != NULL) && !alias_fits(opt, own, inside) &&
+      (fits_by_constraints(type, inside, arg, NULL, opt) == GUARD_REL_YES));
 }
 
 // Whether `arg`, which arg_fits_param_impl rejects, would pass if it were
@@ -1465,19 +1486,18 @@ static bool consumed_arg_fits(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
   } else if(ok) {
     ast_t* consumed = consumed_value_type(opt, arg, member ? NULL : required);
     ok = (consumed != NULL) &&
-      value_type_fits(consumed, required, is_bare, NULL, opt);
+      (value_type_fits(consumed, required, is_bare, NULL, opt) ||
+      value_fits_by_constraints(opt, arg, consumed, required, NULL));
 
     if(ok && partial)
     {
       ast_t* field = captured_value_type(opt, consumed, arg, NULL);
-      ok = (field != NULL) && !is_typecheck_error(field) &&
-        alias_fits(opt, field, required);
+      ast_t* own = is_typecheck_error(field) ? NULL : field;
+      bool narrowed = typeparam_names_enclosing_narrowing(p_type, arg);
+      ast_t* kept = field_takes_param_type(opt, arg, consumed, own, p_type,
+        p_type, narrowed) ? p_type : own;
+      ok = (kept != NULL) && alias_fits(opt, kept, required);
       ast_free_unattached(field);
-
-      // plan_partial_capture can also give the field the parameter's type.
-      if(!ok && (iftype_used_declared_target(arg) ||
-        typeparam_names_enclosing_narrowing(p_type, arg)))
-        ok = alias_fits(opt, p_type, required);
     }
 
     ast_free_unattached(consumed);
@@ -6865,17 +6885,9 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 // Returns whether a box apply method can pass the argument to a parameter of
 // type `need`, which is NULL if apply can't be box.
 //
-// The field has the argument's own type, with two exceptions:
-// - `arg` is an iftype whose own type wasn't valid, but that waited for a type
-//   argument, or whose branches fit its declared target or each of the types
-//   that a union's members take; or
-// - `inside` names a type parameter that an enclosing iftype narrows, the
-//   argument's type isn't over a limit, and either the lambda's class can't
-//   name that type or a read of that field wouldn't fit in the parameter
-//   outside the iftype.
-// In either case the field has the type `written`, and `field_type` is set to
-// a copy of it. It is set to TK_NONE otherwise, and the capture gets its type
-// from the argument, or reports that the type is too large.
+// If field_takes_param_type, the field has the type `written`, and `field_type`
+// is set to a copy of it. It is set to TK_NONE otherwise, and the capture gets
+// its type from the argument, or reports that the type is too large.
 //
 // Reports an error and sets `failed` if the field needs the type `written`, and
 // `written` isn't valid because the types that a union's members take can't be
@@ -6888,9 +6900,8 @@ static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
   ast_t* own = partial_field_type(opt, ast_type(arg), ast, receivers,
     &too_large);
   bool narrowed = typeparam_names_enclosing_narrowing(inside, ast);
-  bool takes_param_type = iftype_used_declared_target(arg) ||
-    (narrowed && (too_large == NULL) &&
-      ((own == NULL) || !alias_fits(opt, own, written)));
+  bool takes_param_type = field_takes_param_type(opt, arg, ast_type(arg), own,
+    inside, written, narrowed && (too_large == NULL));
   ast_t* field = takes_param_type ? written : own;
   bool fits_box = (need != NULL) && (field != NULL) &&
     box_apply_read_fits(opt, field, need, receivers);

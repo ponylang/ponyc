@@ -1317,3 +1317,144 @@ class val IG48EmpR2
   let _n: U64 = 8
   fun f[A: IG48EmpC, B: IG48EmpD, X: (A & B)](): U8 => 0
   fun g(): U8 => _n.u8()
+
+class IG49Box[A]
+
+class IG49Cell
+  var n: U8 = 7
+
+type IG49Op is ((U8, String) | (None, String) | None)
+
+primitive IG49Show
+  fun apply(x: (U8 | None)): String =>
+    match \exhaustive\ x
+    | let u: U8 => u.string()
+    | None => "None"
+    end
+
+  fun op(x: IG49Op): String =>
+    match \exhaustive\ x
+    | (let u: U8, let s: String) => u.string() + s
+    | (None, let s: String) => "None" + s
+    | None => "None"
+    end
+
+primitive IG49Fits
+  // The constraint of B says what A is.
+  fun local[A: Any val, B: (IG49Box[A] & IG49Box[U8])](a: A): String =>
+    let x: U8 = a
+    x.string()
+
+  fun argument[A: Any val, B: (IG49Box[A] & IG49Box[U8])](a: A): String =>
+    IG49Show(a)
+
+  fun result[A: Any val, B: IG49Box[A]](a: A, other: U8): U8 =>
+    iftype B <: IG49Box[U8] then a else other end
+
+  fun as_target[A: Any val, B: (IG49Box[A] & IG49Box[(U8 | None)])](u: U8): A =>
+    u
+
+  fun object_written[A, B: (IG49Box[A] & IG49Box[IG49Cell ref])](a: A): U8 =>
+    let x: IG49Cell ref = consume a
+    x.n = x.n + 1
+    x.n
+
+  fun tuple[A: Any val, B: (IG49Box[A] & IG49Box[(U8, U8)])](a: A): String =>
+    let x: (((U8 | None), U8) | None) = a
+    match x
+    | (let p: (U8 | None), let q: U8) => IG49Show(p) + "/" + q.string()
+    else
+      "none"
+    end
+
+  // The literal has a tuple where the target has a union.
+  fun tuple_literal[A: Any val, B: (IG49Box[A] & IG49Box[IG49Op])](u: U8): String =>
+    let x: ((String, A) | None) = ("x", (u, "s"))
+    try
+      (_, let y) = x as (String, A)
+      IG49Show.op(y)
+    else
+      "bad"
+    end
+
+  fun partial[A: Any val, B: (IG49Box[A] & IG49Box[U8])](a: A): U8 =>
+    let p = this~_sum(a)
+    p(1)
+
+  fun _sum(x: U8, y: U8): U8 => x + y
+
+  // An A in the literal is a tuple that has another layout in the target.
+  fun tuple_in_literal[A: Any val, B: (IG49Box[A] & IG49Box[(U8, String)])](
+    a: A)
+    : String
+  =>
+    let x: (IG49Op, U8) = (a, 1)
+    IG49Show.op(x._1) + x._2.string()
+
+  // One part fits because of B, and the other one is a U8 or a None.
+  fun union[A: Any val, B: (IG49Box[A] & IG49Box[U8])](
+    a: (A | None),
+    b: (None | A))
+    : String
+  =>
+    let x: (U8 | None) = a
+    let y: (None | U8) = b
+    IG49Show(x) + "/" + IG49Show(y)
+
+  fun array[A: Any val, B: (IG49Box[A] & IG49Box[U8])](a: A): String =>
+    let xs = [as (U8 | None): None; a]
+    try IG49Show(xs(0)?) + "/" + IG49Show(xs(1)?) else "bad" end
+
+  fun default[A: Any val, B: (IG49Box[A] & IG49Box[(U8 | None)])](
+    a: A = U8(13))
+    : String
+  =>
+    IG49Show(a)
+
+  fun control[A: Any val, B: (IG49Box[A] & IG49Box[U8])](
+    a: A,
+    c: U8)
+    : String
+  =>
+    let w: (U8 | None) = while true do break a else None end
+    let t: (U8 | None) = try if c == 0 then error end; a else None end
+    let m: (U8 | None) = match c | 0 => a else None end
+    IG49Show(w) + "/" + IG49Show(t) + "/" + IG49Show(m)
+
+  // The type parameters are the same, and only the constraint of K has a type.
+  fun to_equal[A: Any val, K: U8, B: (IG49Box[K] & IG49Box[A])](u: U8): A =>
+    u
+
+  // No A is a String and a U8.
+  fun no_value[A: String](a: A): String =>
+    iftype A <: U8 then
+      let b: Bool = a
+      b.string()
+    else
+      a
+    end
+
+primitive IG49Run
+  fun apply(out: _SyncOut) =>
+    let name = "value-fits-because-of-another-type-parameter"
+    out.push(name, IG49Fits.local[U8, IG49Box[U8]](1))
+    out.push(name, IG49Fits.argument[U8, IG49Box[U8]](2))
+    out.push(name, IG49Fits.result[U8, IG49Box[U8]](3, 0).string())
+    out.push(name, IG49Fits.result[U16, IG49Box[U16]](3, 4).string())
+    out.push(name,
+      IG49Show(IG49Fits.as_target[(U8 | None), IG49Box[(U8 | None)]](5)))
+    out.push(name,
+      IG49Fits.object_written[IG49Cell ref, IG49Box[IG49Cell ref]](IG49Cell).string())
+    out.push(name, IG49Fits.tuple[(U8, U8), IG49Box[(U8, U8)]]((6, 7)))
+    out.push(name, IG49Fits.tuple_literal[IG49Op, IG49Box[IG49Op]](8))
+    out.push(name, IG49Fits.partial[U8, IG49Box[U8]](9).string())
+    out.push(name, IG49Fits.no_value[String]("text"))
+    out.push(name,
+      IG49Fits.tuple_in_literal[(U8, String), IG49Box[(U8, String)]]((11, "t")))
+    out.push(name, IG49Fits.union[U8, IG49Box[U8]](12, None))
+    out.push(name, IG49Fits.union[U8, IG49Box[U8]](None, 12))
+    out.push(name, IG49Fits.array[U8, IG49Box[U8]](12))
+    out.push(name, IG49Fits.default[(U8 | None), IG49Box[(U8 | None)]]())
+    out.push(name, IG49Fits.control[U8, IG49Box[U8]](14, 0))
+    out.push(name, IG49Fits.control[U8, IG49Box[U8]](14, 1))
+    out.push(name, IG49Fits.to_equal[U8, U8, IG49Box[U8]](15).string())
