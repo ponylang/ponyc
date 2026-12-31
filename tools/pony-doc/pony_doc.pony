@@ -18,6 +18,45 @@ number.
    parameters, and source locations.
 5. **Generation** — pass the IR to the selected backend.
 
+**Library documentation:**
+
+Use `--corral-dir DIR` to read `DIR/corral.json`. Run pony-doc with the
+same module search paths as your build. For example, after you fetch
+dependencies, run `corral run -- pony-doc --corral-dir . fruit`. Only
+packages in the manifest that the compiler loads count as local.
+Without a manifest option, the target directory and its subdirectories
+count as local. The usual exclusions for imported modules named `test`
+or `builtin_test` still apply. Use relative paths with forward slashes
+in `packages`. Each directory name can contain ASCII letters, digits,
+dots, hyphens and underscores.
+
+* `--external include` generates local pages for imports. This is the
+  default without `--corral-dir`.
+* `--external link` links to the standard library and, with `--corral-dir`,
+  to published dependencies.
+  This is the default for MkDocs and Starlight with `--corral-dir`. Info
+  does not support this mode.
+* `--external omit` shows external type names as text. This is the default
+  for Info with `--corral-dir`.
+
+For link and omit, use a fresh MkDocs output directory. MkDocs publishes
+all files under `docs/`, including pages from previous runs.
+
+The web backends use the project's optional `info.documentation_url` as
+the site URL. In link mode with `--corral-dir`, pony-doc reads the same
+field in each `_corral/*/corral.json`. Use an HTTP or HTTPS URL with a
+DNS name or IPv4 address and no credentials, query or fragment.
+Percent-encode path characters other than ASCII letters, digits and
+`/-_.~:`. For example, write `+` as `%2B`.
+If the URL is missing or the published page name is ambiguous,
+pony-doc shows the type name as text. External links use page names made
+of ASCII letters, digits, hyphens and underscores.
+
+For simple inline Markdown links in docstrings, use the filenames from
+a run without `--external` or `--corral-dir`. For example, write
+`[UnitTest.set_up](pony_test-UnitTest.md#set_up)`. Both web backends
+adjust these links when filtering changes the page names.
+
 **Backends:**
 
 *MkDocs* (`--backend mkdocs`, default) — writes a directory tree ready for
@@ -40,9 +79,8 @@ number.
 later. Use `npm run dev` for a local preview or `npm run build` to write
 the site to `dist/`. Only the site build and preview need Node.js.
 
-Link to another type in a docstring with its Markdown filename, for example
-`[UnitTest.set_up](pony_test-UnitTest.md#set_up)`. Astro resolves links to
-pages in the site at build time. When you regenerate the project, `pony-doc`
+Astro resolves links to pages in the site at build time.
+When you regenerate the project, `pony-doc`
 overwrites its configuration and current pages. It leaves old files on disk.
 Publish only `dist/`. Source pages show entire files, including private
 declarations.

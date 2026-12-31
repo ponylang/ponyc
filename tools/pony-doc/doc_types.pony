@@ -5,10 +5,23 @@ class val DocProgram
   """
   let name: String
   let modules: Array[DocModule] val
+  let _context: (_Library | None)
 
   new val create(name': String, modules': Array[DocModule] val) =>
+    _context = None
     name = name'
     modules = modules'
+
+  new val _library(
+    name': String,
+    modules': Array[DocModule] val,
+    project: _Library)
+  =>
+    _context = project
+    name = name'
+    modules = modules'
+
+  fun _project(): (_Library | None) => _context
 
 class val DocModule
   """

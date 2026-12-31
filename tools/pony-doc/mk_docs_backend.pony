@@ -8,6 +8,15 @@ primitive MkDocsBackend is Backend
   Generates mkdocs.yml configuration, module index pages, entity type pages,
   source code pages, and theme assets.
   """
+  fun capabilities(): Array[BackendCapability] val =>
+    """
+    The site can include, link to or omit external modules.
+    """
+    [ExternalInclude; ExternalLink; ExternalOmit]
+
+  fun _docs_dir(output: FilePath, name: String): FilePath ? =>
+    output.join(name + "-docs")?.join("docs")?
+
   fun generate(
     program: DocProgram box,
     output_dir: FilePath,
@@ -21,7 +30,7 @@ primitive MkDocsBackend is Backend
     let base_name: String val = program.name + "-docs"
     let base_dir = output_dir.join(base_name)?
     base_dir.mkdir()
-    let docs_dir = base_dir.join("docs")?
+    let docs_dir = _docs_dir(output_dir, program.name)?
     docs_dir.mkdir()
     let src_dir = docs_dir.join("src")?
     src_dir.mkdir()
@@ -122,7 +131,7 @@ primitive MkDocsBackend is Backend
     end
 
     // Write mkdocs.yml
-    _write_mkdocs_yml(base_dir, program.name, consume nav)?
+    _write_mkdocs_yml(base_dir, program.name, consume nav, program._project())?
 
     // Write index.md (home page)
     _write_home_page(docs_dir, consume home_links)?
@@ -133,7 +142,8 @@ primitive MkDocsBackend is Backend
   fun _write_mkdocs_yml(
     base_dir: FilePath,
     site_name: String,
-    nav_entries: String val)
+    nav_entries: String val,
+    project: (_Library | None))
     ?
   =>
     """
@@ -142,6 +152,12 @@ primitive MkDocsBackend is Backend
     let content = recover iso String(2048) end
     content.append("site_name: ")
     content.append(site_name)
+    match project
+    | let lib: _Library =>
+      match lib.site
+      | let url: String => content.append("\nsite_url: " + url)
+      end
+    end
     content.append("\ntheme:\n")
     content.append("  name: material\n")
     content.append("  logo: assets/logo.png\n")

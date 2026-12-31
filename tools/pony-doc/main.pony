@@ -28,6 +28,12 @@ actor Main
               "output",
               "Output directory"
               where short' = 'o', default' = ".")?
+            OptionSpec.string_seq(
+              "external",
+              "External modules: include (default), link, or omit")?
+            OptionSpec.string_seq(
+              "corral-dir",
+              "Read DIR/corral.json. Defaults to link for web, omit for Info")?
             OptionSpec.string(
               "backend",
               "Output backend: mkdocs, starlight, or info"
@@ -97,21 +103,101 @@ actor Main
 
     // Build module search paths
     let argv0 = try env.args(0)? else "" end
-    let module_paths = _build_module_paths(env.vars, argv0)
+    let installation = _installation_paths(argv0)
+    let module_paths = _build_module_paths(env.vars, installation)
 
     // Compile the target module
     let file_auth = FileAuth(env.root)
     let target_fp = FilePath(file_auth, target_dir)
+
+    let corral =
+      try _single(cmd.option("corral-dir"))?
+      else
+        env.err.print("error: --corral-dir requires one nonempty directory")
+        env.exitcode(1)
+        return
+      end
+    let policy =
+      try _single(cmd.option("external"))?
+      else
+        env.err.print("error: --external requires one nonempty mode")
+        env.exitcode(1)
+        return
+      end
+    let capabilities = backend.capabilities()
+    let external: BackendCapability =
+      match policy
+      | "" if corral == "" => ExternalInclude
+      | "" if capabilities.contains(ExternalLink) => ExternalLink
+      | "" => ExternalOmit
+      | "link" => ExternalLink
+      | "include" => ExternalInclude
+      | "omit" => ExternalOmit
+      else
+        env.err.print("error: --external must be link, include, or omit")
+        env.exitcode(1)
+        return
+      end
+    if not capabilities.contains(external) then
+      env.err.print(
+        "error: --backend " + backend_name + " does not support --external " +
+          policy)
+      env.exitcode(1)
+      return
+    end
+    let project =
+      if corral != "" then
+        let dir = FilePath(file_auth, corral)
+        match \exhaustive\ _Corral(dir, installation, external)
+        | let message: String =>
+          env.err.print("error: " + message)
+          env.exitcode(1)
+          return
+        | let p: _Project => p
+        end
+      elseif external isnt ExternalInclude then
+        try
+          _Project.directory(
+            target_fp.canonical()?.path, installation, external is ExternalLink)
+        else
+          env.err.print("error: cannot open module directory " + target_dir)
+          env.exitcode(1)
+          return
+        end
+      end
 
     match \exhaustive\ ast.Compiler.compile(
       target_fp where module_search_paths = module_paths,
       limit = ast.PassTraits)
     | let program: ast.Program val =>
       // Extract documentation IR
-      let doc_program = Extractor(program, include_private)
+      let doc_program = Extractor._extract(program, include_private, project)
+      let output_fp = FilePath(file_auth, output_dir_path)
+      if project isnt None then
+        if doc_program.modules.size() == 0 then
+          env.err.print("error: no loaded packages listed in corral.json")
+          env.exitcode(1)
+          return
+        end
+        if (backend_name == "mkdocs") and (external isnt ExternalInclude) then
+          let path =
+            try MkDocsBackend._docs_dir(output_fp, doc_program.name)?
+            else
+              env.err.print("error: invalid MkDocs output directory")
+              env.exitcode(1)
+              return
+            end
+          if path.exists() then
+            env.err.print(
+              "error: " + path.path + " already exists. Use a fresh output " +
+              "directory to avoid publishing old pages with MkDocs.")
+            env.exitcode(1)
+            return
+          end
+        end
+      end
 
       // Generate output
-      let output_fp = FilePath(file_auth, output_dir_path)
       try
         backend.generate(doc_program, output_fp, include_private)?
         match backend_name
@@ -143,34 +229,35 @@ actor Main
   fun @runtime_override_defaults(rto: RuntimeOptions) =>
     @use_compiler_stack_size()
 
-  fun _build_module_paths(
-    vars: (Array[String val] val | None),
-    argv0: String val)
-    : Array[String val] val
-  =>
-    """
-    Build the module search path list for AST compilation.
+  fun _single(option: Option): String ? =>
+    // A string option with an empty default loses the distinction between
+    // an omitted argument and an empty argument from a shell variable.
+    let values = option.string_seq()
+    if values.size() == 0 then return "" end
+    if (values.size() != 1) or (values(0)? == "") then error end
+    values(0)?
 
-    Installation paths come first (pony-doc is co-installed with ponyc,
-    so the standard library is at `../packages` or `../../packages`
-    relative to the executable). PONYPATH entries follow.
-    """
-    // Extract PONYPATH entries before the recover block
-    let pony_paths = _get_ponypath_entries(vars)
-
+  fun _installation_paths(argv0: String): Array[String] val =>
     recover val
-      let paths = Array[String val]
-      // Installation paths first
+      let paths = Array[String]
       match _find_exe_directory(argv0)
-      | let dir: String val =>
+      | let dir: String =>
         paths.push(Path.join(dir, "../packages"))
         paths.push(Path.join(dir, "../../packages"))
       end
-      // Then PONYPATH
-      for p in pony_paths.values() do
-        paths.push(p)
-      end
       paths
+    end
+
+  fun _build_module_paths(
+    vars: (Array[String val] val | None),
+    installation: Array[String] val)
+    : Array[String] val
+  =>
+    let extra = _get_ponypath_entries(vars)
+    recover val
+      Array[String]
+        .> concat(installation.values())
+        .> concat(extra.values())
     end
 
   fun _get_ponypath_entries(

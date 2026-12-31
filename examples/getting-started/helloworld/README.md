@@ -56,3 +56,13 @@ npm run dev
 ```
 
 Open the local URL that Astro prints. Select the `helloworld` module. Follow `Main.create` to the constructor, then follow its source link to the line that declares it.
+
+## Link to the standard library
+
+Run this command in the directory that contains `main.pony`. Use a fresh output directory.
+
+```sh
+pony-doc --external link -o api .
+```
+
+Open `api/helloworld-docs/docs/helloworld-Main.md`. The link for the constructor's `Env` parameter goes to the standard library site. To generate a local page for `Env` instead, use `--external include`.
