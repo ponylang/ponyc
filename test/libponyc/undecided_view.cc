@@ -333,33 +333,26 @@ TEST_F(UndecidedViewTest, LargeAliasesCompile)
 
 TEST_F(UndecidedViewTest, RecursiveAliasWithManyOrders)
 {
-  // R expands to itself with its arguments in every order, which is far too many
-  // to go through.
-  const std::string r =
-    "type R[A, B, C, D, E, F, G, H, I, J] is (Boxed[A] |\n"
-    "  Array[R[B, C, D, E, F, G, H, I, J, A]] |\n"
-    "  Array[R[B, A, C, D, E, F, G, H, I, J]])\n";
-  const std::string args =
-    ", U8, U16, U32, U64, U128, USize, ULong, I8, I16]";
-  DO(compiles(prelude + r +
-    "class K[W: " BOTH ", U: Any #read]\n"
-    "  fun g(x: (R[this->U" + args + " | W)) => None\n"));
-  DO(errors_at_marks(prelude + r +
-    "class K[W: " BOTH "]\n"
-    "  fun g(x: " E "R[this->W" + args + ") => None\n"));
-
-  // These change the capability of the argument.
-  for(const char* leaf : {"Boxed[A tag]", "Boxed[box->A]"})
+  // R expands to itself with its arguments in every order.
+  for(const char* leaf : {"Boxed[A]", "Boxed[A tag]", "Boxed[box->A]"})
   {
+    // The compiler can go through 120 orders. U is decided, and W has no
+    // `this->`.
     DO(compiles(prelude + std::string("type R[A: Any #any, B: Any #any, ") +
-      "C: Any #any, D: Any #any, E: Any #any, F: Any #any, G: Any #any, "
-      "H: Any #any] is (" + leaf + " |\n"
-      "  Array[R[B, C, D, E, F, G, H, A]] |\n"
-      "  Array[R[B, A, C, D, E, F, G, H]])\n"
-      "class K[W: " BOTH ", U: Any #read]\n"
-      "  fun g(x: (R[this->U, U8, U16, U32, U64, U128, USize, ULong] | W))"
-      " => None\n"));
+      "D: Any #any, E: Any #any, F: Any #any] is (" + leaf + " |\n"
+      "  Array[R[B, D, E, F, A]] | Array[R[B, A, D, E, F]])\n"
+      "class C[W: " BOTH ", U: Any #read]\n"
+      "  fun g(x: (R[this->U, U8, U16, U32, U64] | W)) => None\n"));
   }
+
+  // 40,320 orders are too many.
+  DO(errors_at_marks(prelude + std::string(
+    "type R[A, B, D, E, F, G, H, I] is (Boxed[A] |\n"
+    "  Array[R[B, D, E, F, G, H, I, A]] |\n"
+    "  Array[R[B, A, D, E, F, G, H, I]])\n"
+    "class C[W: " BOTH ", U: Any #read]\n"
+    "  fun g(x: (R[this->U, U8, U16, U32, U64, U128, USize, ULong] " E "| W))"
+    " => None\n")));
 }
 
 

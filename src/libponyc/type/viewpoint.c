@@ -16029,8 +16029,8 @@ static bool view_is_undecided(ast_t* type, pass_opt_t* opt)
 
 // A recursive alias can expand to itself with its arguments in every order, so
 // the number of types to look at can be the factorial of the number of
-// arguments. A viewpoint past this many of them gets no error.
-#define MAX_UNDECIDED_UNFOLDS 1024
+// arguments. A type that needs more than this many of them is an error.
+#define MAX_UNDECIDED_UNFOLDS 8192
 
 typedef struct undecided_walk_t
 {
@@ -16038,10 +16038,12 @@ typedef struct undecided_walk_t
   // What the aliases expand to. `seen` uses these.
   astlist_t* unfolded;
   size_t unfold_count;
+  bool over_limit;
 } undecided_walk_t;
 
 // Whether an alias in `type` expands to a type that has an undecided viewpoint
-// through `this`.
+// through `this`. Also returns true, and sets `over_limit`, if there are too
+// many types to look at.
 static bool alias_is_undecided(ast_t* type, undecided_walk_t* w,
   pass_opt_t* opt)
 {
@@ -16069,7 +16071,10 @@ static bool alias_is_undecided(ast_t* type, undecided_walk_t* w,
   alias_memo_add(&w->seen, type, NULL);
 
   if(w->unfold_count == MAX_UNDECIDED_UNFOLDS)
-    return false;
+  {
+    w->over_limit = true;
+    return true;
+  }
 
   ast_t* unfolded = typealias_unfold_nested(type);
 
@@ -16120,10 +16125,10 @@ bool viewpoint_report_undecided(pass_opt_t* opt, ast_t* pos, ast_t* type)
     return false;
 
   bool undecided = view_is_undecided(type, opt);
+  undecided_walk_t w = {NULL, NULL, 0, false};
 
   if(!undecided)
   {
-    undecided_walk_t w = {NULL, NULL, 0};
     undecided = alias_is_undecided(type, &w, opt);
     alias_memo_free(w.seen);
 
@@ -16138,10 +16143,18 @@ bool viewpoint_report_undecided(pass_opt_t* opt, ast_t* pos, ast_t* type)
     ast_error(opt->check.errors, pos,
       "can't determine whether 'this->' can be removed from the type %s",
       ast_print_type(type, opt->strtab));
-    ast_error_continue(opt->check.errors, pos,
-      "a check of the constraints on its type parameters stopped before it "
-      "decided. If an iftype applies here, its condition is one of those "
-      "constraints");
+
+    if(w.over_limit)
+    {
+      ast_error_continue(opt->check.errors, pos,
+        "the type aliases in it expand to more than %d types",
+        MAX_UNDECIDED_UNFOLDS);
+    } else {
+      ast_error_continue(opt->check.errors, pos,
+        "a check of the constraints on its type parameters stopped before it "
+        "decided. If an iftype applies here, its condition is one of those "
+        "constraints");
+    }
   }
 
   return undecided;
