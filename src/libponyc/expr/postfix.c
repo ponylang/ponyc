@@ -15,6 +15,7 @@
 #include "../type/lookup.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "../type/union_fold.h"
 #include "../type/subtype.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -1026,7 +1027,7 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
 
   // The method or field is looked up in the type of a value. That can turn a
   // union of equivalent tuples into one tuple.
-  ast_t* folded = fold_as_value(type, opt);
+  ast_t* folded = fold_as_value(type, NULL, opt);
 
   if(folded == type)
     return member_access(opt, ast);
@@ -1046,7 +1047,7 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   // The receiver of a chain is also its result, so it keeps the members of the
   // type that is stated for it.
   ast_free_unattached(folded);
-  ast_t* held = fold_as_held(type, opt);
+  ast_t* held = fold_as_held(type, NULL, opt);
 
   if(held != type)
     ast_settype(left, held);

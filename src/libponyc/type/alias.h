@@ -25,6 +25,12 @@ PONY_EXTERN_C_BEGIN
 // `!` or with neither, that unfolds to the type it becomes.
 ast_t* alias(ast_t* type, pass_opt_t* opt);
 
+// The type of an alias of a value of `type` in a place that holds it, such as a
+// local without a written type: `C val` for `(C iso^ | C val)`, because a value
+// of that type is a `C val`, and not `(C iso | C val)`. Same return ownership
+// and NULL contract as `alias`.
+ast_t* alias_held(ast_t* type, pass_opt_t* opt);
+
 // Alias non-ephemeral components of a type while keeping ephemeral components
 // ephemeral. Same return ownership, NULL contract and treatment of nested
 // types as `alias`.
@@ -82,9 +88,9 @@ bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
  * trn^, an intersection containing iso^, trn^, #send^, or #any^, or an arrow
  * that can be iso^ or trn^. When allow_ephemeral is true, preserves
  * already-ephemeral capabilities.
- * Without allow_ephemeral, the type has to hold a value, so members of a union
- * that a value doesn't need (see folds_as_value) don't make it NULL. A
- * `(C iso^ | C iso)` is a `C iso`.
+ * Without allow_ephemeral, the type has to hold a value, so a member of a union
+ * that fold_as_held leaves out doesn't make it NULL. A `(C iso^ | C val)` is a
+ * `C val`.
  * The members of a union nested in a union become members of the outer union.
  * If the nested union is written as an alias and the same alias repeats, its
  * members are added once. If different aliases add the same member,
@@ -117,7 +123,7 @@ ast_t* consume_type_checked(ast_t* type, token_id cap, bool allow_ephemeral,
  * false does, and also return NULL for a type that is `iso^` or `trn^` for
  * some type arguments or receiver, or for a union, intersection or tuple with
  * such a member, such as `A^` or `(A^ | None)` for `A: #send`. Members of a
- * union that a value doesn't need still don't count. Use for positions that
+ * union that fold_as_held leaves out still don't count. Use for positions that
  * can't hold an ephemeral type.
  */
 ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt);
@@ -212,9 +218,15 @@ bool is_type_sendable(ast_t* type, pass_opt_t* opt);
 /**
  * Whether every value of `type` can be sent to another actor. A value of
  * `(C ref | C tag)` is a `C tag`, so it can. This compares types, so it needs
- * the traits pass.
+ * the traits pass. False if ponyc can't decide.
  */
 bool sendable(ast_t* type, pass_opt_t* opt);
+
+/**
+ * As sendable, but GUARD_REL_INDETERMINATE if the answer depends on a subtype
+ * check that ponyc can't decide.
+ */
+guard_rel_t sendable_3val(ast_t* type, pass_opt_t* opt);
 
 /**
  * Apply the step `op` to `type`, which the caller owns, as alias or

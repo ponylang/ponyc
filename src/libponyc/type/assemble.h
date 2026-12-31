@@ -129,6 +129,12 @@ ast_t* type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
   bool keep_aliases, ast_t* type);
 
 /**
+ * Whether `type`, a union, is in an element of a tuple or in a type argument,
+ * so that `keep_aliases` for type_join_equivalent_tuples has to be true.
+ */
+bool type_join_keeps_aliases(ast_t* type);
+
+/**
  * Whether `a` and `b` are subtypes of each other.
  */
 bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);

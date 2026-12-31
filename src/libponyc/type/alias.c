@@ -7,6 +7,7 @@
 #include "subtype.h"
 #include "typealias.h"
 #include "typeparam.h"
+#include "union_fold.h"
 #include "viewpoint.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
@@ -1784,6 +1785,17 @@ ast_t* alias(ast_t* type, pass_opt_t* opt)
   return alias_whole_type(type, false, opt);
 }
 
+ast_t* alias_held(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* held = fold_as_held(type, NULL, opt);
+  ast_t* aliased = alias(held, opt);
+
+  if((held != type) && (held != aliased))
+    ast_free_unattached(held);
+
+  return aliased;
+}
+
 ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt)
 {
   return alias_whole_type(type, true, opt);
@@ -2551,7 +2563,7 @@ static ast_t* consume_value_type(ast_t* type, token_id cap, eph_rule_t rule,
   if(out->name != NULL)
     return NULL;
 
-  ast_t* folded = fold_as_value(type, opt);
+  ast_t* folded = fold_as_held(type, NULL, opt);
 
   if(folded == type)
     return NULL;
@@ -5029,6 +5041,63 @@ ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
   return chain_convert(type, result.cap, pos);
 }
 
+// A value_test_t: whether `type` can be sent to another actor.
+static guard_rel_t can_be_sent(ast_t* type, void* env, pass_opt_t* opt)
+{
+  (void)env;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      if(!cap_series_ends_in_view(type))
+        return cap_sendable(type_cap(type)) ? GUARD_REL_YES : GUARD_REL_NO;
+      break;
+
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return cap_sendable(ast_id(type)) ? GUARD_REL_YES : GUARD_REL_NO;
+
+    case TK_ARROW:
+    case TK_DISPATCHTHIS:
+    case TK_DISPATCHTHIS_KEPT:
+      break;
+
+    case TK_FUNTYPE:
+    case TK_INFERTYPE:
+    case TK_ERRORTYPE:
+    case TK_DONTCARETYPE:
+    case TK_COMPILE_INTRINSIC:
+      return GUARD_REL_NO;
+
+    default:
+      pony_assert(0);
+      return GUARD_REL_NO;
+  }
+
+  // Every capability the viewpoint can give has to be sendable. The upper bound
+  // isn't enough: box->(A #any) upper-bounds to tag, but is A box when A is
+  // ref.
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
+    return GUARD_REL_NO;
+
+  for(int i = 0; i < count; i++)
+  {
+    if(!cap_sendable(caps[i]))
+      return GUARD_REL_NO;
+  }
+
+  return GUARD_REL_YES;
+}
+
 // `seen` has the aliases that were already tested. The first type that isn't
 // sendable ends the search, so each alias needs one test.
 static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
@@ -5053,44 +5122,6 @@ static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
       return true;
     }
 
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-      return cap_sendable(ast_id(type));
-
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-      if(!cap_series_ends_in_view(type))
-        return cap_sendable(type_cap(type));
-      /* fall through */
-
-    case TK_ARROW:
-    case TK_DISPATCHTHIS:
-    case TK_DISPATCHTHIS_KEPT:
-    {
-      // Every capability the viewpoint can give has to be sendable. The upper
-      // bound isn't enough: box->(A #any) upper-bounds to tag, but is A box
-      // when A is ref.
-      token_id caps[CAP_SPLIT_MAX];
-      token_id ephs[CAP_SPLIT_MAX];
-      int count = 0;
-
-      if(!viewpoint_possible_caps(type, caps, ephs,
-        &count, opt) || (count == 0))
-        return false;
-
-      for(int i = 0; i < count; i++)
-      {
-        if(!cap_sendable(caps[i]))
-          return false;
-      }
-
-      return true;
-    }
-
     case TK_TYPEALIASREF:
     {
       const void* ignored;
@@ -5109,18 +5140,9 @@ static bool sendable_walk(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
       return ok;
     }
 
-    case TK_FUNTYPE:
-    case TK_INFERTYPE:
-    case TK_ERRORTYPE:
-    case TK_DONTCARETYPE:
-    case TK_COMPILE_INTRINSIC:
-      return false;
-
-    default: {}
+    default:
+      return can_be_sent(type, NULL, opt) == GUARD_REL_YES;
   }
-
-  pony_assert(0);
-  return false;
 }
 
 bool is_type_sendable(ast_t* type, pass_opt_t* opt)
@@ -5131,19 +5153,14 @@ bool is_type_sendable(ast_t* type, pass_opt_t* opt)
   return ok;
 }
 
+guard_rel_t sendable_3val(ast_t* type, pass_opt_t* opt)
+{
+  return value_all_hold(type, can_be_sent, NULL, opt);
+}
+
 bool sendable(ast_t* type, pass_opt_t* opt)
 {
-  if(is_type_sendable(type, opt))
-    return true;
-
-  ast_t* folded = fold_as_value(type, opt);
-
-  if(folded == type)
-    return false;
-
-  bool ok = is_type_sendable(folded, opt);
-  ast_free_unattached(folded);
-  return ok;
+  return sendable_3val(type, opt) == GUARD_REL_YES;
 }
 
 ast_t* apply_eph_changes(ast_t* type, ast_t* from, pass_opt_t* opt)

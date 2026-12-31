@@ -72,6 +72,7 @@ add_executable(libponyc.tests
     match_left.cc
     match_shared_body.cc
     matchtype.cc
+    member_graph.cc
     named_args.cc
     nixenv.cc
     noalloc.cc
@@ -112,6 +113,7 @@ add_executable(libponyc.tests
     type_growth.cc
     typearg_inference.cc
     type_params.cc
+    union_fold.cc
     union_member.cc
     union_receiver.cc
     unswitch_polled_loops.cc

@@ -6,6 +6,7 @@
 #include "reify.h"
 #include "typealias.h"
 #include "viewpoint.h"
+#include "union_fold.h"
 #include "subtype.h"
 #include "../ast/token.h"
 #include "../ast/id.h"
@@ -373,7 +374,7 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
 // Returns NULL if typealias_unfold does. The caller frees the result.
 static ast_t* unfold_receiver(ast_t* alias, pass_opt_t* opt)
 {
-  ast_t* folded = fold_as_value(alias, opt);
+  ast_t* folded = fold_as_value(alias, NULL, opt);
   return (folded != alias) ? folded : typealias_unfold(alias);
 }
 
@@ -2697,7 +2698,7 @@ static deferred_reification_t* isect_pick_again(pass_opt_t* opt, ast_t* from,
 // application uses (#4088). The caller frees the result, which can be NULL.
 static ast_t* unfold_for_lookup(ast_t* type, pass_opt_t* opt)
 {
-  ast_t* unfolded = fold_as_value(type, opt);
+  ast_t* unfolded = fold_as_value(type, NULL, opt);
   return (unfolded == type) ? typealias_unfold_nested(type) : unfolded;
 }
 

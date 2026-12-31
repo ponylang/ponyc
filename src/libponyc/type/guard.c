@@ -6476,7 +6476,7 @@ guard_rel_t guard_rel_and(guard_rel_t a, guard_rel_t b)
   return GUARD_REL_YES;
 }
 
-static guard_rel_t guard_rel_not(guard_rel_t a)
+guard_rel_t guard_rel_not(guard_rel_t a)
 {
   if(a == GUARD_REL_INDETERMINATE)
     return a;
@@ -14469,6 +14469,17 @@ static ast_t* guard_dup_tps_for_agree(ast_t* tps, ast_t* owner,
   return dup;
 }
 
+guard_rel_t guard_is_subtype_3val(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(is_subtype_noting_guard(sub, super, &stopped, opt))
+    return GUARD_REL_YES;
+
+  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
 // Whether two types are the same under normalized structural type agreement
 // (see "Pony compares compile-time type structure under normalized structural
 // type agreement" in design/PONY_LANGUAGE_DESIGN.md).
@@ -14520,8 +14531,11 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
     // Two equivalent interface types can have type arguments that aren't
     // equivalent, if the interface's methods don't use the type parameter. So
     // check that these two parts are.
-    if(!is_eqtype(a, b, NULL, opt))
-      return GUARD_REL_NO;
+    guard_rel_t same = guard_rel_and(guard_is_subtype_3val(a, b, opt),
+      guard_is_subtype_3val(b, a, opt));
+
+    if(same != GUARD_REL_YES)
+      return same;
 
     drop_views = true;
     equivalent = true;
@@ -14585,9 +14599,15 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
       // other two irrelevant: `box->A!` and `box->A` are the same for any `A`.
       if((with->mode == AGREE_MERGE_EQUIVALENT) &&
         (typeparam_root((ast_t*)ast_data(a)) ==
-        typeparam_root((ast_t*)ast_data(b))) &&
-        (equivalent || is_eqtype(a, b, NULL, opt)))
-        return GUARD_REL_YES;
+        typeparam_root((ast_t*)ast_data(b))))
+      {
+        guard_rel_t same = equivalent ? GUARD_REL_YES :
+          guard_rel_and(guard_is_subtype_3val(a, b, opt),
+            guard_is_subtype_3val(b, a, opt));
+
+        if(same != GUARD_REL_NO)
+          return same;
+      }
 
       return guard_typeparamrefs_agree(a, b, with, true, opt);
 
@@ -14721,11 +14741,24 @@ guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
+  return guard_equivalent_types_merge_as_written_3val(a, b, opt) ==
+    GUARD_REL_YES;
+}
+
+guard_rel_t guard_equivalent_types_merge_as_written_3val(ast_t* a, ast_t* b,
+  pass_opt_t* opt)
+{
   // The comparison gives up on a very large type, even with itself.
-  return type_same_tree(a, b) ||
-    ((guard_types_agree_in(a, b, AGREE_MERGE_EQUIVALENT, opt) ==
-      GUARD_REL_YES) &&
-      viewpoint_same_declared_unsat_origins(a, b, opt));
+  if(type_same_tree(a, b))
+    return GUARD_REL_YES;
+
+  guard_rel_t agree = guard_types_agree_in(a, b, AGREE_MERGE_EQUIVALENT, opt);
+
+  if((agree == GUARD_REL_NO) ||
+    viewpoint_same_declared_unsat_origins(a, b, opt))
+    return agree;
+
+  return GUARD_REL_NO;
 }
 
 // Whether `type` names a type parameter with a lower bound, such as an A in an

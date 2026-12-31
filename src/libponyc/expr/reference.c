@@ -20,6 +20,7 @@
 #include "../type/lookup.h"
 #include "../type/overlap.h"
 #include "../type/typeparam.h"
+#include "../type/union_fold.h"
 #include "../type/typealias.h"
 #include "../type/guard.h"
 #include "../type/isect.h"
@@ -485,7 +486,7 @@ static ast_t* held_type(pass_opt_t* opt, ast_t* type, ast_t* ast)
     }
   }
 
-  ast_t* held = fold_as_held(current, opt);
+  ast_t* held = fold_as_held(current, NULL, opt);
 
   if((held != current) && (current != type))
     ast_free_unattached(current);
@@ -496,7 +497,7 @@ static ast_t* held_type(pass_opt_t* opt, ast_t* type, ast_t* ast)
 ast_t* final_field_read_type(pass_opt_t* opt, ast_t* pos, const char* name,
   ast_t* f_type, ast_t* adapted)
 {
-  ast_t* folded = fold_as_value(f_type, opt);
+  ast_t* folded = fold_as_value(f_type, NULL, opt);
   ast_t* underlying = final_underlying_type(folded);
 
   if(folded != f_type)
@@ -1285,59 +1286,20 @@ static token_id this_caps(pass_opt_t* opt)
   return TK_CAP_READ;
 }
 
-// Whether `type` loses capability when aliased: one of its possible
-// capabilities, after resolving any `!`, is iso or trn, or, for a type whose
-// capabilities can't be listed, its alias differs from it. A tuple, union or
-// intersection loses capability when one of its members does. `this_cap` is
-// the capability or capability set of `this` in a this-> viewpoint. `keeps` has
-// the aliases found so far for which the answer is false.
-static bool loses_cap_with_this(pass_opt_t* opt, ast_t* type,
-  token_id this_cap, alias_memo_t** keeps)
+// A value_test_t: whether an alias of a value of `type` has the capability of
+// the value. That isn't so if one of the capabilities that the type can have,
+// after resolving any `!`, is iso or trn, or, for a type whose capabilities
+// can't be listed, if its alias differs from it. `env` points at the capability
+// or capability set of `this` in a this-> viewpoint.
+static guard_rel_t keeps_cap_when_aliased(ast_t* type, void* env,
+  pass_opt_t* opt)
 {
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-    {
-      const void* found;
-
-      if(alias_memo_get(*keeps, type, &found))
-        return false;
-
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        break;
-
-      bool loses = loses_cap_with_this(opt, unfolded, this_cap, keeps);
-      ast_free_unattached(unfolded);
-
-      if(!loses)
-        alias_memo_add(keeps, type, NULL);
-
-      return loses;
-    }
-
-    case TK_TUPLETYPE:
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(loses_cap_with_this(opt, child, this_cap, keeps))
-          return true;
-      }
-
-      return false;
-
-    default: {}
-  }
-
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(viewpoint_possible_caps_this(type, this_cap, caps, ephs, &count, opt) &&
-    (count > 0))
+  if(viewpoint_possible_caps_this(type, *(token_id*)env, caps, ephs, &count,
+    opt) && (count > 0))
   {
     for(int i = 0; i < count; i++)
     {
@@ -1346,27 +1308,27 @@ static bool loses_cap_with_this(pass_opt_t* opt, ast_t* type,
       cap_aliasing(&cap, &eph);
 
       if((cap == TK_ISO) || (cap == TK_TRN))
-        return true;
+        return GUARD_REL_NO;
     }
 
-    return false;
+    return GUARD_REL_YES;
   }
 
   ast_t* aliased = alias(type, opt);
-  bool loses = (aliased == NULL) || !is_eqtype(aliased, type, NULL, opt);
+  bool keeps = (aliased != NULL) && is_eqtype(aliased, type, NULL, opt);
 
   if(aliased != type)
     ast_free_unattached(aliased);
 
-  return loses;
+  return keeps ? GUARD_REL_YES : GUARD_REL_NO;
 }
 
-bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type)
+guard_rel_t loses_cap_when_aliased(pass_opt_t* opt, ast_t* type)
 {
-  alias_memo_t* keeps = NULL;
-  bool loses = loses_cap_with_this(opt, type, this_caps(opt), &keeps);
-  alias_memo_free(keeps);
-  return loses;
+  token_id this_cap = this_caps(opt);
+
+  return guard_rel_not(value_all_hold(type, keeps_cap_when_aliased, &this_cap,
+    opt));
 }
 
 // Whether no types can satisfy both `guard` and the iftypes around `ast`, which
@@ -1433,8 +1395,21 @@ static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
 
   if(result && (ast_id(opt->check.frame->method) == TK_FUN))
   {
-    if(loses_cap_when_aliased(opt, type))
-      auto_consume = !in_unsatisfiable_specialization(opt, ast);
+    guard_rel_t loses = loses_cap_when_aliased(opt, type);
+    auto_consume = (loses != GUARD_REL_NO) &&
+      !in_unsatisfiable_specialization(opt, ast);
+
+    // If this didn't count as a consume, the method could return two aliases of
+    // an iso.
+    if(auto_consume && (loses == GUARD_REL_INDETERMINATE))
+    {
+      ast_error(opt->check.errors, ast,
+        "can't return this value: ponyc can't tell whether an alias of a value "
+        "of its type %s has the same capability",
+        ast_print_type(type, opt->strtab));
+      ast_free_unattached(type);
+      return false;
+    }
   }
 
   if(result)

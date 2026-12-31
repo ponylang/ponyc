@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../ast/frame.h"
 #include "../pass/pass.h"
+#include "../type/guard.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -102,8 +103,10 @@ ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type);
 
 // Whether `type` loses capability when aliased, because it is or can be iso or
 // trn, or because it has a viewpoint that can't be read through. In the method
-// being checked, that also depends on what `this` can be.
-bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type);
+// being checked, that also depends on what `this` can be. A value of
+// `(C iso | C tag)` is a `C tag`, so it keeps its capability. If this can't be
+// decided, the caller has to report an error.
+guard_rel_t loses_cap_when_aliased(pass_opt_t* opt, ast_t* type);
 
 // Whether no types can satisfy the method's specialization guard together
 // with the conditions of the iftypes whose then branches hold `ast`. Also true

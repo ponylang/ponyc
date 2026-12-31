@@ -25,6 +25,7 @@
 #include "../type/guard.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "../type/union_fold.h"
 #include "../type/viewpoint.h"
 #include "../pkg/ifdef.h"
 #include "../pkg/package.h"
@@ -516,11 +517,7 @@ static void simplify_this_viewpoints(ast_t** typep, pass_opt_t* opt)
 static ast_t* captured_alias(pass_opt_t* opt, ast_t* type)
 {
   ast_t* seen = captured_through_this(opt, type);
-  ast_t* held = fold_as_held(seen, opt);
-  ast_t* a_type = alias(held, opt);
-
-  if((held != seen) && (held != a_type))
-    ast_free_unattached(held);
+  ast_t* a_type = alias_held(seen, opt);
 
   if(a_type != seen)
     ast_free_unattached(seen);
@@ -574,7 +571,7 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
             too_large);
 
         // As in a read of the field, before the viewpoint changes the members.
-        ast_t* held = fold_as_held(f_type, opt);
+        ast_t* held = fold_as_held(f_type, NULL, opt);
 
         if(held != f_type)
         {
