@@ -204,6 +204,14 @@ bool reify_resolve_early_alias_chain(ast_t* alias_ref, bool* can_unfold,
   bool* changed, pass_opt_t* opt);
 
 /**
+ * Find a reference to an alias that find_illegal_alias reports in the
+ * constraints of the type parameters that `type` leads to. Reports no error.
+ * Returns NULL if there is none, or if it comes to a constraint with an
+ * unresolved name first.
+ */
+ast_t* find_illegal_alias_in_constraints(ast_t* type, pass_opt_t* opt);
+
+/**
  * Finalizes pending pre-reduction default type argument intersection prechecks
  * recorded inside type alias bodies and alias-owned lambda interfaces once
  * alias parameter paths are complete. Call in PASS_TYPEALIAS_RECURSION before

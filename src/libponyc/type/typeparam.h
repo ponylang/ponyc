@@ -152,8 +152,8 @@ ast_t* typeparam_modified_narrowing(ast_t* def);
 // out tuples, arrows and parts of a very large R. If no T meets R, the result
 // only has capabilities from R, and the constraint without the condition may
 // allow none of them (ponylang/ponyc#8002). If
-// `use_right` is false, it also leaves out R. Call this only when every name in
-// the program is resolved.
+// `use_right` is false, it also leaves out R. Call this only when every name
+// that the constraint of `def` leads to is resolved.
 void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right);
 
 // The iftype or guard clause whose store holds `def`, or NULL if `def` is not

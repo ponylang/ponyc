@@ -22816,3 +22816,152 @@ TEST_F(IftypeTest, GuardSpecializationOnOpenDispatchedThisOrigins)
     TEST_COMPILE(alias_guard_src);
   }
 }
+
+// A tuple condition needs the tuple of the alias on its right side, with its
+// defaults, before the flatten pass finishes the narrowing of X.
+TEST_F(IftypeTest, AliasDefaultInTupleConditionUnderModifiedSubject)
+{
+  const char* outer[] = {
+    "iftype X <: String val then BODY end",
+    "iftype X! <: String val then BODY end",
+    "iftype X^ <: String val then BODY end",
+    "iftype X! <: S then BODY end",
+    "iftype (X!, W) <: (String val, U8) then BODY end",
+    "iftype X! <: String val then iftype W <: U8 then BODY end end",
+    "iftype X! <: String val then iftype X^ <: String val then BODY end end",
+    "iftype X! <: U8 then None elseif X! <: String val then BODY end",
+    // The right side only gives the capability.
+    "iftype X! <: Any val then BODY end",
+    // This alias is recursive, but it's legal.
+    "iftype X <: J then BODY end",
+    "iftype X! <: J then BODY end",
+    // The narrowing of X depends on the one of V.
+    "iftype V! <: String val then iftype X! <: V then BODY end end",
+    "iftype V! <: String val then iftype X^ <: V! then BODY end end",
+    "iftype V! <: String val then iftype X! <: Id[V] then BODY end end",
+    "iftype X! <: V then iftype V! <: String val then BODY end end",
+    "iftype (X!, V!) <: (V, String val) then BODY end"};
+
+  // The viewpoint in the default of B only simplifies if the capability of X is
+  // known.
+  const char* aliases[] = {
+    "type Pair[A: String #read, B: A = B->String ref] is (U8, U8)\n",
+    "type Pair[A: String #read, B: A = B->String ref] is (Array[B], U8)\n"};
+
+  for(const char* alias : aliases)
+  {
+    for(const char* o : outer)
+    {
+      std::string iftype = o;
+      iftype.replace(iftype.find("BODY"), 4,
+        "iftype (Y, Z) <: Pair[X] then None end");
+      std::string src = std::string(alias) +
+        "primitive P\n"
+        "  fun f[X: String #any, V: String #any, Y: Any #any, Z: Any #any,\n"
+        "    W: Any #any]()\n"
+        "  =>\n"
+        "    " + iftype + "\n"
+        "type S is String val\n"
+        "type J is (String val | Array[J] val)\n"
+        "type Id[Q: Any #any] is Q\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+
+  // With this condition, X can be a ref too, so the viewpoint stays.
+  const char* src =
+    "type Pair[A: String #read, B: A = B->String ref] is (U8, U8)\n"
+    "primitive P\n"
+    "  fun f[X: String #any, Y: Any #any, Z: Any #any]() =>\n"
+    "    iftype X! <: String box then\n"
+    "      iftype (Y, Z) <: Pair[X] then None end\n"
+    "    end";
+  TearDown();
+  SetUp();
+  TEST_ERROR(src, "not enough type arguments");
+}
+
+TEST_F(IftypeTest, AliasDefaultInTupleConditionUnderModifiedGuard)
+{
+  const char* src =
+    "type Pair[A: String #read, B: A = B->String ref] is (U8, U8)\n"
+    "primitive P\n"
+    "  fun f[X: String #any, Y: Any #any, Z: Any #any]() => None\n"
+    "  fun f[X: String #any, Y: Any #any, Z: Any #any]()\n"
+    "    iftype X! <: String val\n"
+    "  =>\n"
+    "    iftype (Y, Z) <: Pair[X] then None end";
+
+  DO(test_compile(src, "verify"));
+}
+
+// Finding the default needs the finished narrowing of X. The flatten pass still
+// has to get the unfinished one, because it checks the condition on that.
+TEST_F(IftypeTest, AliasDefaultInTupleConditionKeepsConditionChecks)
+{
+  const char* rights[] = {"X val", "(String val & X)"};
+
+  for(const char* right : rights)
+  {
+    std::string src =
+      "type Pair[A: String #read, B: A = B->String ref] is (U8, U8)\n"
+      "primitive P\n"
+      "  fun f[X: String #any, Y: Any #any, Z: Any #any]() =>\n"
+      "    iftype X! <: " + std::string(right) + " then\n"
+      "      iftype (Y, Z) <: Pair[X] then None end\n"
+      "    end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2(src.c_str(),
+      "type parameter 'X' can't appear directly in its own constraint",
+      "not enough type arguments");
+  }
+}
+
+// The default needs the capability of X. Finding it from an alias that's
+// infinitely recursive might not end.
+TEST_F(IftypeTest, AliasDefaultInTupleConditionUnderInfinitelyRecursiveAlias)
+{
+  const char* aliases[] = {
+    "type Bad[Q: Any #any] is (Q | Bad[Q])\n",
+    "type Bad[Q: Any #any] is (Q | Bad[Array[Q] val])\n",
+    "type Bad[Q: Any #any] is Bad[Array[Q] val]\n",
+    "type Bad[Q: Any #any] is (Q | (U8, Bad[Q]))\n"};
+  const char* methods[] = {
+    "  fun f[X: String #any, Y: Any #any, Z: Any #any]() =>\n"
+    "    iftype X <: Bad[String val] then BODY end\n",
+    "  fun f[X: String #any, Y: Any #any, Z: Any #any]() =>\n"
+    "    iftype X! <: Bad[String val] then BODY end\n",
+    "  fun f[X: String #any, V: Bad[String val], Y: Any #any,\n"
+    "    Z: Any #any]()\n"
+    "  =>\n"
+    "    iftype X! <: V then BODY end\n",
+    "  fun f[X: Bad[String val], Y: Any #any, Z: Any #any]() =>\n"
+    "    BODY\n"};
+
+  for(const char* alias : aliases)
+  {
+    for(const char* m : methods)
+    {
+      std::string method = m;
+      method.replace(method.find("BODY"), 4,
+        "iftype (Y, Z) <: Pair[X] then None end");
+      std::string src = std::string(alias) +
+        "type Pair[A: String #read, B: A = B->String ref] is (U8, U8)\n"
+        "primitive P\n" + method;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "the supertype in an iftype condition can't use "
+        "a type alias that is infinitely recursive");
+      DO(check_frame_contains(0,
+        "a type parameter of the supertype has the alias in its constraint"));
+      DO(check_frame_contains(0, "type alias 'Bad' is declared here"));
+    }
+  }
+}
