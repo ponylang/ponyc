@@ -307,6 +307,7 @@ actor \nodoc\ Main is TestList
     test(_ChoiceSeqEqTest)
 
     // Mutator tests
+    test(_MutatorDrawsTest)
     test(_MutatorBoundsTest)
     test(_MutatorEmptyTest)
     test(_MutatorForcedBoolTest)

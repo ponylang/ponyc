@@ -12,6 +12,8 @@ primitive _ChoiceMutator
     let n = choices.size()
     if n == 0 then return choices end
 
+    // The previous sample can still have unused replay choices. Draw
+    // directly from the generator for both selection and offsets.
     let threshold: F64 = F64(1.0) / n.f64().sqrt()
 
     var result = recover iso Array[_Choice val](n) end
@@ -20,7 +22,7 @@ primitive _ChoiceMutator
       while i < n do
         let c = choices(i)?
         let mutated =
-          if rnd.f64(0.0, 1.0) < threshold then
+          if rnd._raw_float(0.0, 1.0) < threshold then
             _perturb(c, rnd)
           else
             c
@@ -63,7 +65,7 @@ primitive _ChoiceMutator
         (fc.max * 0.25) - (fc.min * 0.25)
       end
     if delta == 0.0 then return fc end
-    let offset = rnd.f64(-delta, delta)
+    let offset = rnd._raw_float(-delta, delta)
     let raw = fc.value + offset
     let v = raw.max(fc.min).min(fc.max)
     if v.nan() then return fc end
