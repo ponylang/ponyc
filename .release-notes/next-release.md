@@ -26081,3 +26081,9 @@ Otherwise, each retry starts without actions, completions, coverage or target sc
 
 PonyTest keeps the log and the property timeout. If a rejected step calls `long_test`, PonyTest now processes that request before it starts the next sample. A slow retry can now time out.
 
+## Fix MkDocs links to Pony modules and source files with punctuation in their names
+
+If a module directory was named `fruit#1`, links to its types in the generated MkDocs site could take you to the wrong page. The browser treated everything after `#` as a fragment.
+
+`pony-doc` now encodes paths in the MkDocs links it generates to module, type and source pages. A link to `Apple` uses `fruit%231-Apple.md`. Source links keep the line number after the path. The filenames stay the same.
+
