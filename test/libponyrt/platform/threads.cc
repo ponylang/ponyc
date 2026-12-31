@@ -336,6 +336,12 @@ TEST_F(ThreadStackSize, SoftLimitIsTheDefault)
   EXPECT_EQ((size_t)2, new_stack_mb());
 }
 
+TEST_F(ThreadStackSize, SoftLimitIsRoundedUpToPages)
+{
+  set_soft_limit((2 * mb) - 2048);
+  EXPECT_EQ((size_t)2, new_stack_mb());
+}
+
 TEST_F(ThreadStackSize, LargerSoftLimitIsKept)
 {
   ponyint_thread_set_stack_size(mb);
@@ -350,6 +356,32 @@ TEST_F(ThreadStackSize, RequestedSizeReplacesUnlimited)
   set_soft_limit(RLIM_INFINITY);
   ponyint_thread_set_stack_size(requested);
   EXPECT_EQ(requested / mb, new_stack_mb());
+}
+
+TEST_F(ThreadStackSize, RequestedSizeReplacesTooLargeSoftLimit)
+{
+  if(saved.rlim_max != RLIM_INFINITY)
+    GTEST_SKIP() << "the hard stack limit isn't unlimited";
+
+  set_soft_limit(SIZE_MAX / 2);
+  ponyint_thread_set_stack_size(requested);
+  EXPECT_EQ(requested / mb, new_stack_mb());
+}
+
+// musl refuses this size in pthread_attr_setstacksize. Other C libraries can
+// accept it there and refuse it in pthread_create.
+TEST_F(ThreadStackSize, ThreadIsNotCreatedWithARefusedSize)
+{
+  size_t size = 0;
+  pony_thread_id_t tid;
+
+  ponyint_thread_set_stack_size(SIZE_MAX - mb + 1);
+  bool created = ponyint_thread_create(&tid, read_stack_size, (uint32_t)-1,
+    &size);
+  EXPECT_FALSE(created);
+
+  if(created)
+    ponyint_thread_join(tid);
 }
 
 TEST_F(ThreadStackSize, DefaultIsUsedWhenNoSizeFits)
