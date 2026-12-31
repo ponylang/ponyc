@@ -401,33 +401,31 @@ class val TestHelper
 
   fun long_test(timeout: U64) =>
     """
-    Indicate that this is a long running test that may continue after the
-    test function exits.
-    Once this function is called, complete() must be called to finish the test,
-    unless a timeout occurs.
-    The timeout is specified in nanoseconds.
+    Call this in `UnitTest.apply` to let the test continue after `apply`
+    returns. The timer starts after `apply` returns and stays active across
+    registered properties. Pass the timeout in nanoseconds. PonyTest ignores
+    a second request while a timer runs. See `complete` for how registered
+    properties and expected actions can finish the test automatically.
     """
     _runner.long_test(timeout)
 
   fun complete(success: Bool) =>
     """
-    MUST be called by each long test to indicate the test has finished, unless
-    a timeout occurs. If you are using expect_action() then complete(true) will
-    be called once the last expected action has been completed via
-    complete_action().
+    Call `complete(true)` when the test succeeds. PonyTest still checks
+    all registered properties before it reports success. If any assertion
+    fails, the test fails. Call `complete(false)` to fail the whole test
+    immediately.
 
-    The "success" parameter specifies whether the test succeeded. However if
-    any asserts fail the test will be considered a failure, regardless of the
-    value of this parameter.
-
-    Once this is called tear_down() may be called at any time.
+    Completing the last expected action calls `complete(true)` for you.
+    PonyTest also finishes the test when its registered properties finish,
+    even if the unit test still has pending actions.
     """
     _runner.complete(success)
 
   fun expect_action(name: String) =>
     """
-    Can be called in a long test to set up expectations for one or more actions
-    that, when all completed, will complete the test.
+    Register an action for a long test. Completing all expected actions
+    calls `complete(true)`. PonyTest still checks registered properties.
 
     This pattern is useful for cases where you have multiple things that need
     to happen to complete your test, but don't want to have to collect them
@@ -444,11 +442,9 @@ class val TestHelper
     to fulfill the expectations. Any expectations that are still outstanding
     when the long test timeout runs out will be printed by name when it fails.
 
-    Completing all outstanding actions is enough to finish the test. There's no
-    need to also call the complete method when the actions are finished.
-
-    Calling the complete method will finish the test immediately, without
-    waiting for any outstanding actions to be completed.
+    Completing the last action calls `complete(true)`. Call `complete`
+    directly to finish without waiting for outstanding actions. A successful
+    completion still waits for registered properties.
     """
     _runner.complete_action(name, true)
 
@@ -523,35 +519,38 @@ class val TestHelper
     """
     ForAll4[T1, T2, T3, T4](gen1, gen2, gen3, gen4, this, params)
 
-  fun _fail_sample(msg: String, sample_id: USize) =>
+  fun _fail_sample(msg: String, sample_id: U64) =>
     _runner._fail_sample(msg, sample_id)
 
-  fun _complete_sample(success: Bool, sample_id: USize) =>
+  fun _long_test_sample(timeout: U64, sample_id: U64) =>
+    _runner.long_test(timeout, sample_id)
+
+  fun _complete_sample(success: Bool, sample_id: U64) =>
     _runner.complete(success, sample_id)
 
-  fun _expect_action_sample(name: String, sample_id: USize) =>
+  fun _expect_action_sample(name: String, sample_id: U64) =>
     _runner.expect_action(name, sample_id)
 
   fun _complete_action_sample(
     name: String,
     success: Bool,
-    sample_id: USize)
+    sample_id: U64)
   =>
     _runner.complete_action(name, success, sample_id)
 
   fun _dispose_when_done_sample(
     disposable: DisposableActor,
-    sample_id: USize)
+    sample_id: U64)
   =>
     _runner.dispose_when_done(disposable, sample_id)
 
-  fun _property_classify(label: String, sample_id: USize) =>
+  fun _property_classify(label: String, sample_id: U64) =>
     _runner._property_classify(label, sample_id)
 
   fun _property_tabulate(
     heading: String,
     label: String,
-    sample_id: USize)
+    sample_id: U64)
   =>
     _runner._property_tabulate(heading, label, sample_id)
 
@@ -559,11 +558,11 @@ class val TestHelper
     condition: Bool,
     label: String,
     min_pct: F64,
-    sample_id: USize)
+    sample_id: U64)
   =>
     _runner._property_cover(condition, label, min_pct, sample_id)
 
-  fun _property_target(score: F64, label: String, sample_id: USize) =>
+  fun _property_target(score: F64, label: String, sample_id: U64) =>
     _runner._property_target(score, label, sample_id)
 
   fun _start_property(exec: _PropertyExecution iso) =>

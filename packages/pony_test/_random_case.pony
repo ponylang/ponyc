@@ -3009,7 +3009,7 @@ class \nodoc\ iso _AsyncStatefulProperty
   fun name(): String => "meta/async_stateful/property"
 
   fun params(): PropertyParams =>
-    PropertyParams(where num_samples' = 5, seed' = 42,
+    PropertyParams(where num_samples' = 4, seed' = 42,
       regression_db' = false)
 
   fun max_steps(): USize => 3
@@ -3036,6 +3036,12 @@ class \nodoc\ iso _AsyncStatefulProperty
   =>
     ctx.sut == ctx.model
 
+  fun final_check(
+    ctx: StatefulContext[USize, USize] box, h: PropertyHelper): Bool
+  =>
+    h.log("visit")
+    true
+
 class \nodoc\ iso _AsyncStatefulPropertyTest is UnitTest
   """
   Runs a sub-PonyTest with a stateful property that uses
@@ -3051,17 +3057,8 @@ class \nodoc\ iso _AsyncStatefulPropertyTest is UnitTest
         fun tag tests(test: PonyTest) =>
           test.stateful_property(_AsyncStatefulProperty)
       end
-    let reporter = PassReporter(h)
-    let env =
-      Env.create(
-        h.env.root,
-        h.env.input,
-        h.env.out,
-        h.env.err,
-        recover val ["test"] end,
-        h.env.vars,
-        {(code: I32) => None })
-    PonyTest(env, list, reporter)
+    let reporter = _SampleReporter(h, ["visit"; "visit"; "visit"; "visit"])
+    PonyTest(_TestEnv(h, ["test"]), list, reporter)
 
 // --- classify/tabulate/cover/collect property definitions ---
 class \nodoc\ iso _ClassifyAllSameProperty is Property[U8]
@@ -4233,15 +4230,19 @@ class \nodoc\ iso _HealthCheckMultipleWarningsTest is UnitTest
 
 // --- Async action protocol meta-tests ---
 class \nodoc\ iso _AsyncCompleteProperty is Property[U8]
+  var _first: Bool = true
+
   fun name(): String => "meta/async_complete/property"
   fun gen(): Generator[U8] => Generators.u8(0, 10)
 
   fun params(): PropertyParams =>
-    PropertyParams(where num_samples' = 5, seed' = 1,
+    PropertyParams(where num_samples' = 2, seed' = 1,
       regression_db' = false)
 
   fun ref property(sample: U8, h: PropertyHelper) =>
     h.long_test(10_000_000_000)
+    h.log("visit")
+    if not (_first = false) then h.expect_action("optional") end
     h.complete(true)
 
 class \nodoc\ iso _AsyncCompleteTest is UnitTest
@@ -4254,17 +4255,8 @@ class \nodoc\ iso _AsyncCompleteTest is UnitTest
         fun tag tests(test: PonyTest) =>
           test.property(_AsyncCompleteProperty)
       end
-    let reporter = PassReporter(h)
-    let env =
-      Env.create(
-        h.env.root,
-        h.env.input,
-        h.env.out,
-        h.env.err,
-        recover val ["test"] end,
-        h.env.vars,
-        {(code: I32) => None })
-    PonyTest(env, list, reporter)
+    let reporter = _SampleReporter(h, ["visit"; "visit"])
+    PonyTest(_TestEnv(h, ["test"]), list, reporter)
 
 class \nodoc\ iso _AsyncCompleteFalseProperty is Property[U8]
   fun name(): String => "meta/async_complete_false/property"
@@ -4288,17 +4280,12 @@ class \nodoc\ iso _AsyncCompleteFalseTest is UnitTest
         fun tag tests(test: PonyTest) =>
           test.property(_AsyncCompleteFalseProperty)
       end
-    let reporter = FailReporter(h)
-    let env =
-      Env.create(
-        h.env.root,
-        h.env.input,
-        h.env.out,
-        h.env.err,
-        recover val ["test"] end,
-        h.env.vars,
-        {(code: I32) => None })
-    PonyTest(env, list, reporter)
+    let reporter =
+      _SampleReporter(
+        h,
+        recover val Array[String] end,
+        ["Property failed for sample"])
+    PonyTest(_TestEnv(h, ["test"]), list, reporter)
 
 class \nodoc\ iso _AsyncFailProperty is Property[U8]
   fun name(): String => "meta/async_fail/property"
@@ -4322,28 +4309,24 @@ class \nodoc\ iso _AsyncFailTest is UnitTest
         fun tag tests(test: PonyTest) =>
           test.property(_AsyncFailProperty)
       end
-    let reporter = FailReporter(h)
-    let env =
-      Env.create(
-        h.env.root,
-        h.env.input,
-        h.env.out,
-        h.env.err,
-        recover val ["test"] end,
-        h.env.vars,
-        {(code: I32) => None })
-    PonyTest(env, list, reporter)
+    let reporter =
+      _SampleReporter(
+        h,
+        recover val Array[String] end,
+        ["Property failed for sample"])
+    PonyTest(_TestEnv(h, ["test"]), list, reporter)
 
 class \nodoc\ iso _AsyncExpectCompleteProperty is Property[U8]
   fun name(): String => "meta/async_expect_complete/property"
   fun gen(): Generator[U8] => Generators.u8(0, 10)
 
   fun params(): PropertyParams =>
-    PropertyParams(where num_samples' = 5, seed' = 1,
+    PropertyParams(where num_samples' = 2, seed' = 1,
       regression_db' = false)
 
   fun ref property(sample: U8, h: PropertyHelper) =>
     h.long_test(10_000_000_000)
+    h.log("visit")
     h.expect_action("action")
     h.complete_action("action")
 
@@ -4357,17 +4340,8 @@ class \nodoc\ iso _AsyncExpectCompleteTest is UnitTest
         fun tag tests(test: PonyTest) =>
           test.property(_AsyncExpectCompleteProperty)
       end
-    let reporter = PassReporter(h)
-    let env =
-      Env.create(
-        h.env.root,
-        h.env.input,
-        h.env.out,
-        h.env.err,
-        recover val ["test"] end,
-        h.env.vars,
-        {(code: I32) => None })
-    PonyTest(env, list, reporter)
+    let reporter = _SampleReporter(h, ["visit"; "visit"])
+    PonyTest(_TestEnv(h, ["test"]), list, reporter)
 
 class \nodoc\ iso _AsyncExpectFailProperty is Property[U8]
   fun name(): String => "meta/async_expect_fail/property"
@@ -4392,17 +4366,12 @@ class \nodoc\ iso _AsyncExpectFailTest is UnitTest
         fun tag tests(test: PonyTest) =>
           test.property(_AsyncExpectFailProperty)
       end
-    let reporter = FailReporter(h)
-    let env =
-      Env.create(
-        h.env.root,
-        h.env.input,
-        h.env.out,
-        h.env.err,
-        recover val ["test"] end,
-        h.env.vars,
-        {(code: I32) => None })
-    PonyTest(env, list, reporter)
+    let reporter =
+      _SampleReporter(
+        h,
+        recover val Array[String] end,
+        ["Property failed for sample"])
+    PonyTest(_TestEnv(h, ["test"]), list, reporter)
 
 class \nodoc\ iso _AsyncFailThenCompleteProperty is Property[U8]
   fun name(): String => "meta/async_fail_then_complete/property"
@@ -4410,13 +4379,16 @@ class \nodoc\ iso _AsyncFailThenCompleteProperty is Property[U8]
 
   fun params(): PropertyParams =>
     PropertyParams(where num_samples' = 5, seed' = 1,
+      max_shrink_reductions' = 0,
       regression_db' = false)
 
   fun ref property(sample: U8, h: PropertyHelper) =>
     h.long_test(10_000_000_000)
+    h.log("visit")
     h.expect_action("only-once")
     h.fail_action("only-once")
     h.complete_action("only-once")
+    h.expect_action("unreachable")
 
 class \nodoc\ iso _AsyncFailThenCompleteTest is UnitTest
   fun name(): String => "async_action/fail_then_complete"
@@ -4428,17 +4400,9 @@ class \nodoc\ iso _AsyncFailThenCompleteTest is UnitTest
         fun tag tests(test: PonyTest) =>
           test.property(_AsyncFailThenCompleteProperty)
       end
-    let reporter = FailReporter(h)
-    let env =
-      Env.create(
-        h.env.root,
-        h.env.input,
-        h.env.out,
-        h.env.err,
-        recover val ["test"] end,
-        h.env.vars,
-        {(code: I32) => None })
-    PonyTest(env, list, reporter)
+    let reporter =
+      _SampleReporter(h, ["visit"], ["Action failed: only-once"])
+    PonyTest(_TestEnv(h, ["test"]), list, reporter)
 
 class \nodoc\ iso _AsyncCompleteThenFailProperty is Property[U8]
   fun name(): String => "meta/async_complete_then_fail/property"
@@ -4446,10 +4410,12 @@ class \nodoc\ iso _AsyncCompleteThenFailProperty is Property[U8]
 
   fun params(): PropertyParams =>
     PropertyParams(where num_samples' = 5, seed' = 1,
+      max_shrink_reductions' = 0,
       regression_db' = false)
 
   fun ref property(sample: U8, h: PropertyHelper) =>
     h.long_test(10_000_000_000)
+    h.log("visit")
     h.expect_action("succeed-once")
     h.complete_action("succeed-once")
     h.fail_action("succeed-once")
@@ -4464,17 +4430,9 @@ class \nodoc\ iso _AsyncCompleteThenFailTest is UnitTest
         fun tag tests(test: PonyTest) =>
           test.property(_AsyncCompleteThenFailProperty)
       end
-    let reporter = FailReporter(h)
-    let env =
-      Env.create(
-        h.env.root,
-        h.env.input,
-        h.env.out,
-        h.env.err,
-        recover val ["test"] end,
-        h.env.vars,
-        {(code: I32) => None })
-    PonyTest(env, list, reporter)
+    let reporter =
+      _SampleReporter(h, ["visit"], ["Action failed: succeed-once"])
+    PonyTest(_TestEnv(h, ["test"]), list, reporter)
 
 // --- Classification shrink contamination unit test ---
 class \nodoc\ iso _ClassifyShrinkContaminationTest is UnitTest

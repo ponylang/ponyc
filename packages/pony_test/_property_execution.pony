@@ -6,6 +6,7 @@ interface ref _PropertyExecution
   """
   fun ref run_sample(h: PropertyHelper)
   fun ref last_sample_passed(): Bool
+  fun timeout(): U64
   fun ref has_error(): Bool
   fun ref error_message(): String
   fun ref sample_passed()
@@ -186,6 +187,8 @@ class ref _PropertyExec[T] is _PropertyExecution
 
   fun ref last_sample_passed(): Bool => _pass
 
+  fun timeout(): U64 => _params.timeout
+
   fun ref has_error(): Bool => _has_error
 
   fun ref error_message(): String => _error_msg
@@ -257,8 +260,8 @@ class ref _PropertyExec[T] is _PropertyExecution
   fun ref accept_last_shrink() =>
     """
     Accept the most recent shrink candidate as a failure.
-    Called when an assertion-only failure is detected after
-    deferral — the property didn't throw but `fail` arrived.
+    Use this for failures that the runner receives through
+    `PropertyHelper` after the candidate returns.
     """
     match (_shrink_last_choices, _shrink_last_spans)
     | (let c: Array[_Choice val] val, let s: Array[_Span val] val) =>

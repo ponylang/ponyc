@@ -8,10 +8,10 @@ class val PropertyHelper
   not the overall test.
   """
   let _h: TestHelper
-  let _sample_id: USize
+  let _sample_id: U64
   let env: Env
 
-  new val _create(h: TestHelper, sample_id': USize) =>
+  new val _create(h: TestHelper, sample_id': U64) =>
     _h = h
     _sample_id = sample_id'
     env = h.env
@@ -336,22 +336,26 @@ class val PropertyHelper
 
   fun long_test(timeout: U64) =>
     """
-    Switch this property to async mode. Each sample runs until
-    `complete` is called or `timeout` nanoseconds elapse.
+    Switch this property to async mode. Set a timeout in nanoseconds
+    unless the test or property already has a timeout.
+    A sample finishes automatically when the property returns with no
+    pending actions. Call `expect_action` before starting work that
+    will finish later.
     """
-    _h.long_test(timeout)
+    _h._long_test_sample(timeout, _sample_id)
 
   fun complete(success: Bool) =>
     """
-    Complete this sample. Only needed for async properties
-    (those that call `long_test`).
+    Complete this async sample without waiting for pending actions.
+    A successful completion cannot override a failure.
     """
     _h._complete_sample(success, _sample_id)
 
   fun expect_action(name: String) =>
     """
-    Register an expected action for this sample. All expected
-    actions must complete before the sample finishes.
+    Call `long_test` before you register expected actions. Give each
+    pending action a distinct name. Pending actions prevent automatic
+    success. Call `complete` to finish the sample without waiting for them.
     """
     _h._expect_action_sample(name, _sample_id)
 

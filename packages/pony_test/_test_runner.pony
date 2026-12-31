@@ -23,17 +23,18 @@ actor _TestRunner
   embed _disposables: Array[DisposableActor] = Array[DisposableActor]
   var _pass: Bool = false
   var _fun_finished: Bool = false
-  var _is_long_test: Bool = false
   var _completed: Bool = false
   var _tearing_down: Bool = false
-  var _test_timers: Array[Timer tag] = Array[Timer tag]
+  var _unit_timer: (Timer tag | None) = None
+  var _property_timer: (Timer tag | None) = None
   var _property_exec: (_PropertyExecution | None) = None
   embed _property_queue: Array[_PropertyExecution iso] =
     Array[_PropertyExecution iso]
   var _property_phase: _PropertyPhase val = _PropertyIdle
-  var _prop_sample_id: USize = 0
+  var _prop_sample_id: U64 = 0
   embed _prop_actions: Set[String] = Set[String]
   var _prop_sample_pass: Bool = true
+  var _prop_explicit: Bool = false
   var _prop_disposables_base: USize = 0
 
   new create(
@@ -107,7 +108,7 @@ actor _TestRunner
     end
     _log(msg, false)
 
-  be _fail_sample(msg: String, sample_id: USize) =>
+  be _fail_sample(msg: String, sample_id: U64) =>
     """
     Flag a property sample as having failed, guarded by sample_id.
     Stale failures from earlier samples are discarded.
@@ -123,21 +124,12 @@ actor _TestRunner
     _prop_sample_pass = false
     _log(msg, false)
 
-  be complete(success: Bool, sample_id: USize = USize.max_value()) =>
+  be complete(success: Bool, sample_id: U64 = U64.max_value()) =>
     """
-    MUST be called by each long test to indicate the test has finished, unless
-    a timeout occurs.
-
-    The "success" parameter specifies whether the test succeeded. However if
-    the test has already been flagged as failing, then the test is considered a
-    failure, regardless of the value of this parameter.
-
-    Once this is called tear_down() may be called at any time.
-
-    When called from a property sample (sample_id != USize.max_value()),
-    completes the current sample rather than the whole test.
+    Complete one property sample or request completion of the unit test.
+    Unit test success waits for registered properties. Failure stops them.
     """
-    if sample_id != USize.max_value() then
+    if sample_id != U64.max_value() then
       if sample_id != _prop_sample_id then
         _log(
           "unexpected sample complete for sample " +
@@ -147,38 +139,42 @@ actor _TestRunner
           true)
         return
       end
-      match _property_exec
-      | let exec: _PropertyExecution =>
-        _property_phase.sample_complete(success, exec, this)
-      end
+      _property_phase.sample_complete(success, this)
       return
     end
 
+    _complete_test(success)
+
+  fun ref _cancel_properties() =>
+    _property_queue.clear()
+    _property_phase = _PropertyIdle
+    _property_exec = None
+
+  fun ref _complete_test(success: Bool) =>
     if not success then
       _pass = false
       _log("Complete(false) called", false)
+      _cancel_properties()
+    elseif _property_exec isnt None then
+      // A registered property still has to report its own result.
+      return
     else
       _log("Complete(true) called", true)
     end
 
-    for timer in _test_timers.values() do
-      _timers.cancel(timer)
+    _cancel_property_timer()
+    match _unit_timer = None
+    | let timer: Timer tag => _timers.cancel(timer)
     end
-    _test_timers.clear()
 
     _completed = true
     _tear_down()
 
-  be expect_action(name: String, sample_id: USize = USize.max_value()) =>
+  be expect_action(name: String, sample_id: U64 = U64.max_value()) =>
     """
-    Can be called in a long test to set up expectations for one or more actions
-    that, when all completed, will complete the test.
-
-    This pattern is useful for cases where you have multiple things that need
-    to happen to complete your test, but don't want to have to collect them
-    all yourself into a single actor that calls the complete method.
+    Register an action for the unit test or the current sample.
     """
-    if sample_id != USize.max_value() then
+    if sample_id != U64.max_value() then
       if sample_id != _prop_sample_id then
         _log(
           "unexpected expect action \"" + name +
@@ -196,24 +192,13 @@ actor _TestRunner
   be complete_action(
     name: String,
     success: Bool,
-    sample_id: USize = USize.max_value())
+    sample_id: U64 = U64.max_value())
   =>
     """
-    MUST be called for each action expectation that was set up in a long test
-    to fulfill the expectations. Any expectations that are still outstanding
-    when the long test timeout runs out will be printed by name when it fails.
-
-    Completing all outstanding actions is enough to finish the test. There's no
-    need to also call the complete method when the actions are finished.
-
-    Calling the complete method will finish the test immediately, without
-    waiting for any outstanding actions to be completed.
-
-    Completing an action with success = false will cause the entire test to
-    fail immediately, without waiting the rest of the outstanding actions.
-    The name of the failed action will be included in the failure output.
+    A failed action fails the test or sample. After the last successful
+    action, check whether the test or sample can finish.
     """
-    if sample_id != USize.max_value() then
+    if sample_id != U64.max_value() then
       if sample_id != _prop_sample_id then
         _log(
           "unexpected action \"" + name +
@@ -222,10 +207,7 @@ actor _TestRunner
           true)
         return
       end
-      match _property_exec
-      | let exec: _PropertyExecution =>
-        _property_phase.action_complete(name, success, exec, this)
-      end
+      _property_phase.action_complete(name, success, this)
       return
     end
 
@@ -233,7 +215,7 @@ actor _TestRunner
       _log("Action completed: " + name, true)
     else
       _log("Action failed: " + name, false)
-      complete(false)
+      _complete_test(false)
       return
     end
 
@@ -250,7 +232,7 @@ actor _TestRunner
 
   be dispose_when_done(
     disposable: DisposableActor,
-    sample_id: USize = USize.max_value())
+    sample_id: U64 = U64.max_value())
   =>
     """
     Pass a disposable actor to be disposed of when the test is complete.
@@ -258,7 +240,7 @@ actor _TestRunner
 
     If the test is already tearing down, the actor will be disposed immediately.
     """
-    if sample_id != USize.max_value() then
+    if sample_id != U64.max_value() then
       if sample_id != _prop_sample_id then
         _log("Unexpected dispose_when_done for sample " +
           sample_id.string() + ". Currently at sample " +
@@ -276,16 +258,20 @@ actor _TestRunner
   be _finished() =>
     """
     Called when the test function completes.
-    If long_test() is going to be called, it must have been by now.
+    Properties can still request async mode after the test function returns.
     """
     _fun_finished = true
+    if _completed then
+      _tear_down()
+      return
+    end
 
     if _property_exec isnt None then
       _property_apply_done()
       return
     end
 
-    if not _is_long_test then
+    if not _is_long_test() then
       _log("Short test finished", true)
       _completed = true
     end
@@ -296,54 +282,66 @@ actor _TestRunner
     if _property_exec isnt None then
       return
     end
-    if not _is_long_test then
+    if not _is_long_test() then
       _completed = true
     end
     _tear_down()
 
-  be long_test(timeout: U64) =>
-    """
-    The test has been flagged as a long test.
-    """
-    if not _is_long_test then
-      _is_long_test = true
-      _log("Long test, timeout " + timeout.string(), true)
+  fun _is_long_test(): Bool =>
+    (_unit_timer isnt None) or (_property_timer isnt None)
 
-      match _property_phase
-      | _SyncSampling => _property_phase = _AsyncSampling
-      | _SyncShrinking => _property_phase = _AsyncShrinking
-      | _SyncRegressionReplay =>
-        _property_phase = _AsyncRegressionReplay
-      end
-
-      if _completed then
-        return
-      end
-
-      let timer =
-        Timer(
-          object iso
-            let _runner: _TestRunner = this
-
-            fun apply(timer: Timer, count: U64): Bool =>
-              _runner._timeout()
-              false
-
-            fun cancel(timer: Timer) => None
-          end,
-          timeout)
-      _test_timers.push(timer)
-      _timers(consume timer)
-    else
-      _log("Attempt to register duplicate long test for " + _test.name(), true)
+  be long_test(timeout: U64, sample_id: U64 = U64.max_value()) =>
+    if _completed then return end
+    let unit = sample_id == U64.max_value()
+    if (not unit) and
+      ((_property_exec is None) or (sample_id != _prop_sample_id))
+    then
+      return
     end
 
-  be _timeout() =>
-    """
-    Called when the long test timeout expires.
-    """
-    if _completed then
-      // Test has already completed, ignore timeout.
+    if _is_long_test() then
+      _log("Attempt to register duplicate long test for " + _test.name(), true)
+      return
+    end
+
+    match _property_phase
+    | _SyncSampling => _property_phase = _AsyncSampling
+    | _SyncShrinking => _property_phase = _AsyncShrinking
+    | _SyncRegressionReplay => _property_phase = _AsyncRegressionReplay
+    end
+    _start_timer(timeout, unit)
+
+  fun ref _start_timer(timeout: U64, unit: Bool) =>
+    _log("Long test, timeout " + timeout.string(), true)
+    let timer =
+      Timer(
+        object iso
+          let _runner: _TestRunner = this
+
+          fun apply(timer: Timer, count: U64): Bool =>
+            _runner._timeout(timer)
+            false
+
+          fun cancel(timer: Timer) => None
+        end,
+        timeout)
+    if unit then
+      _unit_timer = timer
+    else
+      _property_timer = timer
+    end
+    _timers(consume timer)
+
+  fun ref _cancel_property_timer() =>
+    match _property_timer = None
+    | let timer: Timer tag => _timers.cancel(timer)
+    end
+
+  be _timeout(timer: Timer tag) =>
+    // A cancelled timer can already have sent its notification.
+    if _completed or
+      ((timer isnt _unit_timer) and (timer isnt _property_timer))
+    then
       return
     end
 
@@ -356,6 +354,7 @@ actor _TestRunner
     end
     _pass = false
     _completed = true
+    _cancel_properties()
     _test.timed_out(_helper)
     _tear_down()
 
@@ -400,193 +399,137 @@ actor _TestRunner
 
   // Property mode support
   be _start_property(exec: _PropertyExecution iso) =>
+    if _completed then return end
     if _property_exec isnt None then
       _property_queue.push(consume exec)
       return
     end
     _property_exec = consume exec
-    _prop_sample_id = 0
     _prop_sample_pass = true
     _prop_disposables_base = _disposables.size()
 
-    if _is_long_test then
+    if _is_long_test() then
       _property_phase = _AsyncSampling
       _next_property_sample()
     else
       _property_phase = _SyncSampling
-      _start_property_first_sample()
+      _replay_or_sample()
     end
 
-  fun ref _start_property_first_sample() =>
-    """
-    Run the regression check and first sample, then defer
-    to `_decide_property_mode` so that a `long_test` call
-    from within `property()` can switch to async mode.
-    """
+  fun ref _replay_or_sample() =>
     match _property_exec
     | let exec: _PropertyExecution =>
       _dispose_sample_resources()
-      _property_phase = _SyncRegressionReplay
-      let reg_helper = PropertyHelper._create(_helper, _prop_sample_id)
-      if exec.check_regression(reg_helper) then
-        if exec.has_error() then
-          _pass = false
-          _log(exec.error_message(), false)
-          _property_queue.clear()
-          _property_phase = _PropertyIdle
-          _property_exec = None
+      _prop_sample_pass = true
+      _property_phase =
+        if _property_phase is _AsyncSampling then _AsyncRegressionReplay
+        else _SyncRegressionReplay
+        end
+      let helper = _sample_helper()
+      if exec.check_regression(helper) then
+        _property_sample_done(_prop_sample_id)
+      else
+        _run_property_sample(exec, helper)
+      end
+    end
+
+  fun _sample_helper(): PropertyHelper =>
+    PropertyHelper._create(_helper, _prop_sample_id)
+
+  fun ref _run_property_sample(
+    exec: _PropertyExecution,
+    helper: PropertyHelper)
+  =>
+    // A queued property inherits async dispatch even when it has not
+    // registered its own timer yet.
+    _property_phase =
+      if _property_phase is _AsyncRegressionReplay then _AsyncSampling
+      else _SyncSampling
+      end
+    if not exec.has_more_samples() then
+      exec.report()
+      _property_check_coverage()
+      return
+    end
+
+    _dispose_sample_resources()
+    _prop_sample_pass = true
+    exec.run_sample(helper)
+    _property_sample_done(_prop_sample_id)
+
+  fun ref _check_sample_actions() =>
+    // The property can register another action after completing this one.
+    _property_sample_done(_prop_sample_id)
+
+  fun ref _complete_async_sample(success: Bool) =>
+    if not success then _prop_sample_pass = false end
+    _prop_explicit = true
+    _property_sample_done(_prop_sample_id)
+
+  be _property_sample_done(sample_id: U64) =>
+    """
+    Only one request can finish a sample. Check queued assertions and
+    the current phase first. Pending actions block automatic success.
+    """
+    if _completed or (sample_id != _prop_sample_id) then return end
+    match _property_exec
+    | let exec: _PropertyExecution =>
+      if _has_pending_actions() then
+        if (not _prop_explicit) and exec.last_sample_passed() then
+          if not _is_long_test() then _start_timer(exec.timeout(), false) end
           return
         end
-        _regression_replay_done()
+        _prop_actions.clear()
+      end
+      _prop_explicit = false
+      // The unit test uses the maximum ID. Never assign it to a sample.
+      if _prop_sample_id == (U64.max_value() - 1) then
+        _abort_property("Property sample IDs exhausted")
         return
       end
-
-      _property_phase = _SyncSampling
-
-      if not exec.has_more_samples() then
-        _property_finish_sync(exec)
-        return
-      end
-
       _prop_sample_id = _prop_sample_id + 1
-      _dispose_sample_resources()
-
-      let helper = PropertyHelper._create(_helper, _prop_sample_id)
-      exec.run_sample(helper)
-
       if exec.has_error() then
-        _pass = false
-        _log(exec.error_message(), false)
-        _property_queue.clear()
-        _property_phase = _PropertyIdle
-        _property_exec = None
-        return
+        _abort_property(exec.error_message())
+      else
+        _property_phase.decide(exec, this)
       end
-
-      if not exec.last_sample_passed() then
-        exec.sample_failed()
-        _property_handle_failure_sync(exec)
-        return
-      end
-
-      _decide_property_mode()
     end
 
-  be _regression_replay_done() =>
-    """
-    Deferred after the regression replay so that `fail`
-    behaviors from assertion calls arrive first.
-    """
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      if _is_long_test and (_prop_actions.size() > 0) then
-        _property_phase = _AsyncRegressionReplay
-        return
-      end
-      _finish_regression_replay(exec)
+  fun ref _finish_sync_sample(exec: _PropertyExecution) =>
+    if _prop_sample_pass and exec.last_sample_passed() then
+      exec.sample_passed()
+      _run_property_sample(exec, _sample_helper())
+    else
+      exec.sample_failed()
+      _property_handle_failure_sync(exec)
     end
+
+  fun ref _finish_async_sample(exec: _PropertyExecution) =>
+    if _prop_sample_pass and exec.last_sample_passed() then
+      exec.sample_passed()
+      _next_property_sample()
+    else
+      _pass = false
+      _property_handle_failure(exec)
+    end
+
+  fun ref _abort_property(msg: String) =>
+    _log(msg, false)
+    _complete_test(false)
 
   fun ref _finish_regression_replay(exec: _PropertyExecution) =>
     if not _prop_sample_pass then
-      _pass = false
-      _log(
+      _abort_property(
         "Stored regression still fails for \"" + _test.name() +
-          "\": " + exec.regression_repr(),
-        false)
-      _property_queue.clear()
-      _property_phase = _PropertyIdle
-      _property_exec = None
-      if _is_long_test then
-        complete(false)
-      else
-        _property_apply_done()
-      end
+          "\": " + exec.regression_repr())
       return
     end
     exec.clear_regression()
-    if _is_long_test then
+    if _property_phase is _AsyncRegressionReplay then
       _property_phase = _AsyncSampling
       _next_property_sample()
     else
-      _start_property_first_sample()
-    end
-
-  be _decide_property_mode() =>
-    """
-    Deferred after the first sample so that a `long_test`
-    behavior sent from within `property()` arrives first.
-    Also catches assertion-only failures from the first
-    sample, since `fail` behaviors arrive before this does.
-    """
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      if not _prop_sample_pass then
-        exec.sample_failed()
-        _property_handle_failure_sync(exec)
-        return
-      end
-      exec.sample_passed()
-      if _is_long_test then
-        _property_phase = _AsyncSampling
-        _next_property_sample()
-      else
-        _run_one_sync_sample()
-      end
-    end
-
-  fun ref _run_one_sync_sample() =>
-    """
-    Run a single sync sample and defer to `_sync_sample_done`
-    so that `fail` behaviors from assertion calls arrive
-    before the pass/fail decision.
-    """
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      if not exec.has_more_samples() then
-        _property_finish_sync(exec)
-        return
-      end
-
-      _prop_sample_id = _prop_sample_id + 1
-      _dispose_sample_resources()
-      _prop_sample_pass = true
-
-      let helper = PropertyHelper._create(_helper, _prop_sample_id)
-      exec.run_sample(helper)
-
-      if exec.has_error() then
-        _pass = false
-        _log(exec.error_message(), false)
-        _property_queue.clear()
-        _property_phase = _PropertyIdle
-        _property_exec = None
-        return
-      end
-
-      if not exec.last_sample_passed() then
-        exec.sample_failed()
-        _property_handle_failure_sync(exec)
-        return
-      end
-
-      _sync_sample_done()
-    end
-
-  be _sync_sample_done() =>
-    """
-    Deferred after each sync sample so that `fail` behaviors
-    from assertion calls arrive before we decide whether the
-    sample passed.
-    """
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      if not _prop_sample_pass then
-        exec.sample_failed()
-        _property_handle_failure_sync(exec)
-      else
-        exec.sample_passed()
-        _run_one_sync_sample()
-      end
+      _replay_or_sample()
     end
 
   fun ref _property_handle_failure_sync(exec: _PropertyExecution) =>
@@ -615,7 +558,7 @@ actor _TestRunner
         _property_apply_done()
       else
         exec.resume_after_failure()
-        _run_one_sync_sample()
+        _run_property_sample(exec, _sample_helper())
       end
     else
       _log("no choices recorded, cannot shrink", false)
@@ -632,18 +575,10 @@ actor _TestRunner
     end
 
   be _begin_shrink_phase() =>
-    """
-    Deferred so that stale `fail` behaviors from the original
-    failing sample are processed before the first shrink
-    candidate runs. Without this deferral, a property that
-    both calls `fail` and throws would have the queued `fail`
-    arrive during the first shrink candidate, corrupting the
-    shrink result.
-    """
     _prop_sample_pass = true
     match _property_exec
     | let exec: _PropertyExecution =>
-      if _is_long_test then
+      if _property_phase is _AsyncShrinking then
         _property_shrink(exec)
       else
         _property_run_one_shrink(exec)
@@ -656,20 +591,24 @@ actor _TestRunner
       return
     end
 
+    _run_shrink_candidate(exec)
+
+  fun ref _run_shrink_candidate(exec: _PropertyExecution) =>
     _dispose_sample_resources()
-    _prop_sample_id = _prop_sample_id + 1
     _prop_sample_pass = true
 
-    let helper = PropertyHelper._create(_helper, _prop_sample_id)
+    let helper = _sample_helper()
     exec.run_shrink_candidate(helper)
-    _sync_shrink_done()
+    _property_sample_done(_prop_sample_id)
 
-  be _sync_shrink_done() =>
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      if not _prop_sample_pass then
-        exec.accept_last_shrink()
-      end
+  fun ref _finish_shrink_candidate(exec: _PropertyExecution) =>
+    // Only deferred failures still need acceptance.
+    if (not _prop_sample_pass) and exec.last_sample_passed() then
+      exec.accept_last_shrink()
+    end
+    if _property_phase is _AsyncShrinking then
+      _property_shrink(exec)
+    else
       _property_run_one_shrink(exec)
     end
 
@@ -697,7 +636,7 @@ actor _TestRunner
       else
         exec.resume_after_failure()
         _property_phase = _SyncSampling
-        _run_one_sync_sample()
+        _run_property_sample(exec, _sample_helper())
       end
     else
       exec.save_regression()
@@ -713,54 +652,40 @@ actor _TestRunner
       _property_apply_done()
     end
 
-  fun ref _property_finish_sync(exec: _PropertyExecution) =>
-    exec.report()
-    _property_check_coverage_sync()
-
-  be _property_check_coverage_sync() =>
+  be _property_check_coverage() =>
     """
-    Deferred so that queued classify/tabulate/cover behaviors
-    from sync-mode samples arrive before the coverage check.
+    Check coverage after queued helper calls and any switch to async mode.
     """
+    if _completed then return end
     match _property_exec
     | let exec: _PropertyExecution =>
-      if not exec.coverage_passed() then
-        _pass = false
-        _log("Property failed: insufficient coverage", false)
-        _property_queue.clear()
-        _property_phase = _PropertyIdle
-        _property_exec = None
-        _property_apply_done()
-        return
-      end
       if exec.recorded_failure_count() > 0 then
         exec.report_all_failures()
         exec.save_all_regressions()
         _pass = false
         _property_queue.clear()
-        _property_phase = _PropertyIdle
-        _property_exec = None
-        _property_apply_done()
+      end
+      if not exec.coverage_passed() then
+        _abort_property("Property failed: insufficient coverage")
         return
       end
       if _property_queue.size() > 0 then
         try
           let next = _property_queue.shift()?
-          for timer in _test_timers.values() do
-            _timers.cancel(timer)
-          end
-          _test_timers.clear()
-          _is_long_test = false
+          _cancel_property_timer()
           _property_exec = consume next
-          _prop_sample_id = 0
           _prop_sample_pass = true
-          _prop_actions.clear()
           _prop_disposables_base = _disposables.size()
-          _property_phase = _SyncSampling
-          _start_property_first_sample()
+          if _property_phase is _AsyncSampling then
+            _next_property_sample()
+          else
+            _replay_or_sample()
+          end
         else
           _Unreachable()
         end
+      elseif _property_phase is _AsyncSampling then
+        _finish_async_property(_pass)
       else
         _property_phase = _PropertyIdle
         _property_exec = None
@@ -769,76 +694,12 @@ actor _TestRunner
     end
 
   be _next_property_sample() =>
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      _dispose_sample_resources()
-      _property_phase = _AsyncRegressionReplay
-      let helper = PropertyHelper._create(_helper, _prop_sample_id)
-      if exec.check_regression(helper) then
-        if exec.has_error() then
-          fail(exec.error_message())
-          _property_queue.clear()
-          _property_phase = _PropertyIdle
-          complete(false)
-        else
-          _regression_replay_done()
-        end
-        return
-      end
-      _property_phase = _AsyncSampling
+    if not _completed then _replay_or_sample() end
 
-      if not exec.has_more_samples() then
-        _property_finish(exec)
-        return
-      end
-
-      _prop_sample_id = _prop_sample_id + 1
-      _prop_actions.clear()
-      _prop_sample_pass = true
-
-      let sample_helper = PropertyHelper._create(_helper, _prop_sample_id)
-      exec.run_sample(sample_helper)
-
-      if exec.has_error() then
-        fail(exec.error_message())
-        _property_queue.clear()
-        _property_phase = _PropertyIdle
-        complete(false)
-      elseif not exec.last_sample_passed() then
-        _property_handle_failure(exec)
-      else
-        _auto_complete_sample(_prop_sample_id)
-      end
-    end
-
-  be _auto_complete_sample(sample_id: USize) =>
-    if sample_id != _prop_sample_id then return end
-    if _prop_actions.size() > 0 then return end
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      _property_phase.sample_complete(_prop_sample_pass, exec, this)
-    end
-
-  be _auto_complete_shrink(sample_id: USize) =>
-    if sample_id != _prop_sample_id then return end
-    if _prop_actions.size() > 0 then return end
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      _property_phase.sample_complete(_prop_sample_pass, exec, this)
-    end
-
-  // Module-private methods for _PropertyPhase implementers
-  fun ref _async_sample_failed(exec: _PropertyExecution) =>
-    _pass = false
-    _prop_sample_pass = false
-    _property_handle_failure(exec)
-
-  fun ref _advance_shrink_step() =>
-    _prop_sample_id = _prop_sample_id + 1
-    _property_shrink_step()
-
-  fun ref _shrink_candidate_failed() =>
-    _prop_sample_pass = false
+  fun ref _finish_async_property(success: Bool) =>
+    _property_phase = _PropertyIdle
+    _property_exec = None
+    complete(success)
 
   fun ref _add_prop_action(name: String) =>
     _log("Action expected: " + name, true)
@@ -860,13 +721,6 @@ actor _TestRunner
       "Action '" + name + "' finished unexpectedly. ignoring.",
       true)
 
-  fun ref _replay_sample_complete(
-    success: Bool,
-    exec: _PropertyExecution)
-  =>
-    if not success then _prop_sample_pass = false end
-    _finish_regression_replay(exec)
-
   fun ref _dispose_sample_resources() =>
     while _disposables.size() > _prop_disposables_base do
       try
@@ -878,12 +732,10 @@ actor _TestRunner
 
   fun ref _property_handle_failure(exec: _PropertyExecution) =>
     exec.sample_failed()
-    _prop_actions.clear()
 
     if exec.needs_shrink() then
       exec.begin_shrink()
       _property_phase = _AsyncShrinking
-      _prop_sample_id = _prop_sample_id + 1
       _begin_shrink_phase()
     elseif exec.max_distinct_failures() > 1 then
       _pass = false
@@ -901,11 +753,9 @@ actor _TestRunner
         exec.report_all_failures()
         exec.save_all_regressions()
         _property_queue.clear()
-        _property_phase = _PropertyIdle
-        complete(false)
+        _finish_async_property(false)
       else
         exec.resume_after_failure()
-        _prop_actions.clear()
         _property_phase = _AsyncSampling
         _next_property_sample()
       end
@@ -917,17 +767,7 @@ actor _TestRunner
         "Property failed for sample " + exec.sample_repr() +
           " (after 0 shrinks)")
       _property_queue.clear()
-      _property_phase = _PropertyIdle
-      complete(false)
-    end
-
-  be _property_shrink_step() =>
-    match _property_exec
-    | let exec: _PropertyExecution =>
-      if not _prop_sample_pass then
-        exec.accept_last_shrink()
-      end
-      _property_shrink(exec)
+      _finish_async_property(false)
     end
 
   fun ref _property_shrink(exec: _PropertyExecution) =>
@@ -949,11 +789,9 @@ actor _TestRunner
           exec.report_all_failures()
           exec.save_all_regressions()
           _property_queue.clear()
-          _property_phase = _PropertyIdle
-          complete(false)
+          _finish_async_property(false)
         else
           exec.resume_after_failure()
-          _prop_actions.clear()
           _property_phase = _AsyncSampling
           _next_property_sample()
         end
@@ -966,62 +804,14 @@ actor _TestRunner
           "Property failed for sample " + repr +
             " (after " + rounds.string() + " shrinks)")
         _property_queue.clear()
-        _property_phase = _PropertyIdle
-        complete(false)
+        _finish_async_property(false)
       end
       return
     end
 
-    _dispose_sample_resources()
-    _prop_actions.clear()
-    _prop_sample_pass = true
+    _run_shrink_candidate(exec)
 
-    let helper = PropertyHelper._create(_helper, _prop_sample_id)
-    exec.run_shrink_candidate(helper)
-
-    _auto_complete_shrink(_prop_sample_id)
-
-  fun ref _property_finish(exec: _PropertyExecution) =>
-    exec.report()
-    if not exec.coverage_passed() then
-      fail("Property failed: insufficient coverage")
-      _property_queue.clear()
-      _property_phase = _PropertyIdle
-      complete(false)
-      return
-    end
-    if exec.recorded_failure_count() > 0 then
-      exec.report_all_failures()
-      exec.save_all_regressions()
-      _property_queue.clear()
-      _property_phase = _PropertyIdle
-      complete(false)
-      return
-    end
-    if _property_queue.size() > 0 then
-      try
-        let next = _property_queue.shift()?
-        for timer in _test_timers.values() do
-          _timers.cancel(timer)
-        end
-        _test_timers.clear()
-        _is_long_test = false
-        _property_exec = consume next
-        _prop_sample_id = 0
-        _prop_sample_pass = true
-        _prop_actions.clear()
-        _prop_disposables_base = _disposables.size()
-        _property_phase = _AsyncSampling
-        _next_property_sample()
-      else
-        _Unreachable()
-      end
-    else
-      _property_phase = _PropertyIdle
-      complete(true)
-    end
-
-  be _property_classify(label: String, sample_id: USize) =>
+  be _property_classify(label: String, sample_id: U64) =>
     if sample_id != _prop_sample_id then return end
     if _property_phase.in_replay() then return end
     match _property_exec
@@ -1032,7 +822,7 @@ actor _TestRunner
   be _property_tabulate(
     heading: String,
     label: String,
-    sample_id: USize)
+    sample_id: U64)
   =>
     if sample_id != _prop_sample_id then return end
     if _property_phase.in_replay() then return end
@@ -1045,7 +835,7 @@ actor _TestRunner
     condition: Bool,
     label: String,
     min_pct: F64,
-    sample_id: USize)
+    sample_id: U64)
   =>
     if sample_id != _prop_sample_id then return end
     if _property_phase.in_replay() then return end
@@ -1054,7 +844,7 @@ actor _TestRunner
       exec.cover(condition, label, min_pct)
     end
 
-  be _property_target(score: F64, label: String, sample_id: USize) =>
+  be _property_target(score: F64, label: String, sample_id: U64) =>
     if sample_id != _prop_sample_id then return end
     if _property_phase.in_replay() then return end
     match _property_exec
@@ -1067,18 +857,11 @@ actor _TestRunner
             else
               ""
             end
-        if _is_long_test then
-          fail(msg)
-          _property_queue.clear()
-          _property_phase = _PropertyIdle
-          complete(false)
+        if exec.last_sample_passed() then
+          _abort_property(msg)
         else
-          _pass = false
+          // Let the queued failure decision save the failing input.
           _log(msg, false)
-          _property_queue.clear()
-          _property_phase = _PropertyIdle
-          _property_exec = None
-          _property_apply_done()
         end
       end
     end

@@ -19,8 +19,9 @@ class val PropertyParams is Stringable
   - `max_shrink_reductions` — budget for shrink candidates per failure.
   - `max_generator_retries` — consecutive generator errors before the
     property is abandoned.
-  - `timeout` — default timeout in nanoseconds, available as a convenience
-    for passing to `h.long_test(params().timeout)` in async properties.
+  - `timeout` — default timeout in nanoseconds. You can pass it to
+    `h.long_test(params().timeout)`. PonyTest uses it when a queued
+    property inherits async mode and waits for an action without a timer.
   - `max_filter_discard_ratio` — ratio of discarded to accepted filter
     draws before the health check fails.
   - `max_choice_sequence_size` — total random draws per sample before

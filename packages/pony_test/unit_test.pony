@@ -27,7 +27,7 @@ trait UnitTest
   fun ref timed_out(h: TestHelper) =>
     """
     Tear down a possibly hanging test.
-    Called when the timeout specified by to long_test() expires.
+    PonyTest calls this when the unit test or a property times out.
     There is no need for this function to call complete(false).
     tear_down() will still be called after this completes.
     The default is to do nothing.
