@@ -12,14 +12,47 @@ primitive Extractor
     : DocProgram
   =>
     """
-    Extract a documentation IR from a compiled program.
+    Extract documentation from a shared program. Use `compile` to
+    include known implementors.
     """
-    _extract(program, include_private, None)
+    _extract(program, include_private, None, None)
+
+  fun compile(
+    path: FilePath,
+    include_private: Bool,
+    module_search_paths: ReadSeq[String] box)
+    : (DocProgram | Array[ast.Error] val)
+  =>
+    """
+    Compile through the traits pass and extract documentation, including
+    known implementors. Include the directory that contains `builtin` in
+    `module_search_paths`. The result includes imported modules except
+    `test` and `builtin_test`. Set the compiler stack size in
+    `Main.runtime_override_defaults` as shown in the package documentation.
+    """
+    _compile(path, include_private, module_search_paths, None)
+
+  fun _compile(
+    path: FilePath,
+    include_private: Bool,
+    module_search_paths: ReadSeq[String] box,
+    project: (_Project | None))
+    : (DocProgram | Array[ast.Error] val)
+  =>
+    match \exhaustive\ ast.Compiler.compile(
+      path where module_search_paths = module_search_paths,
+      limit = ast.PassTraits)
+    | let program: ast.Program val =>
+      // Only a fresh compilation gives us exclusive access during checks.
+      _extract(program, include_private, project, _Implementors)
+    | let errors: Array[ast.Error] val => errors
+    end
 
   fun _extract(
     program: ast.Program val,
     include_private: Bool,
-    project: (_Project | None))
+    project: (_Project | None),
+    index: (_Implementors | None))
     : DocProgram
   =>
     let program_name =
@@ -27,7 +60,16 @@ primitive Extractor
     (let selected, let excluded, let module_map) = _layout(program, project)
     let modules = recover iso Array[DocModule] end
     for (mod, name) in selected.values() do
-      modules.push(_extract_module(mod, name, include_private, module_map))
+      let m = _extract_module(mod, name, include_private, module_map)
+      modules.push(m)
+      match index
+      | let i: _Implementors => i.add(mod, m)
+      end
+    end
+    let matches =
+      match index
+      | let i: _Implementors => i.build(program)
+      else _Matches
     end
     match project
     | let p: _Project =>
@@ -62,13 +104,14 @@ primitive Extractor
       else
         _Unreachable()
       end
-      DocProgram._library(
+      DocProgram._extracted(
         program_name,
         consume modules,
-        _Library(p.site, consume external, consume aliases, consume targets))
+        _Library(p.site, consume external, consume aliases, consume targets),
+        matches)
     else
       if excluded.size() == 0 then
-        DocProgram(program_name, consume modules)
+        DocProgram._extracted(program_name, consume modules, None, matches)
       else
         // Test modules are loaded even though they have no pages.
         let hidden = recover iso Map[String, _External] end
@@ -86,7 +129,7 @@ primitive Extractor
             consume hidden,
             recover val Map[String, String] end,
             recover val Set[String] end)
-        DocProgram._library(program_name, consume modules, lib)
+        DocProgram._extracted(program_name, consume modules, lib, matches)
       end
     end
 

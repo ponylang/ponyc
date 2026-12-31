@@ -69,6 +69,28 @@ the link destination. The check covers simple inline Markdown links to
 the compiler loaded.
 The check does not fetch URLs or verify heading IDs.
 
+**Known implementors:**
+
+Trait and interface pages link to the documented types that implement
+them. This includes subtraits, subinterfaces and types that match an
+interface without an `is` clause. The list can miss a match if the
+compiler cannot infer the type arguments or reaches its work limit.
+
+For a custom backend, call `Extractor.compile` and pass a trait or
+interface's `tqfn` to `DocProgram.implementors`. The compiler needs
+exclusive access to the program while it checks each pair of types.
+`Extractor.apply` accepts a shared program and leaves the index empty.
+
+Deeply nested types and expressions can exhaust a scheduler thread's
+stack. Give the compiler the same stack size that ponyc requests.
+Declare `use @use_compiler_stack_size[None]()` at the top of your file.
+Add this function to your `Main` actor, as in pony-doc's `main.pony`.
+
+```pony
+  fun @runtime_override_defaults(rto: RuntimeOptions) =>
+    @use_compiler_stack_size()
+```
+
 **Backends:**
 
 *MkDocs* (`--backend mkdocs`, default) — writes a directory tree ready for

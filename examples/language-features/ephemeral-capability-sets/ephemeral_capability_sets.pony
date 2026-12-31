@@ -13,4 +13,8 @@ A type parameter with `#any*` can be any capability, `iso^` or `trn^`. With
   `Page val`.
 * `Moved[A!]` is what `consume` gives for an `A!`. You can't write `(A!)^`
   without a type alias.
+
+Run `pony-doc --external omit` in this directory. Open the page for `Source`
+and follow the links under **Known implementors** to compare `NewPages` and
+`SamePage`.
 """
