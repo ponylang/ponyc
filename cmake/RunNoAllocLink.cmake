@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 # ctest wrapper: link programs that use \noalloc\ in each mode that runs the
-# link-time check, and link the accepted program in debug mode, which doesn't
+# link-time check, and link the accepted programs in debug mode, which doesn't
 # run it. Run the programs that link.
 #
 # Args (passed with -D): COMPILER (ponyc), OUTPUT (a scratch directory for the
@@ -100,6 +100,12 @@ set(_methods_rejected-cross-thin
     "Caller[$][a-z]+_bare_noinline_capture_|a heap allocation"
     "Caller[$][a-z]+_dyn_outer_noinline_|a heap allocation"
     "Caller[$][a-z]+_cap_outer_noinline_|a heap allocation")
+set(_methods_rejected-known-receiver
+    "Caller[$][a-z]+_tuple_|a heap allocation"
+    "Caller[$][a-z]+_tagged_|a heap allocation"
+    "Caller[$][a-z]+_two_step_|a heap allocation"
+    "Caller[$][a-z]+_noalloc_step_|a heap allocation"
+    "Caller[$][a-z]+_match_union_|a heap allocation")
 set(_methods_rejected-virtual-copy
     "Run[$][a-z]+_apply_|a heap allocation")
 set(_methods_rejected-recursive
@@ -114,8 +120,8 @@ set(_methods_rejected-runtime
     "_grow_|a heap allocation")
 
 foreach(program rejected rejected-virtual rejected-virtual-import
-    rejected-cross-thin rejected-virtual-copy rejected-recursive
-    rejected-runtime)
+    rejected-cross-thin rejected-known-receiver rejected-virtual-copy
+    rejected-recursive rejected-runtime)
     foreach(mode full thin)
         compile(${program} ${mode})
         if(rc EQUAL 0)
@@ -177,7 +183,8 @@ foreach(program rejected rejected-virtual rejected-virtual-import
     endforeach()
 endforeach()
 
-string(CONCAT _virtual_calls
+string(CONCAT _output_accepted
+    "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n5\n4\n0\n4\n"
     "area 2, checked 7, chained 7, moved 14, is a square false\n"
     "area 4, checked 7, chained 14, moved 12, is a square true\n"
     "area 6, checked 7, chained 21, moved 12, is a square false\n"
@@ -212,6 +219,17 @@ string(CONCAT _virtual_calls
     "passed 7 7 9 12 12 11 17 18 8 20\n"
     "cross_thin 14 15 15 21 20 14 14 14 71 true 7 8 10 14 36 true\n"
     "cross_thin_tr 15 20 15 17 18 14 15 15 15 12 59 15 25 15 15 6 35\n")
+# accepted-known-receiver is a separate program because other code in accepted
+# can change how LTO optimizes these calls.
+string(CONCAT _output_accepted-known-receiver
+    "tuple 11\nnested_tuple 112\nnested_tuple_local 112\ntuple_two_step 13\n"
+    "tagged_object 19\ntagged_number 212\ntwo_step 12\nhelper_two_step 13\n"
+    "noalloc_two_step 21\nmatch_union 11\nmatch_local 11\n"
+    "read 33\nread_some 12\nsum 1794\n")
+# accepted-match and accepted-two-step are separate programs because other calls
+# of \noalloc\ methods in the same program change which calls ThinLTO keeps.
+set(_output_accepted-match "global 11\nnew_object 13\nsum 20\n")
+set(_output_accepted-two-step "step 11\nnoalloc_step 12\nsum 1795\n")
 
 # A debug build doesn't put objects on the stack.
 foreach(mode full thin)
@@ -253,24 +271,27 @@ foreach(mode full thin)
     endif()
 endforeach()
 
-foreach(mode full thin debug)
-    compile(accepted ${mode})
-    if(NOT rc EQUAL 0)
-        message(FATAL_ERROR "accepted (${mode}): ponyc failed\n${output}")
-    endif()
-    if(NOT "${diagnostics}" STREQUAL "")
-        message(FATAL_ERROR "accepted (${mode}): ${diagnostics}")
-    endif()
-    execute_process(
-        COMMAND "${dir}/accepted${_exe}"
-        OUTPUT_VARIABLE stdout
-        RESULT_VARIABLE run_rc)
-    string(REPLACE "\r\n" "\n" stdout "${stdout}")
-    if(NOT run_rc EQUAL 0)
-        message(FATAL_ERROR "accepted (${mode}): exited ${run_rc}")
-    endif()
-    if(NOT stdout STREQUAL
-        "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n5\n4\n0\n4\n${_virtual_calls}")
-        message(FATAL_ERROR "accepted (${mode}): unexpected output:\n${stdout}")
-    endif()
+foreach(program accepted accepted-known-receiver accepted-match
+    accepted-two-step)
+    foreach(mode full thin debug)
+        compile(${program} ${mode})
+        if(NOT rc EQUAL 0)
+            message(FATAL_ERROR "${program} (${mode}): ponyc failed\n${output}")
+        endif()
+        if(NOT "${diagnostics}" STREQUAL "")
+            message(FATAL_ERROR "${program} (${mode}): ${diagnostics}")
+        endif()
+        execute_process(
+            COMMAND "${dir}/${program}${_exe}"
+            OUTPUT_VARIABLE stdout
+            RESULT_VARIABLE run_rc)
+        string(REPLACE "\r\n" "\n" stdout "${stdout}")
+        if(NOT run_rc EQUAL 0)
+            message(FATAL_ERROR "${program} (${mode}): exited ${run_rc}")
+        endif()
+        if(NOT stdout STREQUAL "${_output_${program}}")
+            message(FATAL_ERROR
+                "${program} (${mode}): unexpected output:\n${stdout}")
+        endif()
+    endforeach()
 endforeach()

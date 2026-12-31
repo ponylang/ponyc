@@ -1,9 +1,9 @@
 #include "gentagged.h"
 #include "gendesc.h"
 #include "gentype.h"
+#include "../../common/object_tag.h"
 #include "ponyassert.h"
 
-#define TAGGED_TAG_BIT   63
 #define TAGGED_ID_SHIFT  48
 #define TAGGED_ID_MASK   0x7FFF
 #define TAGGED_VAL_MASK  0x0000FFFFFFFFFFFFULL

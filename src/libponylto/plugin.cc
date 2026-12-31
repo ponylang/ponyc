@@ -1,5 +1,6 @@
 #include "align_stack_objects.h"
 #include "copy_stack_roots.h"
+#include "fold_tag_tests.h"
 #include "gc_actor.h"
 #include "gc_calls.h"
 #include "heap_to_stack.h"
@@ -8,9 +9,7 @@
 #include "noalloc_check.h"
 #include "ponylto_plugin.h"
 #include "remove_covered_polls.h"
-#include "simplify_allocating_functions.h"
 #include "unswitch_polled_loops.h"
-#include "../common/new_object_checks.h"
 
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/IR/Module.h>
@@ -119,12 +118,17 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
           if(Level != OptimizationLevel::O0)
           {
             if(!*full_lto)
-              PM.addPass(pony::InlineHeldCheckedTargets());
-            PM.addPass(createCGSCCToFunctionPassAdaptor(
-              pony::SimplifyAllocatingFunctions()));
-            PM.addPass(createCGSCCToFunctionPassAdaptor(
-              pony::RemoveNativeStoreChecksOfNewObjects()));
-            PM.addPass(pony::HeapToStack());
+              PM.addPass(pony::InlineHeldCheckedTargets(
+                pony::InlineHeldCheckedTargets::Stage::First));
+            // In ThinLTO, LLVM still inlines after this point. The second stage
+            // of InlineHeldCheckedTargets finds the targets there.
+            if(*full_lto)
+              PM.addPass(createCGSCCToFunctionPassAdaptor(
+                pony::FoldTagTests()));
+            pony::addHeapToStackPasses(PM);
+            if(!*full_lto)
+              PM.addPass(pony::InlineHeldCheckedTargets(
+                pony::InlineHeldCheckedTargets::Stage::Second));
             PM.addPass(pony::CopyStackRoots());
             PM.addPass(pony::ReleaseNoAllocFunctions());
           }

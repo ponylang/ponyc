@@ -5,6 +5,7 @@ project(libponylto VERSION ${PONYC_PROJECT_VERSION} LANGUAGES CXX)
 add_library(libponylto STATIC
     align_stack_objects.cc
     copy_stack_roots.cc
+    fold_tag_tests.cc
     gc_actor.cc
     gc_calls.cc
     gc_maps.cc

@@ -1,0 +1,32 @@
+# What: Let simplifyExtractValueInst read an element from the constant that a
+#       chain of insertvalues starts from.
+# Why: InstCombine folds the constant elements of a tuple into one constant
+#      that the other elements are inserted into. Full LTO does this before it
+#      inlines. When the inliner then copies code that extracts one of the
+#      constant elements, the extract doesn't simplify, so a virtual call on
+#      that element stays indirect while the inliner runs. HeapToStack then
+#      keeps any object that the call receives on the heap, and ponyc rejects a
+#      valid \noalloc\ method.
+# Upstream: Not submitted. Nothing in the change is specific to Pony.
+# Still needed: Yes, until simplifyExtractValueInst looks through
+#               insertvalues to a constant base.
+# Test: Remove the patch, rebuild, run libponyc.tests with
+#       --gtest_filter=NoAllocIRTest.ExtractFromInsertIntoConstant. The
+#       "accepted-known-receiver" program of the noalloc-link test also fails
+#       to link with full LTO.
+
+diff --git i/llvm/lib/Analysis/InstructionSimplify.cpp w/llvm/lib/Analysis/InstructionSimplify.cpp
+index ddaa44f..4a6074f 100644
+--- i/llvm/lib/Analysis/InstructionSimplify.cpp
++++ w/llvm/lib/Analysis/InstructionSimplify.cpp
+@@ -5507,6 +5507,10 @@ static Value *simplifyExtractValueInst(Value *Agg, ArrayRef<unsigned> Idxs,
+         return IVI->getInsertedValueOperand();
+       break;
+     }
++
++    // No insertvalue wrote to this element, so it comes from the constant.
++    if (auto *CAgg = dyn_cast<Constant>(IVI->getAggregateOperand()))
++      return ConstantFoldExtractValueInstruction(CAgg, Idxs);
+   }
+ 
+   // Simplify umul_with_overflow where one operand is 1.
