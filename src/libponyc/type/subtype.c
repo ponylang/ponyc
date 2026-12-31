@@ -5532,11 +5532,108 @@ static fits_t constraint_fits(ast_t* constraint, bounds_state_t bounds_state,
   return result;
 }
 
+// Whether each choice from the unions in `sub` (and from the bounds of its type
+// parameters) is a subtype of `super`, for when a check of the members of `sub`
+// returned false. `stops` is from before that check.
+//
+// (T1 & T3) <: T4
+// (T2 & T3) <: T4
+// ---
+// ((T1 | T2) & T3) <: T4
+static PONY_NOINLINE bool isect_choices_sub_x(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool combine_caps, bounds_state_t bounds_state,
+  const stops_t* stops, bool* checked, bool* no_union_bounds_out,
+  pass_opt_t* opt)
+{
+  // If the members gave no answer, one of them can be a type that takes as much
+  // work again for each choice. Then this gives no answer either.
+  if(search_stopped_since(*stops))
+    return false;
+
+  stops_t after_members = stops_now();
+  stops_restore(*stops);
+
+  if(distributed_isect_sub_x(sub, super, check_cap, combine_caps, bounds_state,
+    checked, no_union_bounds_out, opt))
+  {
+    stops_restore(*stops);
+    return true;
+  }
+
+  stops_merge_disjunction(*stops, after_members);
+  return false;
+}
+
+// isect_parts_sub_x for a union as `super` and a `sub` that can have choices.
+// This checks each choice against the whole union before it uses
+// isect_members_sub_x, which would go through all choices for each member of
+// the union. Each choice against the whole union gives the same answer. The
+// caller has set `*checked_out` to false.
+static PONY_NOINLINE bool isect_parts_sub_union(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool combine_caps, bounds_state_t bounds_state,
+  bool* checked_out, errorframe_t* errorf, pass_opt_t* opt)
+{
+  stops_t stops = stops_now();
+  bool checked = false;
+  bool cache_no_union = false;
+
+  if(any_member_sub_x(sub, super, check_cap, opt))
+    return true;
+
+  if(isect_choices_sub_x(sub, super, check_cap, combine_caps, bounds_state,
+    &stops, &checked, &cache_no_union, opt))
+    return true;
+
+  if(checked && !search_stopped_since(stops))
+  {
+    if(checked_out != NULL)
+      *checked_out = true;
+
+    errorframe_t no_reasons = NULL;
+    isect_no_element_error(sub, super, &no_reasons, errorf, opt);
+    return false;
+  }
+
+  stops_t after_choices = stops_now();
+  stops_restore(stops);
+
+  no_union_bounds_t saved_no_union = no_union_bounds;
+
+  if(cache_no_union)
+    no_union_bounds = (no_union_bounds_t){sub, check_cap};
+
+  errorframe_t why = NULL;
+  bool members_ok = (errorf == NULL) ?
+    is_x_sub_union(sub, super, check_cap, NULL, opt) :
+    isect_members_sub_x(sub, super, check_cap, &why, opt);
+
+  if(cache_no_union)
+    no_union_bounds = saved_no_union;
+
+  if(members_ok)
+    return errorframe_discard_if(true, &why);
+
+  // A no for the members doesn't make it a no for the choices.
+  stops_merge_disjunction(stops, after_choices);
+
+  if(checked_out != NULL)
+    *checked_out = checked;
+
+  if(errorf != NULL)
+    errorframe_append(errorf, &why);
+
+  return false;
+}
+
 // Whether a member of `sub`, some of them together, or each choice from its
 // unions (and from the bounds of its type parameters) is a subtype of `super`.
 // With `combine_caps`, a choice only has the capabilities that all of its types
 // allow. Sets `*checked_out` (if non-NULL) to whether distributed_isect_sub_x
 // checked the choices.
+//
+// A check of a long chain of intersection types calls this for each one. The
+// union case and the check of the choices are functions that aren't inlined, so
+// their local variables don't take stack each time.
 static bool isect_parts_sub_x(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool combine_caps, bounds_state_t bounds_state,
   bool* checked_out, errorframe_t* errorf, pass_opt_t* opt)
@@ -5548,95 +5645,23 @@ static bool isect_parts_sub_x(ast_t* sub, ast_t* super,
   if((ast_id(super) == TK_ISECTTYPE) || (ast_id(super) == TK_TYPEALIASREF))
     return isect_members_sub_x(sub, super, check_cap, errorf, opt);
 
-  stops_t stops = stops_now();
-  stops_t after_union = stops;
-  bool checked = false;
-  bool tried_distribute = false;
-  bool ran_any_member = false;
-  bool cache_no_union = false;
-
-  // isect_members_sub_x would go through all choices for each member of the
-  // union in `super`. Each choice against the whole union gives the same answer.
   if((ast_id(super) == TK_UNIONTYPE) &&
     (isect_has_union_part(sub) || type_has_typeparamref(sub)))
-  {
-    ran_any_member = true;
+    return isect_parts_sub_union(sub, super, check_cap, combine_caps,
+      bounds_state, checked_out, errorf, opt);
 
-    if(any_member_sub_x(sub, super, check_cap, opt))
-      return true;
-
-    if(!search_stopped_since(stops))
-    {
-      stops_t after_any = stops_now();
-      stops_restore(stops);
-      tried_distribute = true;
-
-      if(distributed_isect_sub_x(sub, super, check_cap, combine_caps,
-        bounds_state, &checked, &cache_no_union, opt))
-      {
-        stops_restore(stops);
-        return true;
-      }
-
-      stops_merge_disjunction(stops, after_any);
-    }
-
-    if(checked && !search_stopped_since(stops))
-    {
-      if(checked_out != NULL)
-        *checked_out = checked;
-
-      errorframe_t no_reasons = NULL;
-      isect_no_element_error(sub, super, &no_reasons, errorf, opt);
-      return false;
-    }
-
-    after_union = stops_now();
-    stops_restore(stops);
-  }
-
-  no_union_bounds_t saved_no_union = no_union_bounds;
-
-  if(cache_no_union)
-    no_union_bounds = (no_union_bounds_t){sub, check_cap};
-
+  stops_t stops = stops_now();
   errorframe_t why = NULL;
-  bool members_ok = (ran_any_member && (errorf == NULL)) ?
-    is_x_sub_union(sub, super, check_cap, NULL, opt) :
-    isect_members_sub_x(sub, super, check_cap,
-      (errorf != NULL) ? &why : NULL, opt);
 
-  if(cache_no_union)
-    no_union_bounds = saved_no_union;
-
-  if(members_ok)
+  if(isect_members_sub_x(sub, super, check_cap, (errorf != NULL) ? &why : NULL,
+    opt))
     return errorframe_discard_if(true, &why);
 
-  // A no for the members doesn't make it a no for the choices.
-  if(ran_any_member)
-    stops_merge_disjunction(stops, after_union);
+  bool checked = false;
 
-  // (T1 & T3) <: T4
-  // (T2 & T3) <: T4
-  // ---
-  // ((T1 | T2) & T3) <: T4
-  //
-  // If the members gave no answer, one of them can be a type that takes as much
-  // work again for each choice. Then this gives no answer either.
-  if(!tried_distribute && !checked && !search_stopped_since(stops))
-  {
-    stops_t after_members = stops_now();
-    stops_restore(stops);
-
-    if(distributed_isect_sub_x(sub, super, check_cap, combine_caps,
-      bounds_state, &checked, NULL, opt))
-    {
-      stops_restore(stops);
-      return errorframe_discard_if(true, &why);
-    }
-
-    stops_merge_disjunction(stops, after_members);
-  }
+  if(isect_choices_sub_x(sub, super, check_cap, combine_caps, bounds_state,
+    &stops, &checked, NULL, opt))
+    return errorframe_discard_if(true, &why);
 
   if(checked_out != NULL)
     *checked_out = checked;
@@ -5647,84 +5672,82 @@ static bool isect_parts_sub_x(ast_t* sub, ast_t* super,
   return false;
 }
 
-static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
-  errorframe_t* errorf, pass_opt_t* opt)
+static PONY_NOINLINE void sub_fits_cache_compute(ast_t* sub, pass_opt_t* opt)
 {
-  // Only a constraint says which type arguments are allowed, so only then can
-  // the capabilities of the members be combined. An intersection or an alias as
-  // `super` comes back here with what is in it.
-  if((check_cap != CHECK_CAP_EQ) || (ast_id(super) == TK_ISECTTYPE) ||
-    (ast_id(super) == TK_TYPEALIASREF))
+  stops_t before = stops_now();
+  sub_fits_cache.inhabited = isect_is_inhabited_exact(sub, BOUNDS_UNTRIED, NULL,
+    false, NULL, opt);
+  stops_restore(before);
+  sub_fits_cache.computed = true;
+}
+
+static PONY_NOINLINE bool isect_sub_x_uncombined(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  bool cache_fits = (check_cap != CHECK_CAP_EQ) && sound_refutation;
+  bool track_fits = cache_fits && (ast_id(super) != TK_ISECTTYPE) &&
+    (ast_id(super) != TK_TYPEALIASREF);
+  sub_fits_cache_t saved_fits = sub_fits_cache;
+  bool pushed_fits = cache_fits && (sub_fits_cache.sub != sub);
+
+  if(pushed_fits)
+    sub_fits_cache = (sub_fits_cache_t){sub, false, true};
+
+  stops_t before = stops_now();
+  bool checked = false;
+  bool ok = isect_parts_sub_x(sub, super, check_cap, false, BOUNDS_UNTRIED,
+    &checked, errorf, opt);
+
+  // Under CHECK_CAP_EQ, an uninhabited intersection constraint succeeds
+  // vacuously. Under CHECK_CAP_SUB or CHECK_CAP_IGNORE it fails, so under
+  // sound_refutation record no answer when `sub` may be uninhabited or when
+  // combining its member capabilities narrows or loses precision.
+  if(!ok && track_fits && !checked && !stopped_since(before))
   {
-    bool cache_fits = (check_cap != CHECK_CAP_EQ) && sound_refutation;
-    bool track_fits = cache_fits && (ast_id(super) != TK_ISECTTYPE) &&
-      (ast_id(super) != TK_TYPEALIASREF);
-    sub_fits_cache_t saved_fits = sub_fits_cache;
-    bool pushed_fits = cache_fits && (sub_fits_cache.sub != sub);
+    if(!sub_fits_cache.computed)
+      sub_fits_cache_compute(sub, opt);
 
-    if(pushed_fits)
-      sub_fits_cache = (sub_fits_cache_t){sub, false, true};
-
-    stops_t before = stops_now();
-    bool checked = false;
-    bool ok = isect_parts_sub_x(sub, super, check_cap, false, BOUNDS_UNTRIED,
-      &checked, errorf, opt);
-
-    // Under CHECK_CAP_EQ, an uninhabited intersection constraint succeeds
-    // vacuously. Under CHECK_CAP_SUB or CHECK_CAP_IGNORE it fails, so under
-    // sound_refutation record no answer when `sub` may be uninhabited or when
-    // combining its member capabilities narrows or loses precision.
-    if(!ok && track_fits && !checked && !stopped_since(before))
-    {
-      if(!sub_fits_cache.computed)
-      {
-        stops_t fit_before = stops_now();
-        sub_fits_cache.inhabited = isect_is_inhabited_exact(sub, BOUNDS_UNTRIED,
-          NULL, false, NULL, opt);
-        stops_restore(fit_before);
-        sub_fits_cache.computed = true;
-      }
-
-      if(!sub_fits_cache.inhabited)
-        subtype_record_refutation_stop();
-    }
-
-    if(pushed_fits)
-      sub_fits_cache = saved_fits;
-
-    return ok;
+    if(!sub_fits_cache.inhabited)
+      subtype_record_refutation_stop();
   }
 
-  bool ok;
+  if(pushed_fits)
+    sub_fits_cache = saved_fits;
 
+  return ok;
+}
+
+// `sub` is the combined constraint, or a member of it.
+static PONY_NOINLINE bool isect_sub_x_in_constraint(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
   combined_constraint_t outer = combined_constraint;
+  stops_t before = stops_now();
+  bool checked = false;
+  combined_constraint.type = sub;
+  bool ok = isect_parts_sub_x(sub, super, check_cap, true, outer.bounds_state,
+    &checked, errorf, opt);
+  combined_constraint = outer;
 
-  if((outer.type != NULL) && ((sub == outer.type) ||
-    (combined_constraint_can_reuse_child(&outer) &&
-      (ast_parent(sub) == outer.type))))
+  if(!ok)
   {
-    stops_t before = stops_now();
-    bool checked = false;
-    combined_constraint.type = sub;
-    ok = isect_parts_sub_x(sub, super, check_cap, true, outer.bounds_state,
-      &checked, errorf, opt);
-    combined_constraint = outer;
-
-    if(!ok)
-    {
-      if(outer.base_uncertain)
-        subtype_record_no_answer(false);
-      else if(sound_refutation && !stopped_since(before) &&
-        (outer.sound_uncertain ||
-          (outer.bounds_state == BOUNDS_OVERFLOWED) ||
-          (!checked && caps_imprecise_for_super(outer.imp_other,
-            outer.imp_tp_cap, outer.bounds_state, super))))
-        subtype_record_refutation_stop();
-    }
-
-    return ok;
+    if(outer.base_uncertain)
+      subtype_record_no_answer(false);
+    else if(sound_refutation && !stopped_since(before) &&
+      (outer.sound_uncertain ||
+        (outer.bounds_state == BOUNDS_OVERFLOWED) ||
+        (!checked && caps_imprecise_for_super(outer.imp_other,
+          outer.imp_tp_cap, outer.bounds_state, super))))
+      subtype_record_refutation_stop();
   }
 
+  return ok;
+}
+
+static PONY_NOINLINE bool isect_sub_x_as_constraint(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  combined_constraint_t outer = combined_constraint;
   bool overflow = false;
   bool bounds_imprecise = false;
   ast_t* bounded = type_has_typeparamref(sub) ?
@@ -5780,8 +5803,8 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   combined_constraint.bounds_state = bounds_state;
   stops_t before = stops_now();
   bool checked = false;
-  ok = isect_parts_sub_x(active, super, check_cap, true, bounds_state, &checked,
-    NULL, opt);
+  bool ok = isect_parts_sub_x(active, super, check_cap, true, bounds_state,
+    &checked, NULL, opt);
   combined_constraint = outer;
 
   if(!ok)
@@ -5807,6 +5830,27 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   }
 
   return ok;
+}
+
+// Each case is a function that isn't inlined. A check of a long chain of
+// intersection types calls this for each one, and otherwise each call would
+// take stack for the local variables of all cases.
+static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  // Only a constraint says which type arguments are allowed, so only then can
+  // the capabilities of the members be combined. An intersection or an alias as
+  // `super` comes back here with what is in it.
+  if((check_cap != CHECK_CAP_EQ) || (ast_id(super) == TK_ISECTTYPE) ||
+    (ast_id(super) == TK_TYPEALIASREF))
+    return isect_sub_x_uncombined(sub, super, check_cap, errorf, opt);
+
+  if((combined_constraint.type != NULL) && ((sub == combined_constraint.type) ||
+    (combined_constraint_can_reuse_child(&combined_constraint) &&
+      (ast_parent(sub) == combined_constraint.type))))
+    return isect_sub_x_in_constraint(sub, super, check_cap, errorf, opt);
+
+  return isect_sub_x_as_constraint(sub, super, check_cap, errorf, opt);
 }
 
 // type/overlap.c's tuple_elementwise gives NO for tuples with different
