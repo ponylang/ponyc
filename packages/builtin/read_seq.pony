@@ -2,6 +2,9 @@ interface box ReadSeq[A]
   """
   The readable interface of a sequence.
   """
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
   fun size(): USize
     """
     Returns the number of elements in the sequence.
@@ -24,4 +27,7 @@ interface box ReadElement[A: #any*]
   Used to show that a ReadSeq can return an element of a specific unmodified
   type.
   """
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
   fun apply(i: USize): A ?

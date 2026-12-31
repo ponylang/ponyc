@@ -86,6 +86,9 @@ class Array[A] is ResizableSeq[A]
   Call the `compact()` method to ask the GC to reclaim unused space. There are
   no guarantees that the GC will actually reclaim any space.
   """
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
   var _size: USize
   var _alloc: USize
   var _ptr: Pointer[A]
@@ -114,8 +117,8 @@ class Array[A] is ResizableSeq[A]
     Each element is the same value. So its type `B` can't be `iso` or `trn`.
     """
     // ponyc lets B be a struct or a bare type, although its constraint doesn't
-    // allow that (is_array_init_typeparam in reify.c). So don't match on
-    // `from`, and don't use it as part of a union or as another type than `A`.
+    // allow that (typeparam_takes in reify.c). So don't match on `from`, and
+    // don't use it as part of a union or as another type than `A`.
     _size = len
 
     if len > 0 then
@@ -958,6 +961,9 @@ class Array[A] is ResizableSeq[A]
     ArrayPairs[A, this->Array[A]](this)
 
 class ArrayKeys[A, B: Array[A] #read] is Iterator[USize]
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
   let _array: B
   var _i: USize
 
@@ -980,6 +986,9 @@ class ArrayKeys[A, B: Array[A] #read] is Iterator[USize]
     this
 
 class ArrayValues[A, B: Array[A] #read] is Iterator[B->A]
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
   let _array: B
   var _i: USize
 
@@ -998,6 +1007,9 @@ class ArrayValues[A, B: Array[A] #read] is Iterator[B->A]
     this
 
 class ArrayPairs[A, B: Array[A] #read] is Iterator[(USize, B->A)]
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
   let _array: B
   var _i: USize
 

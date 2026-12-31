@@ -18,6 +18,17 @@ typedef enum
   WRITTEN_ERROR_BARE_CAP,
   // A capability set on a type parameter.
   WRITTEN_ERROR_SET_ON_PARAM,
+  // A type argument of an alias puts a struct or a bare type in a union or an
+  // intersection.
+  WRITTEN_ERROR_STRUCT_MEMBER,
+  WRITTEN_ERROR_BARE_MEMBER,
+  // A type argument of an alias makes a struct or a bare type the type argument
+  // of a class or other entity that can't have it.
+  WRITTEN_ERROR_STRUCT_TYPEARG,
+  WRITTEN_ERROR_BARE_TYPEARG,
+  // A type argument of an alias gives NullablePointer a type argument that
+  // isn't a struct.
+  WRITTEN_ERROR_NOT_STRUCT_TYPEARG,
   // The type uses an alias with too many different kinds of type arguments.
   WRITTEN_ERROR_LIMIT
 } written_error_kind_t;
@@ -29,9 +40,10 @@ typedef struct written_error_t
   // that it names. If an alias has the error whatever its type arguments are,
   // this is in the definition of that alias.
   ast_t* at;
-  // What breaks the rule: a constraint, a member of one, or a reference with a
-  // capability. It can be in the definition of an alias. For
-  // WRITTEN_ERROR_LIMIT, this and `at` are the whole checked type.
+  // What breaks the rule: a constraint, a member of one, a reference with a
+  // capability, a member of a union or an intersection, or a type argument. It
+  // can be in the definition of an alias. For WRITTEN_ERROR_LIMIT, this and
+  // `at` are the whole checked type.
   ast_t* node;
   // The capability, or TK_NONE if the error isn't about one.
   token_id cap;
@@ -44,8 +56,13 @@ typedef struct written_error_t
  * names, directly or in another alias. `constraint` is whether `type` is the
  * constraint of a type parameter. If it breaks a rule, set `*error` and return
  * false. An error in `type` itself comes before the ones in the aliases that it
- * names, and otherwise the first one in the source comes first. Checks of
+ * names, and otherwise the first one in the source comes first. But
+ * WRITTEN_ERROR_NOT_STRUCT_TYPEARG comes after all other errors. Checks of
  * different types can return the same error in the definition of an alias.
+ *
+ * A struct or a bare type where it can't be, or a NullablePointer of another
+ * type than a struct, is an error here only if a type argument of an alias
+ * causes it. Otherwise other checks report it where it is written.
  *
  * The names in `type` must be resolved, and the flatten pass must not have
  * changed it. Don't call this for a type that the compiler built: the rules
@@ -65,16 +82,17 @@ bool written_alias_check(ast_t* def, ast_t* typeargs, ast_t* at,
 /** Whether `type` is a viewpoint or has one as a member of a union, an
  * intersection or a tuple, also through an alias, with or without a capability.
  * The flatten pass can have changed `type`, but a viewpoint that it reduced
- * doesn't count. This returns false after a check of any type in the program
- * needed too many entries, as for WRITTEN_ERROR_LIMIT.
+ * doesn't count. This can return false for any type after a check of a type in
+ * the program needed too many entries, as for WRITTEN_ERROR_LIMIT.
  */
 bool written_type_has_arrow(ast_t* type);
 
 /** Whether `type` can be the constraint of a type parameter. This looks at its
  * members and through aliases, but not at type arguments or the signature of a
  * lambda type. The flatten pass can have changed `type`. It keeps a viewpoint
- * in a constraint, so this still finds one. This returns true after a check of
- * any type in the program needed too many entries, as for WRITTEN_ERROR_LIMIT.
+ * in a constraint, so this still finds one. This can return true for any type
+ * after a check of a type in the program needed too many entries, as for
+ * WRITTEN_ERROR_LIMIT.
  */
 bool written_type_can_be_constraint(ast_t* type);
 

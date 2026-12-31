@@ -712,7 +712,8 @@ bool has_isect(ast_t* type);
 /**
  * What a type is as a member of a union or intersection type: allowed, a
  * struct, or a bare type. A struct and a bare type are not allowed, because
- * their values have no object header that identifies their type at runtime.
+ * their values have no object header that identifies their type at runtime. For
+ * the same reason most type parameters can't take them, see typeparam_takes.
  */
 typedef enum union_member_t
 {
@@ -739,7 +740,7 @@ ast_t* typeexpr_forbidden_member(ast_t* type, pass_opt_t* opt,
   union_member_t* kind, bool* other);
 
 /**
- * "a struct" or "a bare type", for an error about a member of that kind.
+ * "a struct" or "a bare type", for an error about a type of that kind.
  */
 const char* union_member_desc(union_member_t kind);
 

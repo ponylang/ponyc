@@ -16602,7 +16602,7 @@ static bool case_caps_possible(case_typeparam_t* list, pass_opt_t* opt)
 
 // The class, actor or primitive that a constraint is, or that is a member of it
 // if it is an intersection. NULL if there is none, also when one is only in a
-// union. A struct can't be a type argument.
+// union. A struct is left out, because most type parameters can't be one.
 static ast_t* case_class_member(ast_t* constraint)
 {
   for(ast_t* m = case_first_member(constraint); m != NULL;
@@ -17584,8 +17584,8 @@ static void typearg_add(ast_t* type, ast_vec_t* tries, ast_t* scope,
   }
 }
 
-// Add a non-Any type argument for a constraint that allows non-Any types. A
-// struct can't be a type argument, so wrap it in a tuple.
+// Add a non-Any type argument for a constraint that allows non-Any types. Most
+// type parameters can't be a struct, so wrap it in a tuple.
 static void typearg_add_non_any_witness(ast_t* constraint, ast_vec_t* tries,
   ast_t* scope, pass_opt_t* opt)
 {

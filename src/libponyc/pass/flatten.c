@@ -20,18 +20,35 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Whether `type` is in a type argument that comes from an alias's default.
+static bool in_alias_default(ast_t* type)
+{
+  for(ast_t* parent = ast_parent(type); parent != NULL;
+    type = parent, parent = ast_parent(type))
+  {
+    if((ast_id(parent) == TK_TYPEARGS) && (ast_parent(parent) != NULL) &&
+      (ast_id(ast_parent(parent)) == TK_TYPEALIASREF) &&
+      ast_checkflag(type, AST_FLAG_DEFAULT_TYPEARG))
+      return true;
+  }
+
+  return false;
+}
+
 // A struct or a bare type can't be a member of a union or intersection type.
 // Checks `left` and `right`, the two sides of a written union or intersection
 // `ast`, before they are flattened into it. A side that is itself a union or
 // intersection was checked when it was visited. A type that the compiler
 // wrote (AST_FLAG_SYNTHESIZED) is skipped, because it comes from types that
-// are checked where the program wrote them.
+// are checked where the program wrote them. The default of an alias's type
+// parameter is also skipped at a use of that alias, because written_type_check
+// checks it there.
 // Both sides must still be in `ast`: if it's in the body of a recursive alias,
 // the check can expand that alias.
 static ast_result_t check_forbidden_members(pass_opt_t* opt, ast_t* ast,
   ast_t* left, ast_t* right)
 {
-  if(ast_checkflag(ast, AST_FLAG_SYNTHESIZED))
+  if(ast_checkflag(ast, AST_FLAG_SYNTHESIZED) || in_alias_default(ast))
     return AST_OK;
 
   ast_result_t r = AST_OK;
@@ -545,21 +562,6 @@ static bool alias_has_origin_param(ast_t* def)
   return false;
 }
 
-// Whether `type` is in a type argument that comes from an alias's default.
-static bool in_alias_default(ast_t* type)
-{
-  for(ast_t* parent = ast_parent(type); parent != NULL;
-    type = parent, parent = ast_parent(type))
-  {
-    if((ast_id(parent) == TK_TYPEARGS) &&
-      (ast_id(ast_parent(parent)) == TK_TYPEALIASREF) &&
-      ast_checkflag(type, AST_FLAG_DEFAULT_TYPEARG))
-      return true;
-  }
-
-  return false;
-}
-
 // Check that the left side of `arrow` is something a program can write there.
 static bool check_left_side(pass_opt_t* opt, ast_t* arrow)
 {
@@ -1033,6 +1035,35 @@ static void report_written_error(pass_opt_t* opt, written_error_t* e)
     case WRITTEN_ERROR_SET_ON_PARAM:
       report_set_on_param(opt, e, at);
       break;
+
+    case WRITTEN_ERROR_STRUCT_MEMBER:
+    case WRITTEN_ERROR_BARE_MEMBER:
+    {
+      const char* place = typeexpr_desc(ast_parent(e->node));
+      ast_error(errors, at,
+        "%s can't be a member of %s, including through a type alias",
+        union_member_desc((e->kind == WRITTEN_ERROR_STRUCT_MEMBER) ?
+          UNION_MEMBER_STRUCT : UNION_MEMBER_BARE), place);
+      ast_error_continue(errors, e->node, "it becomes a member of %s here",
+        place);
+      return;
+    }
+
+    case WRITTEN_ERROR_STRUCT_TYPEARG:
+    case WRITTEN_ERROR_BARE_TYPEARG:
+      ast_error(errors, at, "%s can't be a type argument of %s, including "
+        "through a type alias",
+        union_member_desc((e->kind == WRITTEN_ERROR_STRUCT_TYPEARG) ?
+          UNION_MEMBER_STRUCT : UNION_MEMBER_BARE),
+        ast_name(ast_childidx(ast_parent(ast_parent(e->node)), 1)));
+      ast_error_continue(errors, e->node, "it becomes a type argument here");
+      return;
+
+    case WRITTEN_ERROR_NOT_STRUCT_TYPEARG:
+      ast_error(errors, at, "the type argument to NullablePointer must be a "
+        "struct, also when a type alias passes it on");
+      ast_error_continue(errors, e->node, "the type argument is here");
+      return;
 
     case WRITTEN_ERROR_LIMIT:
       ast_error(errors, at, "type alias expansion is too complex to check");

@@ -11,6 +11,7 @@
 #include <pkg/program.h>
 #include <type/typealias.h>
 #include <type/typeparam.h>
+#include <type/written_type.h>
 
 #include "util.h"
 
@@ -934,8 +935,9 @@ TEST_F(WrittenTypeTest, ConstraintOfAnAlias)
     {"Dep[Tup, None]", NULL},
     {"DepLam[String val^, None]", NULL},
     {"DepLam[(String, U8), None]", NULL},
-    // The type argument itself is wrong here.
-    {"DepRef[Fn, None]", "a bare type cannot be used as a type argument"}
+    {"DepRef[String, None]", NULL},
+    // This breaks the constraint of X itself: no bare type is a subtype of Any.
+    {"DepRef[Fn, None]", "type argument is outside its constraint"}
   };
 
   CHECK_USES("type Dep[X, Y: (ToVal[X] | None)] is Array[X]\n"
@@ -2123,4 +2125,655 @@ TEST_F(WrittenTypeTest, ConstraintsThroughManyAliases)
     const char* errs[] = {c.err, NULL};
     DO(test_expected_errors(src.c_str(), "verify", errs));
   }
+}
+
+
+// Aliases that a struct or a bare type can be a type argument of. Some expand
+// to an invalid type for some type arguments.
+static const char* const head_aliases =
+  "struct S\n"
+  "class C\n"
+  "trait T\n"
+  "class Box[A]\n"
+  "type Fn is @{(U8): U8}\n"
+  "type Id[A] is A\n"
+  "type Pick[A, B] is A\n"
+  "type MyPtr[A] is Pointer[A]\n"
+  "type MyArr[A] is Array[A]\n"
+  "type MySeq[A] is Seq[box->A]\n"
+  "type Lam[A] is {(A): A}\n"
+  "type InTuple[A] is Box[(A, U8)]\n"
+  "type TupleOrNone[A] is ((A, U8) | None)\n"
+  "type Rec[A] is (None | {(A): Rec[A]})\n"
+  "type ArrOf[A: @{(U8): U8}] is Array[A]\n"
+  "type OrU8[A] is (A | U8)\n"
+  "type OrU8Id[A] is (Id[A] | U8)\n"
+  "type AndT[A] is (A & T)\n"
+  "type InBox[A] is Box[A]\n"
+  "type InBox2[A] is InBox[A]\n"
+  "type InBoxView[A] is Box[box->A]\n"
+  "type LamOrU8[A] is {((A | U8))}\n"
+  "type RecOrU8[A] is (None | {((A | U8)): RecOrU8[A]})\n"
+  "type Swap[A, B] is (None | {((A | U8)): Swap[B, A]})\n"
+  "type Def[A, B = (A | U8)] is Array[B]\n"
+  "type DefUnused[A, B = (A | U8)] is A\n"
+  "type DefOfDef[A, B = Id[A], D = (B | U8)] is Array[D]\n"
+  "type DropOrNone[A] is Array[Pick[A, (A | None)]]\n"
+  "type DropBox[A] is Array[Pick[A, Box[A]]]\n"
+  "type ToRef[A] is A ref\n"
+  "type DropRef[A, B = Pick[A, ToRef[A]]] is A\n";
+
+static const char* const null_aliases =
+  "type Null[A] is NullablePointer[A]\n"
+  "type NullId[A] is NullablePointer[Id[A]]\n"
+  "type NullView[A] is NullablePointer[box->A]\n"
+  "type NullLam[A] is {(NullablePointer[A])}\n"
+  "type NullCon[A, B: NullablePointer[A]] is B\n"
+  "type NullOf[A: S] is NullablePointer[A]\n";
+
+// `head_aliases`, and `null_aliases` if `use` has one of those in it. So an
+// error in one of those doesn't make a test of another alias fail.
+static std::string aliases_for(const std::string& use)
+{
+  return std::string(head_aliases) +
+    ((use.find("Null") != std::string::npos) ? null_aliases : "");
+}
+
+static const char* const struct_in_union =
+  "a struct can't be a member of a union type, including through a type alias";
+static const char* const bare_in_union = "a bare type can't be a member of a "
+  "union type, including through a type alias";
+static const char* const struct_in_box = "a struct can't be a type argument of "
+  "Box, including through a type alias";
+static const char* const bare_in_box = "a bare type can't be a type argument "
+  "of Box, including through a type alias";
+static const char* const not_a_struct = "the type argument to NullablePointer "
+  "must be a struct, also when a type alias passes it on";
+
+
+TEST_F(WrittenTypeTest, StructOrBareTypeArgumentOfAnAlias)
+{
+  const char* types[] = {"MyPtr[S]", "MyPtr[Fn]", "MyArr[S]", "MyArr[Fn]",
+    "MySeq[S]", "MySeq[Fn]", "Id[S]", "Id[Fn]", "Id[Id[S]]", "Pick[U8, S]",
+    "Pick[S, U8]", "Pick[U8, Fn]", "Lam[S]", "Lam[Fn]", "InTuple[S]",
+    "InTuple[Fn]", "TupleOrNone[S]", "TupleOrNone[Fn]", "Rec[S]", "Rec[Fn]",
+    "Null[S]", "NullId[S]", "NullView[S]", "NullLam[S]",
+    "NullCon[S, NullablePointer[S]]", "NullOf[S]", "ArrOf[Fn]",
+    "Swap[C, C]", "DefOfDef[C]", "DropOrNone[C]", "DropBox[C]",
+    "DropRef[C]", "DropRef[S]", "OrU8[C]", "InBox2[C]", "Def[C]",
+    "OrU8[(S, U8)]", "InBox[(Fn, U8)]", "InBox[((Fn, U8) | None)]"};
+
+  for(const char* type : types)
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src = aliases_for(type) + "primitive P\n  fun f(x: " + type +
+      ") => None\n";
+    EXPECT_NO_FATAL_FAILURE(test_compile(src.c_str(), "verify"));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, AliasPutsAStructOrBareTypeWhereItCannotBe)
+{
+  struct
+  {
+    const char* type;
+    const char* error;
+  } cases[] =
+  {
+    {"OrU8[S]", struct_in_union},
+    {"OrU8[Fn]", bare_in_union},
+    {"OrU8Id[S]", struct_in_union},
+    {"OrU8[Id[S]]", struct_in_union},
+    {"OrU8[box->S]", struct_in_union},
+    {"OrU8[box->Fn]", bare_in_union},
+    {"AndT[S]", "a struct can't be a member of an intersection type"},
+    {"AndT[Fn]", "a bare type can't be a member of an intersection type"},
+    {"InBox[S]", struct_in_box},
+    {"InBox[Fn]", bare_in_box},
+    {"InBox2[S]", struct_in_box},
+    {"InBox2[Fn]", bare_in_box},
+    {"InBoxView[S]", struct_in_box},
+    {"InBoxView[Fn]", bare_in_box},
+    {"LamOrU8[S]", struct_in_union},
+    {"LamOrU8[Fn]", bare_in_union},
+    {"RecOrU8[S]", struct_in_union},
+    {"RecOrU8[Fn]", bare_in_union},
+    {"Swap[C, S]", struct_in_union},
+    {"Swap[C, Fn]", bare_in_union},
+    {"Def[S]", struct_in_union},
+    {"Def[Fn]", bare_in_union},
+    {"DefUnused[S]", struct_in_union},
+    {"DefUnused[Fn]", bare_in_union},
+    {"DefOfDef[S]", struct_in_union},
+    {"DefOfDef[Fn]", bare_in_union},
+    {"DropOrNone[S]", struct_in_union},
+    {"DropOrNone[Fn]", bare_in_union},
+    {"DropBox[S]", struct_in_box},
+    {"DropBox[Fn]", bare_in_box},
+    {"DropRef[Fn]", cap_on_bare},
+    {"Null[C]", not_a_struct},
+    {"Null[Fn]", not_a_struct},
+    {"Null[(S, U8)]", not_a_struct},
+    {"Null[(S, S)]", not_a_struct},
+    {"Null[(C | None)]", not_a_struct},
+    {"Null[Q]", not_a_struct},
+    {"NullId[C]", not_a_struct},
+    {"NullView[C]", not_a_struct},
+    {"NullView[Fn]", not_a_struct},
+    {"NullLam[C]", not_a_struct}
+  };
+
+  struct
+  {
+    const char* before;
+    const char* after;
+  } places[] =
+  {
+    {"class U[Q]\n  fun f(x: ", ") => None\n"},
+    {"class U[Q]\n  fun f(): (Array[", "] | None) => None\n"},
+    {"class U[Q]\n  fun f[X: Array[", "]]() => None\n"},
+    {"class U[Q]\n  fun f[X]() => iftype X <: Array[", "] then None end\n"}
+  };
+
+  for(auto& c : cases)
+  {
+    for(auto& p : places)
+    {
+      std::string before = aliases_for(c.type) + p.before;
+      std::string src = before + c.type + p.after;
+      SCOPED_TRACE(p.before + std::string(c.type));
+      TearDown();
+      SetUp();
+      const char* errors[] = {c.error, NULL};
+      EXPECT_NO_FATAL_FAILURE(test_expected_errors(src.c_str(), "expr",
+        errors));
+      errormsg_t* e = errors_get_first(opt.check.errors);
+      ASSERT_NE((void*)NULL, e);
+      // The error is at the reference that has the type argument, and not at
+      // the ones in the aliases that pass it on.
+      EXPECT_EQ(1 + (size_t)std::count(before.begin(), before.end(), '\n'),
+        e->line);
+      EXPECT_EQ(before.size() - before.rfind('\n'), e->pos);
+    }
+  }
+}
+
+
+TEST_F(WrittenTypeTest, StructOrBareTypeArgumentOfAnAliasInAnExpression)
+{
+  struct
+  {
+    const char* expr;
+    const char* error;
+  } cases[] =
+  {
+    {"MyArr[S].create()", NULL},
+    {"MyArr[Fn].create()", NULL},
+    {"Null[S].none()", NULL},
+    {"InBox[(Fn, U8)].create()", NULL},
+    {"InBox[S].create()", struct_in_box},
+    {"InBox[Fn].create()", bare_in_box},
+    {"Def[S].create()", struct_in_union},
+    {"DropOrNone[S].create()", struct_in_union},
+    {"Null[C].none()", not_a_struct},
+    {"Null[Fn].none()", not_a_struct}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.expr);
+    TearDown();
+    SetUp();
+    std::string src = aliases_for(c.expr) + "primitive P\n  fun f() => " +
+      c.expr + "\n";
+
+    if(c.error == NULL)
+    {
+      EXPECT_NO_FATAL_FAILURE(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errors[] = {c.error, NULL};
+      EXPECT_NO_FATAL_FAILURE(test_expected_errors(src.c_str(), "expr",
+        errors));
+    }
+  }
+}
+
+
+TEST_F(WrittenTypeTest, PlaceOfAStructOrBareTypeThatAnAliasMoves)
+{
+  struct
+  {
+    const char* alias;
+    const char* use;
+    const char* error;
+    size_t pos;
+    const char* note;
+  } cases[] =
+  {
+    {"type A[X] is (U8 | X)", "A[S]", struct_in_union, 20,
+      "it becomes a member of a union type here"},
+    {"type A[X] is (T & X)", "A[S]", "a member of an intersection type", 19,
+      "it becomes a member of an intersection type here"},
+    {"type A[X] is Box[X]", "A[S]", struct_in_box, 18,
+      "it becomes a type argument here"},
+    {"type A[X] is NullablePointer[X]", "A[T]", not_a_struct, 30,
+      "the type argument is here"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.alias);
+    TearDown();
+    SetUp();
+    std::string src = std::string(c.alias) + "\nstruct S\ntrait T\n"
+      "class Box[Y]\nprimitive P\n  fun f(x: " + c.use + ") => None\n";
+    const char* errors[] = {c.error, NULL};
+    DO(test_expected_errors(src.c_str(), "flatten", errors));
+    DO(check_places({{6, 12}}));
+    DO(check_note(1, c.pos, c.note));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, StructInAnAliasIsReportedOnce)
+{
+  // Bad is wrong whatever uses it. The type argument in Middle makes OrU8
+  // wrong, so the error is there and not where Middle is used. The default of
+  // BadDef is wrong whatever X is.
+  const char* decls =
+    "struct S\n"
+    "type OrU8[X] is (X | U8)\n"
+    "type Bad is (S | U8)\n"
+    "type Middle is Array[OrU8[S]]\n"
+    "type BadDef[X, Y = (S | X)] is Array[Y]\n";
+  const char* uses =
+    "class C\n"
+    "  fun a(a: Bad, b: Array[Bad], c: Middle, d: Middle) => None\n"
+    "  fun b(a: BadDef[U8], b: BadDef[String]) => None\n";
+  const char* member = "S ref is a struct, so it can't be a member of a union";
+  const char* errors[] = {member, struct_in_union, member, NULL};
+
+  DO(test_expected_errors((std::string(decls) + uses).c_str(), "flatten",
+    errors));
+  DO(check_places({{3, 14}, {4, 22}, {5, 21}}));
+
+  // The order of the errors is the order of the checks, which depends on where
+  // the uses are.
+  TearDown();
+  SetUp();
+  const char* errors_at_use[] = {struct_in_union, member, member, NULL};
+  DO(test_expected_errors((std::string(uses) + decls).c_str(), "flatten",
+    errors_at_use));
+  DO(check_places({{7, 22}, {6, 14}, {8, 21}}));
+}
+
+TEST_F(WrittenTypeTest, WrongNullablePointerInAnAliasAtEachUse)
+{
+  // Inner is checked for the same type argument in each use of Outer, and each
+  // of those uses is wrong.
+  const char* src =
+    "class C\n"
+    "type Inner[X] is NullablePointer[X]\n"
+    "type Outer[X] is Array[Inner[X]]\n"
+    "class D\n"
+    "  fun a(a: Outer[C], b: Outer[C]) => None\n"
+    "  fun b(a: Inner[C], b: Array[Outer[C]]) => None\n";
+  const char* errors[] =
+    {not_a_struct, not_a_struct, not_a_struct, not_a_struct, NULL};
+
+  DO(test_expected_errors(src, "flatten", errors));
+}
+
+
+// Each public type parameter in builtin that can be a struct and can also be a
+// bare type.
+TEST_F(WrittenTypeTest, StructOrBareTypeArgumentOfABuiltinType)
+{
+  // The builtin package of the other tests doesn't have all of these.
+  const char* types[] = {"Array[#]", "ArrayKeys[#, Array[#]]",
+    "ArrayPairs[#, Array[#]]", "ArrayValues[#, Array[#]]", "Iterator[#]",
+    "Pointer[#]", "ReadElement[#]", "ReadSeq[#]", "ResizableSeq[#]", "Seq[#]"};
+
+  for(std::string arg : {"S", "Fn"})
+  {
+    std::string src = "struct S\ntype Fn is @{(U8): U8}\nprimitive P\n";
+    char name = 'a';
+
+    for(std::string type : types)
+    {
+      for(size_t i = type.find('#'); i != std::string::npos; i = type.find('#'))
+        type.replace(i, 1, arg);
+
+      src += std::string("  fun ") + name++ + "(x: " + type + ") => None\n";
+    }
+
+    src += "  fun init(x: " + arg + ") => Array[" + arg + "].init(x, 2)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    set_builtin(nullptr);
+    EXPECT_NO_FATAL_FAILURE(test_compile(src.c_str(), "verify"));
+  }
+
+  // Only the first type parameter of these types can be one.
+  struct
+  {
+    const char* type;
+    const char* error;
+  } invalid[] =
+  {
+    {"ArrayKeys[U8, S]", "a struct cannot be used as a type argument"},
+    {"ArrayKeys[U8, Fn]", "a bare type cannot be used as a type argument"},
+    {"Keys[U8, S]", "a struct can't be a type argument of ArrayKeys"},
+    {"Keys[U8, Fn]", "a bare type can't be a type argument of ArrayKeys"},
+    {"HasEq[S]", "a struct cannot be used as a type argument"},
+    {"HasEq[Fn]", "a bare type cannot be used as a type argument"},
+    {"Eq[S]", "a struct can't be a type argument of HasEq"},
+    {"Eq[Fn]", "a bare type can't be a type argument of HasEq"}
+  };
+
+  for(auto& c : invalid)
+  {
+    SCOPED_TRACE(c.type);
+    TearDown();
+    SetUp();
+    set_builtin(nullptr);
+    std::string src = std::string("struct S\ntype Fn is @{(U8): U8}\n"
+      "type Keys[A, B: Array[A] #read] is ArrayKeys[A, B]\n"
+      "type Eq[A] is HasEq[A]\n"
+      "primitive P\n  fun f(x: ") +
+      c.type + ") => None\n";
+    const char* errors[] = {c.error, NULL};
+    EXPECT_NO_FATAL_FAILURE(test_expected_errors(src.c_str(), "expr", errors));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, StructOrBareTypeArgumentOfAnotherTypeOrMethod)
+{
+  const char* before = "struct S\ntype Fn is @{(U8): U8}\nclass Box[A]\n"
+    "primitive M\n  fun m[A]() => None\n  fun init[B]() => None\n"
+    "class ArrayKeys[A]\nprimitive P\n  fun f(";
+  const char* struct_error = "a struct cannot be used as a type argument";
+  const char* bare_error = "a bare type cannot be used as a type argument";
+  use_t cases[] =
+  {
+    {"x: Box[S]) => None", struct_error},
+    {"x: Box[Fn]) => None", bare_error},
+    {"x: Box[box->S]) => None", struct_error},
+    // The name is the same as in builtin, but the package isn't.
+    {"x: ArrayKeys[S]) => None", struct_error},
+    {") => M.m[S]()", struct_error},
+    {") => M.m[Fn]()", bare_error},
+    {") => M.init[S]()", struct_error},
+    {") => DoNotOptimise[S](S)", struct_error},
+    {"x: Box[(S, U8)]) => None", NULL},
+    {"x: Box[(Fn, U8)]) => None", NULL},
+    {"x: Box[((Fn, U8) | None)]) => None", NULL},
+    {") => M.m[(Fn, U8)]()", NULL}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.type);
+    TearDown();
+    SetUp();
+    std::string src = std::string(before) + c.type + "\n";
+
+    if(c.error == NULL)
+    {
+      EXPECT_NO_FATAL_FAILURE(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errors[] = {c.error, NULL};
+      EXPECT_NO_FATAL_FAILURE(test_expected_errors(src.c_str(), "expr",
+        errors));
+    }
+  }
+}
+
+
+TEST_F(WrittenTypeTest, PointerConvertOfAStructOrBareType)
+{
+  std::string pointer = "struct Pointer[A]\n";
+  std::string builtin = default_builtin();
+  size_t pos = builtin.find(pointer);
+  ASSERT_NE(std::string::npos, pos);
+  builtin.insert(pos + pointer.size(),
+    "  fun _convert[B](): this->Pointer[B] => compile_intrinsic\n"
+    "  fun _other[B](): this->Pointer[B] => compile_intrinsic\n");
+  builtin += "\nstruct S\ntype Fn is @{(U8): U8}\nprimitive P\n"
+    "  fun f(x: Pointer[U8]) =>\n    ";
+
+  for(std::string call : {"x._convert[S]()", "x._convert[Fn]()",
+    "x._convert[(Fn, U8)]()"})
+  {
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    std::string src = builtin + call + "\n";
+    set_builtin(src.c_str());
+    EXPECT_NO_FATAL_FAILURE(test_compile("primitive Q", "verify"));
+  }
+
+  TearDown();
+  SetUp();
+  std::string src = builtin + "x._other[S]()\n";
+  set_builtin(src.c_str());
+  const char* errors[] = {"a struct cannot be used as a type argument", NULL};
+  DO(test_expected_errors("primitive Q", "expr", errors));
+}
+
+
+TEST_F(WrittenTypeTest, StructArgumentOfAnAliasThatIsWrongInItself)
+{
+  // The type argument is a struct too, but it isn't what is wrong. So the error
+  // is only where the alias is declared.
+  struct
+  {
+    const char* alias;
+    const char* use;
+    const char* error;
+    size_t pos;
+  } cases[] =
+  {
+    {"type A[X] is (Array[X] | S)", "A[S]",
+      "S ref is a struct, so it can't be a member of a union type", 26},
+    {"type A[X] is (Array[X] | Fn)", "A[Fn]",
+      "a bare type, so it can't be a member of a union type", 26},
+    {"type A[X] is Array[(Box[S], X)]", "A[S]",
+      "a struct cannot be used as a type argument", 25},
+    {"type A[X] is Array[(NullablePointer[C], X)]", "A[C]",
+      "the type argument to NullablePointer must be a struct", 21},
+    // A union or an intersection is never a struct itself.
+    {"type A[X, Y] is NullablePointer[(X | Y)]", "None",
+      "the type argument to NullablePointer must be a struct", 17},
+    {"type A[X, Y] is NullablePointer[(X & Y)]", "None",
+      "the type argument to NullablePointer must be a struct", 17},
+    {"type A[X, Y] is Null[(X | Y)]", "None", not_a_struct, 17},
+    {"type A[X, Y] is Null[(X & Y)]", "None", not_a_struct, 17}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.alias);
+    TearDown();
+    SetUp();
+    std::string src = std::string(c.alias) + "\nstruct S\nclass C\n"
+      "type Fn is @{(U8): U8}\nclass Box[Y]\n"
+      "type Null[Y] is NullablePointer[Y]\nprimitive P\n  fun f(x: " +
+      c.use + ") => None\n";
+    const char* errors[] = {c.error, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errors));
+    DO(check_places({{1, c.pos}}));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, NullablePointerInAValueThatLeavesAnIftype)
+{
+  // If the compiler doesn't take the type in the condition as valid, `y` has
+  // the type of the constraint, which has no `values`.
+  for(std::string type : {"Array[S]", "Array[Pointer[S]]",
+    "Array[NullablePointer[S]]"})
+  {
+    std::string src = "struct S\nprimitive P\n"
+      "  fun f[A: Any #any](x: A) =>\n"
+      "    let y = iftype A <: " + type + " then consume x else " + type +
+      " end\n    y.values()\n";
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    EXPECT_NO_FATAL_FAILURE(test_compile(src.c_str(), "verify"));
+  }
+}
+
+
+TEST_F(WrittenTypeTest, RecursiveAliasThatRotatesManyTypeParameters)
+{
+  // Each step replaces one of the type parameters by U8 or keeps it, so the
+  // alias refers to itself with each mix of the two.
+  std::string params;
+  std::string rest;
+
+  for(int i = 0; i < 15; i++)
+  {
+    std::string name = "A" + std::to_string(i);
+    params += name + ", ";
+    rest += (i > 0) ? (name + ", ") : "";
+  }
+
+  std::string start = "struct S\ntype R[" + params + "B] is (None | Array[R[" +
+    rest + "U8, B]] | Array[R[" + rest + "A0, B]] | Array[A0]";
+
+  // The declaration of Q has no type argument for B, so NullablePointer[B] is
+  // valid there.
+  for(std::string end : {")\n", " | Array[NullablePointer[S]])\n",
+    ")\ntype Q[@B] is (Array[R[@B]] | Array[NullablePointer[B]])\n"})
+  {
+    for(size_t i = end.find('@'); i != std::string::npos; i = end.find('@'))
+      end.replace(i, 1, params);
+
+    SCOPED_TRACE(end);
+    TearDown();
+    SetUp();
+    EXPECT_NO_FATAL_FAILURE(test_compile((start + end).c_str(), "verify"));
+  }
+
+  // These are wrong whatever the type arguments are, so the check doesn't need
+  // an entry for each mix.
+  const char* errors_class[] = {
+    "the type argument to NullablePointer must be a struct", NULL};
+
+  for(std::string type : {"C", "CA", "box->C", "(A0 | A1)", "(A0 & A1)",
+    "(A0, U8)"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors((start + " | Array[NullablePointer[" + type +
+      "]])\nclass C\ntype CA is C\n").c_str(), "expr", errors_class));
+  }
+
+  // To find whether B can be another type than a struct here, the check needs
+  // an entry for each mix.
+  const char* errors[] = {"type alias expansion is too complex to check", NULL};
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((start + " | Array[NullablePointer[B]])\n").c_str(),
+    "flatten", errors));
+
+  // An alias that doesn't need that many is still checked in full.
+  const char* errors_after[] = {not_a_struct, NULL};
+  TearDown();
+  SetUp();
+  DO(test_expected_errors((start + ")\nclass C\n"
+    "type Null[A] is NullablePointer[A]\ntype Id[A] is Null[A]\n"
+    "primitive P\n  fun f(x: Id[C]) => None\n").c_str(), "flatten",
+    errors_after));
+}
+
+
+// The declarations of L0 to L15, where L15 names L0 with each mix of its own
+// type parameters and U8. `params` becomes the type parameters of each.
+static std::string alias_of_many_mixes(std::string& params)
+{
+  const int width = 15;
+  std::string rest;
+
+  for(int i = 0; i < width; i++)
+  {
+    std::string name = "A" + std::to_string(i);
+    params += ((i > 0) ? ", " : "") + name;
+    rest += (i > 0) ? (name + ", ") : "";
+  }
+
+  std::string src = "type Pick[A, B] is A\ntype L0[" + params + "] is A0\n";
+
+  for(int i = 1; i <= width; i++)
+  {
+    std::string below = "L" + std::to_string(i - 1) + "[" + rest;
+    src += "type L" + std::to_string(i) + "[" + params + "] is Pick[" + below +
+      "A0], " + below + "U8]]\n";
+  }
+
+  return src;
+}
+
+TEST_F(WrittenTypeTest, WholeTypeThatNeedsManyEntries)
+{
+  // written_type_has_arrow and written_type_can_be_constraint don't use whether
+  // a type is a struct. So all mixes have the same facts and need one entry.
+  // Otherwise they would go over the limit.
+  std::string params;
+  std::string src = alias_of_many_mixes(params);
+
+  src += "type Many[" + params + "] is L15[" + params + "]\n"
+    "type View is box->String\n";
+  DO(test_compile(src.c_str(), "typealias_recursion"));
+
+  ast_t* many = typealias_body(lookup_type("Many"));
+  ast_t* view = typealias_body(lookup_type("View"));
+
+  EXPECT_FALSE(written_type_has_arrow(many));
+  EXPECT_TRUE(written_type_has_arrow(view));
+  EXPECT_TRUE(written_type_can_be_constraint(many));
+  EXPECT_FALSE(written_type_can_be_constraint(view));
+
+  written_types_t* live = written_types_create_live();
+  EXPECT_TRUE(written_type_can_be_constraint_live(many, live));
+  EXPECT_FALSE(written_type_can_be_constraint_live(view, live));
+  written_types_free(live);
+}
+
+TEST_F(WrittenTypeTest, NullablePointerThatNeedsManyEntries)
+{
+  // Whether the type argument in Z is a struct needs an entry for each mix, and
+  // that goes over the limit. The check of Q comes after that, and must still
+  // have its own error.
+  std::string params;
+  std::string decls = alias_of_many_mixes(params);
+  decls += "struct S\n"
+    "type OrU8[A] is (A | U8)\n"
+    "type Null[A] is NullablePointer[A]\n"
+    "type Z[" + params + "] is Array[NullablePointer[(L15[" + params +
+    "], U8)]]\n"
+    "type Q[A] is Array[Null[A]]\n"
+    "class C\n";
+  const char* use = "class D\n  fun f(x: Q[C]) => None\n";
+  const char* errors[] =
+    {"type alias expansion is too complex to check", not_a_struct, NULL};
+
+  DO(test_expected_errors((decls + "type Y[" + params + "] is Array[Z[" +
+    params + "]]\n" + use).c_str(), "flatten", errors));
+
+  // Another error in Y ends its check before the one that finds out whether Z
+  // is right.
+  TearDown();
+  SetUp();
+  const char* other_error[] = {struct_in_union, not_a_struct, NULL};
+  DO(test_expected_errors((decls + "type Y[" + params + "] is (Z[" + params +
+    "], OrU8[S])\n" + use).c_str(), "flatten", other_error));
 }

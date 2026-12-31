@@ -65,6 +65,9 @@ interface Iterator[A: #any*]
   ```
 
   """
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
 
   fun ref has_next(): Bool
     """

@@ -5350,9 +5350,10 @@ static fits_t choice_fits(ast_t* isect, fits_walk_t* walk, pass_opt_t* opt)
 
   if(tuple == NULL)
   {
-    // Neither structs nor bare types can be passed as type arguments
-    // (reify.c:typearg_fault), and multi-member arrows depend on viewpoint
-    // capabilities that constraint_capset cannot decide.
+    // Only some type parameters can be a struct or a bare type
+    // (typeparam_takes in reify.c), and multi-member arrows depend on viewpoint
+    // capabilities that constraint_capset cannot decide. So the answer is
+    // uncertain for those.
     if(sound_refutation)
     {
       if(has_skipped_member)

@@ -6,6 +6,9 @@ interface Seq[A]
   implement this interface. For sequences that can grow and shrink, see
   ResizableSeq.
   """
+  // A can be a struct or a bare type, which have no type descriptor. So don't
+  // match on a value of type A or put one in a union: ponyc accepts that here,
+  // and the program can crash. See typeparam_takes in reify.c.
   fun size(): USize
     """
     Returns the number of elements in the sequence.
