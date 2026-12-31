@@ -17,6 +17,7 @@ actor \nodoc\ Main is TestList
     test.property(_CustomClassMapProperty)
     test.property(_CustomClassCustomGeneratorProperty)
     test.property(_AsyncTCPSenderProperty)
+    test.property(_AsyncRoundTrip)
     test.property(_OperationOnCollectionProperty)
     test.property(_HealthCheckProperty)
     test.property(_MultiFailureProperty)
