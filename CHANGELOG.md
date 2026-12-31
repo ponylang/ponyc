@@ -887,6 +887,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Keep saved PonyTest inputs when a later replay fails ([PR #9715](https://github.com/ponylang/ponyc/pull/9715))
 - Wait for pending unit actions after PonyTest properties pass ([PR #9724](https://github.com/ponylang/ponyc/pull/9724))
 - Count each expected action in a PonyTest property ([PR #9728](https://github.com/ponylang/ponyc/pull/9728))
+- Keep rejected PonyTest samples separate from retries ([PR #9719](https://github.com/ponylang/ponyc/pull/9719))
 
 ### Added
 
