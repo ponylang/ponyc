@@ -12992,6 +12992,16 @@ TEST_F(RecoverTest, ReverseSiblingTargetEphemerality)
     "    p_trn: A) => None\n"
     "  fun t_val[A: Impl #any*, B: (Box[A] & Box[Impl val])](\n"
     "    p_val: A) => None\n"
+    "  fun t_forced_iso[D: Impl #any*, A: D,\n"
+    "    B: (Box[D] & Box[Impl iso])](p_forced_iso: A) => None\n"
+    "  fun t_forced_iso_eph[D: Impl #any*, A: D,\n"
+    "    B: (Box[D] & Box[Impl iso^])](p_forced_iso_eph: A) => None\n"
+    "  fun t_forced_trn[D: Impl #any*, A: D,\n"
+    "    B: (Box[D] & Box[Impl trn])](p_forced_trn: A) => None\n"
+    "  fun t_forced_trn_eph[D: Impl #any*, A: D,\n"
+    "    B: (Box[D] & Box[Impl trn^])](p_forced_trn_eph: A) => None\n"
+    "  fun t_forced_val[D: Impl #any*, A: D,\n"
+    "    B: (Box[D] & Box[Impl val])](p_forced_val: A) => None\n"
     "  fun t_iftype_mixed[A: S #any*](p_if_mixed: A) =>\n"
     "    iftype A^ <: S trn^ then\n"
     "      None\n"
@@ -13052,6 +13062,11 @@ TEST_F(RecoverTest, ReverseSiblingTargetEphemerality)
   check_target("p_iso", NULL, TK_ISO, TK_NONE);
   check_target("p_trn", NULL, TK_TRN, TK_NONE);
   check_target("p_val", NULL, TK_VAL, TK_NONE);
+  check_target("p_forced_iso", NULL, TK_ISO, TK_NONE);
+  check_target("p_forced_iso_eph", NULL, TK_ISO, TK_EPHEMERAL);
+  check_target("p_forced_trn", NULL, TK_TRN, TK_NONE);
+  check_target("p_forced_trn_eph", NULL, TK_TRN, TK_EPHEMERAL);
+  check_target("p_forced_val", NULL, TK_VAL, TK_NONE);
 
   ast_t* prim = lookup_type("P");
   ASSERT_NE((void*)NULL, prim);
@@ -13545,7 +13560,8 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "    GrowTwo[U8] val)](): A\n"
       "  =>\n"
       "    A.create()\n",
-      // Four captured primitive this-> levels exceed the probe budget.
+      // Four captured primitive this-> levels exceed the probe budget. No
+      // type is forced on `A`.
       "class Cell\n"
       "trait H1[X]\n"
       "trait H2[X]\n"
@@ -13565,7 +13581,7 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "              fun box f4[T4: H4[this->Cell ref] #read]() =>\n"
       "                object\n"
       "                  fun g[A: All4 #any*,\n"
-      "                    B: (Box[A] & Box[All4 val]),\n"
+      "                    B: (Box[A] & (Box[All4 val] | Box[Cell])),\n"
       "                    C: (T1 | T2 | T3 | T4 | Box[A])](): A\n"
       "                  =>\n"
       "                    A.create()\n"
@@ -13582,6 +13598,557 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       SetUp();
       TEST_ERRORS_1(indet_src,
         "can't determine whether this constructor call recovers");
+    }
+  }
+}
+
+static const char* const forced_typearg_preamble =
+    "class Impl\n"
+    "  new ref create() => None\n"
+    "class Other\n"
+    "  new ref create() => None\n"
+    "class Box[T]\n"
+    "class Pair[T, U]\n"
+    "actor ABox[T]\n"
+    "primitive PBox[T]\n"
+    "trait TB[T]\n"
+    "interface IB[T]\n"
+    "  fun m(x: T)\n"
+    "type BoxAlias[T] is Box[T]\n"
+    "type ImplVal is Impl val\n";
+
+TEST_F(RecoverTest, CanAutoRecover_ForcedTypeArgument)
+{
+  const char* const ok[] = {
+    // The constraints force the capability of `A` through `D`, through `B` and
+    // `K` together, or directly when `A` isn't constructable.
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Impl #read, K: Impl #read, B: (Pair[A, K] &\n"
+      "    (Pair[Impl val, Impl val] | Pair[Impl ref, Impl box])),\n"
+      "    C: (Box[K] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Any #read, B: (Box[A] & Box[Impl val])](fb: A): A =>\n"
+      "    iftype A <: Impl #read then Impl else fb end\n",
+    // The type parameter that has the forced type, D or K, isn't constructable.
+    "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D), B: (Box[D] &\n"
+      "    Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Impl #read, K: Any #read, B: (Pair[A, K] &\n"
+      "    (Pair[Impl val, Impl val] | Pair[Impl ref, Impl box])),\n"
+      "    C: (Box[K] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    // Other capabilities.
+    "primitive P\n"
+      "  fun f[D: Impl #any, A: D, B: (Box[D] & Box[Impl iso])](): A^ =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #any, A: D, B: (Box[D] & Box[Impl trn])](): A^ =>\n"
+      "    A.create()\n",
+    // Other kinds of types.
+    "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D),\n"
+      "    B: (ABox[D] & ABox[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D),\n"
+      "    B: (PBox[D] & PBox[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "struct SBox[T]\n"
+      "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D),\n"
+      "    B: (Array[SBox[D] ref] & Array[SBox[Impl val] ref])](): A =>\n"
+      "    A.create()\n",
+    // The capability decides which constructors can be lifted, and which
+    // arguments are safe.
+    "class ImplB\n"
+      "  new box create() => None\n"
+      "class ImplA\n"
+      "  new ref create(x: Impl trn) => None\n"
+      "primitive P\n"
+      "  fun f[D: ImplB #read, A: D, B: (Box[D] & Box[ImplB val])](): A =>\n"
+      "    A.create()\n",
+    "class ImplB\n"
+      "  new box create() => None\n"
+      "class ImplA\n"
+      "  new ref create(x: Impl trn) => None\n"
+      "primitive P\n"
+      "  fun f[D: ImplA #any, A: D, B: (Box[D] &\n"
+      "    Box[ImplA trn])](t: Impl trn): A^ =>\n"
+      "    A.create(consume t)\n",
+    // The type is in an alias, further inside, or further away, or another
+    // member has a viewpoint.
+    "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D),\n"
+      "    B: (BoxAlias[D] & Box[ImplVal])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, E: D, A: E, B: (Box[D] &\n"
+      "    Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D),\n"
+      "    B: (Box[Box[D]] & Box[Box[Impl val]])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D),\n"
+      "    B: (Box[(D, D)] & Box[(Impl val, Impl val)])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D),\n"
+      "    B: Box[D], C: (B & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Any #read, A: (Impl #read & D),\n"
+      "    B: (Box[this->Impl val] & Box[D] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    // The constraint of `D` names `K`, which is the same.
+    "type OrNone[T] is (T | None)\n"
+      "primitive P\n"
+      "  fun f[K: Impl #read, D: (OrNone[K] & Impl val),\n"
+      "    B: (Box[K] & Box[D]), A: K](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[K: Impl #read, D: (K & (Impl val | Impl tag)),\n"
+      "    A: K](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[K: Impl #read, D: (K & (Impl val | Impl tag)), A: K,\n"
+      "    B: (Box[K] & Box[D])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[K: Any #read, D: (Impl val & (K | None)),\n"
+      "    A: (Impl #read & K), B: (Box[K] & Box[D])](): A =>\n"
+      "    A.create()\n",
+    // Two type parameters are the same, and both constraints count.
+    "primitive P\n"
+      "  fun f[D: Impl #read, K: Impl val, A: D, B: (Box[D] &\n"
+      "    Box[K])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, K: Impl val, A: D, B: (Box[K] &\n"
+      "    Box[D])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: (Impl val | Impl ref), K: (Impl val | Impl box),\n"
+      "    A: (Impl #read & D), B: (Box[D] & Box[K])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D, K: Impl val, A: (Impl #read & D), B: (Box[D] &\n"
+      "    Box[K])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D, K: Impl val, A: (Impl #read & D), B: (Box[K] &\n"
+      "    Box[D])](): A =>\n"
+      "    A.create()\n",
+    // The order of the type parameters makes no difference.
+    "primitive P\n"
+      "  fun f[K: Impl #read, A: K, X: (Box[K] & Box[A val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[X: (Box[K] & Box[A val]), K: Impl #read, A: K](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[T0: Impl #read, T1: T0, T2: T1, T3: T2, T4: T3, T5: T4,\n"
+      "    T6: T5, T7: T6, T8: T7, T9: T8, T10: T9, T11: T10, T12: T11,\n"
+      "    T13: T12, T14: T13, T15: T14, T16: T15, T17: T16, T18: T17,\n"
+      "    T19: T18, T20: T19, T21: T20, T22: T21, T23: T22, T24: T23,\n"
+      "    T25: T24, T26: T25, T27: T26, T28: T27, T29: T28, A: T7,\n"
+      "    B: (Box[T15] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[T29: T28, T28: T27, T27: T26, T26: T25, T25: T24,\n"
+      "    T24: T23, T23: T22, T22: T21, T21: T20, T20: T19, T19: T18,\n"
+      "    T18: T17, T17: T16, T16: T15, T15: T14, T14: T13, T13: T12,\n"
+      "    T12: T11, T11: T10, T10: T9, T9: T8, T8: T7, T7: T6, T6: T5,\n"
+      "    T5: T4, T4: T3, T3: T2, T2: T1, T1: T0, T0: Impl #read, A: T7,\n"
+      "    B: (Box[T15] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    // `K` and `A` are only known to be the same after `X` is replaced.
+    "primitive P\n"
+      "  fun f[Z: (Box[K] & Box[A val]), K: Impl #read, A: Impl #read,\n"
+      "    X: Any #any, Y: (Box[X] & Box[Box[K]]),\n"
+      "    W: (Box[X] & Box[Box[A]])](): A =>\n"
+      "    A.create()\n",
+    // The order of the members of the `&` makes no difference.
+    "primitive P\n"
+      "  fun f[A: Impl #read, K: Impl #read, B: (Box[A] & Box[K]),\n"
+      "    C: (Box[K] & (Box[Impl val] | Box[Other val]))](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Impl #read, K: Impl #read, B: (Box[K] & Box[A]),\n"
+      "    C: (Box[K] & (Box[Impl val] | Box[Other val]))](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Impl #read, K: Impl #read, B: (Box[A] & Box[K]),\n"
+      "    C: (Box[K] & (Box[Impl val] | Box[Impl tag]))](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Impl #read, K: Impl #read, B: (Box[K] & Box[A]),\n"
+      "    C: (Box[K] & (Box[Impl val] | Box[Impl tag]))](): A =>\n"
+      "    A.create()\n",
+    // Only the type argument for a constructable type parameter satisfies it as
+    // a constraint, so `D` and `E` are the same.
+    "primitive P\n"
+      "  fun f[E: Impl #read, D: E, A: D, B: (Box[D] &\n"
+      "    Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[E: Impl #read, D: E, A: E, B: (Box[D] &\n"
+      "    Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    // One type has a type parameter in it that is only solved later, or that
+    // the constraint of `X` solves.
+    "primitive P\n"
+      "  fun f[D: Impl #read, X: Pair[Impl val, None], B: (Box[X] &\n"
+      "    Box[Pair[D, None]]), A: D, C: (Box[D] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, X: Pair[Impl val, None], B: (Box[X] &\n"
+      "    Box[Pair[D, None]])](): A =>\n"
+      "    A.create()\n",
+    // `X`, `R` and `S` are recursive types.
+    "type R is Pair[(R | None), R]\n"
+      "type S is Pair[(S | None), S]\n"
+      "primitive P\n"
+      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+      "    B: (Pair[D, R] & Pair[D, S])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+      "    X: Any #any, B: (Pair[D, X] & Pair[D, Box[(X |\n"
+      "    None)]])](): A =>\n"
+      "    A.create()\n",
+    "type R is Pair[(R | None), R]\n"
+      "primitive P\n"
+      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+      "    B: (Pair[D, R] & Pair[D, R])](): A =>\n"
+      "    A.create()\n",
+    // Nothing connects `Z` to the other type parameters.
+    "primitive P\n"
+      "  fun f[Z: Any #any, D: Impl #read, A: D, B: (Box[D] &\n"
+      "    Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    // The type parameters are in two lists, or a condition has the constraint.
+    "class Q[D: Impl #read]\n"
+      "  fun f[A: D, B: (Box[D] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: Box[D]](fb: A): A =>\n"
+      "    iftype B <: Box[Impl val] then A.create() else fb end\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: Box[D]](fb: A): A => fb\n"
+      "  fun f[D: Impl #read, A: D,\n"
+      "    B: Box[D]](fb: A): A iftype B <: Box[Impl val] =>\n"
+      "    A.create()\n",
+    // The object literal is in a primitive, so `this` is never a ref.
+    "primitive P\n"
+      "  fun box f1[T1: Box[this->Impl ref] #read]() =>\n"
+      "    object\n"
+      "      fun g[A: Impl #read, K: Impl #read, B: (Pair[A, K] &\n"
+      "        (Pair[Impl val, Impl val] | Pair[Impl ref, Impl val] |\n"
+      "        Pair[Impl box, Impl box])), C: (Box[K] & Box[Impl val]),\n"
+      "        E: (Box[A] & T1)](): A =>\n"
+      "        A.create()\n"
+      "    end\n"
+  };
+
+  for(const char* body : ok)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+    TEST_COMPILE((std::string(forced_typearg_preamble) + body).c_str());
+  }
+
+  // Four captured this-> levels are more than the compiler can check, but only
+  // `All4 val` can be the type argument for `A`.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class Cell\n"
+    "trait H1[X]\n"
+    "trait H2[X]\n"
+    "trait H3[X]\n"
+    "trait H4[X]\n"
+    "class All4 is (H1[Cell val] & H2[Cell val] & H3[Cell val] &\n"
+    "  H4[Cell val])\n"
+    "  new ref create() => None\n"
+    "class Box[T: Any #any*]\n"
+    "primitive P\n"
+    "  fun box f1[T1: H1[this->Cell ref] #read]() =>\n"
+    "    object\n"
+    "      fun box f2[T2: H2[this->Cell ref] #read]() =>\n"
+    "        object\n"
+    "          fun box f3[T3: H3[this->Cell ref] #read]() =>\n"
+    "            object\n"
+    "              fun box f4[T4: H4[this->Cell ref] #read]() =>\n"
+    "                object\n"
+    "                  fun g[A: All4 #any*,\n"
+    "                    B: (Box[A] & Box[All4 val]),\n"
+    "                    C: (T1 | T2 | T3 | T4 | Box[A])](): A\n"
+    "                  =>\n"
+    "                    A.create()\n"
+    "                end\n"
+    "            end\n"
+    "        end\n"
+    "    end\n");
+
+  // With type arguments, and with generated code.
+  TearDown();
+  SetUp();
+  TEST_COMPILE_IR((std::string(forced_typearg_preamble) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Impl val, Impl val, Box[Impl val]]()\n"
+    "    P.g[Impl iso, Impl iso, Box[Impl iso]]()\n"
+    "primitive P\n"
+    "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[Impl val])](): A =>\n"
+    "    A.create()\n"
+    "  fun g[D: Impl #any, A: D, B: (Box[D] & Box[Impl iso])](): A^ =>\n"
+    "    A.create()\n").c_str());
+}
+
+TEST_F(RecoverTest, CantAutoRecover_ForcedTypeArgument)
+{
+  const char* const bad[] = {
+    // Nothing forces one type.
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, K: Impl #read, A: D, B: (Box[D] &\n"
+      "    Box[K])](): A =>\n"
+      "    A.create()\n",
+    // The forced type has a capability that a constructor can't be lifted to.
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[Impl box])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Any #read, B: (Box[A] & Box[Impl box])](fb: A): A =>\n"
+      "    iftype A <: Impl #read then Impl else fb end\n",
+    // The argument is safe for a trn, and not for the iso that is forced.
+    "class ImplB\n"
+      "  new box create() => None\n"
+      "class ImplA\n"
+      "  new ref create(x: Impl trn) => None\n"
+      "primitive P\n"
+      "  fun f[D: ImplA #any, A: D, B: (Box[D] &\n"
+      "    Box[ImplA iso])](t: Impl trn): A^ =>\n"
+      "    A.create(consume t)\n",
+    // A type can be two instantiations of a trait or an interface.
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (TB[D] & TB[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (IB[D] & IB[Impl val])](): A =>\n"
+      "    A.create()\n",
+    // Two instantiations of an interface can be the same type when their type
+    // arguments differ. So this forces nothing, although only `Impl val` fits
+    // here.
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (Box[IB[D]] &\n"
+      "    Box[IB[Impl val]])](): A =>\n"
+      "    A.create()\n",
+    // The type argument can be something else.
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: ((Box[D] & Box[Impl val]) |\n"
+      "    None)](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Impl #read, K: Impl #read, B: (Pair[A, K] &\n"
+      "    (Pair[Impl val, Impl val] | Pair[Impl ref, Impl box])),\n"
+      "    C: (Box[K] & (Box[Impl val] | Box[Impl box]))](): A =>\n"
+      "    A.create()\n",
+    // `E` isn't constructable, so its type argument can be a union that has the
+    // one for `D` in it.
+    "primitive P\n"
+      "  fun f[E: Any #read, D: E, A: (Impl #read & E), B: (Box[D] &\n"
+      "    Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    // The capability in the type argument isn't the one of the type parameter.
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (Box[D val] & Box[Impl val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #any, A: D, B: (Box[D!] & Box[Impl tag])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, X: Impl val, B: (Box[X] &\n"
+      "    Box[D val])](): A =>\n"
+      "    A.create()\n",
+    // `this->Impl ref` can be a box.
+    "class Q\n"
+      "  fun f[D: Impl #read, A: D, B: (Box[D] &\n"
+      "    Box[this->Impl ref])](): A =>\n"
+      "    A.create()\n",
+    // The condition doesn't hold here.
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: Box[D]](fb: A): A =>\n"
+      "    iftype B <: Box[Impl val] then fb else A.create() end\n",
+    // No type arguments satisfy the constraints.
+    "primitive P\n"
+      "  fun f[D: (Impl #read | Other #read), A: (D & Impl #read),\n"
+      "    B: (Box[D] & Box[Impl val]), C: (Box[D] &\n"
+      "    Box[Other val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[A: Impl #read, K: Any #read, B: (Pair[A, K] &\n"
+      "    (Pair[Impl val, Impl val] | Pair[Impl ref, Impl box])),\n"
+      "    C: (Box[K] & Box[Impl val]), E: (Box[K] &\n"
+      "    Box[Other val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[Any val])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl val, K: Impl ref, A: Impl #read, B: (Box[D] &\n"
+      "    Box[K]), C: (Box[A] & Box[D])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl ref, K: Impl val, A: Impl #read, B: (Box[D] &\n"
+      "    Box[K]), C: (Box[A] & Box[K])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[B])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+      "    X: Any #any, B: (Pair[D, X] & Pair[D, Box[X]])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+      "    X: Any #any, Y: Any #any, B: (Pair[D, X] & Pair[D, Box[Y]]),\n"
+      "    E: (Pair[D, Y] & Pair[D, Box[X]])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+      "    X: Any #any, B: (Pair[D, X] & Pair[D, (X, None)])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+      "    X: Any #any, B: (Pair[D, (X, X)] & Pair[D, (Impl val,\n"
+      "    Other val)])](): A =>\n"
+      "    A.create()\n",
+    "primitive P\n"
+      "  fun f[D: Impl #read, A: D, C: (Box[D] & Box[Impl val]),\n"
+      "    X: Any #any, B: (Pair[D, X] & Pair[D, Impl val]), E: (Box[X] &\n"
+      "    Box[Other val])](): A =>\n"
+      "    A.create()\n"
+  };
+
+  for(const char* body : bad)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1((std::string(forced_typearg_preamble) + body).c_str(),
+      "function body isn't the result type");
+  }
+}
+
+// Each type parameter doubles the size of the type for the next one. With 4 of
+// them, the compiler can replace them all. With 10, it has to stop, also if it
+// finds the largest one first.
+TEST_F(RecoverTest, ForcedTypeArgumentsThatGrow)
+{
+  for(int count : {4, 10})
+  {
+    for(bool descending : {false, true})
+    {
+      SCOPED_TRACE(count);
+      SCOPED_TRACE(descending);
+      std::string src = std::string(forced_typearg_preamble) +
+        "primitive P\n"
+        "  fun f[D: Impl #read, A: D, X0: Any #any,\n"
+        "    C: (Pair[D, X0] & Pair[Impl val, X0])";
+
+      for(int i = 1; i <= count; i++)
+      {
+        int n = descending ? (count + 1 - i) : i;
+        std::string x = "X" + std::to_string(n);
+        std::string prev = "X" + std::to_string(n - 1);
+        src += ",\n    " + x + ": Any #any, B" + std::to_string(n) +
+          ": (Box[" + x + "] & Box[Pair[" + prev + ", " + prev + "]])";
+      }
+
+      src += "](): A =>\n    A.create()\n";
+      TearDown();
+      SetUp();
+
+      if(count == 4)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+      }
+    }
+  }
+}
+
+// Each alias has the one before it twice, so the two types have 2^16 parts.
+// They are the same type, but the names of the aliases differ.
+TEST_F(RecoverTest, ForcedTypeArgumentsInAliasesThatGrow)
+{
+  std::string src = std::string(forced_typearg_preamble) +
+    "type T0[X] is Box[X]\n"
+    "type V0[X] is Box[X]\n";
+
+  for(int i = 1; i <= 16; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string prev = std::to_string(i - 1);
+    src += "type T" + n + "[X] is Pair[T" + prev + "[X], T" + prev + "[X]]\n"
+      "type V" + n + "[X] is Pair[V" + prev + "[X], V" + prev + "[X]]\n";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun f[D: Impl #read, A: D, K: Any #any,\n"
+    "    B: (Pair[T16[K], D] & Pair[V16[K], Impl val])](): A =>\n"
+    "    A.create()\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// Each alias nests twice as deep as the one before it. A depth of 2^10 is more
+// than the compiler compares here.
+TEST_F(RecoverTest, ForcedTypeArgumentsInDeepAliases)
+{
+  for(int count : {3, 10})
+  {
+    SCOPED_TRACE(count);
+    std::string src = std::string(forced_typearg_preamble) +
+      "type T0[X] is Box[X]\n"
+      "type V0[X] is Box[X]\n";
+
+    for(int i = 1; i <= count; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string prev = std::to_string(i - 1);
+      src += "type T" + n + "[X] is T" + prev + "[T" + prev + "[X]]\n"
+        "type V" + n + "[X] is V" + prev + "[V" + prev + "[X]]\n";
+    }
+
+    std::string n = std::to_string(count);
+    src +=
+      "primitive P\n"
+      "  fun f[D: Impl #read, A: D, K: Any #any,\n"
+      "    B: (Pair[T" + n + "[K], D] &\n"
+      "    Pair[V" + n + "[K], Impl val])](): A =>\n"
+      "    A.create()\n";
+    TearDown();
+    SetUp();
+
+    if(count == 3)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
     }
   }
 }

@@ -3267,6 +3267,42 @@ static void connected_sibs_free(connected_sibs_t* cs)
   }
 }
 
+// Find the type parameters whose constraints lead to the base.
+static void connected_sibs_find_reverse(connected_sibs_t* cs)
+{
+  size_t inline_queue[CONNECTED_SIBS_INLINE];
+  size_t* queue = (cs->count <= CONNECTED_SIBS_INLINE) ? inline_queue :
+    (size_t*)ponyint_pool_alloc_size(cs->count * sizeof(size_t));
+  size_t head = 0;
+  size_t tail = 0;
+  queue[tail++] = cs->base_idx;
+
+  while(head < tail)
+  {
+    size_t i = queue[head++];
+
+    for(size_t j = 0; j < cs->count; j++)
+    {
+      if(cs->reaches_base[j] || !cs->in_comp[j])
+        continue;
+
+      ast_t* con_j = ast_childidx(cs->active_sibs[j], 1);
+
+      if(ast_references_typeparam(con_j, cs->sibs[i]))
+      {
+        cs->reaches_base[j] = true;
+        queue[tail++] = j;
+
+        if(j != cs->base_idx)
+          cs->has_reverse_sib = true;
+      }
+    }
+  }
+
+  if(queue != inline_queue)
+    ponyint_pool_free_size(cs->count * sizeof(size_t), queue);
+}
+
 static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
   bool compute_reverse, connected_sibs_t* cs)
 {
@@ -3415,39 +3451,7 @@ static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
   }
 
   if(compute_reverse)
-  {
-    size_t inline_queue[CONNECTED_SIBS_INLINE];
-    size_t* queue = (count <= CONNECTED_SIBS_INLINE) ? inline_queue :
-      (size_t*)ponyint_pool_alloc_size(count * sizeof(size_t));
-    size_t head = 0;
-    size_t tail = 0;
-    queue[tail++] = cs->base_idx;
-
-    while(head < tail)
-    {
-      size_t i = queue[head++];
-
-      for(size_t j = 0; j < count; j++)
-      {
-        if(cs->reaches_base[j] || !cs->in_comp[j])
-          continue;
-
-        ast_t* con_j = ast_childidx(cs->active_sibs[j], 1);
-
-        if(ast_references_typeparam(con_j, cs->sibs[i]))
-        {
-          cs->reaches_base[j] = true;
-          queue[tail++] = j;
-
-          if(j != cs->base_idx)
-            cs->has_reverse_sib = true;
-        }
-      }
-    }
-
-    if(queue != inline_queue)
-      ponyint_pool_free_size(count * sizeof(size_t), queue);
-  }
+    connected_sibs_find_reverse(cs);
 
   return true;
 }
@@ -4345,6 +4349,276 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
   return any_indet ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
 }
 
+static void rebind_typeparam_refs(ast_t* type, ast_t** from, ast_t** to,
+  size_t count)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(type));
+
+    for(size_t i = 0; i < count; i++)
+    {
+      if(typeparam_root(from[i]) == root)
+      {
+        viewpoint_rebind_typeparamref(type, to[i]);
+        return;
+      }
+    }
+
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    rebind_typeparam_refs(child, from, to, count);
+}
+
+// The types that the type parameters of a component have to be. See
+// guard_forced_typeargs.
+typedef struct forced_typeargs_t
+{
+  ast_t** defs;
+  size_t count;
+  ast_t* params;
+  ast_t* args;
+  size_t* same_as;
+} forced_typeargs_t;
+
+// Whether each type can be the type argument for its type parameter. If the
+// type is another type parameter, this doesn't check it: forced_copies gives
+// that type parameter both constraints.
+static bool forced_typeargs_fit(const forced_typeargs_t* f, pass_opt_t* opt)
+{
+  opt->check.undecided_caps = false;
+
+  for(size_t i = 0; i < f->count; i++)
+  {
+    ast_t* type = guard_forced_typearg(f->defs[i], f->params, f->args);
+
+    if((type != NULL) && (f->same_as[i] == f->count) &&
+      (typearg_fault(f->defs[i], type, f->params, f->args, NULL, opt) !=
+        TYPEARG_OK))
+      return false;
+  }
+
+  return !opt->check.undecided_caps;
+}
+
+// Add each member of the constraint `type` to the intersection `out`, unless
+// it's there already. A type parameter can't be in its own constraint, so this
+// leaves out `def` itself and a union that has it, also with a capability or a
+// `!`. That can lose a limit on `def`, as in `K val`. Takes ownership of
+// `type`.
+static void add_constraint_members(ast_t* out, ast_t* def, ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    ast_references_typeparam(type, unwrap_narrowed_typeparam(def)))
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if((unfolded != NULL) && (ast_id(unfolded) != TK_TYPEALIASREF))
+    {
+      ast_free_unattached(type);
+      type = unfolded;
+    } else {
+      ast_free_unattached(unfolded);
+    }
+  }
+
+  bool known = (ast_id(type) == TK_NONE) || is_own_constraint(type, def);
+
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    !ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+  {
+    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      add_constraint_members(out, def, ast_dup(m));
+
+    known = true;
+  }
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* m = ast_child(type); !known && (m != NULL); m = ast_sibling(m))
+      known = is_own_constraint(m, def);
+  }
+
+  for(ast_t* m = ast_child(out); !known && (m != NULL); m = ast_sibling(m))
+    known = type_same_tree(m, type);
+
+  if(known)
+    ast_free_unattached(type);
+  else
+    ast_append(out, type);
+}
+
+// The constraint for the copy of f->defs[i]. If f->defs[i] has a forced type,
+// it is that type. If not, it is the constraints of f->defs[i] and of each type
+// parameter that is the same, with the forced types in place of the type
+// parameters.
+static ast_t* forced_constraint(const forced_typeargs_t* f, size_t i,
+  pass_opt_t* opt)
+{
+  ast_t* def = f->defs[i];
+  ast_t* type = guard_forced_typearg(def, f->params, f->args);
+
+  if(type != NULL)
+    return ast_dup(type);
+
+  ast_t* isect = ast_from(def, TK_ISECTTYPE);
+
+  for(size_t j = 0; j < f->count; j++)
+  {
+    if((j == i) || (f->same_as[j] == i))
+      add_constraint_members(isect, def,
+        reify(ast_childidx(f->defs[j], 1), f->params, f->args, opt, true));
+  }
+
+  ast_t* first = ast_child(isect);
+
+  if((first != NULL) && (ast_sibling(first) != NULL))
+    return isect;
+
+  ast_t* only = (first != NULL) ? ast_dup(first) : ast_from(def, TK_NONE);
+  ast_free_unattached(isect);
+  return only;
+}
+
+// Fill `copies` with a copy of each type parameter. The constraints are from
+// forced_constraint.
+static void forced_copies(const forced_typeargs_t* f, ast_t** copies,
+  pass_opt_t* opt)
+{
+  for(size_t i = 0; i < f->count; i++)
+  {
+    ast_t* def = f->defs[i];
+    ast_t* constraint = forced_constraint(f, i, opt);
+    ast_clearflag(constraint, AST_FLAG_SYNTHESIZED);
+    copies[i] = ast_from(def, TK_TYPEPARAM);
+
+    if(ast_checkflag(def, AST_FLAG_THIS_NEVER_REF))
+      ast_setflag(copies[i], AST_FLAG_THIS_NEVER_REF);
+
+    ast_append(copies[i], ast_dup(ast_child(def)));
+    ast_append(copies[i], constraint);
+    ast_append(copies[i], ast_from(def, TK_NONE));
+  }
+
+  for(size_t i = 0; i < f->count; i++)
+    rebind_typeparam_refs(ast_childidx(copies[i], 1), f->defs, copies,
+      f->count);
+}
+
+// Whether eval_tp_cap_step finds a single capability with copies of the
+// component that have the forced types. `base` is the index of the type
+// parameter to check.
+static bool eval_forced_copies(ast_t* ref, ast_t* pos,
+  const forced_typeargs_t* f, size_t base, token_id* out_cap,
+  token_id* out_eph, pass_opt_t* opt)
+{
+  // If the base is the same as another type parameter, use that one. Its copy
+  // has the constraints of both. It needs a concrete type argument if any type
+  // parameter that is the same needs one.
+  if(f->same_as[base] < f->count)
+    base = f->same_as[base];
+
+  bool constructable = false;
+
+  for(size_t i = 0; i < f->count; i++)
+  {
+    if((i == base) || (f->same_as[i] == base))
+      constructable = constructable ||
+        is_constructable(typeparam_root(f->defs[i]));
+  }
+
+  size_t copies_size = f->count * sizeof(ast_t*);
+  size_t bools_size = f->count * sizeof(bool);
+  ast_t** copies = (ast_t**)ponyint_pool_alloc_size(copies_size);
+  bool* in_comp = (bool*)ponyint_pool_alloc_size(bools_size);
+  bool* reaches_base = (bool*)ponyint_pool_alloc_size(bools_size);
+  subtype_temp_typeparam_enter();
+  forced_copies(f, copies, opt);
+
+  // Each one still has to have a type argument, also if nothing connects it to
+  // the base any more.
+  for(size_t i = 0; i < f->count; i++)
+  {
+    in_comp[i] = true;
+    reaches_base[i] = i == base;
+  }
+
+  connected_sibs_t cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.sibs = copies;
+  cs.active_sibs = copies;
+  cs.in_comp = in_comp;
+  cs.reaches_base = reaches_base;
+  cs.base = copies[base];
+  cs.base_idx = base;
+  cs.count = f->count;
+  connected_sibs_find_reverse(&cs);
+  bool found = eval_tp_cap_step(ref, copies[base], false, true, pos, &cs,
+    constructable, NULL, out_cap, out_eph, opt) == GUARD_REL_YES;
+  subtype_temp_typeparam_leave();
+
+  for(size_t i = 0; i < f->count; i++)
+    ast_free_unattached(copies[i]);
+
+  ponyint_pool_free_size(copies_size, copies);
+  ponyint_pool_free_size(bools_size, in_comp);
+  ponyint_pool_free_size(bools_size, reaches_base);
+  return found;
+}
+
+// Whether eval_tp_cap_step finds a single capability after this replaces type
+// parameters by the types that guard_forced_typeargs finds for them. Then a
+// constraint that fixes one type parameter also counts where another constraint
+// names that type parameter. False doesn't show that there is no single
+// capability. `cs` is the component.
+static bool eval_tp_cap_forced(ast_t* ref, ast_t* pos,
+  const connected_sibs_t* cs, token_id* out_cap, token_id* out_eph,
+  pass_opt_t* opt)
+{
+  size_t defs_size = cs->count * sizeof(ast_t*);
+  size_t same_size = cs->count * sizeof(size_t);
+  forced_typeargs_t f = {
+    (ast_t**)ponyint_pool_alloc_size(defs_size), 0,
+    ast_from(cs->base, TK_TYPEPARAMS), ast_from(cs->base, TK_TYPEARGS),
+    (size_t*)ponyint_pool_alloc_size(same_size)
+  };
+  size_t base = 0;
+
+  for(size_t i = 0; i < cs->count; i++)
+  {
+    if(i == cs->base_idx)
+      base = f.count;
+
+    if(cs->in_comp[i])
+      f.defs[f.count++] = cs->active_sibs[i];
+  }
+
+  bool found = (guard_forced_typeargs(f.defs, f.count, f.params, f.args,
+    f.same_as, opt) == GUARD_REL_YES) && (ast_child(f.params) != NULL) &&
+    forced_typeargs_fit(&f, opt) &&
+    eval_forced_copies(ref, pos, &f, base, out_cap, out_eph, opt);
+
+  ast_free_unattached(f.params);
+  ast_free_unattached(f.args);
+  ponyint_pool_free_size(defs_size, f.defs);
+  ponyint_pool_free_size(same_size, f.same_as);
+  return found;
+}
+
+// Whether the constraints that `def` leads to allow a capability that a
+// constructor call can be recovered to.
+static bool can_lift_to_typeparam(ast_t* ref, ast_t* def, pass_opt_t* opt)
+{
+  capset_t certain = CAPSET_NONE;
+  capset_t possible = CAPSET_NONE;
+  bool undecided = false;
+  guard_constraint_capset_bounds(def, &certain, &possible, &undecided, opt);
+  return (replay_capset_to_base_mask(ref, possible) &
+    BASE_CAP_MASK_LIFTING) != 0;
+}
+
 guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
   ast_t* pos, const guard_rel_t* comp_unsat, token_id* out_cap,
   token_id* out_eph, pass_opt_t* opt)
@@ -4379,26 +4653,21 @@ guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
     tp_def_has_narrowed_graph_at(orig_def, pos, opt);
   bool constructable = is_constructable(orig_def);
   connected_sibs_t cs;
-  bool has_sibs = false;
+  bool has_sibs = connected_sibs_collect(orig_def, pos, opt->strtab,
+    constructable, &cs);
+  guard_rel_t step2 = step1;
 
-  if(narrowed || constructable)
-    has_sibs = connected_sibs_collect(orig_def, pos, opt->strtab,
-      constructable, &cs);
+  if(narrowed || (constructable && has_sibs && cs.has_reverse_sib))
+    step2 = eval_tp_cap_step(ref, orig_def, false, narrowed, pos,
+      has_sibs ? &cs : NULL, constructable, comp_unsat, &cap, &eph, opt);
 
-  bool has_active = narrowed ||
-    (constructable && has_sibs && cs.has_reverse_sib);
-
-  if(!has_active)
-  {
-    if(has_sibs)
-      connected_sibs_free(&cs);
-
-    opt->check.undecided_caps = saved_undecided;
-    return step1;
-  }
-
-  guard_rel_t step2 = eval_tp_cap_step(ref, orig_def, false, narrowed, pos,
-    has_sibs ? &cs : NULL, constructable, comp_unsat, &cap, &eph, opt);
+  // Only a yes counts. Without one, the answer is the one for the constraints
+  // as they are.
+  if((step2 != GUARD_REL_YES) && has_sibs &&
+    ((comp_unsat == NULL) || (*comp_unsat != GUARD_REL_YES)) &&
+    can_lift_to_typeparam(ref, orig_def, opt) &&
+    eval_tp_cap_forced(ref, pos, &cs, &cap, &eph, opt))
+    step2 = GUARD_REL_YES;
 
   if(has_sibs)
     connected_sibs_free(&cs);
