@@ -25,7 +25,7 @@ jobs:
           - ponylang/ponyup
     steps:
       - name: Send
-        uses: ponylang/repository-dispatch@0.1.0
+        uses: docker://ghcr.io/ponylang/repository-dispatch:0.1.0
         with:
           token: ${{ secrets.PONYLANG_MAIN_API_TOKEN }}
           repository: ${{ matrix.repo }}
@@ -57,7 +57,7 @@ jobs:
           - ponylang/ponyup
     steps:
       - name: Send
-        uses: ponylang/repository-dispatch@0.1.0
+        uses: docker://ghcr.io/ponylang/repository-dispatch:0.1.0
         with:
           token: ${{ secrets.PONYLANG_MAIN_API_TOKEN }}
           repository: ${{ matrix.repo }}
@@ -92,7 +92,7 @@ jobs:
           - ponylang/regex
     steps:
       - name: Send
-        uses: ponylang/repository-dispatch@0.1.0
+        uses: docker://ghcr.io/ponylang/repository-dispatch:0.1.0
         with:
           token: ${{ secrets.PONYLANG_MAIN_API_TOKEN }}
           repository: ${{ matrix.repo }}
