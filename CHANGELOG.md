@@ -6,6 +6,9 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Recover a union by the types that its values can have ([PR #9673](https://github.com/ponylang/ponyc/pull/9673))
+- Accept a union that can be sent as a parameter of a behaviour ([PR #9673](https://github.com/ponylang/ponyc/pull/9673))
+- Fix method lookup on a union for `.>` and partial application ([PR #9673](https://github.com/ponylang/ponyc/pull/9673))
 - Accept a match on a type parameter that is constrained by another one ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
 - Accept a union of one concrete type as a type argument that has to be concrete ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
 - Fix slow compilation of programs with type aliases that use each other many times ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
