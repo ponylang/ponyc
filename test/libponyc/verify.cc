@@ -32292,7 +32292,8 @@ TEST_F(VerifyTest, LetFieldAssignedFromTryThatAlwaysReturnsInMethodRejected)
     "    f = try return then None end";
 
   TEST_ERRORS_1(src,
-    "right side must be something that can be assigned");
+    "the right side of an assignment can't be an expression that jumps away "
+    "with no value");
 }
 
 TEST_F(VerifyTest, TryThenWithoutErrorPointHasNoElse)

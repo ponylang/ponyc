@@ -2831,7 +2831,75 @@ TEST_F(BadPonyTest, CantAssignErrorExpression)
         "let x: String = (error)";
 
   TEST_ERRORS_1(src,
-    "right side must be something that can be assigned")
+    "the right side of an assignment can't be an expression that jumps away "
+    "with no value")
+}
+
+TEST_F(BadPonyTest, AssignedValueJumpsAway)
+{
+  struct
+  {
+    const char* code;
+    const char* what;
+    size_t column;
+  } cases[] =
+  {
+    {"let x = (return)", "the right side of an assignment", 14},
+    {"var x = (return)", "the right side of an assignment", 14},
+    {"let x: U8 = (return)", "the right side of an assignment", 18},
+    {"let _ = (return)", "the right side of an assignment", 14},
+    {"_ = (return)", "the right side of an assignment", 10},
+    {"(let x, let y) = (return)", "the right side of an assignment", 23},
+    {"(let x: U8, let y) = (return)", "the right side of an assignment", 27},
+    {"let x = if true then return else return end",
+      "the right side of an assignment", 13},
+    {"let x = (let y = (return))", "the right side of an assignment", 23},
+    {"while true do let x = (break) end", "the right side of an assignment",
+      28},
+    {"for a in (return) do None end", "an iterator of a for loop", 14},
+    {"for (a, b) in ((return), It) do None end", "an iterator of a for loop",
+      20},
+    {"for (a, b) in (It, (return)) do None end", "an iterator of a for loop",
+      24},
+    {"with a = (return) do None end", "the initialiser of a with block", 14},
+    {"with a = D, b = (return) do None end", "the initialiser of a with block",
+      21},
+    {"with (a, b) = (return) do None end", "the initialiser of a with block",
+      19},
+    {"var x: U8 = 0; x = (return)", "the right side of an assignment", 25}
+  };
+
+  for(const auto& c : cases)
+  {
+    // The error doesn't depend on another one before it.
+    for(const char* before : {"", "    let wrong: U8 = None\n"})
+    {
+      std::string src = std::string("class It\n"
+        "  new ref create() => None\n"
+        "  fun ref has_next(): Bool => false\n"
+        "  fun ref next(): U8 => 0\n"
+        "class D\n"
+        "  new ref create() => None\n"
+        "  fun dispose() => None\n"
+        "primitive P\n"
+        "  fun f() =>\n") + before + "    " + c.code + "\n";
+      std::string error = std::string(c.what) +
+        " can't be an expression that jumps away with no value";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(before[0] == '\0')
+      {
+        TEST_ERRORS_1(src.c_str(), error.c_str());
+        DO(check_error_at(0, 10, c.column));
+      } else {
+        TEST_ERRORS_2(src.c_str(), "right side must be a subtype of left side",
+          error.c_str());
+        DO(check_error_at(1, 11, c.column));
+      }
+    }
+  }
 }
 
 TEST_F(BadPonyTest, NotSafeToWrite)

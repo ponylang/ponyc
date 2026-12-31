@@ -47,10 +47,11 @@ bool is_typecheck_error(ast_t* type);
 // Returns true (and reports an error) if `ast` is a control expression that
 // jumps away with no value (`error`, `return`, `break`, `continue`), which
 // can't be used in a value-operand position described by `what` (e.g. "a
-// condition", "an argument"). Call this BEFORE is_typecheck_error at such
-// positions: a jump-away expression has a NULL type, which is_typecheck_error
-// reports as an error even though none was raised, so bailing on it without
-// this check trips the "errors must be > 0" assertion in expr_node.
+// condition", "an argument"). Call this BEFORE is_typecheck_error and
+// coerce_literals at such positions: a jump-away expression has a NULL type,
+// which both of them treat as an error even though none was raised, so bailing
+// on it without this check trips the "errors must be > 0" assertion in
+// expr_node.
 // Only use this at value-operand positions. Do not call it on branch or tail
 // positions (an `if`/`match` branch, a loop body, the last expression of a
 // sequence) where jumping away is legal — those skip a jump-away child instead.

@@ -70,7 +70,9 @@ bool is_pure_numeric_literal_expr(ast_t* ast);
 
 /// Coerce the given AST to be of the given target type, if it is a literal.
 /// @return True on success, false on error. If false is returned an error will
-///   already have been reported.
+///   already have been reported, except for an expression without a type. An
+///   expression that jumps away has none, so where a value is needed, call
+///   jumps_away_no_value first.
 bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* options);
 
 /** Gives the literals in `*astp` types where there is no expected type. A
