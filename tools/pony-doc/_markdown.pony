@@ -391,7 +391,7 @@ class _Markdown
           result.append(_StarlightLinks.destination(path))
         else
           result.append("\n<span class=\"source-link\">[[Source]](")
-          result.append(path)
+          result.append(_Route.markdown(path))
         end
         result.append("#L-0-")
         result.append(loc.line.string())

@@ -185,6 +185,48 @@ primitive Visible
         assert result.returncode == 0, result
 
 
+def check_module_paths(binary, root):
+    name = 'fruit]~#1)&'
+    package = root / name
+    package.mkdir()
+    (package / 'a#%23.pony').write_text('trait Fruit\nprimitive Apple is Fruit\n')
+    subprocess.run([binary, '--external', 'omit', '-o', root, package], check=True)
+    site = root / f'{name}-docs'
+    docs = site / 'docs'
+    nav = (site / 'mkdocs.yml').read_text()
+    assert f'"{name}-Apple.md"' in nav
+    assert f'"src/{name}/a#%23.md"' in nav
+    assert (docs / 'src' / name / 'a#%23.md').is_file()
+    target = 'fruit%5D%7E%231%29%26'
+    label = r'fruit\]~#1)&amp;'
+    assert f'[{label}]({target}--index.md)' in (docs / 'index.md').read_text()
+    module = (docs / f'{name}--index.md').read_text()
+    assert f'[primitive Apple]({target}-Apple.md)' in module
+    assert f'[trait Fruit]({target}-Fruit.md)' in module
+    apple = (docs / f'{name}-Apple.md').read_text()
+    assert f'[Fruit]({target}-Fruit.md)' in apple
+    assert f'[[Source]](src/{target}/a%23%2523.md#L-0-2)' in apple
+    fruit = (docs / f'{name}-Fruit.md').read_text()
+    assert f'[{label}-Apple]({target}-Apple.md)' in fruit
+
+    subprocess.run([binary, '-b', 'starlight', '--external', 'omit', '-o', root, package], check=True)
+    pages = root / f'{name}-starlight/src/content/docs'
+    fruit = (pages / 'fruit~5D~7E~231~29~26-Fruit.md').read_text()
+    label = r'fruit\]\~#1)&amp;'
+    assert f'[{label}-Apple]({target}-Apple.md)' in fruit
+
+    # Docstrings refer to the literal filename. Encode only the resolved path.
+    package = root / 'fruit%231'
+    package.mkdir()
+    (package / 'a.pony').write_text(
+        'primitive Apple\n  """See [self](fruit%231-Apple.md#apple)."""\n')
+    subprocess.run([binary, '--external', 'omit', '-o', root, package], check=True)
+    apple = (root / 'fruit%231-docs/docs/fruit%231-Apple.md').read_text()
+    assert '[self](fruit%25231-Apple.md#apple)' in apple
+
+
 if __name__ == '__main__':
     with TemporaryDirectory() as directory:
-        check(Path(sys.argv[1]).resolve(), Path(directory))
+        binary = Path(sys.argv[1]).resolve()
+        check(binary, Path(directory))
+        check_module_paths(binary, Path(directory))

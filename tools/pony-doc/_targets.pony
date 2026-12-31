@@ -133,22 +133,8 @@ class val _PageLinks is LinkFormat
       let label: String = tqfn.clone() .> replace(":", "-")
       InfoLinkFormat.link(label, tqfn)
     else
-      // Both sites need a URL here, even for a directory such as a#b.
-      _StarlightLinks.link(_label(tqfn), tqfn)
+      _format.link(_MarkdownLabel(tqfn, _format is _StarlightLinks), tqfn)
     end
-
-  fun _label(name: String): String =>
-    // A directory name can contain Markdown punctuation.
-    let result = recover iso String(name.size()) end
-    for c in name.values() do
-      match c
-      | '\\' | '[' | ']' | '*' | '_' | '`' | '~' => result.push('\\')
-      | '<' => result.append("&lt;"); continue
-      | '&' => result.append("&amp;"); continue
-      end
-      result.push(c)
-    end
-    consume result
 
   fun open_bracket(): String => _format.open_bracket()
   fun close_bracket(): String => _format.close_bracket()
@@ -162,5 +148,20 @@ class val _PageLinks is LinkFormat
       if not pages.local(target) then target
       elseif _format is _StarlightLinks then
         _StarlightLinks.destination(_StarlightLinks.slug(target)) + ".md"
-      else target + ".md" end
+      else _Route.markdown(target) + ".md" end
     "[" + label + "](" + path + suffix + ")"
+
+primitive _MarkdownLabel
+  fun apply(name: String, starlight: Bool): String =>
+    let result = recover iso String(name.size()) end
+    for c in name.values() do
+      match c
+      | '\\' | '[' | ']' | '*' | '_' | '`' => result.push('\\')
+      // MkDocs displays the backslash before an escaped tilde.
+      | '~' => if starlight then result.push('\\') end
+      | '<' => result.append("&lt;"); continue
+      | '&' => result.append("&amp;"); continue
+      end
+      result.push(c)
+    end
+    consume result

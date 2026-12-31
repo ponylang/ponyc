@@ -49,7 +49,10 @@ primitive MkDocsLinkFormat is LinkFormat
   """
 
   fun link(name: String, tqfn: String): String =>
-    "[" + name + "](" + tqfn + ".md)"
+    _link(name, _Route.markdown(tqfn))
+
+  fun _link(name: String, destination: String): String =>
+    "[" + name + "](" + destination + ".md)"
 
   fun open_bracket(): String => "\\["
 

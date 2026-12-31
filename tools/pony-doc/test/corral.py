@@ -127,7 +127,10 @@ type Weight is U8
             assert not (pages / 'fruit-_Private.md').exists()
             apple = (pages / 'fruit-Apple.md').read_text()
             assert ('# Apple' in apple) != astro
-            assert ('src/fruit/red%20apple.md' if astro else 'src/fruit/red apple.md') in apple
+            assert 'src/fruit/red%20apple.md' in apple
+            if not astro:
+                assert 'src/fruit/red apple.md' in nav
+                assert (pages / 'src/fruit/red apple.md').is_file()
             assert '[Local](fruit-nested-tree-Local.md)' in apple
             assert ('[U8](builtin-U8.md)' in apple) == include
             assert ('[U8](https://stdlib.ponylang.io/builtin-U8/)' in apple) == link
