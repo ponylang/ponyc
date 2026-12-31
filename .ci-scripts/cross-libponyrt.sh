@@ -24,13 +24,6 @@ arch="$4"
 cflags="$5"
 triple="$6"
 
-# LLVM_VERSION is needed by the bitcode compile commands (-DLLVM_VERSION=...).
-# Extract it from the host build's CMake cache; the host must be configured
-# before this script runs (the workflow builds the host ponyc first).
-llvm_version=$(sed -n 's/^LLVM_PACKAGE_VERSION:.*=//p' build/build_debug/CMakeCache.txt 2>/dev/null \
-            || sed -n 's/^LLVM_PACKAGE_VERSION:.*=//p' build/build_release/CMakeCache.txt 2>/dev/null \
-            || echo "")
-
 dir="build/$arch/build_$config"
 cmake -B "$dir" -S . \
   -DCMAKE_CROSSCOMPILING=true \
@@ -45,6 +38,11 @@ cmake -B "$dir" -S . \
   -DCMAKE_BUILD_TYPE="$config" \
   -DCMAKE_C_FLAGS="$cflags" \
   -DCMAKE_CXX_FLAGS="$cflags" \
-  -DPONY_ARCH="$arch" \
-  -DLLVM_VERSION="$llvm_version"
+  -DPONY_ARCH="$arch"
 cmake --build "$dir" --config "$config" --parallel 4 --target libponyrt crt_objects libponyrt_bc
+
+# --ponyversion prints the LLVM version from this header.
+if ! grep -q 'LLVM [0-9]' "$dir/pony_generated/pony_version.h"; then
+  echo "FAIL: the cross-built runtime has no LLVM version" >&2
+  exit 1
+fi
