@@ -890,6 +890,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Keep rejected PonyTest samples separate from retries ([PR #9719](https://github.com/ponylang/ponyc/pull/9719))
 - Encode local paths in pony-doc MkDocs links ([PR #9734](https://github.com/ponylang/ponyc/pull/9734))
 - Fix errors and crashes when a provides list names an alias with a viewpoint ([PR #9735](https://github.com/ponylang/ponyc/pull/9735))
+- Show commands when a stateful PonyTest assertion fails ([PR #9738](https://github.com/ponylang/ponyc/pull/9738))
 
 ### Added
 
