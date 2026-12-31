@@ -9483,11 +9483,10 @@ static bool bare_fp_lookup_or_add(bare_search_t* fp, ast_t* def)
   }
 
   fp->tps[fp->count].def = def;
-  bool allows = !ast_checkflag(typeparam_root(def), AST_FLAG_NEVER_BARE);
-  fp->tps[fp->count].allows = allows;
+  fp->tps[fp->count].allows = true;
   fp->count++;
   fp->discovered = true;
-  return allows;
+  return true;
 }
 
 static bool bare_alias_stack_has(const bare_alias_stack_t* stack, ast_t* type)
@@ -9707,10 +9706,9 @@ static bool bare_fp_solve(bare_search_t* fp)
 }
 
 // Whether a type argument for `def` can have a bare type in it. `pos` is where a
-// type names `def`, or NULL. If `iftypes` is true, the conditions of the
-// `iftype`s around the code count.
+// type names `def`.
 static bool typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
-  bool iftypes, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
   if((def == NULL) || (ast_id(def) != TK_TYPEPARAM) ||
     ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM))
@@ -9745,8 +9743,7 @@ static bool typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
     for(size_t i = 0; (i < search.count) && search.tps[0].allows; i++)
     {
       if(search.tps[i].allows &&
-        guard_component_excludes_bare(search.tps[i].def, pos, iftypes,
-          &search, opt))
+        guard_component_excludes_bare(search.tps[i].def, pos, &search, opt))
       {
         search.tps[i].allows = false;
         changed = true;
@@ -9762,14 +9759,6 @@ static bool typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
   bare_fp_free(&search);
   unfold_scope_end();
   return allows;
-}
-
-void typeparam_record_never_bare(ast_t* copy, ast_t* def, pass_opt_t* opt)
-{
-  // The value of the literal can leave the branch of an `iftype`, so the
-  // condition of the branch doesn't count.
-  if(!typeparam_allows_bare_leaves(typeparam_root(def), NULL, false, opt))
-    ast_setflag(copy, AST_FLAG_NEVER_BARE);
 }
 
 void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
@@ -9813,8 +9802,24 @@ void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
       name, name);
   }
 
+  if(refused->literal != NULL)
+    ast_error_frame(target, refused->literal,
+      "this has only the type parameters that it uses, so the constraints of "
+      "others around it don't count");
+
   if(frame == NULL)
     errorframe_report(&local, opt->check.errors);
+}
+
+// The type that the compiler made for a lambda, an object literal or a lambda
+// type, if `tp` is one of its type parameters, or NULL.
+static ast_t* literal_with_typeparam(ast_t* tp)
+{
+  ast_t* params = (tp != NULL) ? ast_parent(tp) : NULL;
+  ast_t* owner = ((params != NULL) && (ast_id(params) == TK_TYPEPARAMS)) ?
+    ast_parent(params) : NULL;
+
+  return ((owner != NULL) && (program_anon_key(owner) != NULL)) ? owner : NULL;
 }
 
 bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused, pass_opt_t* opt)
@@ -9833,6 +9838,7 @@ bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused, pass_opt_t* opt)
   ast_t* def = (ast_t*)ast_data(ref);
   ast_t* root = (def != NULL) ?
     typeparam_root(unwrap_narrowed_typeparam(def)) : NULL;
+  refused->literal = literal_with_typeparam(root);
 
   if((root != NULL) && !cap_series_ends_in_view(ref))
   {
@@ -9859,7 +9865,7 @@ bool typeparam_cap_refused(ast_t* ref, refused_cap_t* refused, pass_opt_t* opt)
   }
 
   if(((refused->cap == TK_VAL) && (refused->eph == TK_NONE)) ||
-    !typeparam_allows_bare_leaves(def, ref, true, opt))
+    !typeparam_allows_bare_leaves(def, ref, opt))
     return false;
 
   refused->name = ast_name(ast_child(ref));

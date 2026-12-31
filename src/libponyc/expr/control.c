@@ -4171,7 +4171,7 @@ bool expr_recover(pass_opt_t* opt, ast_t* ast)
     return true;
   }
 
-  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL };
+  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL };
   ast_t* r_type = recover_type_checked(type, ast_id(cap), ast, opt, &refused);
 
   if(r_type == NULL)

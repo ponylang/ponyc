@@ -19659,8 +19659,8 @@ static bool may_exclude_bare(const ast_vec_t* tps)
   return false;
 }
 
-bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
-  bare_search_t* bare, pass_opt_t* opt)
+bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
+  pass_opt_t* opt)
 {
   ast_t* root = typeparam_root(unwrap_narrowed_typeparam(tp));
 
@@ -19675,7 +19675,7 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
   ast_vec_init(&worklist);
   ast_vec_init(&visited);
   add_scope_tps(&scope, root, false);
-  add_scope_tps(&scope, pos, iftypes);
+  add_scope_tps(&scope, pos, true);
 
   // The type of an expression isn't attached to the tree, so `pos` has nothing
   // around it. The frame has the code that is checked. The frames under it can be
@@ -19684,7 +19684,7 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
 
   if(frame != NULL)
   {
-    add_scope_tps(&scope, frame->iftype_body, iftypes);
+    add_scope_tps(&scope, frame->iftype_body, true);
     add_scope_tps(&scope, frame->method, false);
     add_scope_tps(&scope, frame->type, false);
   }
@@ -19696,20 +19696,21 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bool iftypes,
 
   for(size_t i = 0; possible && !excluded && (i < worklist.count); i++)
   {
+    // In the class of a literal, the constraint has the method guard around the
+    // literal, and typeparam_declared_constraint leaves that out.
     ast_t* cur = worklist.items[i];
-    ast_t* declared = typeparam_declared_constraint(cur);
+    ast_t* own = ast_childidx(cur, 1);
     capset_t capset = CAPSET_NONE;
     excluded = (program_get_typeparam_canon(cur, &capset) &&
       (capset == CAPSET_NONE)) ||
-      constraint_excludes_bare(declared, root, bare, opt);
-    collect_forward_tps_in_type(declared, &worklist, &visited);
+      constraint_excludes_bare(own, root, bare, opt);
+    collect_forward_tps_in_type(own, &worklist, &visited);
 
     for(size_t j = 0; !excluded && (j < scope.count); j++)
     {
       ast_t* other = scope.items[j];
       ast_t* other_root = typeparam_root(unwrap_narrowed_typeparam(other));
-      ast_t* constraint = (typeparam_origin(other) != NULL) ?
-        ast_childidx(other, 1) : typeparam_declared_constraint(other);
+      ast_t* constraint = ast_childidx(other, 1);
 
       if(other_root == cur)
       {

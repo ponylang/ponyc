@@ -10128,10 +10128,7 @@ TEST_F(CapSeriesTest, ExplicitCapWithForcedTypeArgument)
     "class C[A, B: (Box[Pair[A]] & Box[(Box[String val], U8)])]\n"
       "  fun f(x: A box) => None\n",
     "class C[A, B: (Box[Box[String val]] & Box[Id[Box[A]]])]\n"
-      "  fun f(x: A box) => None\n",
-    "class C[A, B: (Box[A] & Box[String val])]\n"
-      "  fun f() =>\n"
-      "    {(x: A box) => None}\n"
+      "  fun f(x: A box) => None\n"
   };
 
   for(const char* src : ok)
@@ -10175,18 +10172,6 @@ TEST_F(CapSeriesTest, ExplicitCapWithUnsatisfiableConstraintInScope)
   // Each program uses `A box` or `consume tag` where nothing can satisfy a
   // constraint or a condition in scope.
   const char* ok[] = {
-    "class C[A, B: (A & String val & U8 val)]\n"
-      "  fun f() =>\n"
-      "    object fun g(x: A box) => None end\n",
-    "class C[A, B: (A & String val & U8 val)]\n"
-      "  fun f() =>\n"
-      "    {(x: A box) => None}\n",
-    "class C[A, B: (A & String val & U8 val)]\n"
-      "  fun f() =>\n"
-      "    object\n"
-      "      fun g() =>\n"
-      "        {(x: A box) => None}\n"
-      "    end\n",
     "class C[A, B: A]\n"
       "  fun f() =>\n"
       "    iftype B <: (String val & U8 val) then\n"
@@ -10220,13 +10205,6 @@ TEST_F(CapSeriesTest, ExplicitCapWithUnsatisfiableConstraintInScope)
       "    iftype B <: (String val & U8 val) then\n"
       "      consume tag x\n"
       "    end\n",
-    "class C[A, B: A]\n"
-      "  fun f() => None\n"
-      "  fun f() iftype B <: (String val & U8 val) =>\n"
-      "    {(x: A box) => None}\n",
-    "class C[A]\n"
-      "  fun f[B: (A & String val & U8 val)]() =>\n"
-      "    {(x: A box) => None}\n",
     "class C[A, B: A, D]\n"
       "  fun f() =>\n"
       "    iftype D <: Any #any then None\n"
@@ -10278,17 +10256,10 @@ TEST_F(CapSeriesTest, ExplicitCapWithUnsatisfiableConstraintInScope)
     "class C[A, B: A]\n"
       "  fun f() =>\n"
       "    let y = iftype B <: (String val & U8 val) then\n"
-      "      {(x: A box) => None}\n"
+      "      {(x: A box, b: (B | None)) => None}\n"
       "    else\n"
       "      None\n"
       "    end\n",
-    "class C[A, B: A]\n"
-      "  fun f() =>\n"
-      "    iftype B <: (String val & U8 val) then g() end\n"
-      "  fun g(x: Any val = {(y: A box) => None} val) => None\n",
-    "class C[A]\n"
-      "  fun f[B: (A & String val & U8 val)]() => g()\n"
-      "  fun g(x: Any val = {(y: A box) => None} val) => None\n",
     "primitive Mk[X]\n"
       "  fun apply(): X ? => error\n"
       "class C[A, B: A]\n"
@@ -10303,6 +10274,129 @@ TEST_F(CapSeriesTest, ExplicitCapWithUnsatisfiableConstraintInScope)
     TearDown();
     SetUp();
     TEST_ERRORS_1(src, "allows bare types; only 'val' is allowed here");
+  }
+}
+
+// A literal acts like a named type with only the type parameters that it uses.
+// Here `B` keeps bare types out of `A`, or makes the code unreachable.
+TEST_F(CapSeriesTest, LiteralDoesNotUseConstraintsOfOtherTypeParameters)
+{
+  const char* bad[] = {
+    "class C[A, B: (A & String val & U8 val)]\n"
+      "  fun f() =>\n"
+      "    object fun g(x: A box) => None end\n",
+    "class C[A, B: (A & String val & U8 val)]\n"
+      "  fun f() =>\n"
+      "    {(x: A box) => None}\n",
+    "class C[A, B: (A & String val & U8 val)]\n"
+      "  fun f() =>\n"
+      "    object\n"
+      "      fun g() =>\n"
+      "        {(x: A box) => None}\n"
+      "    end\n",
+    "class C[A, B: A]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: (String val & U8 val) =>\n"
+      "    {(x: A box) => None}\n",
+    "class C[A]\n"
+      "  fun f[B: (A & String val & U8 val)]() =>\n"
+      "    {(x: A box) => None}\n",
+    "class Box[X]\n"
+      "class C[A, B: (Box[A] & Box[String val])]\n"
+      "  fun f() =>\n"
+      "    {(x: A box) => None}\n",
+    // A lambda type has only the type parameters that it uses too.
+    "class Box[X]\n"
+      "class C[A, B: (Box[A] & Box[String val])]\n"
+      "  fun f() =>\n"
+      "    let l: ({(A box)} val | None) = None\n",
+    // The type is from a captured variable.
+    "class Box[X]\n"
+      "class C[A, B: (Box[A] & Box[String val])]\n"
+      "  fun f(x: A box) =>\n"
+      "    {(): Any tag => x}\n",
+    "class Box[X]\n"
+      "class C[A, B: (Box[A] & Box[String val])]\n"
+      "  fun f(x: A box) =>\n"
+      "    object fun g(): Any tag => x end\n"
+  };
+
+  for(const char* src : bad)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src, "allows bare types; only 'val' is allowed here");
+    EXPECT_TRUE(has_info("this has only the type parameters that it uses, so "
+      "the constraints of others around it don't count"));
+  }
+
+  // The lambda that a partial application becomes has the type argument in its
+  // parameter and in its body.
+  const char* error = "allows bare types; only 'val' is allowed here";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2(
+    "class Box[X]\n"
+    "primitive P\n"
+    "  fun g[X](x: X) => None\n"
+    "class C[A, B: (Box[A] & Box[String val])]\n"
+    "  fun f() =>\n"
+    "    let h = P~g[A box]()\n",
+    error, error);
+
+  // A named type has no type parameters around it.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1("class C[A]\n  let x: (A box | None) = None\n",
+    "allows bare types; only 'val' is allowed here");
+  EXPECT_FALSE(has_info("this has only the type parameters that it uses, so "
+    "the constraints of others around it don't count"));
+
+  // The literal uses the type parameter whose constraint keeps bare types out. A
+  // method guard on that type parameter counts as part of its constraint.
+  const char* ok[] = {
+    "class C[A: Any #any]\n"
+      "  fun f() =>\n"
+      "    {(x: A box) => None}\n",
+    "class C[A]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype A <: Any #any =>\n"
+      "    {(x: A box) => None}\n",
+    "class Box[X]\n"
+      "class C[A, B: (Box[A] & Box[String val])]\n"
+      "  fun f() =>\n"
+      "    {(x: A box, b: (B | None)) => None}\n",
+    "class Box[X]\n"
+      "class C[A, B: (Box[A] & Box[String val])]\n"
+      "  fun f() =>\n"
+      "    object fun g(x: A box, b: (B | None)) => None end\n",
+    // The guard is on `B`, and `B` keeps bare types out of `A`.
+    "class Box[X]\n"
+      "class C[A, B: Box[A]]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: Box[String val] =>\n"
+      "    {(x: A box, b: (B | None)) => None}\n",
+    "class Box[X]\n"
+      "class C[A, B]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: (Box[A] & Box[String val]) =>\n"
+      "    object fun g(x: A box, b: (B | None)) => None end\n",
+    "class C[A, B: A]\n"
+      "  fun f() => None\n"
+      "  fun f() iftype B <: (String val & U8 val) =>\n"
+      "    object\n"
+      "      fun g() =>\n"
+      "        {(x: A box, b: (B | None)) => None}\n"
+      "    end\n"
+  };
+
+  for(const char* src : ok)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "expr"));
   }
 }
 

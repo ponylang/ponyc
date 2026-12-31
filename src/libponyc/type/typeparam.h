@@ -453,16 +453,6 @@ typedef struct bare_search_t bare_search_t;
 bool type_allows_bare_leaves(ast_t* type, bare_search_t* search);
 
 /**
- * Set AST_FLAG_NEVER_BARE on `copy` if the constraints around an object literal
- * or a lambda keep bare types out of the type parameter `def`. `copy` is the
- * copy of `def` in the literal's class. That class has only the type parameters
- * that the literal mentions, so its own constraints can't show this. A condition
- * of an `iftype` around the literal doesn't count, but a method guard does. Call
- * this while the code around the literal is checked.
- */
-void typeparam_record_never_bare(ast_t* copy, ast_t* def, pass_opt_t* opt);
-
-/**
  * A concrete capability that a type parameter can't take, because its
  * constraint allows bare types and the capability isn't `val`, or because the
  * compiler can't decide which capabilities the constraint allows. `name` is
@@ -477,6 +467,9 @@ typedef struct refused_cap_t
   bool undecided;
   /// The constraint to point to when `undecided`, or NULL.
   ast_t* constraint;
+  /// The type that the compiler made for a lambda or an object literal, if the
+  /// type parameter is one of that type, or NULL.
+  ast_t* literal;
 } refused_cap_t;
 
 /**
