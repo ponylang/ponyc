@@ -143,7 +143,19 @@ actor _TestRunner
       return
     end
 
+    // An explicit request waives the current unit actions. The test
+    // can register more while its properties run.
+    if success and (_property_exec isnt None) then
+      _expect_actions.clear()
+    end
     _complete_test(success)
+
+  be _check_unit_actions() =>
+    // An earlier action or property can finish before a queued
+    // expectation arrives. Only a unit timer covers all properties.
+    if _completed then return end
+    if (_unit_timer isnt None) and (_expect_actions.size() > 0) then return end
+    _complete_test(true)
 
   fun ref _cancel_properties() =>
     _property_queue.clear()
@@ -227,7 +239,7 @@ actor _TestRunner
     end
 
     if _expect_actions.size() == 0 then
-      complete(true)
+      _check_unit_actions()
     end
 
   be dispose_when_done(
@@ -699,7 +711,11 @@ actor _TestRunner
   fun ref _finish_async_property(success: Bool) =>
     _property_phase = _PropertyIdle
     _property_exec = None
-    complete(success)
+    if success then
+      _check_unit_actions()
+    else
+      complete(false)
+    end
 
   fun ref _add_prop_action(name: String) =>
     _log("Action expected: " + name, true)

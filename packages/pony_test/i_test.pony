@@ -416,35 +416,38 @@ class val TestHelper
     fails, the test fails. Call `complete(false)` to fail the whole test
     immediately.
 
-    Completing the last expected action calls `complete(true)` for you.
-    PonyTest also finishes the test when its registered properties finish,
-    even if the unit test still has pending actions.
+    When you call `long_test`, PonyTest can finish the test automatically
+    after all registered properties and expected actions finish.
+    Call `complete(true)` to stop waiting for the current actions.
+    PonyTest still waits for actions you register later while the
+    properties run.
     """
     _runner.complete(success)
 
   fun expect_action(name: String) =>
     """
-    Register an action for a long test. Completing all expected actions
-    calls `complete(true)`. PonyTest still checks registered properties.
+    Call `TestHelper.long_test` in `UnitTest.apply` to make PonyTest wait
+    for unit actions. A call to `PropertyHelper.long_test` alone sets a
+    timeout for the property.
 
-    This pattern is useful for cases where you have multiple things that need
-    to happen to complete your test, but don't want to have to collect them
-    all yourself into a single actor that calls the complete method.
-
-    The order of calls to expect_action don't matter - the actions may be
-    completed in any other order to complete the test.
+    Register an action. PonyTest waits until the action finishes or you
+    call `complete(true)`. Actions can finish in any order. In a callback,
+    register the next action before you complete the last pending action.
+    Otherwise the test can finish before PonyTest receives the new
+    expectation.
     """
     _runner.expect_action(name)
 
   fun complete_action(name: String) =>
     """
-    MUST be called for each action expectation that was set up in a long test
-    to fulfill the expectations. Any expectations that are still outstanding
-    when the long test timeout runs out will be printed by name when it fails.
+    Call this once for each action you register with `expect_action`.
+    Completing the last action lets the test finish automatically once
+    all registered properties pass. Call `complete(true)` to stop waiting
+    for the current actions. If the test times out, PonyTest lists only
+    the actions that are still pending.
 
-    Completing the last action calls `complete(true)`. Call `complete`
-    directly to finish without waiting for outstanding actions. A successful
-    completion still waits for registered properties.
+    PonyTest matches actions by name. Use a different name for a new
+    action if a callback can still complete an earlier one.
     """
     _runner.complete_action(name, true)
 

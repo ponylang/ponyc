@@ -383,6 +383,7 @@ class \nodoc\ iso _AsyncReplayProperty is Property[U8]
 
 primitive \nodoc\ _SampleCompletionTests is TestList
   fun tag tests(test: PonyTest) =>
+    _UnitActionTests.tests(test)
     let both: Array[String] val = ["visit A"; "visit B"]
     let pending: Array[String] val =
       [ "Long test, timeout 500000000"

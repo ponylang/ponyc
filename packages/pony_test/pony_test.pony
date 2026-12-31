@@ -120,10 +120,16 @@ Call `TestHelper.complete(true)` when the test succeeds. A failed assertion
 still fails the test. Call `TestHelper.complete(false)` to fail the test
 immediately.
 
-When a test registers properties with `for_all`, PonyTest finishes the test
-after it checks the properties. A call to `TestHelper.complete(true)` does
-not skip any of those checks. The unit test timeout covers all the properties.
-Use `PropertyHelper.complete` to finish a single async sample.
+PonyTest can finish a long test automatically when the last expected
+action or the last registered property finishes. It waits for both the
+actions you register with `TestHelper.expect_action` and the properties
+you register with `for_all`. The unit test timeout covers both.
+
+Call `TestHelper.complete(true)` to stop waiting for the current unit
+actions. All registered properties must still pass before the test can
+pass. PonyTest waits for any new unit actions you register while those
+properties run. Use `PropertyHelper.complete` to finish a single async
+sample.
 
 If the unit test has no timeout, each property can set its own timeout with
 `PropertyHelper.long_test`. A queued property can continue in async mode.
