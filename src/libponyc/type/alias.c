@@ -3794,7 +3794,7 @@ static bool base_mask_rules_out_all_lifting(unsigned int mask)
 
 // Replays a capset through a TK_TYPEPARAMREF's cap series. Keep absorbed_alias,
 // start_eph, keeps_eph, and outer_eph handling aligned with
-// replay_typeparam_start_cap and guard_possible_caps_rec in guard.c.
+// replay_typeparam_start_cap and guard_leaf_possible_caps in guard.c.
 static capset_t replay_capset_to_capset(ast_t* ref, capset_t cs)
 {
   if(cs == CAPSET_NONE)

@@ -58,13 +58,43 @@ typedef struct unrefuted_vec_t
   size_t alloc;
 } unrefuted_vec_t;
 
+// How much of the C stack a refutation with its conjunction searches, or an
+// enumeration of capabilities, can use for the levels of its types. A check
+// that needs more has no definite answer. A Pony program that uses libponyc can
+// check types on a scheduler thread, which can have a stack of 1 MB (see
+// OVERLAP_MAX_DEPTH in overlap.c).
+//
+// The unit is about 150 bytes in a debug build for x86-64, so the limit is
+// about 660 KB there. That leaves room for the overlap check that a refutation
+// can end in. The numbers below the limit are about what the functions of each
+// recursive call use together. The limit doesn't count every chain of type
+// parameters that each name the next one in their constraints. It also doesn't
+// count typearg_excludes_bare, or a collection of members without a search.
+//
+// A check that another check starts has a limit of its own, so the two can use
+// more than 1 MB together. Otherwise, the result of a check would depend on the
+// check around it, and results are kept for other checks.
+#define GUARD_DEPTH_LIMIT 4400
+#define DEPTH_REFUTE 5
+#define DEPTH_REFUTE_BY_CONJ 4
+#define DEPTH_CONJ 4
+#define DEPTH_CONJ_ATOMS 6
+#define DEPTH_CONJ_PAIR 5
+#define DEPTH_CONJ_TUPLE 9
+#define DEPTH_COLLECT 6
+#define DEPTH_FILTER_DECL 6
+#define DEPTH_CAPS 4
+#define DEPTH_CAPS_UNION 1
+
 // A pair in progress. The outermost entry has no pair (refute_from_outside).
-// All entries share the caller's `unrefuted`.
+// All entries share the caller's `unrefuted`. `depth` counts towards
+// GUARD_DEPTH_LIMIT.
 typedef struct refute_cycle_t
 {
   ast_t* l;
   ast_t* r;
   refute_cap_t cap_mode;
+  size_t depth;
   unrefuted_vec_t* unrefuted;
   const struct refute_cycle_t* prev;
 } refute_cycle_t;
@@ -105,7 +135,8 @@ static void unrefuted_free(unrefuted_vec_t* v)
 
 static refute_cycle_t refute_from_outside(unrefuted_vec_t* unrefuted)
 {
-  refute_cycle_t outside = {NULL, NULL, REFUTE_CAP_CONSTRAINT, unrefuted, NULL};
+  refute_cycle_t outside = {NULL, NULL, REFUTE_CAP_CONSTRAINT, 0,
+    unrefuted, NULL};
   return outside;
 }
 
@@ -1157,6 +1188,13 @@ static bool conj_step(size_t* steps)
   return ++(*steps) <= CONJ_WORK_LIMIT;
 }
 
+// Stops such a search as if its steps had run out, so its result is undecided.
+static void conj_stop(size_t* steps)
+{
+  if(*steps <= CONJ_WORK_LIMIT)
+    *steps = CONJ_WORK_LIMIT + 1;
+}
+
 static size_t* exact_capset_ctx_steps(exact_capset_ctx_t* ctx);
 
 static capset_t resolve_declared_exact_capset(ast_t* root,
@@ -1301,6 +1339,8 @@ typedef struct guard_caps_memo_t
   astlist_t* active_aliases;
   size_t* steps;
   size_t local_steps;
+  // Counts towards GUARD_DEPTH_LIMIT.
+  size_t depth;
 } guard_caps_memo_t;
 
 static bool active_aliases_has(astlist_t* active, ast_t* alias_ref)
@@ -1419,21 +1459,13 @@ static cap_dispatch_status_t guard_dispatch_leaf_caps(ast_t* node,
   return (ok && (*count > 0)) ? CAP_DISPATCH_OK : CAP_DISPATCH_UNKNOWN;
 }
 
-// Enumerate possible (cap, eph) pairs for `type` into `caps`/`ephs`/`count`,
-// sharing `memo` across intersection and arrow subtrees so alias DAGs stay
-// linear. Set `*hit_cycle = true` when an active alias cycle is hit so
-// cycle-dependent results are not cached in `memo->seen`.
-static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
+// The cases of guard_possible_caps_rec. They aren't inlined, so that a level of
+// a type takes only the stack that its own case needs.
+static PONY_NOINLINE bool guard_leaf_possible_caps(ast_t* type, token_id* caps,
   token_id* ephs, int* count, guard_caps_memo_t* memo, bool* hit_cycle,
   bool declared_only, size_t* min_cycle_depth, exact_capset_ctx_t* ctx,
   pass_opt_t* opt)
 {
-  if(type == NULL)
-    return false;
-
-  if(!conj_step(memo->steps))
-    return false;
-
   cap_member_t members[CAP_MEMBERS_MAX];
 
   switch(ast_id(type))
@@ -1661,157 +1693,219 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
       return true;
     }
 
+    default:
+      return false;
+  }
+}
+
+static PONY_NOINLINE bool guard_isect_possible_caps(ast_t* type, token_id* caps,
+  token_id* ephs, int* count, guard_caps_memo_t* memo, bool* hit_cycle,
+  bool declared_only, size_t* min_cycle_depth, exact_capset_ctx_t* ctx,
+  pass_opt_t* opt)
+{
+  cap_member_t members[CAP_MEMBERS_MAX];
+
+  if(!declared_only)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(!guard_possible_caps_rec(child, caps, ephs, count, memo,
+        hit_cycle, declared_only, min_cycle_depth, ctx, opt))
+        return false;
+    }
+
+    return *count > 0;
+  }
+
+  capset_t isect_cs = CAPSET_ANY_STAR;
+  bool any_complete = false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    token_id c_caps[CAP_SPLIT_MAX];
+    token_id c_ephs[CAP_SPLIT_MAX];
+    int c_count = 0;
+
+    if(guard_possible_caps_rec(child, c_caps, c_ephs, &c_count, memo,
+      hit_cycle, declared_only, min_cycle_depth, ctx, opt))
+    {
+      capset_t child_cs = CAPSET_NONE;
+
+      for(int i = 0; i < c_count; i++)
+        child_cs |= capset_of(c_caps[i], c_ephs[i]);
+
+      any_complete = true;
+      isect_cs &= child_cs;
+
+      if(isect_cs == CAPSET_NONE)
+        break;
+    }
+
+    if(*memo->steps > CONJ_WORK_LIMIT)
+      return false;
+  }
+
+  if(!any_complete)
+    return false;
+
+  int mn = capset_members(isect_cs, members);
+
+  for(int i = 0; i < mn; i++)
+  {
+    if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
+      return false;
+  }
+
+  return true;
+}
+
+static PONY_NOINLINE bool guard_alias_possible_caps(ast_t* type, token_id* caps,
+  token_id* ephs, int* count, guard_caps_memo_t* memo, bool* hit_cycle,
+  bool declared_only, size_t* min_cycle_depth, exact_capset_ctx_t* ctx,
+  pass_opt_t* opt)
+{
+  const void* cached = NULL;
+
+  if(alias_memo_get(memo->seen, type, &cached))
+    return gcap_decode_into(cached, caps, ephs, count);
+
+  if(active_aliases_has(memo->active_aliases, type))
+  {
+    *hit_cycle = true;
+    return false;
+  }
+
+  ast_t* unfolded = typealias_unfold_nested(type);
+
+  if(unfolded == NULL)
+    return false;
+
+  memo->active_aliases = astlist_push(memo->active_aliases, type);
+
+  token_id sub_caps[CAP_SPLIT_MAX];
+  token_id sub_ephs[CAP_SPLIT_MAX];
+  int sub_count = 0;
+  bool sub_cycle = false;
+  size_t sub_tp_min = SIZE_MAX;
+
+  bool ok = guard_possible_caps_rec(unfolded, sub_caps, sub_ephs,
+    &sub_count, memo, &sub_cycle, declared_only,
+    (min_cycle_depth != NULL) ? &sub_tp_min : NULL, ctx, opt);
+  ast_free_unattached(unfolded);
+
+  ast_t* popped = NULL;
+  memo->active_aliases = astlist_pop(memo->active_aliases, &popped);
+
+  if(sub_cycle)
+    *hit_cycle = true;
+
+  if((min_cycle_depth != NULL) && (sub_tp_min < *min_cycle_depth))
+    *min_cycle_depth = sub_tp_min;
+
+  if(!sub_cycle && (sub_tp_min == SIZE_MAX) &&
+    (*memo->steps <= CONJ_WORK_LIMIT))
+    alias_memo_add(&memo->seen, type,
+      gcap_encode(ok, sub_caps, sub_ephs, sub_count));
+
+  if(!ok)
+    return false;
+
+  for(int i = 0; i < sub_count; i++)
+  {
+    if(!add_cap_pair(sub_caps[i], sub_ephs[i], caps, ephs, count))
+      return false;
+  }
+
+  return true;
+}
+
+static PONY_NOINLINE bool guard_arrow_possible_caps(ast_t* type, token_id* caps,
+  token_id* ephs, int* count, guard_caps_memo_t* memo, bool* hit_cycle,
+  bool declared_only, size_t* min_cycle_depth, exact_capset_ctx_t* ctx,
+  pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(type, left, right);
+  token_id l_caps[CAP_SPLIT_MAX];
+  token_id l_ephs[CAP_SPLIT_MAX];
+  token_id r_caps[CAP_SPLIT_MAX];
+  token_id r_ephs[CAP_SPLIT_MAX];
+  int l_count = 0;
+  int r_count = 0;
+
+  if(!guard_possible_caps_rec(left, l_caps, l_ephs, &l_count, memo,
+      hit_cycle, declared_only, min_cycle_depth, ctx, opt) ||
+    !guard_possible_caps_rec(right, r_caps, r_ephs, &r_count, memo,
+      hit_cycle, declared_only, min_cycle_depth, ctx, opt) ||
+    !viewpoint_arrow_combine_caps(type, l_caps, l_ephs, l_count,
+      r_caps, r_ephs, r_count, caps, ephs, count, opt))
+    return false;
+
+  return declared_only ? true : (*count > 0);
+}
+
+// Enumerate possible (cap, eph) pairs for `type` into `caps`/`ephs`/`count`,
+// sharing `memo` across intersection and arrow subtrees so alias DAGs stay
+// linear. Set `*hit_cycle = true` when an active alias cycle is hit so
+// cycle-dependent results are not cached in `memo->seen`.
+static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
+  token_id* ephs, int* count, guard_caps_memo_t* memo, bool* hit_cycle,
+  bool declared_only, size_t* min_cycle_depth, exact_capset_ctx_t* ctx,
+  pass_opt_t* opt)
+{
+  if(type == NULL)
+    return false;
+
+  if(!conj_step(memo->steps))
+    return false;
+
+  switch(ast_id(type))
+  {
     case TK_UNIONTYPE:
     {
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!guard_possible_caps_rec(child, caps, ephs, count, memo, hit_cycle,
-          declared_only, min_cycle_depth, ctx, opt))
-          return false;
-      }
+      bool ok = true;
+      memo->depth += DEPTH_CAPS_UNION;
 
-      return declared_only ? true : (*count > 0);
+      for(ast_t* child = ast_child(type); ok && (child != NULL);
+        child = ast_sibling(child))
+        ok = guard_possible_caps_rec(child, caps, ephs, count, memo, hit_cycle,
+          declared_only, min_cycle_depth, ctx, opt);
+
+      memo->depth -= DEPTH_CAPS_UNION;
+      return ok && (declared_only || (*count > 0));
     }
 
     case TK_ISECTTYPE:
-    {
-      if(!declared_only)
-      {
-        for(ast_t* child = ast_child(type); child != NULL;
-          child = ast_sibling(child))
-        {
-          if(!guard_possible_caps_rec(child, caps, ephs, count, memo,
-            hit_cycle, declared_only, min_cycle_depth, ctx, opt))
-            return false;
-        }
-
-        return *count > 0;
-      }
-
-      capset_t isect_cs = CAPSET_ANY_STAR;
-      bool any_complete = false;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        token_id c_caps[CAP_SPLIT_MAX];
-        token_id c_ephs[CAP_SPLIT_MAX];
-        int c_count = 0;
-
-        if(guard_possible_caps_rec(child, c_caps, c_ephs, &c_count, memo,
-          hit_cycle, declared_only, min_cycle_depth, ctx, opt))
-        {
-          capset_t child_cs = CAPSET_NONE;
-
-          for(int i = 0; i < c_count; i++)
-            child_cs |= capset_of(c_caps[i], c_ephs[i]);
-
-          any_complete = true;
-          isect_cs &= child_cs;
-
-          if(isect_cs == CAPSET_NONE)
-            break;
-        }
-
-        if(*memo->steps > CONJ_WORK_LIMIT)
-          return false;
-      }
-
-      if(!any_complete)
-        return false;
-
-      int mn = capset_members(isect_cs, members);
-
-      for(int i = 0; i < mn; i++)
-      {
-        if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
-          return false;
-      }
-
-      return true;
-    }
-
     case TK_TYPEALIASREF:
-    {
-      const void* cached = NULL;
-
-      if(alias_memo_get(memo->seen, type, &cached))
-        return gcap_decode_into(cached, caps, ephs, count);
-
-      if(active_aliases_has(memo->active_aliases, type))
-      {
-        *hit_cycle = true;
-        return false;
-      }
-
-      ast_t* unfolded = typealias_unfold_nested(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      memo->active_aliases = astlist_push(memo->active_aliases, type);
-
-      token_id sub_caps[CAP_SPLIT_MAX];
-      token_id sub_ephs[CAP_SPLIT_MAX];
-      int sub_count = 0;
-      bool sub_cycle = false;
-      size_t sub_tp_min = SIZE_MAX;
-
-      bool ok = guard_possible_caps_rec(unfolded, sub_caps, sub_ephs,
-        &sub_count, memo, &sub_cycle, declared_only,
-        (min_cycle_depth != NULL) ? &sub_tp_min : NULL, ctx, opt);
-      ast_free_unattached(unfolded);
-
-      ast_t* popped = NULL;
-      memo->active_aliases = astlist_pop(memo->active_aliases, &popped);
-
-      if(sub_cycle)
-        *hit_cycle = true;
-
-      if((min_cycle_depth != NULL) && (sub_tp_min < *min_cycle_depth))
-        *min_cycle_depth = sub_tp_min;
-
-      if(!sub_cycle && (sub_tp_min == SIZE_MAX) &&
-        (*memo->steps <= CONJ_WORK_LIMIT))
-        alias_memo_add(&memo->seen, type,
-          gcap_encode(ok, sub_caps, sub_ephs, sub_count));
-
-      if(!ok)
-        return false;
-
-      for(int i = 0; i < sub_count; i++)
-      {
-        if(!add_cap_pair(sub_caps[i], sub_ephs[i], caps, ephs, count))
-          return false;
-      }
-
-      return true;
-    }
-
     case TK_ARROW:
     {
-      AST_GET_CHILDREN(type, left, right);
-      token_id l_caps[CAP_SPLIT_MAX];
-      token_id l_ephs[CAP_SPLIT_MAX];
-      token_id r_caps[CAP_SPLIT_MAX];
-      token_id r_ephs[CAP_SPLIT_MAX];
-      int l_count = 0;
-      int r_count = 0;
-
-      if(!guard_possible_caps_rec(left, l_caps, l_ephs, &l_count, memo,
-          hit_cycle, declared_only, min_cycle_depth, ctx, opt) ||
-        !guard_possible_caps_rec(right, r_caps, r_ephs, &r_count, memo,
-          hit_cycle, declared_only, min_cycle_depth, ctx, opt) ||
-        !viewpoint_arrow_combine_caps(type, l_caps, l_ephs, l_count,
-          r_caps, r_ephs, r_count, caps, ephs, count, opt))
+      if((memo->depth + DEPTH_CAPS) > GUARD_DEPTH_LIMIT)
+      {
+        conj_stop(memo->steps);
         return false;
+      }
 
-      return declared_only ? true : (*count > 0);
+      bool ok;
+      memo->depth += DEPTH_CAPS;
+
+      if(ast_id(type) == TK_ISECTTYPE)
+        ok = guard_isect_possible_caps(type, caps, ephs, count, memo,
+          hit_cycle, declared_only, min_cycle_depth, ctx, opt);
+      else if(ast_id(type) == TK_TYPEALIASREF)
+        ok = guard_alias_possible_caps(type, caps, ephs, count, memo,
+          hit_cycle, declared_only, min_cycle_depth, ctx, opt);
+      else
+        ok = guard_arrow_possible_caps(type, caps, ephs, count, memo,
+          hit_cycle, declared_only, min_cycle_depth, ctx, opt);
+
+      memo->depth -= DEPTH_CAPS;
+      return ok;
     }
 
     default:
-      return false;
+      return guard_leaf_possible_caps(type, caps, ephs, count, memo, hit_cycle,
+        declared_only, min_cycle_depth, ctx, opt);
   }
 }
 
@@ -1824,6 +1918,7 @@ static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
   memset(memo.dispatch_memo, 0, sizeof(memo.dispatch_memo));
   memo.active_aliases = NULL;
   memo.local_steps = 0;
+  memo.depth = 0;
   memo.steps = (ctx != NULL) ? exact_capset_ctx_steps(ctx) : &memo.local_steps;
   bool hit_cycle = false;
   bool ok = guard_possible_caps_rec(type, caps, ephs, count, &memo, &hit_cycle,
@@ -2202,19 +2297,23 @@ typedef struct conj_atom_t
   bool repeated;
 } conj_atom_t;
 
+// How many members of an intersection a search keeps on the C stack. A search
+// can go through many levels, so this is small. More members go on the heap.
+#define CONJ_STACK_ATOMS 8
+
 typedef struct conj_atom_vec_t
 {
   conj_atom_t* items;
   size_t count;
   size_t cap;
-  conj_atom_t stack[32];
+  conj_atom_t stack[CONJ_STACK_ATOMS];
 } conj_atom_vec_t;
 
 static void conj_atom_vec_init(conj_atom_vec_t* v)
 {
   v->items = v->stack;
   v->count = 0;
-  v->cap = 32;
+  v->cap = CONJ_STACK_ATOMS;
 }
 
 // Adds `type`. If it's already in `v` with the same `from_r_tp`, sets
@@ -2491,11 +2590,14 @@ static bool active_unions_has(const active_union_t* list, ast_t* type,
 // The results that conjunction_unsatisfiable has so far. An alias can use
 // another one twice, so without them, the work multiplies with each level of
 // aliases. The results depend on `cap_mode` and `cycles`, so a search with
-// other values needs its own conj_search_t.
+// other values needs its own conj_search_t. A result can also be undecided
+// because of the `depth` where the search first came to it.
 typedef struct conj_search_t
 {
   refute_cap_t cap_mode;
   const refute_cycle_t* cycles;
+  // Counts towards GUARD_DEPTH_LIMIT, from the depth of `cycles`.
+  size_t depth;
   capset_t cap_filter;
   bool cap_filter_all_elems;
   bool declared_only;
@@ -2533,6 +2635,7 @@ static void conj_search_init(conj_search_t* search, refute_cap_t cap_mode,
 {
   search->cap_mode = cap_mode;
   search->cycles = cycles;
+  search->depth = cycles->depth;
   search->cap_filter = CAPSET_NONE;
   search->cap_filter_all_elems = false;
   search->declared_only = false;
@@ -2568,10 +2671,22 @@ static void conj_search_attach_exact_ctx(conj_search_t* search,
   search->filtered_owned = &ctx->filtered_owned;
 }
 
+// The search needs more of the C stack than GUARD_DEPTH_LIMIT. With
+// `declared_only`, `filtered_decls` can keep what the search finds for a use at
+// another depth, so the whole search ends.
+static void conj_stop_deep(conj_search_t* search, bool* indet)
+{
+  if(search->declared_only)
+    conj_stop(search->steps);
+
+  *indet = true;
+}
+
 static void conj_search_init_from(conj_search_t* dst, const conj_search_t* src,
   capset_t cap_filter, bool cap_filter_all_elems)
 {
   conj_search_init(dst, src->cap_mode, src->cycles);
+  dst->depth = src->depth;
   dst->cap_filter = cap_filter;
   dst->cap_filter_all_elems = cap_filter_all_elems;
   dst->declared_only = src->declared_only;
@@ -2731,6 +2846,15 @@ static bool typeargs_never_same(ast_t* a, ast_t* b, bool* indet,
   return false;
 }
 
+// Whether `a` and `b` are named types with the same class, actor, primitive or
+// struct.
+static bool same_concrete_def(ast_t* a, ast_t* b)
+{
+  return (ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
+    (ast_data(a) != NULL) && (ast_data(a) == ast_data(b)) &&
+    is_concrete_nominal_def((ast_t*)ast_data(a));
+}
+
 // Whether a bare type in the type argument for `search->bare_tp` is also in
 // `type`. A type argument inside a named type doesn't count.
 static bool has_bare_tp(ast_t* type, const conj_search_t* search)
@@ -2868,7 +2992,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
       if(ast_childcount(a) != ast_childcount(b))
         return true;
 
-      // In declared_only mode, compute_conjunction_unsatisfiable joins all
+      // In declared_only mode, atoms_conjunction_unsatisfiable joins all
       // tuple elements and top-type atoms in a single pass; recursing here
       // too would double-visit every level of nested tuples.
       if(search->declared_only)
@@ -2877,17 +3001,19 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
       ast_t* ca = ast_child(a);
       ast_t* cb = ast_child(b);
 
-      while((ca != NULL) && (cb != NULL))
-      {
-        if(conjunction_unsatisfiable(ca, a_from_r_tp, cb, b_from_r_tp, search,
-          indet, opt))
-          return true;
+      bool unsat = false;
+      search->depth += DEPTH_CONJ_PAIR;
 
+      while(!unsat && (ca != NULL) && (cb != NULL))
+      {
+        unsat = conjunction_unsatisfiable(ca, a_from_r_tp, cb, b_from_r_tp,
+          search, indet, opt);
         ca = ast_sibling(ca);
         cb = ast_sibling(cb);
       }
 
-      return false;
+      search->depth -= DEPTH_CONJ_PAIR;
+      return unsat;
     }
 
     ast_t* tup = (ast_id(a) == TK_TUPLETYPE) ? a : b;
@@ -2906,14 +3032,16 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
         if(search->declared_only)
           return false;
 
-        for(ast_t* tc = ast_child(tup); tc != NULL; tc = ast_sibling(tc))
-        {
-          if(conjunction_unsatisfiable(tc, tup_from_r, other, other_from_r,
-            search, indet, opt))
-            return true;
-        }
+        bool unsat = false;
+        search->depth += DEPTH_CONJ_PAIR;
 
-        return false;
+        for(ast_t* tc = ast_child(tup); !unsat && (tc != NULL);
+          tc = ast_sibling(tc))
+          unsat = conjunction_unsatisfiable(tc, tup_from_r, other,
+            other_from_r, search, indet, opt);
+
+        search->depth -= DEPTH_CONJ_PAIR;
+        return unsat;
       }
 
       return true;
@@ -2971,7 +3099,9 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
     if(a_def != b_def)
       return true;
 
-    return typeargs_never_same(a, b, indet, search->cycles, opt) ||
+    refute_cycle_t cycles = *search->cycles;
+    cycles.depth = search->depth + DEPTH_CONJ_PAIR;
+    return typeargs_never_same(a, b, indet, &cycles, opt) ||
       ((search->bare_tp != NULL) && typeargs_exclude_bare(a, b, search));
   }
 
@@ -3247,12 +3377,12 @@ static bool atoms_pair_unsatisfiable(const conj_atom_vec_t* atoms,
     !atoms->items[0].repeated)
     return false;
 
-  atom_cap_info_t stack_info[32];
+  atom_cap_info_t stack_info[CONJ_STACK_ATOMS];
   atom_cap_info_t* owned_info = NULL;
 
   if(cap_info == NULL)
   {
-    owned_info = (atoms->count <= 32) ? stack_info :
+    owned_info = (atoms->count <= CONJ_STACK_ATOMS) ? stack_info :
       (atom_cap_info_t*)ponyint_pool_alloc_size(
         atoms->count * sizeof(atom_cap_info_t));
     prepare_atom_cap_info(atoms, owned_info, search, opt);
@@ -3336,6 +3466,9 @@ static ast_t* filter_satisfiable_decl_rec(ast_t* decl, conj_search_t* local,
 {
   if(decl == NULL)
     return NULL;
+
+  if((local->depth + DEPTH_FILTER_DECL) > GUARD_DEPTH_LIMIT)
+    conj_stop(local->steps);
 
   if(!conj_step(local->steps))
     return ast_dup(decl);
@@ -3458,7 +3591,9 @@ static ast_t* filter_satisfiable_decl_rec(ast_t* decl, conj_search_t* local,
             ast_list_append(branch, &b_last, ast_dup(rest));
           }
 
+          local->depth += DEPTH_FILTER_DECL;
           ast_t* filtered = filter_satisfiable_decl_rec(branch, local, opt);
+          local->depth -= DEPTH_FILTER_DECL;
           ast_free_unattached(branch);
           append_union_member(&result, &result_last, filtered, &seen_members);
         }
@@ -3543,6 +3678,10 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
 {
   if((type == NULL) || ((unsat != NULL) && *unsat) || seen->hit_limit)
     return;
+
+  if((search != NULL) &&
+    ((search->depth + (depth * DEPTH_COLLECT)) > GUARD_DEPTH_LIMIT))
+    conj_stop(search->steps);
 
   if((search != NULL) && !conj_step(search->steps))
   {
@@ -3630,7 +3769,10 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
           {
             target = decl;
           } else {
+            size_t collected = depth * DEPTH_COLLECT;
+            search->depth += collected;
             ast_t* filtered = filter_satisfiable_decl(decl, search, opt);
+            search->depth -= collected;
 
             if(filtered == NULL)
             {
@@ -3789,11 +3931,11 @@ static bool declared_tuple_atoms_unsatisfiable(const conj_atom_vec_t* atoms,
     arity * sizeof(ast_t*));
   bool* elem_owned = (bool*)ponyint_pool_alloc_size(arity * sizeof(bool));
 
-  ast_t* stack_cur[32];
-  bool stack_is_tup[32];
-  ast_t** cur = (atoms->count <= 32) ? stack_cur :
+  ast_t* stack_cur[CONJ_STACK_ATOMS];
+  bool stack_is_tup[CONJ_STACK_ATOMS];
+  ast_t** cur = (atoms->count <= CONJ_STACK_ATOMS) ? stack_cur :
     (ast_t**)ponyint_pool_alloc_size(atoms->count * sizeof(ast_t*));
-  bool* is_tup = (atoms->count <= 32) ? stack_is_tup :
+  bool* is_tup = (atoms->count <= CONJ_STACK_ATOMS) ? stack_is_tup :
     (bool*)ponyint_pool_alloc_size(atoms->count * sizeof(bool));
 
   for(size_t i = 0; i < atoms->count; i++)
@@ -3902,54 +4044,18 @@ static bool declared_tuple_atoms_unsatisfiable(const conj_atom_vec_t* atoms,
   return unsat;
 }
 
-// Computes a result for conjunction_unsatisfiable. An alias can contain itself
-// only in the type argument of a named type, and guard_refute, which compares
-// those, stops at a pair in `cycles`. The flatten pass rejects a type parameter
-// that is a member of its own constraint. One with no constraint, or in a loop
-// such as `X: Y, Y: X`, has no upper bound, so it isn't expanded.
-static bool compute_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
+// conjunction_unsatisfiable, for two types that are neither a union nor an
+// alias that can unfold.
+static bool atoms_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
+  ast_t* b, bool b_from_r_tp, conj_search_t* search, bool* indet,
+  pass_opt_t* opt);
+
+// compute_conjunction_unsatisfiable, for two types that aren't aliases that can
+// unfold.
+static bool unfolded_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
   ast_t* b, bool b_from_r_tp, conj_search_t* search, bool* indet,
   pass_opt_t* opt)
 {
-  if((a == NULL) && (b == NULL))
-    return false;
-
-  // The caller can have built these for this call.
-  subtype_count_limited(a);
-  subtype_count_limited(b);
-
-  if(!conj_step(search->steps))
-  {
-    *indet = true;
-    return false;
-  }
-
-  if((a != NULL) && (ast_id(a) == TK_TYPEALIASREF))
-  {
-    ast_t* unfolded = typealias_unfold(a);
-
-    if(unfolded != NULL)
-    {
-      bool res = conjunction_unsatisfiable(unfolded, a_from_r_tp, b,
-        b_from_r_tp, search, indet, opt);
-      ast_free_unattached(unfolded);
-      return res;
-    }
-  }
-
-  if((b != NULL) && (ast_id(b) == TK_TYPEALIASREF))
-  {
-    ast_t* unfolded = typealias_unfold(b);
-
-    if(unfolded != NULL)
-    {
-      bool res = conjunction_unsatisfiable(a, a_from_r_tp, unfolded,
-        b_from_r_tp, search, indet, opt);
-      ast_free_unattached(unfolded);
-      return res;
-    }
-  }
-
   if((a != NULL) && (ast_id(a) == TK_UNIONTYPE))
   {
     bool all_unsat = true;
@@ -4012,6 +4118,67 @@ static bool compute_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
     return all_unsat;
   }
 
+  if((search->depth + DEPTH_CONJ_ATOMS) > GUARD_DEPTH_LIMIT)
+  {
+    conj_stop_deep(search, indet);
+    return false;
+  }
+
+  search->depth += DEPTH_CONJ_ATOMS;
+  bool unsat = atoms_conjunction_unsatisfiable(a, a_from_r_tp, b, b_from_r_tp,
+    search, indet, opt);
+  search->depth -= DEPTH_CONJ_ATOMS;
+  return unsat;
+}
+
+// Computes a result for conjunction_unsatisfiable. An alias can contain itself
+// only in the type argument of a named type, and guard_refute, which compares
+// those, stops at a pair in `cycles`. The flatten pass rejects a type parameter
+// that is a member of its own constraint. One with no constraint, or in a loop
+// such as `X: Y, Y: X`, has no upper bound, so it isn't expanded.
+static bool compute_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
+  ast_t* b, bool b_from_r_tp, conj_search_t* search, bool* indet,
+  pass_opt_t* opt)
+{
+  if((a == NULL) && (b == NULL))
+    return false;
+
+  // The caller can have built these for this call.
+  subtype_count_limited(a);
+  subtype_count_limited(b);
+
+  if(!conj_step(search->steps))
+  {
+    *indet = true;
+    return false;
+  }
+
+  // An alias and the type that it stands for are one level.
+  ast_t* a_unfolded = ((a != NULL) && (ast_id(a) == TK_TYPEALIASREF)) ?
+    typealias_unfold(a) : NULL;
+  ast_t* b_unfolded = ((b != NULL) && (ast_id(b) == TK_TYPEALIASREF)) ?
+    typealias_unfold(b) : NULL;
+
+  if(a_unfolded != NULL)
+    subtype_count_limited(a_unfolded);
+
+  if(b_unfolded != NULL)
+    subtype_count_limited(b_unfolded);
+
+  bool unsat = unfolded_conjunction_unsatisfiable(
+    (a_unfolded != NULL) ? a_unfolded : a, a_from_r_tp,
+    (b_unfolded != NULL) ? b_unfolded : b, b_from_r_tp, search, indet, opt);
+  ast_free_unattached(a_unfolded);
+  ast_free_unattached(b_unfolded);
+  return unsat;
+}
+
+// Not inlined, so that an alias or a union doesn't take the stack for the
+// buffers here.
+static PONY_NOINLINE bool atoms_conjunction_unsatisfiable(ast_t* a,
+  bool a_from_r_tp, ast_t* b, bool b_from_r_tp, conj_search_t* search,
+  bool* indet, pass_opt_t* opt)
+{
   conj_atom_vec_t atoms;
   ast_vec_t owned;
   conj_atom_vec_init(&atoms);
@@ -4019,7 +4186,7 @@ static bool compute_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
 
   bool unsat = false;
   bool local_indet = false;
-  atom_cap_info_t stack_cap_info[32];
+  atom_cap_info_t stack_cap_info[CONJ_STACK_ATOMS];
   atom_cap_info_t* cap_info = NULL;
 
   collect_conjunction_atoms(a, false, a_from_r_tp, &atoms, &owned, search,
@@ -4040,7 +4207,7 @@ static bool compute_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
   {
     if(atoms.count > 0)
     {
-      cap_info = (atoms.count <= 32) ? stack_cap_info :
+      cap_info = (atoms.count <= CONJ_STACK_ATOMS) ? stack_cap_info :
         (atom_cap_info_t*)ponyint_pool_alloc_size(
           atoms.count * sizeof(atom_cap_info_t));
       prepare_atom_cap_info(&atoms, cap_info, search, opt);
@@ -4265,6 +4432,10 @@ static bool eval_tuple_elems_conj(ast_t* const* elem_conjs, size_t arity,
   const active_union_t* saved_au = target_s->active_unions;
   size_t saved_id = target_s->active_id;
   bool saved_used = target_s->used_active_union;
+  size_t saved_depth = target_s->depth;
+
+  // `target_s` can be `search->unfiltered`, which has a depth of its own.
+  target_s->depth = search->depth + DEPTH_CONJ_TUPLE;
 
   if(!owned)
   {
@@ -4321,6 +4492,8 @@ static bool eval_tuple_elems_conj(ast_t* const* elem_conjs, size_t arity,
     if(!unsat && any_e_indet && !any_definite_sat)
       *indet = true;
   }
+
+  target_s->depth = saved_depth;
 
   if(!owned)
   {
@@ -4390,6 +4563,12 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
 
   if(r == NULL)
   {
+    if((search->depth + DEPTH_CONJ) > GUARD_DEPTH_LIMIT)
+    {
+      conj_stop_deep(search, indet);
+      return false;
+    }
+
     bool prev_used = search->used_active_union;
     search->used_active_union = false;
     size_t* prev_min = search->min_cycle_depth;
@@ -4399,8 +4578,10 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
       search->min_cycle_depth = &local_min;
 
     bool local_indet = false;
+    search->depth += DEPTH_CONJ;
     bool unsat = compute_conjunction_unsatisfiable(a, a_from_r_tp, b,
       b_from_r_tp, search, &local_indet, opt);
+    search->depth -= DEPTH_CONJ;
     search->min_cycle_depth = prev_min;
     bool child_used = search->used_active_union;
     search->used_active_union = prev_used || child_used;
@@ -4493,6 +4674,7 @@ static bool refute_by_conjunction(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
   conj_search_t search;
   conj_search_init(&search, cap_mode, cycles);
+  search.depth += DEPTH_REFUTE_BY_CONJ;
   bool unsat = conjunction_unsatisfiable(l_upper, false, r, false, &search,
     indet, opt);
   conj_search_free(&search);
@@ -4586,38 +4768,10 @@ static bool bare_lambda_refute(ast_t* l, ast_t* l_def, ast_t* r, ast_t* r_def,
   return refuted;
 }
 
-// guard_refute, for a pair that `cycles` starts with.
-static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+// refute_pair, for two types that aren't aliases.
+static bool refute_unfolded_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
 {
-  if(ast_id(l) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(l);
-
-    if(unfolded != NULL)
-    {
-      bool res = guard_refute(unfolded, r, cap_mode, indet, cycles, opt);
-      ast_free_unattached(unfolded);
-      return res;
-    }
-
-    return false;
-  }
-
-  if(ast_id(r) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(r);
-
-    if(unfolded != NULL)
-    {
-      bool res = guard_refute(l, unfolded, cap_mode, indet, cycles, opt);
-      ast_free_unattached(unfolded);
-      return res;
-    }
-
-    return false;
-  }
-
   ast_t* l_opened = viewpoint_open(l, opt);
 
   if(l_opened != NULL)
@@ -4828,6 +4982,11 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   if(guard_caps_incompatible(l, r, cap_mode, opt))
     return true;
 
+  // With REFUTE_CAP_SUB, refute_by_conjunction doesn't compare capabilities.
+  // For two uses of the same definition, that leaves only the type arguments.
+  if((cap_mode == REFUTE_CAP_SUB) && same_concrete_def(l_base, r_base))
+    return typeargs_never_same(l_base, r_base, indet, cycles, opt);
+
   if(refute_by_conjunction(l, r, cap_mode, indet, cycles, opt))
     return true;
 
@@ -4860,25 +5019,9 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
     if(l_conc && r_conc)
     {
-      if(l_def != r_def)
-        return true;
-
-      // Same concrete definition: type arguments are invariant
-      // (REFUTE_CAP_SUB in both directions).
-      ast_t* la = ast_child(ast_childidx(l_base, 2));
-      ast_t* ra = ast_child(ast_childidx(r_base, 2));
-
-      while((la != NULL) && (ra != NULL))
-      {
-        if(guard_refute(la, ra, REFUTE_CAP_SUB, indet, cycles, opt) ||
-          guard_refute(ra, la, REFUTE_CAP_SUB, indet, cycles, opt))
-          return true;
-
-        la = ast_sibling(la);
-        ra = ast_sibling(ra);
-      }
-
-      return false;
+      // For the same definition, refute_by_conjunction has compared the type
+      // arguments.
+      return l_def != r_def;
     }
 
     if(l_conc && (ast_id(r_def) == TK_TRAIT))
@@ -4897,6 +5040,39 @@ static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   }
 
   return false;
+}
+
+// guard_refute, for a pair that `cycles` starts with.
+static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+  bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  bool l_alias = ast_id(l) == TK_TYPEALIASREF;
+  bool r_alias = ast_id(r) == TK_TYPEALIASREF;
+
+  // An alias and the type that it stands for are one level.
+  ast_t* l_type = l_alias ? typealias_unfold(l) : l;
+  ast_t* r_type = r_alias ? typealias_unfold(r) : r;
+  bool refuted = false;
+
+  if((l_type != NULL) && (r_type != NULL))
+  {
+    if(l_alias)
+      subtype_count_limited(l_type);
+
+    if(r_alias)
+      subtype_count_limited(r_type);
+
+    refuted = refute_unfolded_pair(l_type, r_type, cap_mode, indet, cycles,
+      opt);
+  }
+
+  if(l_alias)
+    ast_free_unattached(l_type);
+
+  if(r_alias)
+    ast_free_unattached(r_type);
+
+  return refuted;
 }
 
 static uint64_t pair_hash(ast_t* l, ast_t* r)
@@ -4973,9 +5149,17 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     return false;
   }
 
+  size_t depth = cycles->depth + DEPTH_REFUTE;
+
+  if(depth > GUARD_DEPTH_LIMIT)
+  {
+    *indet = true;
+    return false;
+  }
+
   size_t mark = unrefuted->count;
   bool pair_indet = false;
-  refute_cycle_t next_cycle = { l, r, cap_mode, unrefuted, cycles };
+  refute_cycle_t next_cycle = { l, r, cap_mode, depth, unrefuted, cycles };
   bool refuted = refute_pair(l, r, cap_mode, &pair_indet, &next_cycle, opt);
 
   if(pair_indet)
