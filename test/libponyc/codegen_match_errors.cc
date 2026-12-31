@@ -966,6 +966,32 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureOfSameNameInTwoPackages)
   }
 }
 
+// The compiler copies a field initialiser into each constructor. Each type
+// argument of the class can still have an error of its own in it.
+TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInFieldInitialiser)
+{
+  const char* src =
+    "class C\n"
+    "primitive Pick\n"
+    "  fun of[A](c: C): (A | C ref) => c\n"
+    "class H[A]\n"
+    "  let s: String =\n"
+    "    match Pick.of[A](C)\n"
+    "    | let r: C ref => \"ref\"\n"
+    "    else\n"
+    "      \"else\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    H[C box]\n"
+    "    H[C tag]\n";
+
+  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
+  DO(test_expected_errors(src, "ir", errs));
+  DO(check_info_at(0, "match type: (C box | C ref)", 7, 7));
+  DO(check_info_at(1, "match type: (C tag | C ref)", 7, 7));
+}
+
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureReportedForEachTypeArgument)
 {
   const char* src =

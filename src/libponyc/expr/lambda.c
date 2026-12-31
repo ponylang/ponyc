@@ -3290,6 +3290,10 @@ static ast_t* add_field_param_to_object(pass_opt_t* opt, ast_t* field,
   ast_t* p_id = ast_from_string(id, module_hygienic_id(&opt->check, opt),
     opt->strtab);
 
+  // The field and the parameter each get a copy of the type. The type of an
+  // inferred capture has no mark yet.
+  ast_mark_copied(type, COPY_SAME);
+
   BUILD(param, field,
     NODE(TK_PARAM,
       TREE(p_id)

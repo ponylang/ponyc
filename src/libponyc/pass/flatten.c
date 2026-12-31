@@ -996,8 +996,7 @@ static void report_written_error(pass_opt_t* opt, written_error_t* e)
 
   // Checks of different types can find the same error in the definition of an
   // alias, as if each had a copy of it. Then only the first one is shown.
-  if(ast_copy_kind(at) == COPY_NONE)
-    ast_set_copy_kind(at, COPY_SAME);
+  ast_mark_copied(at, COPY_SAME);
 
   switch(e->kind)
   {

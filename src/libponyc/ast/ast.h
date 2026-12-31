@@ -613,6 +613,13 @@ bool ast_in_type_field_init(ast_t* ast);
  */
 void ast_set_copy_kind(ast_t* ast, copy_kind_t copy_kind);
 
+/** As ast_set_copy_kind, but does nothing if `ast` itself already has a mark.
+ * Mark outer code before the code in it, so that the outer mark stays. In a
+ * field initialiser, which is COPY_SAME, a match capture can then have an error
+ * for only one of its types.
+ */
+void ast_mark_copied(ast_t* ast, copy_kind_t copy_kind);
+
 /// The mark that ast_set_copy_kind gave `ast`, or COPY_NONE.
 copy_kind_t ast_copy_kind(ast_t* ast);
 

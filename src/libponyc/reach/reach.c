@@ -3988,16 +3988,9 @@ static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
 
   if(type_storage_undecided(type, opt))
   {
-    ast_error(opt->check.errors, type,
-      "can't compile this type: the compiler can't decide whether one of the "
-      "tuples in the union includes all the others, and that decides how a "
-      "value is stored");
-    ast_error_continue(opt->check.errors, type, "the type is %s",
-      ast_print_type(type, opt->strtab));
-    ast_error_continue(opt->check.errors, type, "if a type in one tuple has "
-      "to fit an interface in the other, it can help to list the interface "
-      "after 'is' in the type's definition. Otherwise, use a class in place of "
-      "one of the tuples");
+    errorframe_t frame = NULL;
+    type_storage_undecided_error(&frame, type, type, opt);
+    errorframe_report_distinct(&frame, opt->check.errors);
   }
 
   reach_index_type(r, t);

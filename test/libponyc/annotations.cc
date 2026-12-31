@@ -201,7 +201,6 @@ TEST_F(AnnotationsTest, AnnotatedObjectLiteralBreakingAConstraint)
 
   const char* errs[] = {
     "type argument is outside its constraint",
-    "type argument is outside its constraint",
     NULL
   };
 
