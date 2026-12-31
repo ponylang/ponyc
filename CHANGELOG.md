@@ -874,6 +874,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix equal `iftype` guards rejected for a viewpoint with no effect ([PR #9657](https://github.com/ponylang/ponyc/pull/9657))
 - Recover more constructor calls when the declared type is a type parameter ([PR #9669](https://github.com/ponylang/ponyc/pull/9669))
 - Fix valid matches rejected for a union with an `iso^` or `trn^` member ([PR #9684](https://github.com/ponylang/ponyc/pull/9684))
+- Include C headers in Windows archives ([PR #9692](https://github.com/ponylang/ponyc/pull/9692))
 
 ### Added
 
