@@ -5925,6 +5925,11 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
   if(!methods_agree_on_count(opt, ast, true) || !settle_members(opt, ast, lhs))
     return false;
 
+  // A reference with type arguments has no type parameters left. So nothing
+  // below changes it, and settle_members would give the same result again.
+  bool had_typeargs = method_ref_typeargs(lhs) != NULL;
+  pony_assert(!had_typeargs ||
+    (ast_id(ast_childidx(ast_type(lhs), 1)) == TK_NONE));
   bool needs_inference = call_infers_typeargs(opt, lhs);
 
   if(needs_inference)
@@ -5938,7 +5943,8 @@ static bool method_application(pass_opt_t* opt, ast_t* ast,
       return false;
   }
 
-  if((method_ref_typeargs(lhs) != NULL) && !settle_members(opt, ast, lhs))
+  if(!had_typeargs && (method_ref_typeargs(lhs) != NULL) &&
+    !settle_members(opt, ast, lhs))
     return false;
 
   ast_t* type = ast_type(lhs);
