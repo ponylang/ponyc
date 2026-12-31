@@ -24,7 +24,8 @@ PONY_EXTERN_C_BEGIN
 
 /**
  * Marks the seq of a with block's initialiser. The expr pass rejects one that
- * loses capability when aliased.
+ * loses capability when aliased, and names it in the error for one without a
+ * value.
  */
 #define WITH_INITIALISER_ANNOTATION "ponyint_with_initialiser"
 

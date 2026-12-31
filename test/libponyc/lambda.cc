@@ -9985,7 +9985,8 @@ TEST_F(LambdaTest, ConstructorReturnInFieldInitWithShadowingFieldRejected)
     "    this.f = 2";
 
   const char* errs[] = {
-    "right side must be something that can be assigned",
+    "the right side of an assignment can't be an expression that jumps away "
+    "with no value",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
 }

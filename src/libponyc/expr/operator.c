@@ -11,6 +11,7 @@
 #include "../ast/id.h"
 #include "../ast/lexer.h"
 #include "../pass/expr.h"
+#include "../pass/sugar.h"
 #include "../pass/scope.h"
 #include "../pass/syntax.h"
 #include "../pkg/package.h"
@@ -1442,6 +1443,20 @@ static bool with_initialiser_loses_cap(pass_opt_t* opt, ast_t* expr,
   return false;
 }
 
+// What to call `right`, the value that goes to `left`, in an error. A for loop
+// and a with block have an assignment that isn't in the source.
+static const char* assigned_value_name(ast_t* left, ast_t* right,
+  pass_opt_t* opt)
+{
+  if(ast_has_annotation(left, FOR_ITERATOR_ANNOTATION, opt->strtab))
+    return "an iterator of a for loop";
+
+  if(ast_has_annotation(right, WITH_INITIALISER_ANNOTATION, opt->strtab))
+    return "the initialiser of a with block";
+
+  return "the right side of an assignment";
+}
+
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_ASSIGN);
@@ -1459,6 +1474,14 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   if(ast_id(l_type) == TK_ERRORTYPE)
     return false;
 
+  // This comes before the inference of a literal's type, which reports no error
+  // for an expression without a type.
+  if(jumps_away_no_value(opt, right, assigned_value_name(left, right, opt)))
+  {
+    set_uninferred_locals_error(left);
+    return false;
+  }
+
   if(!coerce_literals(&right, l_type, opt))
   {
     set_uninferred_locals_error(left);
@@ -1469,18 +1492,6 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
   if(is_typecheck_error(r_type))
   {
-    if(errors_get_count(opt->check.errors) == 0){
-      ast_error(opt->check.errors, right,
-        "right side must be something that can be assigned");
-    }
-    set_uninferred_locals_error(left);
-    return false;
-  }
-
-  if(ast_checkflag(right, AST_FLAG_JUMPS_AWAY))
-  {
-    ast_error(opt->check.errors, ast,
-      "the right hand side jumps away without a value");
     set_uninferred_locals_error(left);
     return false;
   }
