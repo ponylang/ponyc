@@ -156,6 +156,9 @@ typedef struct compile_frame_t
   struct gc_liveness_t* gc_liveness;
   // The method whose body this function frame generates, if any.
   reach_method_t* reach_method;
+  // This is the frame of a loop's condition and body.
+  bool is_loop;
+  // The loop of this frame polls. Only set while its body is generated.
   bool gc_loop_poll;
   // This is a collecting copy of a recursive method.
   bool gc_recursive_copy;

@@ -2149,6 +2149,16 @@ static bool has_enclosing_poll(compile_t* c)
   return false;
 }
 
+static bool all_enclosing_loops_poll(compile_t* c)
+{
+  for(compile_frame_t* f = c->frame; !f->is_function; f = f->prev)
+  {
+    if(f->is_loop && !f->gc_loop_poll)
+      return false;
+  }
+  return true;
+}
+
 static bool is_recursive(compile_t* c, reach_method_t* m)
 {
   (void)c;
@@ -2372,6 +2382,10 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
     free_roots(roots);
     return NULL;
   }
+  // RemoveIdlePolls (src/libponylto/idle_polls.cc) can remove the callee's
+  // polls. Then only the polls of the loops around the call collect what those
+  // loops allocate.
+  pony_assert(all_enclosing_loops_poll(c));
   LLVMValueRef target = NULL;
   if(gencall_is_concrete(t))
   {

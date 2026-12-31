@@ -1235,7 +1235,7 @@ TEST_F(GcActorTest, InlinePreservesDebugInfoAndEhPadInsertionPoint)
 TEST_F(GcActorTest, InlineUnswitchesHoistedPolledLoopOnlyWhenEnabled)
 {
   const std::string body = R"(
-    declare ptr @begin_mark(ptr, ptr)
+    declare ptr @ponyint_gc_begin_mark(ptr, ptr)
     declare i1 @ponyint_gc_finish(ptr)
 
     define i64 @f(ptr %a, i64 %n) )" GENERATED R"( {
@@ -1254,7 +1254,7 @@ TEST_F(GcActorTest, InlineUnswitchesHoistedPolledLoopOnlyWhenEnabled)
       %grown = icmp ugt i64 %u, %nx
       br i1 %grown, label %mark, label %body
     mark:
-      %marking = call ptr @begin_mark(ptr %ctx, ptr null)
+      %marking = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
       %idle = icmp eq ptr %marking, null
       br i1 %idle, label %body, label %finish
     finish:
@@ -1322,7 +1322,7 @@ TEST_F(GcActorTest, InlineUnswitchesHoistedPolledLoopOnlyWhenEnabled)
   // Merging a loop-contained call into a dominating entry-block call also
   // triggers unswitching when enabled.
   ASSERT_NO_FATAL_FAILURE(parse(std::string(runtime_defs) + R"(
-    declare ptr @begin_mark(ptr, ptr)
+    declare ptr @ponyint_gc_begin_mark(ptr, ptr)
     declare i1 @ponyint_gc_finish(ptr)
     declare void @use_actor(ptr) nounwind memory(inaccessiblemem: readwrite)
       ")" PONY_ATTR_NOALLOC R"("
@@ -1346,7 +1346,7 @@ TEST_F(GcActorTest, InlineUnswitchesHoistedPolledLoopOnlyWhenEnabled)
       %grown = icmp ugt i64 %u, %nx
       br i1 %grown, label %mark, label %body
     mark:
-      %marking = call ptr @begin_mark(ptr %ctx, ptr null)
+      %marking = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
       %idle = icmp eq ptr %marking, null
       br i1 %idle, label %body, label %finish
     finish:

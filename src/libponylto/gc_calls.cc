@@ -5,7 +5,9 @@
 
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Analysis/TargetLibraryInfo.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/InlineAsm.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 
 using namespace llvm;
@@ -53,19 +55,18 @@ static bool is_library_call(const CallBase& call,
 {
   LibFunc function;
   return library.getLibFunc(call, function) && library.has(function) &&
-    call.getMemoryEffects().onlyAccessesInaccessibleOrArgMem();
+    call.getMemoryEffects().getWithoutLoc(IRMemLocation::ErrnoMem)
+      .onlyAccessesInaccessibleOrArgMem();
 }
 
-bool beginsGcCollection(const CallBase& call)
+bool isGcBeginMark(const Function* callee)
 {
-  for(const User* user : call.users())
-  {
-    auto* end = dyn_cast<CallBase>(user);
-    if(end != nullptr && isGcCollectionEnd(end->getCalledFunction()) &&
-      end->arg_size() > 0 && end->getArgOperand(0) == &call)
-      return true;
-  }
-  return false;
+  return gc_redirect::is_gc_begin_mark(callee);
+}
+
+bool beginsGcCollection(const Function* callee)
+{
+  return isGcPoll(callee) || isGcBeginMark(callee);
 }
 
 bool passesCallRule(const CallBase& call, const TargetLibraryInfo& library)
@@ -74,11 +75,43 @@ bool passesCallRule(const CallBase& call, const TargetLibraryInfo& library)
   if(isAllocationFunction(callee))
     return false;
   if(isGcCollectionEnd(callee) || isGcRootBorrow(call) || isGcRecord(call) ||
-    beginsGcCollection(call))
+    beginsGcCollection(callee))
     return true;
   return callee != nullptr &&
     (callee->isIntrinsic() || callee->hasFnAttribute(PONY_ATTR_NOALLOC) ||
       call.onlyReadsMemory() || is_library_call(call, library));
+}
+
+bool canMakeCollectionDue(const Instruction& inst,
+  const TargetLibraryInfo& library)
+{
+  auto* call = dyn_cast<CallBase>(&inst);
+  if(call == nullptr)
+  {
+    if(!inst.mayWriteToMemory())
+      return false;
+    auto* store = dyn_cast<StoreInst>(&inst);
+    return store == nullptr ||
+      (store->getMetadata(LLVMContext::MD_tbaa) != nullptr &&
+        !isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand())));
+  }
+  const Function* callee = call->getCalledFunction();
+  if(callee != nullptr && gc_redirect::is_marked_never_due(callee))
+    return false;
+  if(!passesCallRule(*call, library))
+    return true;
+  return callee != nullptr && callee->hasFnAttribute(PONY_ATTR_NOALLOC) &&
+    !call->onlyReadsMemory();
+}
+
+PreservedAnalyses RemoveDeadGcFrames::run(Function& function,
+  FunctionAnalysisManager&)
+{
+  if(!gc_redirect::remove_dead_gc_frames(function))
+    return PreservedAnalyses::all();
+  PreservedAnalyses preserved;
+  preserved.preserveSet<CFGAnalyses>();
+  return preserved;
 }
 
 PreservedAnalyses OptimizeGcCalls::run(Module& module, ModuleAnalysisManager&)

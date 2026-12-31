@@ -151,13 +151,14 @@ static std::optional<HeapTest> heap_test(const Instruction* terminator,
   return HeapTest{fields, used, next, actor, due};
 }
 
-// Whether a call in `block` begins a poll's collection.
+// Whether `block` has the call with which an inlined poll begins a collection.
+// A call to ponyint_gc_poll is a poll of its own, with its own heap test.
 static bool begins_collection(const BasicBlock& block)
 {
   for(const Instruction& inst : block)
   {
     auto* call = dyn_cast<CallBase>(&inst);
-    if(call != nullptr && beginsGcCollection(*call))
+    if(call != nullptr && isGcBeginMark(call->getCalledFunction()))
       return true;
   }
   return false;
@@ -203,21 +204,6 @@ static bool is_rest_of_poll(const HeapTest& test, const BasicBlock& due,
       return true;
   }
   return false;
-}
-
-// Whether `inst`, which isn't a call, can change a field that a heap test
-// reads. Only plain stores in the runtime's C code write those fields, and
-// clang gives a plain store to a size_t a TBAA tag, because
-// src/libponyrt/CMakeLists.txt builds the runtime's bitcode with
-// -fstrict-aliasing. ponyc gives its stores none.
-static bool can_write_heap_fields(const Instruction& inst)
-{
-  if(!inst.mayWriteToMemory())
-    return false;
-  auto* store = dyn_cast<StoreInst>(&inst);
-  return store == nullptr ||
-    (store->getMetadata(LLVMContext::MD_tbaa) != nullptr &&
-      !isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand())));
 }
 
 namespace {
@@ -295,17 +281,14 @@ Coverage Polls::after(const Instruction& inst, Coverage state,
 {
   auto* call = dyn_cast<CallBase>(&inst);
   if(call == nullptr)
-    return can_write_heap_fields(inst) ? Coverage::uncovered : state;
+    return canMakeCollectionDue(inst, library) ? Coverage::uncovered : state;
   const Function* callee = call->getCalledFunction();
-  if(isGcPoll(callee) || isGcCollectionEnd(callee) || beginsGcCollection(*call))
+  if(isGcCollectionEnd(callee) || beginsGcCollection(callee))
     return Coverage::covered;
   if(isAllocationFunction(callee))
     return Coverage::uncovered;
-  // A pony.noalloc function can call pony_triggergc, which sets heap.next_gc to
-  // request a collection. So only its body says whether it keeps the cover.
-  bool keeps = passesCallRule(*call, library) && (call->onlyReadsMemory() ||
-    callee == nullptr || !callee->hasFnAttribute(PONY_ATTR_NOALLOC));
-  Coverage result = keeps ? state : Coverage::uncovered;
+  Coverage result = canMakeCollectionDue(inst, library) ? Coverage::uncovered :
+    state;
   auto summary = summaries.find(callee);
   if(summary != summaries.end())
   {
@@ -595,9 +578,8 @@ bool Polls::run()
 //
 // - A call to an allocation function.
 // - A call to a function whose body uncovers.
-// - A call to any other function whose body the pass can't use, if the call
-//   fails the call rule (passesCallRule in gc_calls.h). Also if the function is
-//   pony.noalloc and the call can write memory: it can request a collection.
+// - A call to any other function whose body the pass can't use, if the call can
+//   make a collection due (canMakeCollectionDue in gc_calls.h).
 // - A write that can change heap.used or heap.next_gc.
 // - The end of a block that ends with a call, such as an invoke. ponyc makes
 //   none.

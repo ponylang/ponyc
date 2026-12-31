@@ -41,7 +41,8 @@ llvm::Constant* new_object_descriptor(const llvm::LoadInst& load,
 // passes a global or a new object.
 //
 // The call can then be inlined, and the function can become too large for LLVM
-// to inline into a caller that needs that. So this must run after the inliner.
+// to inline into a caller that needs that. So this must run after LLVM's
+// inliner.
 class FoldTagTests : public llvm::PassInfoMixin<FoldTagTests>
 {
 public:

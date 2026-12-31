@@ -820,24 +820,21 @@ TEST_F(GcCalls, CallRewriteAllowsNoIpaGcActorAndCopies)
   }
 
   // can_collect allows noipa ponyint_gc_actor, KeepGcActor copies, pony_ctx,
-  // and ponyint_assert_fail even when @work allocates.
-  for(bool early : {false, true})
-  {
-    SCOPED_TRACE(early ? "can_collect/early" : "can_collect/late");
-    ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-      std::string(defs) +
-      "define ptr @work(ptr %a, ptr %b) {\n"
-      "  %p = call ptr @pony_alloc(ptr %a, i64 16)\n"
-      "  ret ptr %p\n}",
-      "%c1 = call ptr @pony_ctx()\n"
-      "  %c2 = call ptr @ctx_clone()\n"
-      "  %a1 = call ptr @ponyint_gc_actor(ptr %c1)\n"
-      "  %a2 = call ptr @actor_clone(ptr %c2)\n"
-      "  call void @ponyint_assert_fail()\n"
-      "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
-      "ptr %x, ptr %y", early));
-    EXPECT_EQ(module->getFunction("work"), callee_of_caller());
-  }
+  // and ponyint_assert_fail even when @work allocates. Only the early run uses
+  // can_collect.
+  ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+    std::string(defs) +
+    "define ptr @work(ptr %a, ptr %b) {\n"
+    "  %p = call ptr @pony_alloc(ptr %a, i64 16)\n"
+    "  ret ptr %p\n}",
+    "%c1 = call ptr @pony_ctx()\n"
+    "  %c2 = call ptr @ctx_clone()\n"
+    "  %a1 = call ptr @ponyint_gc_actor(ptr %c1)\n"
+    "  %a2 = call ptr @actor_clone(ptr %c2)\n"
+    "  call void @ponyint_assert_fail()\n"
+    "  %r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+    "ptr %x, ptr %y", true));
+  EXPECT_EQ(module->getFunction("work"), callee_of_caller());
 }
 
 TEST_F(GcCalls, CallRewriteNeverPassesDeadArgumentPoisonToAReadParameter)
@@ -3131,6 +3128,9 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "  ret ptr %r\n"
       "}\n", false},
   };
+  // @work allocates in every case, so the late run keeps every call: by then,
+  // a copy can have lost its polls (RemoveIdlePolls) and @work can still
+  // allocate.
   for(bool early : {false, true})
   {
     for(const CollectCase& c : cases)
@@ -3138,8 +3138,8 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       SCOPED_TRACE(c.name);
       SCOPED_TRACE(early ? "early" : "late");
       ASSERT_NO_FATAL_FAILURE(optimize_module(c.defs, early));
-      EXPECT_EQ(module->getFunction(c.expect_redirect ? "work" : "collect"),
-        callee_of_caller());
+      EXPECT_EQ(module->getFunction(
+        early && c.expect_redirect ? "work" : "collect"), callee_of_caller());
     }
 
     SCOPED_TRACE(early ? "early" : "late");
@@ -3166,10 +3166,12 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
     auto* other = llvm::dyn_cast<llvm::CallInst>(
       &module->getFunction("other")->getEntryBlock().front());
     ASSERT_NE(nullptr, other);
-    EXPECT_EQ(module->getFunction("work"), other->getCalledFunction());
+    EXPECT_EQ(module->getFunction(early ? "work" : "collect"),
+      other->getCalledFunction());
 
     // (a_ord, a_gc) precedes (b_ord, b_gc) in the pair table: redirecting b_gc
-    // inside a_gc leaves a_gc non-collecting, so caller redirects to a_ord.
+    // inside a_gc leaves a_gc non-collecting, so caller redirects to a_ord
+    // early.
     ASSERT_NO_FATAL_FAILURE(optimize_module(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
       "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
@@ -3195,7 +3197,8 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "@entries = constant [4 x ptr] [ptr @a_ord, ptr @a_gc,"
       " ptr @b_ord, ptr @b_gc], !" PONY_MD_GC_PAIRS " !0\n"
       "!0 = !{}\n", early, ""));
-    EXPECT_EQ(module->getFunction("a_ord"), callee_of_caller());
+    EXPECT_EQ(module->getFunction(early ? "a_ord" : "a_gc"),
+      callee_of_caller());
 
     ASSERT_NO_FATAL_FAILURE(optimize_module(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
@@ -3228,7 +3231,8 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
     // Re-checking after an earlier pair redirects inside helper: (c_ord, c_gc)
     // inspects helper before (a_ord, a_gc) redirects a_gc to allocating a_ord
     // inside helper, so (d_ord, d_gc) must see helper as allocating and keep
-    // caller on d_gc.
+    // caller on d_gc. Late, helper keeps its call to a_gc, which doesn't
+    // allocate, so caller goes to d_ord.
     ASSERT_NO_FATAL_FAILURE(optimize_module(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
       "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
@@ -3269,12 +3273,14 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       " ptr @a_ord, ptr @a_gc, ptr @d_ord, ptr @d_gc], !"
       PONY_MD_GC_PAIRS " !0\n"
       "!0 = !{}\n", early, ""));
-    EXPECT_EQ(module->getFunction("d_gc"), callee_of_caller());
+    EXPECT_EQ(module->getFunction(early ? "d_gc" : "d_ord"),
+      callee_of_caller());
 
     // Same order sensitivity for collection-free queries: (c_ord, c_gc)
     // inspects helper before (a_ord, a_gc) redirects a_gc to polling a_ord
     // inside helper, so (d_ord, d_gc) must see helper as collecting and keep
-    // caller on d_gc.
+    // caller on d_gc. Late, helper keeps its call to a_gc, and caller stays on
+    // d_gc because d_ord allocates.
     ASSERT_NO_FATAL_FAILURE(optimize_module(
       "declare ptr @pony_alloc_small(ptr, i32)\n"
       "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
@@ -3440,6 +3446,8 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
     const char* name;
     const char* defs;
     bool expect_redirect;
+    // The ordinary method allocates, so the late run keeps the call.
+    bool only_early = false;
   };
   const AttrCase cases[] = {
     {"alloc_free_decl_redirects",
@@ -3542,7 +3550,7 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "define ptr @caller(ptr %ctx) {\n"
       "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
       "  ret ptr %r\n"
-      "}\n", true},
+      "}\n", true, true},
     {"collect_free_needs_poll_call_site_stays",
       "declare ptr @pony_alloc_small(ptr, i32)\n"
       "declare ptr @ext_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING "\" \""
@@ -3576,7 +3584,7 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "define ptr @caller(ptr %ctx) {\n"
       "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
       "  ret ptr %r\n"
-      "}\n", true},
+      "}\n", true, true},
     {"collect_free_extern_weak_decl_stays",
       "declare ptr @pony_alloc_small(ptr, i32)\n"
       "declare extern_weak ptr @ext_gc(ptr, ptr) \"" PONY_ATTR_GC_COLLECTING
@@ -3629,6 +3637,98 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
       "  ret ptr %r\n"
       "}\n", false},
+    // can_allocate counts the store, because it could be the runtime's. So the
+    // late run redirects the call only because @work has the mark.
+    {"never_due_copy_of_never_due_def_redirects",
+      "define ptr @work(ptr %ctx) \"" PONY_ATTR_GC_NEVER_DUE "\" {\n"
+      "  store i64 1, ptr %ctx\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) \""
+        PONY_ATTR_GC_NEVER_DUE "\" {\n"
+      "  store i64 1, ptr %ctx\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    // can_allocate counts the store in @helper, so only the mark lets the late
+    // run redirect the call.
+    {"never_due_helper_redirects",
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
+      "define ptr @helper(ptr %ctx) \"" PONY_ATTR_GC_NEVER_DUE "\" {\n"
+      "  store i64 1, ptr %ctx\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"alloc_free_imported_helper_redirects",
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
+      "define available_externally ptr @helper(ptr %ctx) \""
+        PONY_ATTR_GC_ALLOC_FREE "\" {\n"
+      "  store i64 1, ptr %ctx\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true},
+    {"unmarked_helper_that_stores_stays",
+      "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
+      "define ptr @helper(ptr %ctx) {\n"
+      "  store i64 1, ptr %ctx\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) {\n"
+      "  %t = call ptr @ponyint_gc_poll(ptr %ctx, ptr %parent, ptr null)\n"
+      "  %r = call ptr @helper(ptr %ctx)\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", false},
+    // HeapToStack can remove the allocations of the copy and leave those of the
+    // ordinary method.
+    {"never_due_copy_of_allocating_def_redirects_only_early",
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @work(ptr %ctx) {\n"
+      "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "define ptr @collect(ptr %ctx, ptr %parent) \""
+        PONY_ATTR_GC_NEVER_DUE "\" {\n"
+      "  ret ptr %ctx\n"
+      "}\n"
+      "define ptr @caller(ptr %ctx) {\n"
+      "  %r = call ptr @collect(ptr %ctx, ptr null)\n"
+      "  ret ptr %r\n"
+      "}\n", true, true},
   };
   for(bool early : {false, true})
   {
@@ -3637,7 +3737,8 @@ TEST_F(GcCalls, OptimizeGcCallsRespectsCrossModuleFreeAttributes)
       SCOPED_TRACE(c.name);
       SCOPED_TRACE(early ? "early" : "late");
       ASSERT_NO_FATAL_FAILURE(optimize_module(c.defs, early));
-      EXPECT_EQ(module->getFunction(c.expect_redirect ? "work" : "collect"),
+      bool redirects = c.expect_redirect && (early || !c.only_early);
+      EXPECT_EQ(module->getFunction(redirects ? "work" : "collect"),
         callee_of_caller());
     }
   }

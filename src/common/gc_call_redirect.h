@@ -61,8 +61,7 @@ inline bool is_gc_finish_roots(const llvm::Function* callee)
 
 // Keep "ponyint_gc_finish" in sync with PONY_NOINLINE ponyint_gc_finish in
 // src/libponyrt/gc/marklocal.c. Renaming or inlining it removes the call from
-// IR, so GC call redirection and LTO passes stop matching collection ends and
-// beginsGcCollection calls.
+// IR, so GC call redirection and LTO passes stop matching collection ends.
 inline bool is_gc_collection_end(const llvm::Function* callee)
 {
   return callee != nullptr &&
@@ -77,8 +76,8 @@ inline bool is_gc_poll(const llvm::Function* callee)
 // Keep the "ponyint_gc_begin_mark" name match in sync with static
 // PONY_NOINLINE ponyint_gc_begin_mark in src/libponyrt/gc/marklocal.c (ThinLTO
 // can promote it to ponyint_gc_begin_mark.llvm.<hash>). Changing the name or
-// removing PONY_NOINLINE hides an inlined poll from can_collect, letting GC
-// call redirection redirect a collecting copy that collects.
+// removing PONY_NOINLINE hides an inlined poll from the LTO passes. They then
+// keep polls that they could remove, and leave objects on the heap.
 inline bool is_gc_begin_mark(const llvm::Function* callee)
 {
   if(callee == nullptr)
@@ -135,6 +134,22 @@ inline bool has_matching_signature(const llvm::Function* a,
 }
 
 } // namespace detail
+
+// Whether `fn` is a function of another package that ponyc proved
+// allocation-free there. ThinLTO can import its body.
+inline bool is_alloc_free_import(const llvm::Function* fn)
+{
+  return (fn->isDeclaration() || fn->hasAvailableExternallyLinkage()) &&
+    fn->hasFnAttribute(PONY_ATTR_GC_ALLOC_FREE) &&
+    !detail::is_interposable_or_noipa(fn);
+}
+
+// Whether an attribute proves that nothing in `fn` can allocate from the
+// actor's heap or request a collection.
+inline bool is_marked_never_due(const llvm::Function* fn)
+{
+  return fn->hasFnAttribute(PONY_ATTR_GC_NEVER_DUE) || is_alloc_free_import(fn);
+}
 
 // Maps non-local symbol names across per-package modules into three states:
 // External (no non-local, non-available_externally definition), Ambiguous
@@ -814,40 +829,19 @@ inline llvm::Function* resolve_ordinary_in_module(llvm::Module* caller_mod,
   return decl;
 }
 
-} // namespace detail
-
-inline bool cleanup_dead_gc_frames(llvm::Module& module,
-  llvm::ArrayRef<llvm::WeakTrackingVH> seeds = {})
+// Erases dead instructions, starting from `value_worklist`: GC frame records,
+// root borrows, trivially dead instructions, and write-only allocas that do not
+// escape. Adds to `dead_fns` and `dead_const_globals` the local functions and
+// constant globals that the erased instructions referred to. Returns whether it
+// erased anything.
+inline bool erase_dead_gc_values(
+  llvm::SmallVectorImpl<llvm::WeakTrackingVH>& value_worklist,
+  llvm::SmallVectorImpl<llvm::WeakTrackingVH>& dead_fns,
+  llvm::SmallVectorImpl<llvm::WeakTrackingVH>& dead_const_globals)
 {
   bool changed = false;
-  llvm::SmallVector<llvm::WeakTrackingVH, 16> value_worklist;
   llvm::SmallVector<llvm::WeakTrackingVH, 8> alloca_worklist;
   llvm::SmallPtrSet<const llvm::AllocaInst*, 16> rejected_allocas;
-  llvm::SmallVector<llvm::WeakTrackingVH, 8> dead_fns;
-  llvm::SmallVector<llvm::WeakTrackingVH, 8> dead_const_globals;
-
-  auto* ptr = llvm::PointerType::getUnqual(module.getContext());
-  auto* identity = llvm::InlineAsm::get(
-    llvm::FunctionType::get(ptr, {ptr}, false), "", "=r,0", false);
-  for(llvm::Use& use : identity->uses())
-  {
-    auto* call = llvm::dyn_cast<llvm::CallInst>(use.getUser());
-    if(call == nullptr || !call->isCallee(&use) ||
-      call->getModule() != &module || call->getFunction()->hasOptNone() ||
-      !is_gc_record(*call))
-      continue;
-    value_worklist.push_back(call);
-    if(!call->use_empty())
-      detail::seed_dead_forwarding_leaves(call, value_worklist);
-  }
-  for(const llvm::WeakTrackingVH& seed : seeds)
-  {
-    llvm::Value* v = seed;
-    if(auto* c = llvm::dyn_cast_or_null<llvm::Constant>(v))
-      detail::collect_constant_refs(c, dead_fns, dead_const_globals);
-    else if(v != nullptr)
-      value_worklist.push_back(seed);
-  }
 
   while(!value_worklist.empty() || !alloca_worklist.empty())
   {
@@ -864,8 +858,8 @@ inline bool cleanup_dead_gc_frames(llvm::Module& module,
       }
       if(!inst->use_empty())
       {
-        if(detail::is_pointer_derivation(inst))
-          detail::collect_underlying_allocas(inst, alloca_worklist);
+        if(is_pointer_derivation(inst))
+          collect_underlying_allocas(inst, alloca_worklist);
         continue;
       }
       bool erase = false;
@@ -880,7 +874,7 @@ inline bool cleanup_dead_gc_frames(llvm::Module& module,
         if(llvm::isa<llvm::Instruction>(op))
           value_worklist.push_back(op);
         else if(auto* c = llvm::dyn_cast<llvm::Constant>(op))
-          detail::collect_constant_refs(c, dead_fns, dead_const_globals);
+          collect_constant_refs(c, dead_fns, dead_const_globals);
       }
       inst->eraseFromParent();
       rejected_allocas.clear();
@@ -894,7 +888,7 @@ inline bool cleanup_dead_gc_frames(llvm::Module& module,
       if(alloca == nullptr || alloca->getFunction()->hasOptNone() ||
         rejected_allocas.contains(alloca))
         continue;
-      if(detail::try_erase_write_only_allocas(alloca, value_worklist, dead_fns,
+      if(try_erase_write_only_allocas(alloca, value_worklist, dead_fns,
         dead_const_globals))
       {
         rejected_allocas.clear();
@@ -904,6 +898,89 @@ inline bool cleanup_dead_gc_frames(llvm::Module& module,
       rejected_allocas.insert(alloca);
     }
   }
+
+  return changed;
+}
+
+// Adds the GC frame record `record` to `value_worklist`, with the values that
+// only forward it.
+inline void seed_gc_record(llvm::CallInst* record,
+  llvm::SmallVectorImpl<llvm::WeakTrackingVH>& value_worklist)
+{
+  value_worklist.push_back(record);
+  if(!record->use_empty())
+    seed_dead_forwarding_leaves(record, value_worklist);
+}
+
+} // namespace detail
+
+// Erases the dead GC frame records of `function`, its unused root borrows, and
+// the instructions that only they use. Leaves the functions and globals that
+// they referred to.
+inline bool remove_dead_gc_frames(llvm::Function& function)
+{
+  llvm::SmallVector<llvm::WeakTrackingVH, 16> value_worklist;
+  for(llvm::Instruction& inst : llvm::instructions(function))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+    if(call == nullptr)
+      continue;
+    if(is_gc_record(*call))
+    {
+      detail::seed_gc_record(call, value_worklist);
+    }
+    else if(is_gc_root_borrow(*call))
+    {
+      // Not every record goes through a GC frame record call (caller_frame in
+      // src/libponyc/codegen/gengc.c). The borrows in it lead to its slot.
+      if(call->use_empty())
+        value_worklist.push_back(call);
+      for(llvm::User* user : call->users())
+      {
+        auto* store = llvm::dyn_cast<llvm::StoreInst>(user);
+        auto* slot = store == nullptr ? nullptr :
+          llvm::dyn_cast<llvm::Instruction>(store->getPointerOperand());
+        if(slot != nullptr)
+          detail::collect_underlying_allocas(slot, value_worklist);
+      }
+    }
+  }
+  llvm::SmallVector<llvm::WeakTrackingVH, 8> dead_fns;
+  llvm::SmallVector<llvm::WeakTrackingVH, 8> dead_const_globals;
+  return detail::erase_dead_gc_values(value_worklist, dead_fns,
+    dead_const_globals);
+}
+
+inline bool cleanup_dead_gc_frames(llvm::Module& module,
+  llvm::ArrayRef<llvm::WeakTrackingVH> seeds = {})
+{
+  llvm::SmallVector<llvm::WeakTrackingVH, 16> value_worklist;
+  llvm::SmallVector<llvm::WeakTrackingVH, 8> dead_fns;
+  llvm::SmallVector<llvm::WeakTrackingVH, 8> dead_const_globals;
+
+  auto* ptr = llvm::PointerType::getUnqual(module.getContext());
+  auto* identity = llvm::InlineAsm::get(
+    llvm::FunctionType::get(ptr, {ptr}, false), "", "=r,0", false);
+  for(llvm::Use& use : identity->uses())
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(use.getUser());
+    if(call == nullptr || !call->isCallee(&use) ||
+      call->getModule() != &module || call->getFunction()->hasOptNone() ||
+      !is_gc_record(*call))
+      continue;
+    detail::seed_gc_record(call, value_worklist);
+  }
+  for(const llvm::WeakTrackingVH& seed : seeds)
+  {
+    llvm::Value* v = seed;
+    if(auto* c = llvm::dyn_cast_or_null<llvm::Constant>(v))
+      detail::collect_constant_refs(c, dead_fns, dead_const_globals);
+    else if(v != nullptr)
+      value_worklist.push_back(seed);
+  }
+
+  bool changed = detail::erase_dead_gc_values(value_worklist, dead_fns,
+    dead_const_globals);
 
   while(!dead_const_globals.empty() || !dead_fns.empty())
   {
@@ -973,7 +1050,7 @@ inline bool can_allocate(llvm::Function* root, bool early,
   if(is_allocation_function(root) || !is_exact_known_def(root, definitions) ||
     detail::is_rejected_collecting(root, reject_collecting))
     return true;
-  if(allocation_free.contains(root))
+  if(allocation_free.contains(root) || is_marked_never_due(root))
     return false;
   llvm::SmallPtrSet<llvm::Function*, 32> seen;
   llvm::SmallVector<llvm::Function*, 16> work{root};
@@ -1026,6 +1103,8 @@ inline bool can_allocate(llvm::Function* root, bool early,
         if(detail::is_interposable_or_noipa(callee) ||
           detail::is_rejected_collecting(callee, reject_collecting))
           return true;
+        if(definitions == nullptr && is_marked_never_due(callee))
+          continue;
         if(callee->isDeclaration() ||
           (definitions != nullptr && callee->hasAvailableExternallyLinkage()))
         {
@@ -1040,8 +1119,6 @@ inline bool can_allocate(llvm::Function* root, bool early,
             work.push_back(def);
             continue;
           }
-          if(callee->hasFnAttribute(PONY_ATTR_GC_ALLOC_FREE))
-            continue;
           return true;
         }
         if(definitions != nullptr)
@@ -1242,10 +1319,17 @@ inline RedirectResult optimize_gc_pair(llvm::Function& collecting,
   if(candidates.empty())
     return RedirectResult::None;
 
-  bool ordinary_can_allocate =
-    can_allocate(ordinary, early, allocation_free, definitions);
+  // Before link-time inlining, a copy that can't collect allocates what the
+  // ordinary method allocates, so the call can go to the ordinary method even
+  // if that allocates. Later that isn't true. HeapToStack can remove an
+  // allocation from the copy and not from the ordinary method. If
+  // RemoveIdlePolls then removed the polls of the copy, or of a copy that it
+  // calls or that was inlined into it, nothing would poll for the allocation
+  // that is left.
+  bool ordinary_can_allocate = can_allocate(ordinary, early, allocation_free,
+    definitions);
   if(ordinary_can_allocate &&
-    can_collect(&collecting, collection_free, definitions))
+    (!early || can_collect(&collecting, collection_free, definitions)))
     return RedirectResult::None;
 
   const llvm::DataLayout& dl = ordinary->getParent()->getDataLayout();

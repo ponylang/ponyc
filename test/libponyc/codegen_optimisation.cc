@@ -371,23 +371,43 @@ protected:
   // Which post-link pipeline runs.
   enum class Lto { full, thin };
 
+  static size_t count_gc_records(llvm::Module& module)
+  {
+    size_t records = 0;
+    for(auto& function : module)
+    {
+      for(auto& inst : llvm::instructions(function))
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        records += call != nullptr &&
+          call->getAttributes().hasFnAttr(PONY_ATTR_GC_RECORD);
+      }
+    }
+    return records;
+  }
+
   // Runs the post-link pipeline that `lto` selects at O3, for the target of
   // `machine`, with libponylto's passes registered, as lld runs them for a
   // release build, and skips CopyStackRoots when `copies` says so. Sets
-  // `unswitched` to whether UnswitchPolledLoops ran. Verifies the module after
-  // each run of OptimizeGcCalls. If it doesn't verify, skips the optional
-  // passes that remain, which can crash on invalid IR, and returns false.
+  // `unswitched` to whether UnswitchPolledLoops ran, and `late_records` to the
+  // number of GC frame records before the last run of OptimizeGcCalls. Verifies
+  // the module after each run of OptimizeGcCalls. If it doesn't verify, skips
+  // the optional passes that remain, which can crash on invalid IR, and returns
+  // false.
   static bool run_post_link(llvm::Module& module, llvm::TargetMachine* machine,
-    Lto lto, RootCopies copies, bool* unswitched)
+    Lto lto, RootCopies copies, bool* unswitched, size_t* late_records)
   {
     bool valid = true;
     *unswitched = false;
+    *late_records = 0;
     llvm::PassInstrumentationCallbacks callbacks;
     callbacks.registerBeforeNonSkippedPassCallback(
       [&](llvm::StringRef pass, llvm::Any)
       {
         if(pass.contains("UnswitchPolledLoops"))
           *unswitched = true;
+        if(pass.contains("OptimizeGcCalls"))
+          *late_records = count_gc_records(module);
       });
     callbacks.registerShouldRunOptionalPassCallback(
       [&](llvm::StringRef pass, llvm::Any)
@@ -428,7 +448,8 @@ protected:
   // `prepare`, if it is set, with the module before the pipeline. Checks that
   // the module verifies before the pipeline, after each run of OptimizeGcCalls
   // and after the pipeline. Then calls `inspect` with the module and the
-  // pipeline, after setting `unswitched` to whether UnswitchPolledLoops ran.
+  // pipeline, after setting `unswitched` and `late_records` as run_post_link
+  // does.
   // The ThinLTO pipeline runs on this one module. With only the main module, it
   // models no imports from other modules. With all of them, it models the
   // import of every function.
@@ -455,7 +476,8 @@ protected:
       if(prepare != nullptr)
         prepare(*module);
       ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
-      ASSERT_TRUE(run_post_link(*module, machine, lto, copies, &unswitched))
+      ASSERT_TRUE(run_post_link(*module, machine, lto, copies, &unswitched,
+        &late_records))
         << "the module doesn't verify after OptimizeGcCalls";
       ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
       inspect(*module, lto);
@@ -496,6 +518,10 @@ protected:
     };
     DO(post_link(src, inspect, RootCopies::made, Modules::all));
   }
+
+  // The number of GC frame records before the last run of OptimizeGcCalls in
+  // the last post-link pipeline.
+  size_t late_records = 0;
 
   // Whether UnswitchPolledLoops ran in the last post-link pipeline.
   bool unswitched = false;
@@ -2218,7 +2244,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
     "declare void @sink_i64(i64)\n"
     "declare ptr @ponyint_gc_poll(ptr, ptr, ptr)\n"
-    "declare ptr @poll_slow(ptr, ptr)\n"
+    "declare ptr @ponyint_gc_begin_mark(ptr, ptr)\n"
     "declare void @gc_finish_roots(ptr, ptr captures(none))"
     " \"pony.gc.finish_roots\"\n"
     "declare void @collect.gc(ptr) \"pony.gc.collecting\"\n"
@@ -2603,7 +2629,26 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
     " !pony.gc.borrow !0\n"
     "  store ptr %root, ptr %frame\n"
-    "  %poll = call ptr @poll_slow(ptr %c, ptr %frame)\n"
+    "  %poll = call ptr @ponyint_gc_begin_mark(ptr %c, ptr %frame)\n"
+    "  call void @gc_finish_roots(ptr %poll, ptr null)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @slot_borrow_begins_collection_phi(i1 %due) {\n"
+    "entry:\n"
+    "  %slot = alloca [16 x i8], align 8\n"
+    "  %frame = alloca [24 x i8], align 8\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
+    " !pony.gc.borrow !0\n"
+    "  store ptr %root, ptr %frame\n"
+    "  br i1 %due, label %mark, label %join\n"
+    "mark:\n"
+    "  %begun = call ptr @ponyint_gc_begin_mark(ptr %c, ptr %frame)\n"
+    "  br label %join\n"
+    "join:\n"
+    "  %poll = phi ptr [ %begun, %mark ], [ null, %entry ]\n"
     "  call void @gc_finish_roots(ptr %poll, ptr null)\n"
     "  ret void\n"
     "}\n"
@@ -2811,7 +2856,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "struct_multifield_overwrite", "slot_borrow_gc_frame_md",
     "slot_borrow_gc_needs_poll", "slot_borrow_inlined_poll",
     "slot_borrow_chained_gc_frame", "slot_borrow_begins_collection",
-    "slot_borrow_tail_collecting"
+    "slot_borrow_begins_collection_phi", "slot_borrow_tail_collecting"
   };
   for(const char* name : promoted)
   {
@@ -7937,6 +7982,74 @@ TEST_F(CodegenOptimisationTest, RedirectedCallEliminatesDeadFrameAfterPostLink)
 
 #endif
 
+TEST_F(CodegenOptimisationTest,
+  PostLinkInlinesACopyThatStopsAllocatingInHeapToStack)
+{
+  // The iterator of the `for` loop is an allocation until HeapToStack runs.
+  // Then `sum` never allocates, so its collecting copy needs no poll, and the
+  // call needs no frame record. Only the poll of the loop in `run` is left. The
+  // record goes before the loop passes, not in the last OptimizeGcCalls. ponyc
+  // makes a GC frame record call only on 64-bit x86 Linux, so only there does
+  // the test show when the record goes.
+  const char* src =
+    "class Summer\n"
+    "  fun ref sum(a: Array[U64]): U64 =>\n"
+    "    var s: U64 = 0\n"
+    "    for v in a.values() do s = s + v end\n"
+    "    s\n"
+    "actor Main\n"
+    "  var out: U64 = 0\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let summer: Summer ref = Summer\n"
+    "    let a = Array[U64].init(3, 8)\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      let x = summer.sum(a)\n"
+    "      out = out + x\n"
+    "      i = i + 1\n"
+    "    end\n";
+  set_builtin(nullptr);
+  auto inspect = [&](llvm::Module& module, Lto)
+  {
+    EXPECT_EQ(0u, late_records);
+    size_t runs = 0;
+    for(auto& function : module)
+    {
+      if(function.isDeclaration() ||
+        !function.getName().starts_with("Main$tag_run_"))
+        continue;
+      size_t polls = 0;
+      for(auto& inst : llvm::instructions(function))
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if(call == nullptr)
+          continue;
+        EXPECT_FALSE(call->getAttributes().hasFnAttr(PONY_ATTR_GC_RECORD));
+        if(call->getCalledFunction() == nullptr)
+          continue;
+        llvm::StringRef callee = call->getCalledFunction()->getName();
+        EXPECT_FALSE(callee.starts_with("Summer$")) << callee.str();
+        polls += callee == "ponyint_gc_poll";
+      }
+      if(polls == 0)
+        continue;
+      runs++;
+      EXPECT_EQ(1u, polls);
+    }
+    EXPECT_EQ(1u, runs);
+  };
+  auto prepare = [](llvm::Module& module)
+  {
+#if defined(PLATFORM_IS_LINUX) && defined(__x86_64__) && !defined(__ILP32__)
+    EXPECT_LT(0u, count_gc_records(module));
+#else
+    (void)module;
+#endif
+  };
+  DO(post_link(src, inspect, RootCopies::made, Modules::all, prepare));
+}
+
 TEST_F(CodegenOptimisationTest, MergeFunctionsPreservesGcPairsAndRedirects)
 {
   struct MergeRedirectCase
@@ -10282,11 +10395,11 @@ static void link_ir(llvm::Module& module, const std::string& ir)
 // Stands in for the runtime's ponyint_gc_actor and ponyint_gc_poll, which the
 // module of a post-link test only declares: ponyint_gc_actor loads the current
 // actor from the context, and ponyint_gc_poll runs a heap test on that actor
-// before calling a stand-in for the rest of the poll.
+// before calling ponyint_gc_begin_mark, which stays a declaration.
 static void define_stand_in_poll(llvm::Module& module)
 {
   std::string ir = R"(
-    declare ptr @begin_mark_stand_in(ptr, ptr)
+    declare ptr @ponyint_gc_begin_mark(ptr, ptr)
     define ptr @ponyint_gc_actor(ptr %ctx) {
     entry:
       %current = getelementptr inbounds i8, ptr %ctx, i64 8
@@ -10304,7 +10417,7 @@ static void define_stand_in_poll(llvm::Module& module)
       %grown = icmp ugt i64 %used, %next
       br i1 %grown, label %mark, label %idle
     mark:
-      %marking = call ptr @begin_mark_stand_in(ptr %ctx, ptr %frame)
+      %marking = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr %frame)
       ret ptr %marking
     idle:
       ret ptr null
@@ -11380,11 +11493,11 @@ static void expect_no_read_only_allocation_function(llvm::Module& module)
 
 TEST_F(CodegenOptimisationTest, MarksNoAllocationFunctionReadOnly)
 {
-  // UnswitchPolledLoops and RemoveCoveredPolls accept a call to a function that
-  // only reads memory. LLVM can infer that a function is read-only when it
-  // writes no memory and calls only read-only functions. So a read-only
-  // allocation function could let a loop that allocates get a copy without its
-  // poll, or lose its poll.
+  // UnswitchPolledLoops, RemoveCoveredPolls and RemoveIdlePolls accept a call
+  // to a function that only reads memory. LLVM can infer that a function is
+  // read-only when it writes no memory and calls only read-only functions. So a
+  // read-only allocation function could let a loop that allocates get a copy
+  // without its poll, or lose its poll.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -11512,11 +11625,29 @@ TEST_F(CodegenOptimisationTest, PostLinkWorksWithTheRealRuntimePoll)
     DO(post_link(exit_polls, inspect, RootCopies::made, Modules::all,
       prepare));
   }
-  for(bool requests : {false, true})
+  struct StepCase
   {
-    // pony_triggergc sets heap.next_gc to request a collection. So a poll
-    // before it doesn't cover the inner loop's poll.
-    SCOPED_TRACE(requests ? "with a request" : "without a request");
+    const char* name;
+    const char* before_loops;
+    const char* in_loop;
+    // The number of heap tests in `step`. `more` allows a higher number.
+    size_t heap_tests;
+    bool more;
+  };
+  const StepCase steps[] = {
+    // RemoveIdlePolls removes the polls of a copy that never allocates.
+    {"idle", "", "", 0, false},
+    {"allocates", "    a = Array[USize](n)\n", "", 1, false},
+    // pony_triggergc sets heap.next_gc to request a collection. So a copy that
+    // calls it keeps its polls, and a poll before it doesn't cover the inner
+    // loop's poll.
+    {"requests", "", "      @pony_triggergc(@pony_ctx())\n", 2, true},
+    {"allocates and requests", "    a = Array[USize](n)\n",
+      "      @pony_triggergc(@pony_ctx())\n", 2, true},
+  };
+  for(const StepCase& c : steps)
+  {
+    SCOPED_TRACE(c.name);
     TearDown();
     SetUp();
     set_builtin(nullptr);
@@ -11525,10 +11656,11 @@ TEST_F(CodegenOptimisationTest, PostLinkWorksWithTheRealRuntimePoll)
       "use @pony_triggergc[None](ctx: Pointer[None])\n"
       "class W\n"
       "  var s: USize = 0\n"
+      "  var a: Array[USize] = Array[USize]\n"
       "  fun \\noinline\\ ref step(n: USize) =>\n"
+      + std::string(c.before_loops) +
       "    var i: USize = 0\n"
-      "    while i < n do\n" +
-      std::string(requests ? "      @pony_triggergc(@pony_ctx())\n" : "") +
+      "    while i < n do\n" + c.in_loop +
       "      var j: USize = 0\n"
       "      while j < n do\n"
       "        s = (s * 31) + j\n"
@@ -11546,15 +11678,19 @@ TEST_F(CodegenOptimisationTest, PostLinkWorksWithTheRealRuntimePoll)
     auto inspect = [&](llvm::Module& module, Lto)
     {
       size_t count = 0;
+      bool found = false;
       for(llvm::Function& fn : module)
       {
-        if(fn.getName().starts_with("W$ref_step"))
-          count += count_heap_tests(fn, runtime_poll.heap_test);
+        if(!fn.getName().starts_with("W$ref_step"))
+          continue;
+        found = true;
+        count += count_heap_tests(fn, runtime_poll.heap_test);
       }
-      if(requests)
-        EXPECT_LT(1u, count);
+      EXPECT_TRUE(found);
+      if(c.more)
+        EXPECT_LE(c.heap_tests, count);
       else
-        EXPECT_EQ(1u, count);
+        EXPECT_EQ(c.heap_tests, count);
     };
     DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all,
       prepare));
@@ -12198,7 +12334,7 @@ TEST_F(CodegenOptimisationTest, PostLinkHoistsCurrentActorLoadOutOfPolledLoops)
         {
           auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
           if(call != nullptr && call->getCalledFunction() != nullptr &&
-            call->getCalledFunction()->getName() == "begin_mark_stand_in")
+            call->getCalledFunction()->getName() == "ponyint_gc_begin_mark")
             has_poll = true;
         }
         auto* br = llvm::dyn_cast<llvm::CondBrInst>(block->getTerminator());

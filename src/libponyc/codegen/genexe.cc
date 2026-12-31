@@ -26,6 +26,7 @@
 #include "../../libponyrt/mem/pool.h"
 #include "../../common/create_file.h"
 #include "../../common/link_options.h"
+#include "../../common/lto_options.h"
 #include "../../common/paths.h"
 #include "../../common/ponylink_job.h"
 #include "../../common/run_command.h"
@@ -2461,6 +2462,8 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   // bitcode content: regular bitcode triggers full LTO, bitcode with
   // ThinLTO summary indices triggers ThinLTO.
   args.push_back(c->opt->release ? "--lto-O3" : "--lto-O0");
+  if(c->opt->release && c->opt->fat_lto)
+    args.push_back("--mllvm=" PONY_LTO_UNSWITCH_OPTION);
 
   if(c->opt->release && target_is_linux(c->opt->triple) &&
     target_is_x86(c->opt->triple) && !target_is_ilp32(c->opt->triple))
@@ -3009,6 +3012,11 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
   // LTO optimization level. ld64.lld defaults to --lto-O=2; set explicitly
   // so debug builds get O0 and release builds get O3.
   args.push_back(c->opt->release ? "--lto-O3" : "--lto-O0");
+  if(c->opt->release && c->opt->fat_lto)
+  {
+    args.push_back("-mllvm");
+    args.push_back(PONY_LTO_UNSWITCH_OPTION);
+  }
 
   // Tell lld where to persist LTO object files so dsymutil can read them.
   // Without this, lld writes them to a temporary file and deletes it before
@@ -3329,6 +3337,8 @@ static bool link_exe_lld_coff(compile_t* c, ast_t* program,
   // LTO optimization level. lld-link auto-detects full vs thin LTO from
   // the bitcode content.
   args.push_back(c->opt->release ? "/opt:lldlto=3" : "/opt:lldlto=0");
+  if(c->opt->release && c->opt->fat_lto)
+    args.push_back("/mllvm:" PONY_LTO_UNSWITCH_OPTION);
 
   for(size_t i = 0; i < bc_count; i++)
     args.push_back(bc_files[i]);

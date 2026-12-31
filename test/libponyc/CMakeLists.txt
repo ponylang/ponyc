@@ -52,6 +52,7 @@ add_executable(libponyc.tests
     flatten.cc
     host.cc
     id.cc
+    idle_polls.cc
     guard_bounds.cc
     guard_oracle.cc
     iftype.cc

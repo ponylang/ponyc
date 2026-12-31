@@ -1384,6 +1384,14 @@ else()
             -P ${CMAKE_SOURCE_DIR}/cmake/RunOutputFileLinks.cmake)
     set_tests_properties(output-file-links PROPERTIES LABELS ci-core)
 
+    add_test(NAME lto-link-options
+        COMMAND ${CMAKE_COMMAND}
+            -DPONYC=$<TARGET_FILE:ponyc>
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -DOPTIONS_HEADER=${CMAKE_SOURCE_DIR}/src/common/lto_options.h
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunLtoLinkOptions.cmake)
+    set_tests_properties(lto-link-options PROPERTIES LABELS ci-core)
+
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PONY_RUNTIME_TRIPLE)
         add_test(NAME short-triple-links
             COMMAND ${CMAKE_COMMAND}

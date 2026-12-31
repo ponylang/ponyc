@@ -34,7 +34,7 @@ static const char* const declarations = R"(
   declare ptr @ponyint_gc_actor(ptr) nounwind willreturn memory(argmem: read)
   declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
   declare i1 @ponyint_gc_finish(ptr)
-  declare ptr @begin_mark(ptr, ptr)
+  declare ptr @ponyint_gc_begin_mark(ptr, ptr)
   declare void @gc_finish_roots(ptr, ptr captures(none)) cold noinline
     )" FINISH_ROOTS R"(
   declare ptr @pony_alloc_small(ptr, i32)
@@ -114,7 +114,8 @@ static std::string inlined_poll(const std::string& name,
 {
   return heap_test(name, name + ".mark", resume) +
     name + ".mark:\n" +
-    "%marking." + name + " = call ptr @begin_mark(ptr %ctx, ptr null)\n" +
+    "%marking." + name + " = call ptr @ponyint_gc_begin_mark(ptr %ctx, "
+      "ptr null)\n" +
     "%idle." + name + " = icmp eq ptr %marking." + name + ", null\n" +
     "br i1 %idle." + name + ", label %" + resume + ", label %" + name +
       ".finish\n" +
@@ -187,7 +188,8 @@ protected:
   // The number of polls of both kinds in `function`.
   size_t polls(const char* function = "f")
   {
-    return calls("ponyint_gc_poll", function) + calls("begin_mark", function);
+    return calls("ponyint_gc_poll", function) +
+      calls("ponyint_gc_begin_mark", function);
   }
 
   // Expects the second of two polls to stay or to go when `between` is what is
@@ -233,7 +235,7 @@ TEST_F(RemoveCoveredPollsTest, PollThatReadsAFlagCovers)
     run_body(heap_test("a", "flags", "end") + "flags:\n" + condition + R"(
       br i1 %off, label %end, label %mark
     mark:
-      %marking = call ptr @begin_mark(ptr %ctx, ptr null)
+      %marking = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
       %finished = call i1 @ponyint_gc_finish(ptr %marking)
       br label %end
     end:
@@ -380,25 +382,31 @@ TEST_F(RemoveCoveredPollsTest, HeapTestInFrontOfAPollingLoopKeepsItsPoll)
 // has nothing to do. When it finds that one is due, nothing has collected yet.
 TEST_F(RemoveCoveredPollsTest, HeapTestInFrontOfALoopCoversOneWay)
 {
-  ASSERT_NO_FATAL_FAILURE(run_body(inlined_poll("a", "a.end") + allocate +
-    heap_test("choose", "due", "not_due") +
-    "due:\n" + poll("b") + "call void @unknown()\nret void\n"
-    "not_due:\n" + poll("d") + "call void @noalloc()\nret void\n"));
-  EXPECT_EQ(1u, calls("ponyint_gc_poll"));
-  for(llvm::BasicBlock& block : *module->getFunction("f"))
+  // A poll behind a heap test isn't the rest of that test, even when its result
+  // goes straight to an ending call.
+  for(const char* end : {"", "call i1 @ponyint_gc_finish(ptr %b)\n"})
   {
-    bool polls = false;
-    for(llvm::Instruction& inst : block)
+    SCOPED_TRACE(end);
+    ASSERT_NO_FATAL_FAILURE(run_body(inlined_poll("a", "a.end") + allocate +
+      heap_test("choose", "due", "not_due") +
+      "due:\n" + poll("b") + end + "call void @unknown()\nret void\n"
+      "not_due:\n" + poll("d") + "call void @noalloc()\nret void\n"));
+    EXPECT_EQ(1u, calls("ponyint_gc_poll"));
+    for(llvm::BasicBlock& block : *module->getFunction("f"))
     {
-      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
-      if(call == nullptr || call->getCalledFunction() == nullptr)
-        continue;
-      llvm::StringRef callee = call->getCalledFunction()->getName();
-      polls |= callee == "ponyint_gc_poll";
-      if(callee == "unknown")
-        EXPECT_TRUE(polls);
-      if(callee == "noalloc")
-        EXPECT_FALSE(polls);
+      bool polls = false;
+      for(llvm::Instruction& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if(call == nullptr || call->getCalledFunction() == nullptr)
+          continue;
+        llvm::StringRef callee = call->getCalledFunction()->getName();
+        polls |= callee == "ponyint_gc_poll";
+        if(callee == "unknown")
+          EXPECT_TRUE(polls);
+        if(callee == "noalloc")
+          EXPECT_FALSE(polls);
+      }
     }
   }
 }
@@ -458,7 +466,7 @@ TEST_F(RemoveCoveredPollsTest, HeapTestOnOldValuesDoesNotCover)
   auto polls_left = [&](const std::string& test)
   {
     run_body(inlined_poll("a", "a.end") + allocate + test +
-      "marking:\n%m = call ptr @begin_mark(ptr %ctx, ptr null)\n"
+      "marking:\n%m = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)\n"
       "%idle = icmp eq ptr %m, null\n"
       "br i1 %idle, label %end, label %finish\n"
       "finish:\n%done = call i1 @ponyint_gc_finish(ptr %m)\n"
@@ -482,7 +490,7 @@ TEST_F(RemoveCoveredPollsTest, HeapTestOnOldValuesDoesNotCover)
       )" + poll("b") + R"(
       ret void
     marking:
-      %m = call ptr @begin_mark(ptr %ctx, ptr null)
+      %m = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
       %done = call i1 @ponyint_gc_finish(ptr %m)
       ret void
     not_due:
@@ -629,6 +637,25 @@ TEST_F(RemoveCoveredPollsTest, NoAllocFunctionThatRequestsACollectionUncovers)
   // Without a body, nothing says what the function does.
   EXPECT_EQ(2u, polls_left("declare void @g(ptr) " NOALLOC));
   EXPECT_EQ(1u, polls_left("declare void @g(ptr) memory(read) " NOALLOC));
+}
+
+TEST_F(RemoveCoveredPollsTest, FunctionProvedNeverToAllocateKeepsTheCover)
+{
+  auto polls_left = [&](const std::string& declaration)
+  {
+    run(declaration + "\ndefine void @f(ptr %ctx, ptr %p) {\n" + poll("a") +
+      "call void @g(ptr %p)\n" + poll("b") + "ret void\n}\n");
+    return HasFatalFailure() ? 0 : polls();
+  };
+  const std::string never_due = " \"" PONY_ATTR_GC_NEVER_DUE "\"";
+  const std::string alloc_free = " \"" PONY_ATTR_GC_ALLOC_FREE "\"";
+  EXPECT_EQ(2u, polls_left("declare void @g(ptr)"));
+  EXPECT_EQ(1u, polls_left("declare void @g(ptr)" + alloc_free));
+  EXPECT_EQ(2u, polls_left("declare void @g(ptr) noipa" + alloc_free));
+  EXPECT_EQ(1u, polls_left("define available_externally void @g(ptr %p)" +
+    alloc_free + " {\ncall void @unknown()\nret void\n}"));
+  EXPECT_EQ(1u, polls_left("define void @g(ptr %p)" + never_due +
+    " {\nstore i64 0, ptr %p\nret void\n}"));
 }
 
 // clang gives a plain store to a size_t a TBAA tag, and ponyc gives its stores
@@ -841,11 +868,11 @@ TEST_F(RemoveCoveredPollsTest, RemovingCoveredPollCleansUpDeadFrameRecord)
     "second.mark:\n"
     "  %rec2 = call ptr asm \"\", \"=r,0\"(ptr %f2) \""
       PONY_ATTR_GC_RECORD "\"\n"
-    "  %m2 = call ptr @begin_mark(ptr %ctx, ptr %rec2)\n"
+    "  %m2 = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr %rec2)\n"
     "  %ti = getelementptr %F, ptr %inner, i32 0, i32 1\n"
     "  store ptr %outer, ptr %inner\n"
     "  store ptr @trace_inner, ptr %ti\n"
-    "  %m3 = call ptr @begin_mark(ptr %ctx, ptr %inner)\n"
+    "  %m3 = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr %inner)\n"
     "  %idle2 = icmp eq ptr %m2, null\n"
     "  br i1 %idle2, label %second.end, label %second.finish\n"
     "second.finish:\n"
@@ -903,7 +930,7 @@ TEST_F(RemoveCoveredPollsTest, FoldingBranchIntoPollingLoopPhiCleansUpFrame)
     heap_test("choose", "polling", "done") +
     "polling:\n"
     "  %lf = phi ptr [ %loop_outer, %choose ], [ %lf, %polling ]\n"
-    "  %m = call ptr @begin_mark(ptr %ctx, ptr %lf)\n"
+    "  %m = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr %lf)\n"
     "  %fin = call i1 @ponyint_gc_finish(ptr %m)\n"
     "  br i1 %c, label %polling, label %done\n"
     "done:\n"
@@ -937,7 +964,7 @@ TEST_F(RemoveCoveredPollsTest, RemovesCoveredPollSharingEntryActorLoad)
       %g1 = icmp ugt i64 %u1, %n1
       br i1 %g1, label %first.mark, label %second
     first.mark:
-      %m1 = call ptr @begin_mark(ptr %ctx, ptr null)
+      %m1 = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
       %i1 = icmp eq ptr %m1, null
       br i1 %i1, label %second, label %first.finish
     first.finish:
@@ -951,7 +978,7 @@ TEST_F(RemoveCoveredPollsTest, RemovesCoveredPollSharingEntryActorLoad)
       %g2 = icmp ugt i64 %u2, %n2
       br i1 %g2, label %second.mark, label %done
     second.mark:
-      %m2 = call ptr @begin_mark(ptr %ctx, ptr null)
+      %m2 = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
       %i2 = icmp eq ptr %m2, null
       br i1 %i2, label %done, label %second.finish
     second.finish:

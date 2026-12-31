@@ -55,10 +55,13 @@ bool isGcPoll(const llvm::Function* callee);
 // actor's heap, a message or an actor.
 bool isAllocationFunction(const llvm::Function* callee);
 
-// Whether `call` begins a poll's collection: its result is the collection's
-// context, the first argument of an ending call. It is a call to
-// ponyint_gc_poll, or the runtime call inside it after inlining.
-bool beginsGcCollection(const llvm::CallBase& call);
+// Whether `callee` is ponyint_gc_begin_mark. A poll calls it directly once the
+// inliner has replaced ponyint_gc_poll with its body.
+bool isGcBeginMark(const llvm::Function* callee);
+
+// Whether a call to `callee` can begin a poll's collection. The call returns
+// the collection's context, or null when the poll doesn't collect.
+bool beginsGcCollection(const llvm::Function* callee);
 
 // Whether `call` passes the call rule, so it can't allocate from the actor's
 // heap. The rule rejects a call to an allocation function (isAllocationFunction
@@ -83,19 +86,41 @@ bool beginsGcCollection(const llvm::CallBase& call);
 //   known. So does an inline asm call other than a borrow or a GC frame record
 //   call, such as the one that DoNotOptimise emits.
 // - A call to a C library function that TargetLibraryInfo knows and that is
-//   available on the target, when the call accesses only its arguments' memory
-//   and inaccessible memory. A C library function can allocate on a Pony heap
-//   only through a call back into Pony code. A function that calls back, such
-//   as qsort, can access other memory, so the clause excludes it. The memory
-//   that a call accesses comes from the call's memory attributes. LLVM infers
-//   them for known library functions, and ponyc gives FFI declarations none.
+//   available on the target, when the call accesses only its arguments' memory,
+//   inaccessible memory and errno. A C library function can allocate on a Pony
+//   heap only through a call back into Pony code. A function that calls back,
+//   such as qsort, can access other memory, so the clause excludes it. The
+//   memory that a call accesses comes from the call's memory attributes. LLVM
+//   infers them for known library functions, and ponyc gives FFI declarations
+//   none.
 bool passesCallRule(const llvm::CallBase& call,
+  const llvm::TargetLibraryInfo& library);
+
+// Whether `inst` can make a collection due, as far as `inst` itself shows: it
+// can raise heap.used or lower heap.next_gc. A poll collects when heap.used is
+// above heap.next_gc. A poll's own calls don't count: they can lower
+// heap.next_gc, but only to a value computed from what the collection left. The
+// body of a function that `inst` calls can show more.
+//
+// A store counts if it has a TBAA tag and doesn't write to a stack slot. Only
+// plain stores in the runtime's C code write the two fields. clang gives a
+// plain store to a size_t a TBAA tag, because src/libponyrt/CMakeLists.txt
+// builds the runtime's bitcode with -fstrict-aliasing. ponyc gives its stores
+// none. Any other instruction that writes memory and isn't a call counts too.
+//
+// A call counts if it fails the call rule. A call to a pony.noalloc function
+// also counts if it can write memory: the function can call pony_triggergc,
+// which sets heap.next_gc to request a collection. A call never counts if its
+// callee has PONY_ATTR_GC_NEVER_DUE, or if ponyc proved the callee
+// allocation-free in another package (PONY_ATTR_GC_ALLOC_FREE).
+bool canMakeCollectionDue(const llvm::Instruction& inst,
   const llvm::TargetLibraryInfo& library);
 
 // A collecting copy takes its ordinary method's parameters plus a trailing
 // pointer to its parent's frame (built by genfun_gc_target in
 // src/libponyc/codegen/genfun.c). It returns what the ordinary method returns,
-// or nothing if that's `None`. Both passes below rely on this layout.
+// or nothing if that's `None`. OptimizeGcCalls and LowerGcMaps rely on this
+// layout.
 class OptimizeGcCalls
   : public llvm::PassInfoMixin<OptimizeGcCalls>
 {
@@ -105,6 +130,19 @@ public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &);
 private:
   bool early;
+};
+
+// Erases dead GC frame records and what only they use, in one function. A
+// record is dead once the call that it was for is inlined, but LLVM can't erase
+// its inline asm. The stores and the root borrows that stay with it keep LLVM's
+// loop passes from improving a loop around the call. The last OptimizeGcCalls
+// erases dead records in the whole module (cleanupDeadGcFrames), after those
+// passes.
+class RemoveDeadGcFrames : public llvm::PassInfoMixin<RemoveDeadGcFrames>
+{
+public:
+  llvm::PreservedAnalyses run(llvm::Function& function,
+    llvm::FunctionAnalysisManager& analyses);
 };
 
 class LowerGcMaps : public llvm::PassInfoMixin<LowerGcMaps>
