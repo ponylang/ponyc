@@ -77,10 +77,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
       end
 
     if _engine.rnd()._replay_exhausted() then
-      _logger.log(
-        "Stored regression stale for \"" + _prop.name() +
-          "\", removing")
-      _engine.clear_regression(_logger)
+      _logger.log("Skipping stale regression for \"" + _prop.name() + "\"")
       return
     end
 
@@ -106,10 +103,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
           failed_at_step = i
         end
       | StepReject =>
-        _logger.log(
-          "Stored regression stale for \"" + _prop.name() +
-            "\", removing")
-        _engine.clear_regression(_logger)
+        _logger.log("Skipping stale regression for \"" + _prop.name() + "\"")
         return
       | StepFail =>
         _step_errored = true
@@ -386,17 +380,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     _engine.shrink_reductions()
 
   fun ref clear_regression() =>
-    if _regression_idx >= _regressions.size() then
-      _logger.log(
-        "All regression replays passed for \"" + _prop.name() +
-          "\" — clearing stored regressions")
-      _engine.clear_regression(_logger)
-    else
-      _logger.log(
-        "Regression replay " + _regression_idx.string() + " of " +
-          _regressions.size().string() + " passed for \"" +
-          _prop.name() + "\"")
-    end
+    _engine.finish_replay(_regression_idx, _regressions.size(), _logger)
 
   fun ref regression_repr(): String => _sample_repr_str
 

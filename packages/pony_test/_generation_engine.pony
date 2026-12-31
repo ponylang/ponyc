@@ -410,7 +410,22 @@ class ref _GenerationEngine
       end
     end
 
-  fun ref clear_regression(logger: _PropertyLogger) =>
+  fun ref finish_replay(
+    completed: USize,
+    total: USize,
+    logger: _PropertyLogger)
+  =>
+    // A stale input says nothing about later inputs. Clearing the
+    // database here removes every saved input for this property.
+    if completed < total then
+      logger.log(
+        "Finished regression replay " + completed.string() + " of " +
+          total.string() + " for \"" + _name + "\"")
+      return
+    end
+    logger.log(
+      "Finished regression replays for \"" + _name +
+        "\" — clearing stored regressions")
     match _regression_dir
     | let dir: FilePath =>
       _RegressionDb.clear(dir, _name, logger)

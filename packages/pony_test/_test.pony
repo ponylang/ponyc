@@ -274,6 +274,9 @@ actor \nodoc\ Main is TestList
 
     // Multi-regression replay
     test(_MultiRegressionReplayTest)
+    test(_StaleRegressionTest(_StaleOnly))
+    test(_StaleRegressionTest(_StaleThenFail))
+    test(_StaleRegressionTest(_StaleThenPass))
 
     // Multi-failure tests
     test(_MultiFailureTest)
