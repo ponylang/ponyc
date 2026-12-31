@@ -868,6 +868,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix crashes on macOS with some stack size limits ([PR #9656](https://github.com/ponylang/ponyc/pull/9656))
 - Fix valid `\noalloc\` methods rejected when the receiver of a call is fixed ([PR #9664](https://github.com/ponylang/ponyc/pull/9664))
 - Fix equal `iftype` guards rejected for a viewpoint with no effect ([PR #9657](https://github.com/ponylang/ponyc/pull/9657))
+- Recover more constructor calls when the declared type is a type parameter ([PR #9669](https://github.com/ponylang/ponyc/pull/9669))
 
 ### Added
 
