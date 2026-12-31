@@ -321,11 +321,12 @@ ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   pass_opt_t* opt);
 
 /**
- * viewpoint_rebuild_arrow with `bound` in place of the right side of `orig`,
- * for a `bound` that isn't the same type: an upper bound of the type parameter
- * at the right end of `orig`, or a member of one. The downgrade still depends
- * on the type parameter. `Any ref` is one object, but a type argument that fits
- * it can be a tuple of two.
+ * viewpoint_rebuild_arrow with `bound` in place of the right side of `orig`.
+ * To make `bound`, take the right side of `orig` and replace the type parameter
+ * at its right end by an upper bound of it, or by a member of one. The
+ * downgrade still depends on the type parameter. `Any ref` is one object, but a
+ * type argument that fits it can be a tuple of two. For a sendable member, this
+ * can give a wider type than viewpoint_view_as.
  */
 ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
   pass_opt_t* opt);
@@ -334,8 +335,15 @@ ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
  * Returns a new type: `right_end` seen through each viewpoint in `type`, in
  * place of the right end of `type`. For `box->this->T` and `Any ref`, that is
  * `box->this->Any ref`. If `type` isn't an arrow, returns a copy of
- * `right_end`. See viewpoint_rebuild_with_bound for what `right_end` can be.
- * Returns NULL if a viewpoint gives no type.
+ * `right_end`. Returns NULL if a viewpoint gives no type.
+ *
+ * `right_end` can be a type that isn't the same as the right end of `type`: an
+ * upper bound of a type parameter there, or a member of one. The result is then
+ * the type of the values that fit `right_end`. If `right_end`, or a member of
+ * it when it's a union, is sendable, those values don't downgrade. The
+ * exception is a type parameter in an intersection, where the other members can
+ * still downgrade it. For any other type, the downgrade depends on the type
+ * parameter, as in viewpoint_rebuild_with_bound.
  */
 ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt);
 

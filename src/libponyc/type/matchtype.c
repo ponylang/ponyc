@@ -2472,6 +2472,9 @@ static bool match_reify_arrow(ast_t* operand, ast_t* pattern,
   bool arrow_is_operand, matchtype_t* result, errorframe_t* errorf,
   bool report_reject, pass_opt_t* opt);
 
+static bool accepts_each_instance(ast_t* operand, ast_t* pattern,
+  bool arrow_is_operand, pass_opt_t* opt);
+
 static matchtype_t eval_reified_pair(ast_t* r_operand, ast_t* r_pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt);
 
@@ -3919,6 +3922,26 @@ static matchtype_t is_typeparam_match_isect(ast_t* orig_operand,
   return ok;
 }
 
+// Matches the arrow `operand` against the intersection `pattern`, but not for
+// each type argument. `upper` is the upper bound of `operand`, or NULL if it
+// has none.
+static matchtype_t is_arrow_whole_match_isect(ast_t* operand, ast_t* upper,
+  ast_t* pattern, errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  if((upper == NULL) || !operand_reaches_union(upper, opt))
+    return match_isect_pattern(operand, pattern, errorf, report_reject, opt);
+
+  if(ast_id(upper) != TK_TYPEPARAMREF)
+    return is_x_match_x(upper, pattern, errorf, report_reject, opt);
+
+  ast_t* param_upper = typeparam_upper(upper, opt);
+  pony_assert(param_upper != NULL);
+  matchtype_t ok = is_typeparam_match_isect(operand, upper, param_upper,
+    pattern, errorf, report_reject, opt);
+  ast_free_unattached(param_upper);
+  return ok;
+}
+
 static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -3953,28 +3976,25 @@ static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
         opt))
         return ok;
 
-      ast_t* operand_view = viewpoint_full_upper(operand, opt);
+      ast_t* upper = viewpoint_full_upper(operand, opt);
+      ok = is_arrow_whole_match_isect(operand, upper, pattern, NULL, false,
+        opt);
 
-      if((operand_view == NULL) || !operand_reaches_union(operand_view, opt))
+      if(ok == MATCHTYPE_DENY_CAP)
       {
-        if(operand_view != NULL)
-          ast_free_unattached(operand_view);
+        int saved = mode_enter(MODE_VIEWPOINT);
 
-        break;
+        if(accepts_each_instance(operand, pattern, true, opt))
+          ok = MATCHTYPE_ACCEPT;
+
+        match_mode = saved;
       }
 
-      if(ast_id(operand_view) == TK_TYPEPARAMREF)
-      {
-        ast_t* upper = typeparam_upper(operand_view, opt);
-        pony_assert(upper != NULL);
-        ok = is_typeparam_match_isect(operand, operand_view, upper, pattern,
-          errorf, report_reject, opt);
-        ast_free_unattached(upper);
-      } else {
-        ok = is_x_match_x(operand_view, pattern, errorf, report_reject, opt);
-      }
+      if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
+        is_arrow_whole_match_isect(operand, upper, pattern, errorf,
+          report_reject, opt);
 
-      ast_free_unattached(operand_view);
+      ast_free_unattached(upper);
       return ok;
     }
 

@@ -5428,3 +5428,299 @@ TEST_F(ViewpointDowngradeTest, IsectLeafBesideNonSendableSiblingStaysVaries)
   ast_free_unattached(alias_param);
   ast_free_unattached(direct_isect);
 }
+
+TEST_F(ViewpointDowngradeTest, SendableMemberOfConstraintKeepsIsoInTupleMatch)
+{
+  // Where A is an IsoCls iso, the element is an IsoCls iso^, whatever is
+  // beside it. The tuple cases have to cover only that and the RefCls.
+  const char* const programs[] = {
+    // The sibling is never sendable.
+    "  fun f[A: (IsoCls iso | RefCls ref), B: Any box](h: Two[A, B] trn,\n"
+    "    b: Bool): (IsoCls iso^ | RefCls val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, true) => consume o\n"
+    "    | (let o: IsoCls iso, false) => consume o\n"
+    "    | (let v: RefCls val, _) => v\n"
+    "    end\n",
+    "  fun f[A: (IsoCls iso | RefCls ref), B: Any box](h: Two[A, B] iso,\n"
+    "    b: Bool): (IsoCls iso^ | RefCls val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, true) => consume o\n"
+    "    | (let o: IsoCls iso, false) => consume o\n"
+    "    | (let v: RefCls val, _) => v\n"
+    "    end\n",
+    // The sibling can be sendable, so the RefCls can be a trn^ or a val.
+    "  fun f[A: (IsoCls iso | RefCls ref), B: Any #any](h: Two[A, B] trn,\n"
+    "    b: Bool): (IsoCls iso^ | RefCls box)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, true) => consume o\n"
+    "    | (let o: IsoCls iso, false) => consume o\n"
+    "    | (let v: RefCls box, _) => v\n"
+    "    end\n",
+    // The sibling is the same type parameter.
+    "  fun f[A: (IsoCls iso | RefCls ref)](h: Two[A, A] trn):\n"
+    "    (IsoCls iso^ | RefCls val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ (consume h).pair\n"
+    "    | (let o: IsoCls iso, let p: IsoCls iso) => consume o\n"
+    "    | (let o: IsoCls iso, let p: RefCls val) => consume o\n"
+    "    | (let v: RefCls val, _) => v\n"
+    "    end\n",
+    // Another viewpoint is between the origin and A.
+    "  fun f[T: Origin trn, A: (IsoCls iso | RefCls ref), B: Any box](\n"
+    "    m: Maker[T, A, B], b: Bool): (IsoCls iso^ | RefCls val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ (m.make()._1, b)\n"
+    "    | (let o: IsoCls iso, true) => consume o\n"
+    "    | (let o: IsoCls iso, false) => consume o\n"
+    "    | (let v: RefCls val, _) => v\n"
+    "    end\n",
+    // The member is a type parameter, and a case names it.
+    "  fun f[X: IsoCls iso, A: (X | RefCls ref), B: Any box](\n"
+    "    h: Two[A, B] trn, b: Bool): (X^ | RefCls val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ ((consume h).pair._1, b)\n"
+    "    | (let o: X, true) => consume o\n"
+    "    | (let o: X, false) => consume o\n"
+    "    | (let v: RefCls val, _) => v\n"
+    "    end\n",
+    // The constraint is another type parameter.
+    "  fun f[Y: (IsoCls iso | RefCls ref), A: Y, B: Any box](\n"
+    "    h: Two[A, B] trn, b: Bool): (IsoCls iso^ | RefCls val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, true) => consume o\n"
+    "    | (let o: IsoCls iso, false) => consume o\n"
+    "    | (let v: RefCls val, _) => v\n"
+    "    end\n",
+    // An alias has the member.
+    "  fun f[A: (Members | Origin ref), B: Any box](h: Two[A, B] trn,\n"
+    "    b: Bool): (IsoCls iso^ | RefCls val | Origin val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, true) => consume o\n"
+    "    | (let o: IsoCls iso, false) => consume o\n"
+    "    | (let v: RefCls val, _) => v\n"
+    "    | (let v: Origin val, _) => v\n"
+    "    end\n",
+    // The member is an intersection.
+    "  fun f[A: ((T1 iso & T2 iso) | RefCls ref), B: Any box](\n"
+    "    h: Two[A, B] trn, b: Bool): ((T1 iso^ & T2 iso^) | RefCls val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ ((consume h).pair._1, b)\n"
+    "    | (let o: (T1 iso & T2 iso), true) => consume o\n"
+    "    | (let o: (T1 iso & T2 iso), false) => consume o\n"
+    "    | (let v: RefCls val, _) => v\n"
+    "    end\n"
+  };
+
+  const std::string classes =
+    "class IsoCls\n"
+    "class RefCls\n"
+    "trait T1\n"
+    "trait T2\n"
+    "type Members is (IsoCls iso | RefCls ref)\n"
+    "interface Maker[T: Origin trn, A: (IsoCls iso | RefCls ref), B: Any box]\n"
+    "  fun make(): T^->(trn->A, B)\n"
+    "primitive P\n";
+
+  for(const char* program : programs)
+  {
+    SCOPED_TRACE(program);
+    COMPILE_AT("verify", (classes + program).c_str());
+  }
+
+  // Each kind of type argument reaches code generation.
+  COMPILE_AT("ir", (classes + programs[0] +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[IsoCls iso, Origin box](recover Two[IsoCls iso, Origin box](\n"
+    "      recover IsoCls end, Origin) end, true)\n"
+    "    P.f[RefCls ref, Origin box](recover Two[RefCls ref, Origin box](\n"
+    "      RefCls, Origin) end, true)\n"
+    "    P.f[(IsoCls iso | RefCls ref), Origin box](\n"
+    "      recover Two[(IsoCls iso | RefCls ref), Origin box](\n"
+    "        RefCls, Origin) end, true)\n").c_str());
+}
+
+TEST_F(ViewpointDowngradeTest, NonSendableMemberOfConstraintStillDowngrades)
+{
+  const char* const differentiates =
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type alone";
+
+  // The RefCls beside a box is a val.
+  REJECT_AT("expr",
+    "class IsoCls\n"
+    "class RefCls\n"
+    "primitive P\n"
+    "  fun f[A: (IsoCls iso | RefCls ref), B: Any box](h: Two[A, B] trn,\n"
+    "    b: Bool): (IsoCls iso^ | RefCls iso^ | None)\n"
+    "  =>\n"
+    "    match ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, _) => consume o\n"
+    "    | (let v: RefCls iso, _) => consume v\n"
+    "    end\n",
+    9, differentiates);
+
+  // An IsoCls ref fits the I1 ref, and then the element is an IsoCls val.
+  REJECT_AT("expr",
+    "trait I1\n"
+    "class IsoCls is I1\n"
+    "primitive P\n"
+    "  fun f[A: (IsoCls iso | I1 ref), B: Any box](h: Two[A, B] trn,\n"
+    "    b: Bool): (IsoCls iso^ | None)\n"
+    "  =>\n"
+    "    match ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, _) => consume o\n"
+    "    end\n",
+    8, differentiates);
+
+  // A #send can be an iso, but also a val or a tag.
+  REJECT_AT("expr",
+    "class IsoCls\n"
+    "class RefCls\n"
+    "primitive P\n"
+    "  fun f[A: (IsoCls #send | RefCls ref), B: Any box](h: Two[A, B] trn,\n"
+    "    b: Bool): (IsoCls iso^ | None)\n"
+    "  =>\n"
+    "    match ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, _) => consume o\n"
+    "    end\n",
+    8, differentiates);
+
+  // An Any ref can be a tuple of two, and then both are val.
+  DO(expect_errors_at(with_pair(
+    "primitive P\n"
+    "  fun f[A: (Any ref | None)](x: Cell[A] iso, b: Bool): Any tag =>\n"
+    "    match \\exhaustive\\ ((consume x).item, b)\n"
+    "    | (None, _) => None\n"
+    "    | (let v: Any iso, _) => consume v\n"
+    "    end\n").c_str(), "expr",
+    {{pair_lines + 5, differentiates},
+    {pair_lines + 3, "match marked \\exhaustive\\ is not exhaustive"}}));
+}
+
+TEST_F(ViewpointDowngradeTest, TupleMatchWithoutCaseForNonSendableMember)
+{
+  REJECT_AT("expr",
+    "class IsoCls\n"
+    "class RefCls\n"
+    "primitive P\n"
+    "  fun f[A: (IsoCls iso | RefCls ref), B: Any box](h: Two[A, B] trn,\n"
+    "    b: Bool): (IsoCls iso^ | None)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ ((consume h).pair._1, b)\n"
+    "    | (let o: IsoCls iso, _) => consume o\n"
+    "    end\n",
+    7, "match marked \\exhaustive\\ is not exhaustive");
+}
+
+TEST_F(ViewpointDowngradeTest, BoundMemberInPlaceOfTypeParameter)
+{
+  COMPILE_AT("expr",
+    "class IsoCls\n"
+    "class RefCls\n"
+    "interface I1\n"
+    "interface I2\n"
+    "primitive P\n"
+    "  fun f[A: (IsoCls iso | RefCls ref), B: Any box](h: Two[A, B] trn,\n"
+    "    i: IsoCls iso, r: RefCls ref, u: (IsoCls iso | RefCls ref),\n"
+    "    both: (I1 ref & I2 ref))\n"
+    "  =>\n"
+    "    let x = (consume h).pair._1\n");
+
+  ast_t* arrow = ast_dup(type_of("x"));
+  ASSERT_EQ(TK_ARROW, ast_id(arrow));
+
+  if(!arrow_mods_empty(arrow))
+    ast_remove(arrow_mods(arrow));
+
+  // A sendable member doesn't downgrade.
+  ast_t* iso_view = viewpoint_view_as(arrow, type_of("i"), &opt);
+  ASSERT_EQ(TK_NOMINAL, ast_id(iso_view));
+  ASSERT_EQ(TK_ISO, type_cap(iso_view));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(iso_view));
+  ast_free_unattached(iso_view);
+
+  // One that isn't sendable does, beside a box.
+  ast_t* ref_view = viewpoint_view_as(arrow, type_of("r"), &opt);
+  ASSERT_EQ(TK_NOMINAL, ast_id(ref_view));
+  ASSERT_EQ(TK_VAL, type_cap(ref_view));
+  ast_free_unattached(ref_view);
+
+  // Each member of a union is seen on its own.
+  ast_t* union_view = viewpoint_view_as(arrow, type_of("u"), &opt);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(union_view));
+  ASSERT_EQ((size_t)2, ast_childcount(union_view));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(union_view)));
+  ASSERT_EQ(TK_ISO, type_cap(ast_child(union_view)));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(ast_child(union_view)));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_childidx(union_view, 1)));
+  ASSERT_EQ(TK_VAL, type_cap(ast_childidx(union_view, 1)));
+  ast_free_unattached(union_view);
+
+  // With an intersection as the leaf, another member can downgrade a sendable
+  // one.
+  ast_t* ctx = ast_arrow_view_ctx(arrow);
+  ASSERT_NE((void*)NULL, ctx);
+  ast_t* leaf = ast_child(ctx);
+  ast_replace(&leaf, ast_dup(type_of("both")));
+  ast_t* member_view = viewpoint_view_as(arrow, type_of("i"), &opt);
+  ASSERT_EQ(TK_NOMINAL, ast_id(member_view));
+  ASSERT_EQ(TK_VAL, type_cap(member_view));
+  ast_free_unattached(member_view);
+  ast_free_unattached(arrow);
+}
+
+TEST_F(ViewpointDowngradeTest, IntersectionCaptureOfMemberOfConstraint)
+{
+  const std::string traits =
+    "trait T1\n"
+    "trait T2\n"
+    "class Both is (T1 & T2)\n"
+    "class OnlyT2 is T2\n"
+    "class RefCls\n"
+    "type Isos is (T1 iso & T2 iso)\n"
+    "primitive P\n";
+
+  const std::string method =
+    ", B: Any box](h: Two[A, B] trn): (T1 iso^ | None) =>\n"
+    "    match (consume h).pair._1\n"
+    "    | let o: (T1 iso & T2 iso) => consume o\n"
+    "    end\n";
+
+  // Only the iso member fits the pattern.
+  for(const char* params : {
+    "A: ((T1 iso & T2 iso) | RefCls ref)",
+    "A: (Isos | RefCls ref)",
+    "X: T1 iso, A: ((X & T2 iso) | RefCls ref)",
+    "A: ((T1 iso | OnlyT2 ref) & T2 #any)"})
+  {
+    SCOPED_TRACE(params);
+    COMPILE_AT("verify", (traits + "  fun f[" + params + method).c_str());
+  }
+
+  // Another type argument fits it too, except for its capability: a ref is a
+  // val here.
+  for(const char* params : {
+    "A: ((T1 iso & T2 iso) | Both ref)",
+    "A: ((T1 iso & T2 iso) | (T1 ref & T2 ref))",
+    "A: ((T1 iso & T2 iso) | T1 ref)",
+    "A: ((T1 iso | Both ref) & T2 #any)",
+    "X: T1 #any, A: ((X & T2 #any) | RefCls ref)"})
+  {
+    SCOPED_TRACE(params);
+    REJECT_AT("expr", (traits + "  fun f[" + params + method).c_str(),
+      10, "this capture violates capabilities, because the match would need to "
+      "differentiate by capability at runtime instead of matching on type "
+      "alone");
+    ASSERT_TRUE(first_error_frame_has("isn't a subcap of iso^"));
+  }
+
+  REJECT_AT("expr", (traits + "  fun f[A: (Origin iso | RefCls ref)" +
+    method).c_str(), 10, "this pattern can never match");
+}
