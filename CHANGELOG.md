@@ -856,6 +856,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix viewpoint-simplified default type arguments ([PR #9600](https://github.com/ponylang/ponyc/pull/9600))
 - Fix which variables have a value after a `match` case fails ([PR #9627](https://github.com/ponylang/ponyc/pull/9627))
 - Stop simplifying viewpoints with unsatisfiable or undecided origins ([PR #9628](https://github.com/ponylang/ponyc/pull/9628))
+- Report an error in the type written for an object literal's field or a lambda capture once ([PR #9640](https://github.com/ponylang/ponyc/pull/9640))
 
 ### Added
 
