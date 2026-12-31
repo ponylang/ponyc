@@ -48,6 +48,11 @@ void type_pairs_drop_equal(type_pairs_t* pairs, type_pair_t* newest);
 
 void type_pairs_free(type_pairs_t* pairs);
 
+/**
+ * type_same_tree, but a copy of a type parameter stands for the original.
+ */
+bool type_same_apart_from_copies(ast_t* a, ast_t* b);
+
 PONY_EXTERN_C_END
 
 #endif

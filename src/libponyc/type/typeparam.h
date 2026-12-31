@@ -270,6 +270,12 @@ bool typeparam_same_place(ast_t* a, ast_t* b);
 // neither of them need a concrete type argument.
 bool typeparam_declared_alike(ast_t* a, ast_t* b);
 
+// A new reference to the type parameter `def`, with the capability that
+// typeparam_set_cap gives it for the constraints as they are now. That can be
+// one that the constraint of `def` doesn't allow. Use typeparam_constraint_cap
+// to find out whether the constraint allows one.
+ast_t* typeparam_plain_ref(ast_t* def, pass_opt_t* opt);
+
 // Whether `def` is a copy that a comparison made for itself and frees at its
 // end. The program keeps the copies that reify.c makes.
 bool typeparam_is_temporary(ast_t* def);

@@ -7403,7 +7403,6 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
   return res;
 }
 
-static ast_t* case_ref_make(ast_t* tp, pass_opt_t* opt);
 static void guard_alt_parts(ast_t* alt, ast_t* owner, ast_t* src_tps,
   ast_t* dst_tps, guard_parts_t* parts, pass_opt_t* opt);
 
@@ -7533,7 +7532,7 @@ static bool is_plain_ref(ast_t* type, pass_opt_t* opt)
   if(!type_has_eph_modifier(type))
     return true;
 
-  ast_t* ref = case_ref_make(declared_typeparam(type), opt);
+  ast_t* ref = typeparam_plain_ref(declared_typeparam(type), opt);
   bool plain = !cap_tracks_eph(type_cap(ref));
   ast_free_unattached(ref);
   return plain;
@@ -7595,7 +7594,7 @@ static ast_t* typeparam_bounds(ast_t* def, ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt)
 {
   ast_t* bounds = ast_from(def, TK_ISECTTYPE);
-  ast_t* ref = case_ref_make(def, opt);
+  ast_t* ref = typeparam_plain_ref(def, opt);
   astlist_t* seen = NULL;
   collect_bounds(ref, subs, sups, count, bounds, &seen, opt);
   astlist_free(seen);
@@ -7839,7 +7838,7 @@ static void add_condition(guard_parts_t* parts, ast_t* sub, ast_t* super,
   typeparam_narrow_argument(narrowing, sub);
   subtype_temp_typeparam_leave();
 
-  ast_vec_push(&parts->subs, case_ref_make(root, opt));
+  ast_vec_push(&parts->subs, typeparam_plain_ref(root, opt));
   ast_vec_push(&parts->sups, ast_dup(ast_childidx(narrowing, 1)));
   ast_free_unattached(clause);
 }
@@ -9272,7 +9271,8 @@ static guard_rel_t never_all_ex(const possible_result_t* so_far,
       if(any_type != NULL)
       {
         ast_vec_push(&parts.subs, any_type);
-        ast_vec_push(&parts.sups, case_ref_make(param_defs.items[j], opt));
+        ast_vec_push(&parts.sups,
+          typeparam_plain_ref(param_defs.items[j], opt));
 
         if((param_dep_depth != NULL) && (min_used_depth < *param_dep_depth))
           *param_dep_depth = min_used_depth;
@@ -16481,23 +16481,6 @@ static void case_parts_update_caps(guard_parts_t* parts)
   }
 }
 
-// A reference to the type parameter `def`, with the capability that
-// typeparam_set_cap gives it for the constraints as they are now. That can be
-// one that the constraint of `def` doesn't allow. Use typeparam_constraint_cap
-// to find out whether the constraint allows one.
-static ast_t* case_ref_make(ast_t* def, pass_opt_t* opt)
-{
-  BUILD(ref, def,
-    NODE(TK_TYPEPARAMREF,
-      ID(ast_name(ast_child(def)))
-      NONE
-      NONE));
-
-  ast_setdata(ref, def);
-  typeparam_set_cap(ref);
-  return ref;
-}
-
 // Fill `out` with a clause for each member of a constraint in `defs` that is an
 // intersection, with its current capabilities. Z: (C #read & W) gives
 // Z <: C ref and Z <: W when Z's type argument is a C ref. The two can't both
@@ -16516,7 +16499,7 @@ static void case_constraint_parts(ast_t* defs, guard_parts_t* out,
 
     for(ast_t* m = ast_child(constraint); m != NULL; m = ast_sibling(m))
     {
-      ast_vec_push(&out->subs, case_ref_make(def, opt));
+      ast_vec_push(&out->subs, typeparam_plain_ref(def, opt));
       ast_vec_push(&out->sups, ast_dup(m));
     }
   }
@@ -16589,7 +16572,7 @@ static bool case_caps_possible(case_typeparam_t* list, pass_opt_t* opt)
     if(t->split && (t->cap_count == 0))
       return false;
 
-    ast_t* ref = case_ref_make(t->case_def, opt);
+    ast_t* ref = typeparam_plain_ref(t->case_def, opt);
     bool possible = typeparam_constraint_cap(ref) != TK_NONE;
     ast_free_unattached(ref);
 
@@ -18059,7 +18042,7 @@ static void typeargs_search_add_tries(typeargs_search_t* search, ast_t* tp,
     isect_types_valid(constraint, opt) &&
     ((ast_id(constraint) == TK_NOMINAL) || !is_constructable(tp)) &&
     !guard_type_has_unsatisfiable_isect(constraint, NULL, opt))
-    ast_vec_push(tries, case_ref_make(tp, opt));
+    ast_vec_push(tries, typeparam_plain_ref(tp, opt));
 }
 
 // The type arguments chosen so far, or a reference to the type parameter for
@@ -18079,7 +18062,7 @@ static ast_t* typeargs_search_filled(typeargs_search_t* search)
   {
     ast_t* chosen = search->chosen[index++];
     ast_append(args, (chosen != NULL) ? ast_dup(chosen) :
-      case_ref_make(tp, opt));
+      typeparam_plain_ref(tp, opt));
   }
 
   // Each round closes a type argument that names only closed ones.
@@ -20493,7 +20476,7 @@ static void forced_unify_solved(forced_t* f, ast_t* a, ast_t* b)
     if(index_a != index_b)
     {
       // A plain reference can have a `!` that changes nothing.
-      ast_t* ref = case_ref_make(f->defs[index_b], f->opt);
+      ast_t* ref = typeparam_plain_ref(f->defs[index_b], f->opt);
       forced_solve(f, index_a, ref);
       ast_free_unattached(ref);
     }
@@ -20613,7 +20596,7 @@ static void forced_members(forced_t* f, ast_t* type, forced_members_t* m)
       m->seen = astlist_push(m->seen, f->defs[i]);
 
       if(is_constructable(typeparam_root(f->defs[i])))
-        ast_append(m->equal, case_ref_make(f->defs[i], f->opt));
+        ast_append(m->equal, typeparam_plain_ref(f->defs[i], f->opt));
 
       forced_members(f, ast_childidx(f->defs[i], 1), m);
       return;
@@ -20637,7 +20620,7 @@ static void forced_check_typeparam(forced_t* f, size_t i)
   if(type != NULL)
     forced_members(f, type, &m);
 
-  ast_t* self = case_ref_make(def, opt);
+  ast_t* self = typeparam_plain_ref(def, opt);
 
   for(ast_t* a = ast_child(equal);
     (a != NULL) && (f->possible == GUARD_REL_YES); a = ast_sibling(a))

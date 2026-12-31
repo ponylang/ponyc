@@ -308,12 +308,39 @@ guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
  * a trait or an interface it doesn't, because a type can be both. In some cases
  * this doesn't find a type that has to be a `super` (guard_forced_typeargs),
  * for example if each member of a union makes it one. Then the answer isn't
- * yes.
+ * yes. fits_by_constraints looks at the constraints in the same way.
  *
  * `pos` can be NULL only if `type` has no type parameters.
  */
 guard_rel_t satisfies_ignore_cap(ast_t* type, ast_t* super, ast_t* pos,
   pass_opt_t* opt);
+
+/**
+ * Whether a value of `type` fits `target` at `pos` because of what the
+ * constraints of the type parameters in them say together. is_subtype looks at
+ * each type parameter on its own, so call this after it says no. `pos` can't be
+ * NULL.
+ *
+ * With `B: (Box[A] & Box[U8])` and a class `Box`, `A` has to be `U8`, so an `A`
+ * fits a `U8`. If no type arguments satisfy the constraints at `pos`, the
+ * answer is yes, because there is no value.
+ *
+ * If the answer is no, and a type parameter has to be another type, replaces
+ * the frames in `errorf` by the ones for the types that they have to be.
+ * `errorf` can be NULL. GUARD_REL_INDETERMINATE if the compiler can't decide.
+ *
+ * The answer isn't yes in some cases where the value fits:
+ * - The ones in satisfies_ignore_cap.
+ * - A type argument in `type` or `target` fits only because of a bound.
+ * - `type` is the type of a constructor call that would only fit after an
+ *   automatic recovery, and the constraint of the type parameter in `target`
+ *   doesn't name the class.
+ * - Two type parameters have to be the same, and only the capabilities of both
+ *   constraints together make the value fit, as with `A: C #any` and
+ *   `K: Any val` for a `C val`.
+ */
+guard_rel_t fits_by_constraints(ast_t* type, ast_t* target, ast_t* pos,
+  errorframe_t* errorf, pass_opt_t* opt);
 
 /**
  * Adds to `frame` that satisfies_ignore_cap can't tell whether every value of

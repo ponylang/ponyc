@@ -1629,7 +1629,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
       errorframe_discard(&info);
       free_assign_types(fl_type, wl_type, recovered_left_type);
       return false;
-    } else {
+    } else if(!value_fits_by_constraints(opt, right, r_type, wl_type, &info)) {
       ast_error_frame(&frame, ast, "right side must be a subtype of left side");
 
       if(ast_checkflag(ast_type(right), AST_FLAG_INCOMPLETE))

@@ -7520,7 +7520,7 @@ class \nosupertype\ N1
 class \nosupertype\ N2
 
 primitive P
-  fun apply[T: (N1 val & N2 val)](n: T): Any val =>
+  fun apply[T: (N1 val & (N1 val | N2 val))](n: T): Any val =>
     n
 ```
 
@@ -23026,8 +23026,6 @@ primitive P
 
 To make it compile, write `iftype A <: Counter val`.
 
-In a branch that no type argument reaches, such as `iftype A <: Counter iso^` for an `A: Counter #any`, a value with a type such as `T->A` now has the type that it has for a `Counter iso^`. Code there that assigns such a value without a `consume` can be an error. The branch never runs, so you can remove it.
-
 ## Apply a capability on a type alias to the elements of the tuples in it
 
 A capability on a type alias, such as `Entry val`, applies to each type in the alias. `ponyc` didn't apply it to the elements of a tuple in a union. Now it does, so `Entry val` means the same as if you write `val` on each type and each element.
@@ -25563,20 +25561,27 @@ actor Main
 
 `ponyc` no longer simplifies a viewpoint whose origin type parameter has unsatisfiable declared constraints or constraints that the compiler cannot prove satisfiable (undecided constraints). It also no longer drops a union or intersection member when dropping that member erases such a viewpoint origin.
 
-Previously, `ponyc` simplified viewpoints on a type parameter `U` with unsatisfiable or undecided constraints (for example, `U: (Key val & Boxed val)` where `Key` and `Boxed` are unrelated classes). It dropped the viewpoint from types such as `U->Foo iso^`, `U->Foo ref`, `U->Foo val`, and `U^->(Foo ref, Foo ref)`, and it dropped members carrying `U->` from unions such as `(U->Foo ref | Any val)` and the inferred union types of `if`/`else` expressions. As a result, `ponyc` accepted invalid automatic constructor recovery, invalid `val` uses of tuple elements viewed through an ephemeral origin, invalid intersection types such as `((U->Foo ref | Any val) & Foo val)`, and clashing inherited trait method signatures. `ponyc` now rejects those programs with a compile error.
+Previously, `ponyc` simplified viewpoints on a type parameter `U` with unsatisfiable or undecided constraints (for example, `U: (Key val & Boxed val)` where `Key` and `Boxed` are unrelated classes). It dropped the viewpoint from types such as `U->Foo iso^`, `U->Foo ref`, `U->Foo val`, and `U^->(Foo ref, Foo ref)`, and it dropped members carrying `U->` from unions such as `(U->Foo ref | Any val)` and the inferred union types of `if`/`else` expressions. As a result, `ponyc` accepted invalid automatic constructor recovery, invalid `val` uses of tuple elements viewed through an ephemeral origin, invalid intersection types such as `((U->Foo ref | Any val) & Foo val)`, and clashing inherited trait method signatures. `ponyc` now rejects those programs with a compile error. The exception is a value that goes to such a type when `ponyc` can tell that no type argument fits `U`, as with `U: (Key val & Boxed val)`. There is never such a value, so that still compiles.
 
-For example, the following methods previously compiled and now produce compile errors:
+For example, `ponyc` can't tell whether an `Impl val` is a `Grow2[U8] val`. The following method previously compiled and is now a compile error:
 
 ```pony
-class Key
-class Boxed
+class Wrap[R]
+
+interface Grow1[R]
+  fun g(): Grow1[Wrap[R]] ?
+
+interface Grow2[R]
+  fun g(): Grow2[Wrap[R]] ?
+
+class Impl
+  fun g(): Grow1[Wrap[U8]] ? => error
+
 class Foo
   new ref create() => None
 
 primitive P
-  fun auto_recover[U: (Key val & Boxed val)](): U->Foo ref => Foo
-  fun union_drop[U: (Key val & Boxed val)](): (U->Foo ref | Any val) => Foo
-  fun synth_union[U: (Key val & Boxed val)](
+  fun synth_union[U: (Impl val & Grow2[U8] val)](
     cond: Bool, u_foo: U->Foo ref, any_v: Any val)
   =>
     var x = if cond then u_foo else any_v end

@@ -321,6 +321,9 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
         a_type = ast_type(arg);
     }
 
+    if(!fits && !no_own_type)
+      fits = value_fits_by_constraints(opt, arg, a_type, target, &info);
+
     if(!fits)
     {
       errorframe_t frame = NULL;
@@ -346,7 +349,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
       ast_t* passed = ((consumed != NULL) && !consumed_target) ?
         alias(consumed, opt) : consumed;
 
-      if((passed != NULL) && is_subtype(passed, target, NULL, opt))
+      if((passed != NULL) && value_fits_type(opt, arg, passed, target, NULL))
         ast_error_frame(&info, arg, EPHEMERAL_CAP_HINT);
 
       if(passed != consumed)

@@ -5735,10 +5735,8 @@ TEST_F(SubTypeTest, ExactConstraintBetweenTypeParamsWithCapabilitySets)
   }
 }
 
-// These conversions are valid, because the type parameters must have the same
-// type argument. ponylang/ponyc#7983 tracks the same rejection for type
-// arguments.
-TEST_F(SubTypeTest, InterfaceOverTypeParamsWithOneTypeArgumentIsRejected)
+// The type parameters must have the same type argument.
+TEST_F(SubTypeTest, InterfaceOverTypeParamsWithOneTypeArgument)
 {
   const char* cases[][3] = {
     {"Z: C #read, Y: Z", "Put[Y]", "Put[Z]"},
@@ -5755,7 +5753,7 @@ TEST_F(SubTypeTest, InterfaceOverTypeParamsWithOneTypeArgumentIsRejected)
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    TEST_COMPILE(src.c_str());
   }
 }
 
@@ -5799,10 +5797,9 @@ TEST_F(SubTypeTest, InterfaceMethodGuardsWithSwappedTypeArguments)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// This program is valid: K's method for A <: Y fits I's method for A <: Z,
-// because Y's type argument has to be Z's. Cross-method guard coverage
-// (guard_conj_covered_by) doesn't use that yet (ponylang/ponyc#7983).
-TEST_F(SubTypeTest, InterfaceMethodGuardOnTypeParamAndItsBoundIsRejected)
+// K's method for A <: Y fits I's method for A <: Z, because Y's type argument
+// has to be Z's.
+TEST_F(SubTypeTest, InterfaceMethodGuardOnTypeParamAndItsBound)
 {
   const char* src =
     "class C\n"
@@ -5816,7 +5813,7 @@ TEST_F(SubTypeTest, InterfaceMethodGuardOnTypeParamAndItsBoundIsRejected)
     "  fun up[Z: C #read, Y: Z, A: C #read](k: K[Y, A] box): I[Z, A] box =>\n"
     "    k\n";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  TEST_COMPILE(src);
 }
 
 // A <: Y and A <: Z match the same types when Y: Z and Z: C #read, so within-
@@ -9184,9 +9181,9 @@ TEST_F(SubTypeTest, ThisInConstraintsThatReferToEachOther)
     "  fun box g[X: (I[this->S ref] box & K[X] box)](k: K[X] ref): Own ref =>\n"
     "    k\n";
 
-  const char* errs[] = {"function body isn't the result type",
-    "function body isn't the result type", NULL};
-  DO(test_expected_errors(src.c_str(), "expr", errs));
+  // The error is in f. No type is a K of itself, so nothing can call g.
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  DO(check_error_line(0, 14));
 }
 
 TEST_F(SubTypeTest, ThisInConstraintIntersectionNotSubInterface)

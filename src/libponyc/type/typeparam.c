@@ -8323,6 +8323,19 @@ bool typeparam_declared_alike(ast_t* a, ast_t* b)
   return (ta == NULL) && (tb == NULL);
 }
 
+ast_t* typeparam_plain_ref(ast_t* def, pass_opt_t* opt)
+{
+  BUILD(ref, def,
+    NODE(TK_TYPEPARAMREF,
+      ID(ast_name(ast_child(def)))
+      NONE
+      NONE));
+
+  ast_setdata(ref, def);
+  typeparam_set_cap(ref);
+  return ref;
+}
+
 bool typeparam_is_temporary(ast_t* def)
 {
   ast_t* top = def;

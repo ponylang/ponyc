@@ -38,6 +38,11 @@ static bool hash_typeparam(ast_t* ref, size_t* result, void* env)
 static const type_tree_hook_t typeparam_hook = {same_typeparam,
   hash_typeparam, NULL};
 
+bool type_same_apart_from_copies(ast_t* a, ast_t* b)
+{
+  return type_same_tree_hooked(a, b, &typeparam_hook);
+}
+
 static size_t type_pair_hash(type_pair_t* p)
 {
   return p->hash;
@@ -46,8 +51,8 @@ static size_t type_pair_hash(type_pair_t* p)
 static bool type_pair_cmp(type_pair_t* x, type_pair_t* y)
 {
   return (x->hash == y->hash) &&
-    type_same_tree_hooked(x->a, y->a, &typeparam_hook) &&
-    type_same_tree_hooked(x->b, y->b, &typeparam_hook);
+    type_same_apart_from_copies(x->a, y->a) &&
+    type_same_apart_from_copies(x->b, y->b);
 }
 
 static void type_pair_free(type_pair_t* p)

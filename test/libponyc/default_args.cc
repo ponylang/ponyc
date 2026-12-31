@@ -1152,9 +1152,9 @@ static std::string partial_program(const std::string& type,
 {
   return "primitive L\n"
     "  fun loc(l: SourceLoc = __loc): SourceLoc => l\n"
-    "class A\n"
+    "class A is N\n"
     "  fun f(l: SourceLoc = __loc): None => None\n"
-    "class B\n"
+    "class B is N\n"
     "  fun f(l: SourceLoc = L.loc()): None => None\n"
     "class C\n"
     "  fun f(l: SourceLoc): None => None\n"

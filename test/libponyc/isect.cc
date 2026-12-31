@@ -862,8 +862,8 @@ TEST_F(IsectTest, UnionInAConstraint)
     // The constraint of B leaves out D, and the one of A leaves out nothing.
     {"((C val | D val) & B)", "C val", true},
     {"((C val | D val) & A)", "C val", false},
-    // Nothing meets the constraint.
-    {"((D val | F val) & E val)", "C val", false}
+    // Nothing meets the constraint, so there is no value.
+    {"((D val | F val) & E val)", "C val", true}
   };
 
   for(const auto& c : cases)

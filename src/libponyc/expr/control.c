@@ -1157,7 +1157,9 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
     guard_rel_t address = ffi_void_star_param(target, type, value, opt);
 
     if((address == GUARD_REL_YES) ||
-      value_type_fits(type, target, false, errorf, opt))
+      value_type_fits(type, target, false, errorf, opt) ||
+      ((value != NULL) &&
+      value_fits_by_constraints(opt, value, type, target, errorf)))
       return true;
 
     if((address == GUARD_REL_INDETERMINATE) && (errorf != NULL))
@@ -1207,6 +1209,11 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
     ast_t* outside = type_at_outer(opt, type, value, outer);
     fits = (outside != NULL) &&
       value_type_fits(outside, target, bare, errorf, opt);
+
+    // The branch only runs if the conditions around it hold, so this checks the
+    // constraints at `value`, even if the value leaves an iftype.
+    if(!fits && (outside != NULL) && (value != NULL))
+      fits = value_fits_by_constraints(opt, value, outside, target, errorf);
 
     if(outside != type)
       ast_free_unattached(outside);
@@ -1851,6 +1858,41 @@ ast_t* consumed_value_type(pass_opt_t* opt, ast_t* value, ast_t* target)
   }
 }
 
+bool value_fits_by_constraints(pass_opt_t* opt, ast_t* value, ast_t* type,
+  ast_t* target, errorframe_t* errorf)
+{
+  // The notes for an iftype already name the branches that don't fit.
+  errorframe_t* notes = (iftype_of_value(value) != NULL) ? NULL : errorf;
+
+  switch(fits_by_constraints(type, target, value, notes, opt))
+  {
+    case GUARD_REL_YES:
+      if(errorf != NULL)
+        errorframe_discard(errorf);
+
+      return true;
+
+    case GUARD_REL_NO:
+      return false;
+
+    default:
+      if(errorf != NULL)
+        ast_error_frame(errorf, value, "ponyc can't tell whether the "
+          "constraints of the type parameters make %s a subtype of %s",
+          ast_print_type(type, opt->strtab),
+          ast_print_type(target, opt->strtab));
+
+      return false;
+  }
+}
+
+bool value_fits_type(pass_opt_t* opt, ast_t* value, ast_t* type,
+  ast_t* target, errorframe_t* errorf)
+{
+  return is_subtype(type, target, NULL, opt) ||
+    value_fits_by_constraints(opt, value, type, target, errorf);
+}
+
 void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
   errorframe_t* errorf)
 {
@@ -1860,7 +1902,7 @@ void suggest_consume(pass_opt_t* opt, ast_t* value, ast_t* target,
 
   ast_t* consumed = consumed_value_type(opt, value, target);
 
-  if((consumed != NULL) && is_subtype(consumed, target, NULL, opt))
+  if((consumed != NULL) && value_fits_type(opt, value, consumed, target, NULL))
     ast_error_frame(errorf, value, EPHEMERAL_CAP_HINT);
 
   ast_free_unattached(consumed);
@@ -1985,7 +2027,8 @@ control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
     return CONTROL_VALUE_FIT_ERROR;
   }
 
-  return CONTROL_VALUE_FIT_NO;
+  return value_fits_by_constraints(opt, value, *value_type, target, errorf) ?
+    CONTROL_VALUE_FIT_OK : CONTROL_VALUE_FIT_NO;
 }
 
 control_value_fit_t control_or_newref_fits(pass_opt_t* opt, ast_t* value,
@@ -4457,7 +4500,7 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
       control_value_fit_t fit_res = needs_narrow ?
         control_or_newref_fits(opt, body, &body_type, narrowed, type, false,
           &info) :
-        (is_subtype(body_type, narrowed, NULL, opt) ?
+        (value_fits_type(opt, body, body_type, narrowed, &info) ?
           CONTROL_VALUE_FIT_OK : CONTROL_VALUE_FIT_NO);
 
       if((fit_res == CONTROL_VALUE_FIT_OK) && !needs_narrow)

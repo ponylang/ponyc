@@ -5090,10 +5090,10 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitAnIntersectionConstraint)
     {"fun f[A: T #any, B: (A & C #any)](s: C ref): B => s", body},
     // A trait has subtypes that the constraint doesn't name.
     {"fun f[A: T ref, B: (A & T ref)](s: C ref): B => s", body},
-    // Nothing fits B.
-    {"fun f[A: T ref, B: (A & C ref & D ref)](s: C ref): B => s", body},
-    {"fun f[A: T ref, B: (A & C ref & JustD)](s: C ref): B => s", body},
-    {"fun f[A: T ref, B: (A & E ref & T ref)](s: E ref): B => s", body},
+    // Nothing fits B, so nothing can call f.
+    {"fun f[A: T ref, B: (A & C ref & D ref)](s: C ref): B => s", NULL},
+    {"fun f[A: T ref, B: (A & C ref & JustD)](s: C ref): B => s", NULL},
+    {"fun f[A: T ref, B: (A & E ref & T ref)](s: E ref): B => s", NULL},
     // A can be a type other than `E ref`.
     {"fun f[A: Any ref, B: (A & G[A] ref)](s: G[E ref] ref): B => s", body},
     // B is always a C ref, so the match and the cast always succeed.
@@ -5112,7 +5112,13 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitAnIntersectionConstraint)
     std::string src = std::string(union_constraint_types) + "  " + test[0] +
       "\n";
     SCOPED_TRACE(src);
-    TEST_ERRORS_1(src.c_str(), test[1]);
+
+    if(test[1] == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), test[1]);
+    }
   }
 }
 
