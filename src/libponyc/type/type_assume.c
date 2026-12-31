@@ -283,9 +283,11 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 
       if(!q_mod)
         return members_same(query, stored, caps);
+
+      // Modified-subject intersections encode subject position and arity in
+      // child order, matching subtype_cache fingerprinting.
     }
-    // fallthrough: modified-subject intersections encode subject position and
-    // arity in child order, matching subtype_cache fingerprinting.
+    // fallthrough
 
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
