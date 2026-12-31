@@ -142,7 +142,7 @@ primitive StarlightBackend is Backend
 
 primitive _StarlightLinks is LinkFormat
   fun link(name: String, tqfn: String): String =>
-    MkDocsLinkFormat.link(name, destination(slug(tqfn)))
+    MkDocsLinkFormat._link(name, destination(slug(tqfn)))
 
   fun destination(path: String): String =>
     path.clone() .> replace("~", "%")
@@ -161,19 +161,4 @@ primitive _StarlightLinks is LinkFormat
   fun slug(name: String): String =>
     // Each segment must work as a Markdown link, a literal glob pattern
     // and a URL. Escape the marker too so two names cannot share a page.
-    let hex = "0123456789ABCDEF"
-    let result = recover iso String(name.size()) end
-    for c in name.values() do
-      if _Route.safe(c) then
-        result.push(c)
-      else
-        result.push('~')
-        try
-          result.push(hex(c.usize() >> 4)?)
-          result.push(hex(c.usize() and 15)?)
-        else
-          _Unreachable()
-        end
-      end
-    end
-    consume result
+    _Route.slug(name)

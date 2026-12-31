@@ -58,11 +58,10 @@ primitive MkDocsBackend is Backend
       nav.append(".md\"\n")
 
       // Home page link
-      home_links.append("* [")
-      home_links.append(mod.qualified_name)
-      home_links.append("](")
-      home_links.append(mod_tqfn)
-      home_links.append(".md)\n")
+      home_links.append("* ")
+      home_links.append(MkDocsLinkFormat.link(
+        _MarkdownLabel(mod.qualified_name, false), mod_tqfn))
+      home_links.append("\n")
 
       // Build module page and entity nav entries
       let public_type_links = recover iso String(512) end

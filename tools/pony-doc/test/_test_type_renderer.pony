@@ -652,6 +652,9 @@ class \nodoc\ _TestMkDocsLinkFormatMethods is UnitTest
       doc.MkDocsLinkFormat.link("Array", "builtin-Array"),
       "[Array](builtin-Array.md)")
     h.assert_eq[String](
+      "[Apple](r%C3%A9colte%23%2523%29-Apple.md)",
+      doc.MkDocsLinkFormat.link("Apple", "récolte#%23)-Apple"))
+    h.assert_eq[String](
       doc.MkDocsLinkFormat.open_bracket(),
       "\\[")
     h.assert_eq[String](
