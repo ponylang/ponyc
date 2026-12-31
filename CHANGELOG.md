@@ -917,6 +917,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Choose how pony-doc documents external packages ([PR #9703](https://github.com/ponylang/ponyc/pull/9703))
 - Find types that match an interface without `is` in pony-lsp's Go to Implementation ([PR #9717](https://github.com/ponylang/ponyc/pull/9717))
 - Check fixed inputs in PonyTest properties ([PR #9718](https://github.com/ponylang/ponyc/pull/9718))
+- Find implementations of traits and interfaces in pony-doc ([PR #9727](https://github.com/ponylang/ponyc/pull/9727))
 
 ### Changed
 
