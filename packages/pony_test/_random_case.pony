@@ -5170,6 +5170,42 @@ class \nodoc\ iso _ChoiceSeqEqTest is UnitTest
       [_FloatChoice(nan, 0.0, 1.0); _IntChoice(1, 0, 10, 0)]
     h.assert_true(_ChoiceSeqEq(nan_seq, nan_seq2))
 
+class \nodoc\ iso _MutatorDrawsTest is UnitTest
+  fun name(): String => "mutator/draws"
+
+  fun apply(h: TestHelper) =>
+    _check(h, Randomness(42))
+
+    let recording = Randomness(42)
+    recording._start_recording()
+    _check(h, recording)
+
+    // A leftover one would prevent selection. A zero followed by a one
+    // would select the float and use the largest possible offset.
+    let replay = Randomness(42)
+    replay._replay([_FloatChoice(1, 0, 1)])
+    _check(h, replay)
+
+    let offset = Randomness(42)
+    offset._replay([_FloatChoice(0, 0, 1); _FloatChoice(1, 0, 1)])
+    _check(h, offset)
+
+  fun _check(h: TestHelper, rnd: Randomness ref) =>
+    let choices: Array[_Choice val] val = [_FloatChoice(0, -2, 2)]
+    let control = Randomness(42)
+    // A single choice always passes the selection threshold.
+    control.f64()
+    let expected: Array[_Choice val] val =
+      [_FloatChoice(control.f64(-1, 1), -2, 2)]
+
+    let actual = _ChoiceMutator(choices, rnd)
+    h.assert_true(_ChoiceSeqEq(expected, actual))
+    h.assert_eq[USize](0, rnd._consumed())
+    h.assert_false(rnd._replay_exhausted())
+    h.assert_eq[USize](0, rnd._choices_size())
+    rnd._reset()
+    h.assert_eq[U64](control.u64(), rnd.u64())
+
 class \nodoc\ iso _MutatorBoundsTest is UnitTest
   """
   Mutated values stay within the original choice bounds.

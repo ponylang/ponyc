@@ -418,7 +418,8 @@ class ref Randomness
       v
     end
 
-  fun _float_in_range(real: F64, min: F64, max: F64): F64 =>
+  fun ref _raw_float(min: F64, max: F64): F64 =>
+    let real = _random.real()
     let span = max - min
     if span.finite() then
       (real * span) + min
@@ -435,9 +436,9 @@ class ref Randomness
       if max > F64.max_value() then F64.max_value() else max end
     match \exhaustive\ _mode
     | _ModePlain =>
-      _float_in_range(_random.real(), cmin, cmax)
+      _raw_float(cmin, cmax)
     | _ModeRecording =>
-      let v = _float_in_range(_random.real(), cmin, cmax)
+      let v = _raw_float(cmin, cmax)
       _choices.push(_FloatChoice(v, cmin, cmax))
       v
     | _ModeReplaying =>
@@ -455,7 +456,7 @@ class ref Randomness
         end
       end
       _replay_exhausted_flag = true
-      let v = _float_in_range(_random.real(), cmin, cmax)
+      let v = _raw_float(cmin, cmax)
       _choices.push(_FloatChoice(v, cmin, cmax))
       v
     end
