@@ -72,11 +72,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[].filename' | python3 .ci-scripts/pr_changed_suites.py >> "$GITHUB_OUTPUT"
 
-  # maybe-build job: build the shared LLVM platform AT MOST ONCE, then the
-  # consumer jobs `needs:` it and pull. `--ensure` checks existence (no
-  # download) and HARD-fails the branch push, so a registry write problem
-  # surfaces here instead of leaving each consumer to cold-build. Non-fork only
-  # (the push needs `packages: write`); forks skip and consumers pull-or-build.
+  # Prepare LLVM once per platform. With --ensure, a failed cache push
+  # stops the build before each consumer builds LLVM again. Forks lack
+  # write access, so their consumers pull or build the libraries directly.
   maybe-build-ubuntu:
     needs: changes
     if: >-
@@ -98,6 +96,22 @@ jobs:
           LIBS_IMAGE: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
           LIBS_TAG: ${{ hashFiles('lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
         run: python3 .ci-scripts/libs-cache/pr_libs_cache.py --ensure --branch-cache --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
+
+  maybe-build-windows:
+    needs: changes
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.outputs.ponyc == 'true'
+    runs-on: windows-2025-vs2026
+    name: maybe-build libs (x86-64 Windows)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Ensure libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_TAG: ${{ hashFiles('lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+        run: python .ci-scripts/libs-cache/pr_libs_cache.py --ensure --branch-cache --platform windows-2025-vs2026 --tag $env:LIBS_TAG '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
 
   # ----- ponyc suite -----
 
@@ -176,6 +190,34 @@ jobs:
           done
           echo "::error::reask-activation skipped its check on every attempt"
           exit 1
+
+  ponyc-x86_64-windows:
+    needs: [changes, maybe-build-windows]
+    if: >-
+      !cancelled() &&
+      needs.changes.outputs.ponyc == 'true' &&
+      (needs.maybe-build-windows.result == 'success' ||
+       needs.maybe-build-windows.result == 'skipped')
+    runs-on: windows-2025-vs2026
+    defaults:
+      run:
+        shell: pwsh
+    name: 'ponyc: x86-64 Windows debug build'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Install LibreSSL
+        run: .\.ci-scripts\windows-install-libressl.ps1
+      - name: Build libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_TAG: ${{ hashFiles('lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+        run: |
+          python .ci-scripts/libs-cache/pr_libs_cache.py ${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }} --platform windows-2025-vs2026 --tag $env:LIBS_TAG '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
+      - name: Configure
+        run: cmake --preset windows-x86-64
+      - name: Build debug compiler and runtime
+        run: cmake --build --preset windows-x86-64-debug --parallel 4 --target ponyc
 
   # ----- pony-compiler suite -----
 
