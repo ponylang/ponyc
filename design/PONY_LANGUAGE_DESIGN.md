@@ -22,16 +22,16 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
 
 ## Topic Files
 
-- [Declarations, Expressions, Control Flow, Packages, and Privacy](language/expressions-and-control-flow.md): Platforms, compile-time errors, declarations (including sub-expression local scope), expressions (including `Bool`-valued conditions), loops, `try`, `with`, packages, privacy, identity, arithmetic, literals, evaluation order, return-position auto-consume, synthesized methods, and compiler-generated calls.
+- [Declarations, Expressions, Control Flow, Packages, and Privacy](language/expressions-and-control-flow.md): Platforms, compile-time errors, declarations (including sub-expression local scope), expressions (including `Bool`-valued conditions), `match` expressions (case failure-path variable state and pattern-capture scoping), loops, `try`, `with`, packages, privacy, identity, arithmetic, literals, evaluation order, return-position auto-consume, synthesized methods, and compiler-generated calls.
   - Principles: Platforms, Compile-time errors, Declarations, Expressions, Loops, Errors, `with` blocks, Packages, Privacy, Identity, Arithmetic.
-  - Implications: Literals, `Bool`-valued conditions, Loop expressions, Synthesized methods, Evaluation order, Return-position auto-consume, Value identity across static types, Try expressions, Compiler-generated calls.
+  - Implications: Literals, `Bool`-valued conditions, Loop expressions, Synthesized methods, Evaluation order, Return-position auto-consume, Value identity across static types, Try expressions, Match expressions, Compiler-generated calls.
 - [Traits, Interfaces, Default Arguments, and Type Aliases](language/traits-interfaces-and-aliases.md): Default arguments (including `where` and `update` named-argument agreement), transparent and recursive type aliases, traits, trait inheritance (including conflicting inherited methods with clause-set matching and numeric literals in trait default methods), interfaces, and `struct` trait default methods.
   - Principles: Default arguments, Type aliases, Traits, Interfaces.
   - Implications: Trait inheritance, Structs, Transparent type aliases and recursive transparent type aliases.
 - [Object Literals, Lambdas, and Partial Applications](language/objects-lambdas-and-partial-application.md): Object literals, object-literal identity, variable captures, object-literal fields, lambdas, bare lambda expressions and branch combination, object-literal and lambda errors, and partial applications.
   - Principles: Object literals, Lambdas.
   - Implications: Object literal identity, Object literal captures, Object literal fields, Object literal and lambda errors, Partial applications.
-- [Patterns, Matching, and Casting](language/patterns-matching-and-casting.md): Value patterns, runtime type descriptors, `match` fallthrough, static `match` exhaustiveness, and capability-safe `match` and `as`.
+- [Patterns, Matching, and Casting](language/patterns-matching-and-casting.md): Value patterns, runtime type descriptors, ephemeral `match` fallthrough, static `match` exhaustiveness, and capability-safe `match` and `as`.
   - Principles: Patterns.
   - Implications: Exhaustive match, Matching and casting.
 - [Subtyping and Recursive Types](language/subtyping-and-recursive-types.md): Subtyping and method lookup, method-kind subtyping (`be` and `fun`), static equivalence, union-to-concrete layout classification, written-type validation, normalized structural type agreement, interface and recursive-alias reflexivity, alpha-equivalence renaming, environment conditions, non-monotone check boundaries, open-world quantification, whole-program indeterminate subtyping, and finite recursive subtyping.
