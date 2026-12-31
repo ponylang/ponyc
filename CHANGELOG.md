@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Show type names and link labels when pony-doc has no destination ([PR #9714](https://github.com/ponylang/ponyc/pull/9714))
 - Accept each type whose values are all `Bool` ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
 - Accept a union of one primitive where a primitive is needed ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
 - Don't mutate a `for` with more than one iterator as an `and` ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
@@ -882,6 +883,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Added
 
+- Check API links in docstrings with pony-doc ([PR #9714](https://github.com/ponylang/ponyc/pull/9714))
 - Add `TokenIds.tk_dispatchthis` and `TokenIds.tk_dispatchthis_kept` to `pony_compiler` ([PR #9605](https://github.com/ponylang/ponyc/pull/9605))
 - Allow explicit concrete capabilities on type parameters and `val`/`box`/`tag` capabilities on bare types through aliases and type parameters ([PR #9140](https://github.com/ponylang/ponyc/pull/9140))
 - Let a method with extra default arguments count as the shorter method ([PR #9062](https://github.com/ponylang/ponyc/pull/9062))

@@ -1,3 +1,17 @@
+## Show type names and link labels when pony-doc has no destination
+
+A signature could link to a type that a `\nodoc\` annotation hid. A docstring could also link to a module that the program never imported. For example, the documentation for `Stdin` linked to the missing `term` page in Hello World. You now see the type name or link label as text when there is no page to visit.
+
+## Check API links in docstrings with pony-doc
+
+Use `--strict-links` to find missing pages before publishing. For example, run this command to check a library and link to the standard library.
+
+```sh
+pony-doc --strict-links --external link fruit
+```
+
+If a docstring links to a missing API page, pony-doc reports the declaration and destination and stops before writing output. It checks simple inline Markdown links to module indexes and to type pages for loaded modules. It does not check heading IDs or fetch URLs.
+
 ## Accept each type whose values are all `Bool`
 
 A condition, a `match` guard, the `has_next` of an iterator and the `eq` of a value pattern take any type whose values are all `Bool`s. `ponyc` rejected such a type in three cases.
