@@ -30,6 +30,9 @@ actor \nodoc\ Main is TestList
     // PageNames tests
     test(_TestPageNamesUnique)
     test(_TestPagesOfSimilarPackages)
+    test(_TestStarlight)
+    test(_TestStarlightPrivateMembers)
+    test(_TestStarlightWriteFailure)
 
     // EntityKind tests
     test(_TestEntityKindStrings)

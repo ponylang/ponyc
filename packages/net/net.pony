@@ -11,10 +11,10 @@ The net package covers TCP, UDP, and connected UDP.
 ## TCP
 
 To build a TCP application, you implement an actor that mixes in two
-traits: [`TCPConnectionActor`](/net/net-TCPConnectionActor/) (which wires up
+traits: [`TCPConnectionActor`](net-TCPConnectionActor.md) (which wires up
 the ASIO event plumbing) and a lifecycle event receiver
-([`ServerLifecycleEventReceiver`](/net/net-ServerLifecycleEventReceiver/) or
-[`ClientLifecycleEventReceiver`](/net/net-ClientLifecycleEventReceiver/)) that
+([`ServerLifecycleEventReceiver`](net-ServerLifecycleEventReceiver.md) or
+[`ClientLifecycleEventReceiver`](net-ClientLifecycleEventReceiver.md)) that
 delivers callbacks like `_on_received`, `_on_connected`, and `_on_closed`.
 
 ## Echo Server
@@ -78,8 +78,8 @@ actor Echoer is (TCPConnectionActor & ServerLifecycleEventReceiver)
 ```
 
 The listener actor implements
-[`TCPListenerActor`](/net/net-TCPListenerActor/). It owns a
-[`TCPListener`](/net/net-TCPListener/) and must provide `_listener()` to
+[`TCPListenerActor`](net-TCPListenerActor.md). It owns a
+[`TCPListener`](net-TCPListener.md) and must provide `_listener()` to
 return it. When a client connects, `_on_accept` is called with the raw file
 descriptor. You create and return a connection-handling actor from there.
 
@@ -125,7 +125,7 @@ Clients use `ClientLifecycleEventReceiver` instead of
 `ServerLifecycleEventReceiver`. The key difference is the connection lifecycle:
 clients get `_on_connecting` (called as connection attempts are in progress),
 `_on_connected` (ready for data), and `_on_connection_failure` (all attempts
-failed, with a [`ConnectionFailureReason`](/net/net-ConnectionFailureReason/)
+failed, with a [`ConnectionFailureReason`](net-ConnectionFailureReason.md)
 indicating the failure stage). Servers get `_on_started` (ready for data) and
 `_on_start_failure`.
 
@@ -157,7 +157,7 @@ fun ref _on_send_accepted(token: SendToken, data: (ByteSeq | ByteSeqIter)) =>
   _outstanding.set(token.id)
 ```
 
-[`SendToken`](/net/net-SendToken/) is an opaque value identifying the send
+[`SendToken`](net-SendToken.md) is an opaque value identifying the send
 operation. After `_on_send_accepted`, each accepted `send()` gets exactly one
 terminal callback: the token comes back to `_on_sent` once its bytes reach
 the OS, or to `_on_send_failed` if the connection closes first. Callbacks
@@ -171,7 +171,7 @@ each completion recurses for as long as the sends keep draining. Send from a
 behavior instead to break the nesting.
 
 The library does not queue data during backpressure. When `send()` returns
-[`SendErrorNotWriteable`](/net/net-SendErrorNotWriteable/), the application
+[`SendErrorNotWriteable`](net-SendErrorNotWriteable.md), the application
 decides what to do: queue, drop, or close. Use `_on_throttled` and
 `_on_unthrottled` to track backpressure state, or check `is_writeable()` before
 calling `send()`.
@@ -222,8 +222,8 @@ SSL is handled entirely inside `TCPConnection`. The handshake runs
 transparently after the TCP connection is established, and `_on_connected`
 (client) or `_on_started` (server) fires only after the handshake completes. If
 the handshake fails, clients get `_on_connection_failure` (with
-[`ConnectionFailedSSL`](/net/net-ConnectionFailedSSL/)) and servers get
-`_on_start_failure` (with [`StartFailedSSL`](/net/net-StartFailedSSL/)).
+[`ConnectionFailedSSL`](net-ConnectionFailedSSL.md)) and servers get
+`_on_start_failure` (with [`StartFailedSSL`](net-StartFailedSSL.md)).
 The rest of the application code (sending, receiving, closing) is identical
 to the non-SSL case.
 
@@ -276,19 +276,19 @@ actor MyStartTLSClient is (TCPConnectionActor & ClientLifecycleEventReceiver)
 ```
 
 `start_tls()` returns `None` when the handshake has been started, or a
-[`StartTLSError`](/net/net-StartTLSError/) if the upgrade cannot proceed. The
+[`StartTLSError`](net-StartTLSError.md) if the upgrade cannot proceed. The
 connection must be open, not already TLS, not muted, and have no buffered read
 data or pending writes. During the handshake, `send()` returns
 `SendErrorNotConnected`. When the handshake completes, `_on_tls_ready()` fires.
 If it fails, `_on_tls_failure` fires (with a
-[`TLSFailureReason`](/net/net-TLSFailureReason/) distinguishing
+[`TLSFailureReason`](net-TLSFailureReason.md) distinguishing
 authentication errors from protocol errors) followed by `_on_closed()`.
 
 ## Idle Timeout
 
 `idle_timeout()` sets a per-connection timer that fires when no data is sent
 or received for the configured duration. Idle timeout is disabled by default.
-The duration is an [`IdleTimeout`](/net/net-IdleTimeout/) value — a
+The duration is an [`IdleTimeout`](net-IdleTimeout.md) value — a
 constrained type that guarantees a millisecond value in the range 1 to
 18,446,744,073,709. Pass `None` to disable:
 
@@ -333,7 +333,7 @@ Client connections can hang indefinitely when SYN packets are black-holed or
 an SSL handshake stalls. The `connection_timeout` constructor parameter bounds
 the connect-to-ready phase — TCP Happy Eyeballs and (for SSL connections) the
 TLS handshake. If the timeout fires before `_on_connected`, the connection
-fails with [`ConnectionFailedTimeout`](/net/net-ConnectionFailedTimeout/).
+fails with [`ConnectionFailedTimeout`](net-ConnectionFailedTimeout.md).
 
 ```pony
 match MakeConnectionTimeout(5_000)
@@ -344,7 +344,7 @@ end
 ```
 
 Connection timeout is disabled by default (`None`). The duration is a
-[`ConnectionTimeout`](/net/net-ConnectionTimeout/) value — a constrained type
+[`ConnectionTimeout`](net-ConnectionTimeout.md) value — a constrained type
 with the same range as `IdleTimeout` (1 to 18,446,744,073,709 milliseconds).
 The timer is a one-shot: it either fires and fails the connection, or is
 cancelled when the connection becomes ready.
@@ -388,16 +388,16 @@ fun ref _on_timer(token: TimerToken) =>
   _tcp_connection.close()
 ```
 
-The duration is a [`TimerDuration`](/net/net-TimerDuration/) value — a
+The duration is a [`TimerDuration`](net-TimerDuration.md) value — a
 constrained type with the same range as `IdleTimeout` (1 to
 18,446,744,073,709 milliseconds). Only one timer can be active at a time;
 calling `set_timer()` while one is active returns
-[`SetTimerAlreadyActive`](/net/net-SetTimerAlreadyActive/). Cancel with
+[`SetTimerAlreadyActive`](net-SetTimerAlreadyActive.md). Cancel with
 `cancel_timer(token)` before setting a new one. The timer is cancelled by
 `hard_close()` but survives `close()`.
 
 Timers have two error paths. `set_timer()` returns a
-[`SetTimerError`](/net/net-SetTimerError/) synchronously when preconditions
+[`SetTimerError`](net-SetTimerError.md) synchronously when preconditions
 prevent the timer from being created. If `set_timer()` succeeded but the
 ASIO event subscription later fails (e.g. under kernel memory pressure),
 the timer is cancelled and `_on_timer_failure()` fires instead of
@@ -448,8 +448,8 @@ application must end that state: `unmute()` the connection or `close()` it.
 
 Under sustained inbound traffic, a single connection's read loop can monopolize
 the Pony scheduler. `_on_received` returns a
-[`ReadAction`](/net/net-ReadAction/) saying what the read loop should do next.
-Return [`YieldReading`](/net/net-YieldReading/) to stop after this message and
+[`ReadAction`](net-ReadAction.md) saying what the read loop should do next.
+Return [`YieldReading`](net-YieldReading.md) to stop after this message and
 give other actors a turn; reading resumes on its own in the next scheduler turn.
 
 ```pony
@@ -464,7 +464,7 @@ fun ref _on_received(data: Array[U8] iso): ReadAction =>
   KeepReading
 ```
 
-[`KeepReading`](/net/net-KeepReading/) is the default, so a receiver that
+[`KeepReading`](net-KeepReading.md) is the default, so a receiver that
 never overrides `_on_received` keeps reading. Any yield policy works — message
 count, byte threshold, time-based — because the decision is made per message.
 
@@ -477,7 +477,7 @@ turn like any other.
 ## Read Buffer Size
 
 The read buffer defaults to 16KB. To start with a different size, pass a
-[`ReadBufferSize`](/net/net-ReadBufferSize/) to the constructor:
+[`ReadBufferSize`](net-ReadBufferSize.md) to the constructor:
 
 ```pony
 match MakeReadBufferSize(512)
@@ -504,12 +504,12 @@ The `buffer_until()` method accepts `(BufferSize | Streaming)` where `Streaming`
 means "deliver all available data." The invariant chain is: `buffer_until <=
 read_buffer_min <= read_buffer_size`. Setting buffer_until above the buffer
 minimum returns
-[`BufferSizeAboveMinimum`](/net/net-BufferSizeAboveMinimum/) — raise the
+[`BufferSizeAboveMinimum`](net-BufferSizeAboveMinimum.md) — raise the
 minimum first, then set buffer_until. Resizing below the current buffer_until
 returns
-[`ReadBufferResizeBelowBufferSize`](/net/net-ReadBufferResizeBelowBufferSize/)
+[`ReadBufferResizeBelowBufferSize`](net-ReadBufferResizeBelowBufferSize.md)
 and resizing below the amount of unprocessed data in the buffer returns
-[`ReadBufferResizeBelowUsed`](/net/net-ReadBufferResizeBelowUsed/).
+[`ReadBufferResizeBelowUsed`](net-ReadBufferResizeBelowUsed.md).
 
 When the buffer is empty and larger than the minimum, it automatically shrinks
 back to the minimum size.
@@ -547,7 +547,7 @@ All setters return `U32` — 0 on success, or a non-zero errno on failure.
 Getters return `(U32, U32)` — (errno, value).
 
 **General-purpose access** is available via `getsockopt`/`setsockopt` and their
-`_u32` variants for any option in [`OSSockOpt`](/net/net-OSSockOpt/). For
+`_u32` variants for any option in [`OSSockOpt`](net-OSSockOpt.md). For
 commonly-tuned options, prefer the dedicated methods above.
 
 ```pony
@@ -561,7 +561,7 @@ fun ref _on_started() =>
 
 `TCPListener` accepts an optional `limit` parameter to cap the number of
 concurrent connections. The default limit is 100,000 connections
-([`DefaultMaxSpawn`](/net/net-DefaultMaxSpawn/)). Pass `None` to disable the
+([`DefaultMaxSpawn`](net-DefaultMaxSpawn.md)). Pass `None` to disable the
 limit entirely:
 
 ```pony
@@ -595,7 +595,7 @@ counting it, so there can be more open sockets than the limit.
 
 By default, connections are dual-stack (both IPv4 and IPv6). To restrict
 a client or listener to a specific protocol version, pass an
-[`IPVersion`](/net/net-IPVersion/) parameter:
+[`IPVersion`](net-IPVersion.md) parameter:
 
 ```pony
 // IPv4-only listener
@@ -607,9 +607,9 @@ _tcp_connection = TCPConnection.client(auth, "::1", "7669", "", this, this
   where ip_version = IP6)
 ```
 
-[`IP4`](/net/net-IP4/) restricts to IPv4 only,
-[`IP6`](/net/net-IP6/) restricts to IPv6 only, and
-[`DualStack`](/net/net-DualStack/) (the default) allows both. The same
+[`IP4`](net-IP4.md) restricts to IPv4 only,
+[`IP6`](net-IP6.md) restricts to IPv6 only, and
+[`DualStack`](net-DualStack.md) (the default) allows both. The same
 parameter works on `ssl_client`:
 
 ```pony
@@ -623,10 +623,10 @@ listener.
 
 ## UDP
 
-UDP follows the same class-in-actor split. [`UDPSocket`](/net/net-UDPSocket/)
+UDP follows the same class-in-actor split. [`UDPSocket`](net-UDPSocket.md)
 is a plain class that your actor holds and delegates to. Your actor implements
-[`UDPSocketActor`](/net/net-UDPSocketActor/) and
-[`UDPLifecycleEventReceiver`](/net/net-UDPLifecycleEventReceiver/).
+[`UDPSocketActor`](net-UDPSocketActor.md) and
+[`UDPLifecycleEventReceiver`](net-UDPLifecycleEventReceiver.md).
 
 ### UDP Echo Server
 
@@ -695,8 +695,8 @@ send fails.
 
 ### Read Yielding
 
-`_on_received` returns a [`ReadAction`](/net/net-ReadAction/), the same as
-TCP. Return [`YieldReading`](/net/net-YieldReading/) to stop after this
+`_on_received` returns a [`ReadAction`](net-ReadAction.md), the same as
+TCP. Return [`YieldReading`](net-YieldReading.md) to stop after this
 datagram and give other actors a turn. The read loop also yields after
 processing a buffer's worth of bytes or the per-turn datagram ceiling
 (256 by default), whichever comes first.
@@ -708,12 +708,15 @@ read loop is yielded may be dropped by the kernel.
 
 A connected UDP socket calls POSIX `connect()` on its file descriptor, which
 sets a default peer and tells the kernel to filter incoming datagrams by source
-address. Use [`ConnectedUDPSocket`](/net/net-ConnectedUDPSocket/) when a
+address. Use [`ConnectedUDPSocket`](net-ConnectedUDPSocket.md) when a
 socket talks to exactly one peer.
 
 Your actor implements
-[`ConnectedUDPSocketActor`](/net/net-ConnectedUDPSocketActor/) and
-[`ConnectedUDPLifecycleEventReceiver`](/net/net-ConnectedUDPLifecycleEventReceiver/).
+[`ConnectedUDPSocketActor`](net-ConnectedUDPSocketActor.md) and
+[`ConnectedUDPLifecycleEventReceiver`][udp-events].
+
+[udp-events]: net-ConnectedUDPLifecycleEventReceiver.md
+
 Initialization has three outcomes: bind failure, connect failure, or success.
 The peer is fixed at creation — there is no disconnect or reconnect.
 
@@ -745,7 +748,7 @@ actor MyClient
     KeepReading
 ```
 
-`send` returns a [`UDPSendResult`](/net/net-UDPSendResult/) — the same
+`send` returns a [`UDPSendResult`](net-UDPSendResult.md) — the same
 synchronous, all-or-nothing semantics as unconnected UDP's `send_to`, without
 the destination address.
 
@@ -755,25 +758,25 @@ Pony's object capability model governs authorization. Each operation
 requires a specific auth token, and tokens form a hierarchy — a more powerful
 token can create a less powerful one:
 
-- [`NetAuth`](/net/net-NetAuth/) (from `AmbientAuth`) — general network access
-- [`TCPAuth`](/net/net-TCPAuth/) (from `AmbientAuth` or `NetAuth`) — any TCP
+- [`NetAuth`](net-NetAuth.md) (from `AmbientAuth`) — general network access
+- [`TCPAuth`](net-TCPAuth.md) (from `AmbientAuth` or `NetAuth`) — any TCP
   operation
-- [`TCPListenAuth`](/net/net-TCPListenAuth/) (from `AmbientAuth`, `NetAuth`,
+- [`TCPListenAuth`](net-TCPListenAuth.md) (from `AmbientAuth`, `NetAuth`,
   or `TCPAuth`) — open a listener
-- [`TCPConnectAuth`](/net/net-TCPConnectAuth/) (from `AmbientAuth`, `NetAuth`,
+- [`TCPConnectAuth`](net-TCPConnectAuth.md) (from `AmbientAuth`, `NetAuth`,
   or `TCPAuth`) — open a client connection
-- [`TCPServerAuth`](/net/net-TCPServerAuth/) (from `AmbientAuth`, `NetAuth`,
+- [`TCPServerAuth`](net-TCPServerAuth.md) (from `AmbientAuth`, `NetAuth`,
   `TCPAuth`, or `TCPListenAuth`) — handle an accepted server connection
-- [`DNSAuth`](/net/net-DNSAuth/) (from `AmbientAuth` or `NetAuth`) — DNS
+- [`DNSAuth`](net-DNSAuth.md) (from `AmbientAuth` or `NetAuth`) — DNS
   resolution
-- [`UDPAuth`](/net/net-UDPAuth/) (from `AmbientAuth` or `NetAuth`) — bind a
+- [`UDPAuth`](net-UDPAuth.md) (from `AmbientAuth` or `NetAuth`) — bind a
   UDP socket
-- [`TCPBackendAuth`](/net/net-TCPBackendAuth/) (from `AmbientAuth`, `NetAuth`,
+- [`TCPBackendAuth`](net-TCPBackendAuth.md) (from `AmbientAuth`, `NetAuth`,
   or `TCPAuth`) — make a `TCPBackend`, such as `RuntimeBackend`
-- [`UDPBackendAuth`](/net/net-UDPBackendAuth/) (from `AmbientAuth`, `NetAuth`,
+- [`UDPBackendAuth`](net-UDPBackendAuth.md) (from `AmbientAuth`, `NetAuth`,
   or `UDPAuth`) — make a `UDPBackend` or a `ConnectedUDPBackend`, such as
   `UDPRuntimeBackend`
-- [`AsioBackendAuth`](/net/net-AsioBackendAuth/) (from `AmbientAuth`,
+- [`AsioBackendAuth`](net-AsioBackendAuth.md) (from `AmbientAuth`,
   `NetAuth`, `TCPAuth` or `UDPAuth`) — make an `AsioBackend`, such as
   `RuntimeAsio`
 
@@ -801,5 +804,5 @@ typical pattern: `Main` creates a `TCPListenAuth`, the listener creates a
 The `net/notifier` submodule provides an alternative callback-style API.
 Instead of implementing actor traits and delegating to a `TCPConnection` class,
 you hand a notifier object to a concrete actor and the actor calls you back.
-See the [notifier module](/net/notifier--index/) documentation for details.
+See the [notifier module](net-notifier--index.md) documentation for details.
 """

@@ -4,7 +4,7 @@ actor ConnectedUDPSocket
   is (net.ConnectedUDPSocketActor & net.ConnectedUDPLifecycleEventReceiver)
   """
   A connected UDP socket actor driven by a
-  [`ConnectedUDPSocketNotify`](/net/notifier-ConnectedUDPSocketNotify/).
+  [`ConnectedUDPSocketNotify`](net-notifier-ConnectedUDPSocketNotify.md).
 
   Wraps the net package's `ConnectedUDPSocket` class,
   `ConnectedUDPSocketActor` trait, and

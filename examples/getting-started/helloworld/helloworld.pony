@@ -1,3 +1,3 @@
 """
-Prints "Hello, world." to stdout.
+[Main.create](helloworld-Main.md#create) prints "Hello, world." to stdout.
 """

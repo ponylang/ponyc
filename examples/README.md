@@ -6,7 +6,7 @@ Each subdirectory is a self-contained Pony program demonstrating a different par
 
 ### [helloworld](getting-started/helloworld/)
 
-Prints "Hello, world." to the console. Shows the minimal structure of a Pony program: a `Main` actor with a `create` constructor that receives an `Env`. Start here if you're new to Pony.
+Prints "Hello, world." to the console. Shows the minimal structure of a Pony program: a `Main` actor with a `create` constructor that receives an `Env`. The example README shows how to follow the link from the module docstring to the constructor with `pony-doc --backend starlight`. Start here if you're new to Pony.
 
 ### [circle](getting-started/circle/)
 

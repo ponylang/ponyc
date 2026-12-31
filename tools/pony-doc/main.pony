@@ -15,7 +15,7 @@ actor Main
   """
   CLI entry point for pony-doc. Parses command-line arguments, compiles the
   target module, extracts the documentation IR, and generates output via
-  the selected backend (MkDocs or Info).
+  the selected backend (MkDocs, Starlight, or Info).
   """
   new create(env: Env) =>
     let cs =
@@ -30,7 +30,7 @@ actor Main
               where short' = 'o', default' = ".")?
             OptionSpec.string(
               "backend",
-              "Output backend: mkdocs or info"
+              "Output backend: mkdocs, starlight, or info"
               where short' = 'b', default' = "mkdocs")?
             OptionSpec.bool(
               "include-private",
@@ -85,11 +85,12 @@ actor Main
     let backend: Backend val =
       match backend_name
       | "mkdocs" => MkDocsBackend
+      | "starlight" => StarlightBackend
       | "info" => InfoBackend
       else
         env.err.print(
           "error: unknown backend '" + backend_name +
-            "' (expected 'mkdocs' or 'info')")
+            "' (expected 'mkdocs', 'starlight', or 'info')")
         env.exitcode(1)
         return
       end
@@ -118,6 +119,10 @@ actor Main
           env.out.print(
             "Documentation generated: " +
               output_dir_path + "/" + doc_program.name + ".info")
+        | "starlight" =>
+          env.out.print(
+            "Documentation generated in " +
+              output_dir_path + "/" + doc_program.name + "-starlight/")
         else
           env.out.print(
             "Documentation generated in " +

@@ -4,7 +4,7 @@ actor ClientTCPConnection is
   (net.TCPConnectionActor & net.ClientLifecycleEventReceiver)
   """
   A client TCP connection actor driven by a
-  [`ClientTCPConnectionNotify`](/net/notifier-ClientTCPConnectionNotify/).
+  [`ClientTCPConnectionNotify`](net-notifier-ClientTCPConnectionNotify.md).
 
   Wraps `TCPConnection` and `ClientLifecycleEventReceiver` into a single
   actor, forwarding lifecycle callbacks to the notifier you provide.

@@ -4,9 +4,9 @@ actor ServerTCPConnection is
   (net.TCPConnectionActor & net.ServerLifecycleEventReceiver)
   """
   A server-side TCP connection actor driven by a
-  [`ServerTCPConnectionNotify`](/net/notifier-ServerTCPConnectionNotify/).
+  [`ServerTCPConnectionNotify`](net-notifier-ServerTCPConnectionNotify.md).
 
-  Created by [`TCPListener`](/net/notifier-TCPListener/) when a client
+  Created by [`TCPListener`](net-notifier-TCPListener.md) when a client
   connects — there is no public constructor. Wraps `TCPConnection` and
   `ServerLifecycleEventReceiver`, forwarding lifecycle
   callbacks to the notifier returned by `TCPListenNotify.on_connected()`.

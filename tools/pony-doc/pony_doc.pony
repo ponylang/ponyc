@@ -35,6 +35,18 @@ number.
       logo.png
 ```
 
+*Starlight* (`--backend starlight`) writes an Astro project in
+`<program>-starlight/`. Run `npm install` there with Node.js 22.23.4 or
+later. Use `npm run dev` for a local preview or `npm run build` to write
+the site to `dist/`. Only the site build and preview need Node.js.
+
+Link to another type in a docstring with its Markdown filename, for example
+`[UnitTest.set_up](pony_test-UnitTest.md#set_up)`. Astro resolves links to
+pages in the site at build time. When you regenerate the project, `pony-doc`
+overwrites its configuration and current pages. It leaves old files on disk.
+Publish only `dist/`. Source pages show entire files, including private
+declarations.
+
 *Info* (`--backend info`) — writes a single GNU Info file readable by any
 Info viewer (Emacs, standalone `info`, `pinfo`):
 
