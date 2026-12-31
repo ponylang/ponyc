@@ -3571,11 +3571,11 @@ static ast_t* add_field_to_object(pass_opt_t* opt, ast_t* field,
 
 
 // Bring each trait or interface a literal provides directly to the expr pass,
-// so the signatures of the methods it provides are typed. Intersections and
-// aliases are flattened; the parents of the provided traits are not walked. A
-// trait whose check is running, such as the one the literal is written in,
-// is not entered again. Other types are skipped here and rejected in the
-// flatten pass.
+// so the signatures of the methods it provides are typed. Intersections,
+// aliases and viewpoints are flattened; the parents of the provided traits are
+// not walked. A trait whose check is running, such as the one the literal is
+// written in, is not entered again. Other types are skipped here and rejected
+// in the flatten pass.
 static bool catch_up_provided(pass_opt_t* opt, ast_t* type)
 {
   switch(ast_id(type))
@@ -3604,6 +3604,9 @@ static bool catch_up_provided(pass_opt_t* opt, ast_t* type)
       ast_free_unattached(unfolded);
       return ok;
     }
+
+    case TK_ARROW:
+      return catch_up_provided(opt, ast_childidx(type, 1));
 
     case TK_NOMINAL:
     {
