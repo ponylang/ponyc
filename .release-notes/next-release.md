@@ -16338,19 +16338,6 @@ fun x_of[A: Point](a: A, p: Point): U32 =>
   point.x
 ```
 
-- A condition has to be a `Bool`. Where `B: Bool`, the union of `B` and `Bool` isn't one:
-
-```pony
-// Before
-fun either[B: Bool](first: Bool, a: B, b: Bool): U8 =>
-  if (if first then a else b end) then 1 else 0 end
-
-// After
-fun either[B: Bool](first: Bool, a: B, b: Bool): U8 =>
-  let c: Bool = if first then a else b end
-  if c then 1 else 0 end
-```
-
 - You can't call a constructor through an alias for a union, or use a union as the type argument for a type parameter that needs a constructor. Use one of the types:
 
 ```pony
