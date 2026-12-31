@@ -40,7 +40,7 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
 - [Unions, Intersections, and Type Merging](language/unions-intersections-and-merging.md): Union and intersection subtyping, order-independent type merging, intersection normalization to disjunctive normal form (DNF), equivalent-tuple joining in unions, stated unions, unstated constructed unions, held-position ephemeral-member dropping, post-aliasing deduplication, and value-only union collapsing.
   - Principles: Union, intersection, and type merging.
   - Implications: Intersection normalization and type merging, Stated unions and value-only union collapsing.
-- [Compound Call Signatures](language/compound-call-signatures.md): Synthesized union and intersection call signatures, four-pass collapsing (narrowed type parameters and equivalent tuples), outer-union covering, and implications for `where` and `update` named-argument agreement, projected tuple-alternative candidate lists, expected-type same-shape capability collapsing, interface array-element extraction, automatic `recover iso` priority for qualifying array-type projected alternatives, callable structural-shape filtering, standalone reference-capability defaults on capability-set candidates, and contextual candidate collapsing.
+- [Compound Call Signatures](language/compound-call-signatures.md): Synthesized union and intersection call signatures, four-pass collapsing (narrowed type parameters and equivalent tuples), outer-union covering, and implications for `where` and `update` named-argument agreement, contextual parameter intersections, and bound-argument capture.
   - Principles: Compound-call signature synthesis and collapsing.
   - Implications: Compound calls and contextual candidates.
 - [Generics and Constraints](language/generics-and-constraints.md): Exact capability matching on type parameter constraints and `iftype` conditions, constructable constraints, `&` type constraints, generic invariance, upper bounds, definition-time checking, and `#any*`/`#send*` ephemeral type arguments.
@@ -48,7 +48,7 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
   - Implications: Ephemeral type arguments, Constructable constraints.
 - [Type Inference](language/type-inference.md): Default type arguments, local contextual type inference (projected tuple-alternative candidate lists, same-shape capability collapsing, arrays, interface array-element extraction, automatic `recover iso` priority for qualifying array-type projected alternatives, lambdas, callable structural-shape filtering, standalone reference-capability defaults on capability-set candidates, literals, and contextual candidate collapsing), call-site type-argument inference, and strict-then-loose call-site default type-argument resolution.
   - Principles: Default type arguments, contextual inference, and call-site inference.
-  - Implications: Type argument inference.
+  - Implications: Type argument inference, Contextual inference from expected types.
 - [`iftype` and Specializations](language/iftype-and-specializations.md): Four-valued `iftype` clause evaluation, constructive refutation, declaration-order specialization selection, `iftype` guard coverage (override matching and shadowing), `iftype` expressions, and branch-leaving type derivation (including shared post-capability deduplication).
   - Principles: `iftype` clauses and specializations, `iftype` expressions.
   - Implications: `iftype`.
