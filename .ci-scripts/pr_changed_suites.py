@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Classify a PR's changed files into the CI suites that must run.
 
-The merged `pr.yml` workflow runs four suites -- `ponyc`, `pony_compiler`,
-`tools`, and `ssl_backends` -- but most PRs touch only some of them. This is the
-home-grown paths-filter the `changes` job uses to decide which suites to start:
-it reads the PR's changed paths on stdin (one per line) and writes
-`<suite>=true|false` for each suite to stdout in `$GITHUB_OUTPUT`
-(`name=value`) format.
+The `changes` job in `pr.yml` uses this script to select suites. The script
+reads one JSON object per line from stdin. Each object describes one changed
+file with a `filename` and an optional `previous_filename`. A rename can affect
+suites at both paths, but counts only once toward the API cap. The script
+writes `<suite>=true|false` for each suite to stdout in `$GITHUB_OUTPUT` format.
 
 The rules are the suites' original `paths:` blocks, transcribed as plain
 prefix/suffix/exact tests -- no glob engine -- plus two deliberate departures
@@ -42,13 +41,13 @@ the union is exactly `tools` plus `pony_compiler`.)
 Editing `pr.yml` itself re-triggers every suite: each suite's original filter
 re-included its own workflow file, and now there is one shared file.
 
-An empty listing and a truncated listing both run every suite. An empty listing
-means the API failed (an outage, a transient error), not that nothing changed. A
-truncated listing (3000 files, the API cap) means changed files were dropped. In
-both cases, skipping suites risks a false green.
+An empty list can indicate an API failure. At the API limit of 3000 files,
+the list may be incomplete. In both cases the script selects every suite to
+avoid skipping a required check.
 
 Stdlib only; no pip install on any CI runner.
 """
+import json
 import sys
 
 FILES_API_CAP = 3000
@@ -116,13 +115,30 @@ def render(result):
                    for n, _ in SUITES)
 
 
+def checked_path(path):
+    if not isinstance(path, str) or not path:
+        raise ValueError("expected a nonempty filename")
+    return path
+
+
 def main():
-    paths = [line.strip() for line in sys.stdin if line.strip()]
-    if not paths:                                    # empty listing -> run all
+    paths = []
+    file_count = 0
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        paths.append(checked_path(record['filename']))
+        previous = record.get('previous_filename')
+        if previous is not None:
+            paths.append(checked_path(previous))
+        file_count += 1
+
+    if not file_count:
         print("warning: no changed files on stdin; "
               "running all suites.", file=sys.stderr)
         result = {n: True for n, _ in SUITES}
-    elif len(paths) >= FILES_API_CAP:                # truncated listing -> run all
+    elif file_count >= FILES_API_CAP:
         print(f"warning: changed-file list hit the API cap ({FILES_API_CAP}); "
               "running all suites.", file=sys.stderr)
         result = {n: True for n, _ in SUITES}
