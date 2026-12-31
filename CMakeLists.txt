@@ -1475,6 +1475,22 @@ else()
                 -DWORKDIR=${PONY_OUTPUT_DIR}
                 -P ${CMAKE_SOURCE_DIR}/cmake/RunSubtypeStack.cmake)
         set_tests_properties(subtype-stack PROPERTIES LABELS ci-core)
+
+        # Unlike subtype-stack, this has no room added for other C compilers and
+        # CPUs: 1 MB is the size that these checks have to fit in.
+        foreach(_shape class class-of-tuple class-of-union tuple union
+            union-constraint class-constraint isect-constraint)
+            add_test(NAME nested-type-stack-${_shape}
+                COMMAND ${CMAKE_COMMAND}
+                    -DPONYC_COMPILER=$<TARGET_FILE:ponyc-compiler>
+                    -DSHAPE=${_shape}
+                    -DSTACK_KB=1024
+                    -DWORKDIR=${PONY_OUTPUT_DIR}
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunNestedTypeStack.cmake)
+            set_tests_properties(nested-type-stack-${_shape}
+                PROPERTIES LABELS ci-core)
+            list(APPEND _nested_type_tests nested-type-stack-${_shape})
+        endforeach()
     endif()
 
     if(WIN32)
@@ -1695,11 +1711,11 @@ else()
             "ASAN_OPTIONS=string_prepend:${PONY_ASAN_DEFAULT_OPTIONS}:")
     endif()
 
-    # With `ctest -j`, only libponyc's tests overlap. Many of the others start
-    # several programs at once, measure time, or share files, so they all run
-    # alone.
+    # With `ctest -j`, only libponyc's tests and the nested-type-stack tests
+    # overlap. Many of the others start several programs at once, measure time,
+    # or share files, so they all run alone.
     get_property(_serial_tests DIRECTORY PROPERTY TESTS)
-    list(REMOVE_ITEM _serial_tests ${_libponyc_tests})
+    list(REMOVE_ITEM _serial_tests ${_libponyc_tests} ${_nested_type_tests})
     set_tests_properties(${_serial_tests} PROPERTIES RUN_SERIAL TRUE)
 
     # Binaries. ponyc, ponyc-compiler and ponylink are executable targets and

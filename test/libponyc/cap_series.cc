@@ -12293,3 +12293,65 @@ TEST_F(CapSeriesTest, ExplicitCapWithConstraintOverWorkLimit)
     "can't apply capability 'val' to type parameter 'A' because ponyc can't "
     "tell which capabilities its constraint allows");
 }
+
+// Aliases of nested Box types. The last one nests 2^count levels deep, because
+// each alias uses the one before it twice.
+static std::string nested_box_aliases(const char* name, int count)
+{
+  std::string src = std::string("type ") + name + "0[X] is Box[X]\n";
+
+  for(int i = 1; i <= count; i++)
+  {
+    std::string before = name + std::to_string(i - 1);
+    src += std::string("type ") + name + std::to_string(i) + "[X] is " +
+      before + "[" + before + "[X]]\n";
+  }
+
+  return src;
+}
+
+TEST_F(CapSeriesTest, ExplicitCapWithNestedClassesUpToDepthLimit)
+{
+  // The two Box types differ only in the innermost type argument, so no type is
+  // both of them, and `B` can only be a `U8 val`. ponyc has to get to the
+  // innermost type argument to know that.
+  auto src = [](int count)
+  {
+    std::string n = std::to_string(count);
+    return "class Box[X]\n" + nested_box_aliases("A", count) +
+      nested_box_aliases("V", count) +
+      "primitive P\n"
+      "  fun f[K: Any #any, B: ((Box[A" + n + "[(K, U8)]] ref & "
+        "Box[V" + n + "[(K, U8, U8)]] ref) | U8 val)](x: B val) => None\n";
+  };
+
+  TEST_COMPILE(src(9).c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(src(10).c_str(),
+    "can't apply capability 'val' to type parameter 'B' because ponyc can't "
+    "tell which capabilities its constraint allows");
+}
+
+TEST_F(CapSeriesTest, ExplicitCapWithNestedMembersUpToDepthLimit)
+{
+  auto src = [](int levels)
+  {
+    std::string type = "K";
+
+    for(int i = 0; i < levels; i++)
+      type = "(" + type + (((i % 2) == 0) ? " | None)" : " & Any)");
+
+    return "primitive P\n"
+      "  fun f[K: Any #share, B: " + type + "](x: B val) => None\n";
+  };
+
+  TEST_COMPILE(src(60).c_str());
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(src(1000).c_str(),
+    "can't apply capability 'val' to type parameter 'B' because ponyc can't "
+    "tell which capabilities its constraint allows");
+}
