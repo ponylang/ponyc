@@ -878,6 +878,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false errors for a `match` on a tuple element read through a consumed `iso` or `trn` ([PR #9687](https://github.com/ponylang/ponyc/pull/9687))
 - Fix compiler crash when a variable without a type gets no value ([PR #9685](https://github.com/ponylang/ponyc/pull/9685))
 - Fix a crash and slow compiles with deeply nested type aliases ([PR #9700](https://github.com/ponylang/ponyc/pull/9700))
+- Include license texts in ponyc archives ([PR #9701](https://github.com/ponylang/ponyc/pull/9701))
 
 ### Added
 
