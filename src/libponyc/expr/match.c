@@ -996,22 +996,14 @@ static ast_t* case_covered_type(pass_opt_t* opt, ast_t* the_case,
 // The work that one match can spend on finding what its cases leave, all of its
 // cases together. A copy of a type costs its AST nodes. A subtype check of two
 // types costs the product of the numbers of types in them, at every depth and
-// with the type arguments, and more with an interface: see METHOD_WORK. A check whether they are the same tree costs the
-// number of types in one. When the work is spent, the match type and the
-// patterns count as whole for the rest of the match, unless the cases together
-// take all of one. So code generation can report a case as an error although no
-// value reaches it.
+// with the type arguments, and more with an interface: see METHOD_WORK. A check
+// whether they are the same tree costs the number of types in one. When the
+// work is spent, the match type counts as whole for the rest of the match,
+// unless the cases together take all of it.
 //
-// For example, take a match on a tuple whose elements have two types each,
-// without type arguments. Some cases each test two elements that no other case
-// tests, one tests only the first element, and the last is unsafe and tests all
-// elements. With six pairs, so 13 elements, this is enough. With seven pairs,
-// so 15 elements, it isn't.
-//
-// The match-exhaustive-after-too-many-combinations and
-// denied-capture-after-too-many-combinations cases in
-// fpt-match-patterns-and-exhaustive must need more work than this, or they
-// don't test what happens when the work is spent.
+// The match-exhaustive-after-too-many-combinations case in
+// fpt-match-patterns-and-exhaustive must need more work than this, or it
+// doesn't test what happens when the work is spent.
 #define MAX_MATCH_WORK 2000000
 
 // The work of comparing a type with one method of an interface. Such a check
@@ -1048,7 +1040,8 @@ static int compare_members(const void* a, const void* b)
 
 // Puts the members of each union and intersection in `type` in an order that
 // doesn't depend on the order in which they are written. The work depends on
-// the order, and the written order must not decide whether a program compiles.
+// the order, so without this the written order would decide whether the work
+// runs out.
 static void order_members(ast_t* type, pass_opt_t* opt)
 {
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
@@ -1309,24 +1302,15 @@ void match_left_take(match_left_t* left, ast_t* the_case, ast_t* expr_type,
     ast_add(left->taken, type);
 }
 
-// A union that has a copy of `type`, or has no members when the cases take all
-// of it. `type` is as split_type needs it.
-static ast_t* whole_unless_taken(match_left_t* left, ast_t* type,
-  pass_opt_t* opt)
-{
-  ast_t* result = ast_from(type, TK_UNIONTYPE);
-
-  if(!is_subtype_ignore_cap(type, left->taken, NULL, opt))
-    ast_append(result, ast_dup(type));
-
-  return result;
-}
-
-// Sets left->parts when no work is left.
+// Sets left->parts when no work is left: the whole match type, or no members
+// when the cases take all of it.
 static void set_whole_parts(match_left_t* left, pass_opt_t* opt)
 {
   ast_free_unattached(left->parts);
-  left->parts = whole_unless_taken(left, left->whole, opt);
+  left->parts = ast_from(left->whole, TK_UNIONTYPE);
+
+  if(!is_subtype_ignore_cap(left->whole, left->taken, NULL, opt))
+    ast_append(left->parts, ast_dup(left->whole));
 }
 
 // Brings left->parts up to date with the types that the cases take.
@@ -1358,186 +1342,12 @@ static void update_parts(match_left_t* left, pass_opt_t* opt)
     set_whole_parts(left, opt);
 }
 
-// Removes from the unions in `type`, at every depth, the members whose Bool
-// isn't the literal that `value` has at the same place. Returns false when no
-// value of `type` is left. `value` is from case_value_type.
-static bool keep_literal_bool(ast_t* type, ast_t* value)
-{
-  if(ast_id(type) == TK_UNIONTYPE)
-  {
-    ast_t* next;
-
-    for(ast_t* child = ast_child(type); child != NULL; child = next)
-    {
-      next = ast_sibling(child);
-
-      if(!keep_literal_bool(child, value))
-        ast_remove(child);
-    }
-
-    return ast_child(type) != NULL;
-  }
-
-  if((ast_id(type) == TK_TUPLETYPE) && (ast_id(value) == TK_TUPLETYPE) &&
-    (ast_childcount(type) == ast_childcount(value)))
-  {
-    ast_t* v = ast_child(value);
-
-    for(ast_t* t = ast_child(type); t != NULL; t = ast_sibling(t))
-    {
-      if(!keep_literal_bool(t, v))
-        return false;
-
-      v = ast_sibling(v);
-    }
-
-    return true;
-  }
-
-  return ((ast_id(type) != TK_BOOL_TRUE) || (ast_id(value) != TK_BOOL_FALSE))
-    && ((ast_id(type) != TK_BOOL_FALSE) || (ast_id(value) != TK_BOOL_TRUE));
-}
-
 ast_t* match_left_type(match_left_t* left, pass_opt_t* opt)
 {
   update_parts(left, opt);
   ast_t* type = ast_dup(left->parts);
   restore_bool_in_type(type);
   return type;
-}
-
-// The primitive `type` with the capability with which its eq takes it, or a
-// union of these when several members of `param_type`, the type of eq's
-// parameter, take it.
-static ast_t* type_as_taken(ast_t* type, ast_t* param_type, pass_opt_t* opt)
-{
-  ast_t* param = expand_bool_in_type(param_type);
-  ast_t* result = ast_from(type, TK_UNIONTYPE);
-  bool several = ast_id(param) == TK_UNIONTYPE;
-
-  for(ast_t* member = several ? ast_child(param) : param; member != NULL;
-    member = ast_sibling(member))
-  {
-    if(!is_subtype_ignore_cap(type, member, NULL, opt))
-      continue;
-
-    // The members of an intersection all have the same capability.
-    ast_t* part = member;
-
-    while(ast_id(part) == TK_ISECTTYPE)
-      part = ast_child(part);
-
-    ast_append(result, replace_cap_and_ephemeral(type, type_cap(part),
-      type_eph(part)));
-  }
-
-  // Without a member, no value would be left for the pattern.
-  pony_assert(ast_child(result) != NULL);
-  ast_free_unattached(param);
-  return without_union(result);
-}
-
-// `pattern_type`, the type of a case, with the type of the primitive itself for
-// each primitive in `case_expr` that matches on type alone. In `pattern_type`,
-// such a primitive has the type that its eq takes, which can have other values.
-// `expr_type` is the type of `case_expr`.
-static ast_t* pattern_own_type(ast_t* case_expr, ast_t* expr_type,
-  ast_t* pattern_type, pass_opt_t* opt)
-{
-  case_expr = pattern_value(case_expr);
-
-  if((ast_id(case_expr) != TK_TUPLE) || (ast_id(expr_type) != TK_TUPLETYPE) ||
-    (ast_id(pattern_type) != TK_TUPLETYPE))
-  {
-    // A capture whose type is a primitive has the same type either way.
-    return takes_identity_primitive(expr_type, pattern_type, opt) ?
-      type_as_taken(expr_type, pattern_type, opt) : ast_dup(pattern_type);
-  }
-
-  ast_t* result = ast_from(pattern_type, TK_TUPLETYPE);
-  ast_t* e = ast_child(expr_type);
-  ast_t* p = ast_child(pattern_type);
-
-  for(ast_t* c = ast_child(case_expr); c != NULL; c = ast_sibling(c))
-  {
-    ast_append(result, pattern_own_type(c, e, p, opt));
-    e = ast_sibling(e);
-    p = ast_sibling(p);
-  }
-
-  return result;
-}
-
-// Whether a part of `case_expr` is a primitive whose eq compares identity, but
-// never takes the primitive, so that the case takes no value. The types are as
-// in pattern_own_type.
-static bool takes_no_value(ast_t* case_expr, ast_t* expr_type,
-  ast_t* pattern_type, pass_opt_t* opt)
-{
-  case_expr = pattern_value(case_expr);
-
-  // For a capture, the two types are the same, so they overlap.
-  if((ast_id(case_expr) != TK_TUPLE) || (ast_id(expr_type) != TK_TUPLETYPE) ||
-    (ast_id(pattern_type) != TK_TUPLETYPE))
-    return is_identity_primitive(opt, expr_type, false) &&
-      (could_overlap(expr_type, pattern_type, opt) == OVERLAP_NO);
-
-  ast_t* e = ast_child(expr_type);
-  ast_t* p = ast_child(pattern_type);
-
-  for(ast_t* c = ast_child(case_expr); c != NULL; c = ast_sibling(c))
-  {
-    if(takes_no_value(c, e, p, opt))
-      return true;
-
-    e = ast_sibling(e);
-    p = ast_sibling(p);
-  }
-
-  return false;
-}
-
-ast_t* match_left_pattern_type(match_left_t* left, ast_t* case_expr,
-  ast_t* expr_type, ast_t* pattern_type, ast_t** match_type, pass_opt_t* opt)
-{
-  if(takes_no_value(case_expr, expr_type, pattern_type, opt))
-  {
-    *match_type = match_left_type(left, opt);
-    return ast_from(pattern_type, TK_UNIONTYPE);
-  }
-
-  ast_t* own_type = pattern_own_type(case_expr, expr_type, pattern_type, opt);
-  ast_t* type = case_value_type(case_expr, own_type);
-  ast_free_unattached(own_type);
-  order_members(type, opt);
-
-  update_parts(left, opt);
-  ast_t* out = ast_from(type, TK_UNIONTYPE);
-
-  if(left->work > 0)
-  {
-    split_type(&left->work, type, left->taken, NULL, out, opt);
-
-    // The caller compares the two types.
-    spend(&left->work, ast_nodecount(left->parts));
-    spend(&left->work, comparison_work(left->parts, out));
-
-    if(left->work == 0)
-      set_whole_parts(left, opt);
-  }
-
-  if(left->work == 0)
-  {
-    ast_free_unattached(out);
-    out = whole_unless_taken(left, type, opt);
-  }
-
-  *match_type = ast_dup(left->parts);
-  keep_literal_bool(*match_type, type);
-  restore_bool_in_type(*match_type);
-  ast_free_unattached(type);
-  restore_bool_in_type(out);
-  return out;
 }
 
 /**
@@ -2919,108 +2729,6 @@ static ast_t* project_isect_tuple_elem(pass_opt_t* opt, ast_t* isect,
   return proj;
 }
 
-static bool is_safe_sentinel_primitive(ast_t* type, pass_opt_t* opt)
-{
-  if((ast_id(type) != TK_NOMINAL) || cap_series_ends_in_view(type) ||
-    (type_cap(type) != TK_VAL))
-    return false;
-
-  if(is_none(type))
-    return true;
-
-  ast_t* def = (ast_t*)ast_data(type);
-
-  if((def == NULL) || (ast_id(def) != TK_PRIMITIVE))
-    return false;
-
-  AST_GET_CHILDREN(def, id, typeparams, cap, provides, members);
-
-  if(ast_id(provides) != TK_NONE)
-    return false;
-
-  const char* eq_name = stringtab(opt->strtab, "eq");
-  const char* ne_name = stringtab(opt->strtab, "ne");
-
-  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-  {
-    switch(ast_id(m))
-    {
-      case TK_FUN:
-      {
-        const char* name = ast_name(ast_childidx(m, 1));
-
-        if(!ast_checkflag(m, AST_FLAG_SYNTHESIZED) ||
-          ((name != eq_name) && (name != ne_name)) ||
-          type_contains_thistype(m))
-          return false;
-
-        break;
-      }
-
-      case TK_BE:
-      case TK_METHODGROUP:
-        return false;
-
-      default: {}
-    }
-  }
-
-  return true;
-}
-
-static bool operand_has_ephemeral_same_typeparam(ast_t* operand,
-  ast_t* capture_tp, pass_opt_t* opt)
-{
-  if(ast_id(operand) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(operand);
-
-    if(unfolded == NULL)
-      return false;
-
-    bool result = operand_has_ephemeral_same_typeparam(unfolded,
-      capture_tp, opt);
-    ast_free_unattached(unfolded);
-    return result;
-  }
-
-  if(ast_id(operand) == TK_UNIONTYPE)
-  {
-    for(ast_t* child = ast_child(operand); child != NULL;
-      child = ast_sibling(child))
-    {
-      if(operand_has_ephemeral_same_typeparam(child, capture_tp, opt))
-        return true;
-    }
-
-    return false;
-  }
-
-  if(ast_id(operand) == TK_ISECTTYPE)
-  {
-    if(!type_is_ephemeral(operand, opt))
-      return false;
-
-    for(ast_t* child = ast_child(operand); child != NULL;
-      child = ast_sibling(child))
-    {
-      if(operand_has_ephemeral_same_typeparam(child, capture_tp, opt))
-        return true;
-    }
-
-    return false;
-  }
-
-  if(ast_id(operand) == TK_TYPEPARAMREF)
-  {
-    return (typeparam_root((ast_t*)ast_data(operand)) ==
-      typeparam_root((ast_t*)ast_data(capture_tp))) &&
-      type_is_ephemeral(operand, opt);
-  }
-
-  return false;
-}
-
 // Whether `operand` and `capture` are the same type parameter, with #send* or
 // #any*, and the operand is ephemeral for each type argument that gives the
 // capture an unaliased `iso`/`trn` (for `match`) or `iso^`/`trn^` (for `as`).
@@ -3128,16 +2836,15 @@ static bool exempts_later(capcheck_t r, overlap_t overlap, bool* earlier)
 }
 
 static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
-  ast_t* capture_type, ast_t* root_match_type, bool is_as);
+  ast_t* capture_type, bool is_as);
 
-static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,
-  ast_t* match_type, ast_t* capture_type, ast_t* root_match_type,
-  bool is_as);
+static capcheck_t capture_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
+  ast_t* capture_type, bool is_as);
 
 // The capability part of operand_ephemeral_cap, for an operand and capture
 // that may share a value.
 static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
-  ast_t* match_type, ast_t* capture_type, ast_t* root_match_type, bool is_as)
+  ast_t* match_type, ast_t* capture_type, bool is_as)
 {
   if(ast_id(capture_type) == TK_ISECTTYPE)
   {
@@ -3147,7 +2854,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
       (child != NULL) && (acc != CAPCHECK_FAIL); child = ast_sibling(child))
     {
       acc = capcheck_all(acc, capture_ephemeral_cap(opt, match_type,
-        child, match_type, is_as));
+        child, is_as));
     }
 
     return acc;
@@ -3168,7 +2875,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
       while((mc != NULL) && (cc != NULL))
       {
         capcheck_t r = capcheck_under(capture_ephemeral_cap(opt, mc,
-          cc, mc, is_as), earlier);
+          cc, is_as), earlier);
         acc = capcheck_all(acc, r);
 
         if(acc == CAPCHECK_FAIL)
@@ -3238,7 +2945,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
           if(capture_needs_ephemeral(cc, is_as, opt))
             r = CAPCHECK_FAIL;
         } else {
-          r = capcheck_under(capture_ephemeral_cap(opt, proj, cc, proj,
+          r = capcheck_under(capture_ephemeral_cap(opt, proj, cc,
             is_as), earlier);
 
           // As above, the test runs only when this position's own check
@@ -3286,7 +2993,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
       (child != NULL) && (acc != CAPCHECK_FAIL); child = ast_sibling(child))
     {
       acc = capcheck_all(acc, capture_ephemeral_cap(opt, match_type, child,
-        match_type, is_as));
+        is_as));
     }
 
     return acc;
@@ -3295,23 +3002,8 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
   if(star_operand_allows_capture(match_type, capture_type, is_as))
     return CAPCHECK_PASS;
 
-  if(type_has_non_ephemeral_tracking_cap(match_type, opt))
-    return CAPCHECK_FAIL;
-
-  // Temporary compatibility carve-out for unconstrained type-parameter matches
-  // with stateless sentinel primitives (None, or a val primitive with no
-  // provides and only synthesized eq/ne), such as (A^ | None) captured as A.
-  // Preserves existing stdlib patterns (#7394, #3952) while still requiring an
-  // ephemeral arm for A itself.
-  if((ast_id(capture_type) == TK_TYPEPARAMREF) &&
-    !cap_series_ends_in_view(capture_type) &&
-    is_safe_sentinel_primitive(match_type, opt) &&
-    typeparam_bound_allows_any_type(typeparam_constraint(capture_type)) &&
-    operand_has_ephemeral_same_typeparam(root_match_type, capture_type, opt))
-    return CAPCHECK_PASS;
-
-  // Any remaining non-ephemeral operand that is not disjoint from the capture
-  // cannot satisfy a capture requiring an ephemeral operand.
+  // A non-ephemeral operand that is not disjoint from the capture cannot
+  // satisfy a capture requiring an ephemeral operand.
   return CAPCHECK_FAIL;
 }
 
@@ -3324,7 +3016,7 @@ static capcheck_t operand_ephemeral_cap_overlapping(pass_opt_t* opt,
 // box->A with A: (C iso | None) is a C tag or a None. In (A | C tag), the C tag
 // takes the C tag, and A takes the None.
 static capcheck_t bound_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
-  ast_t* capture_type, ast_t* root_match_type, capcheck_t whole, bool is_as)
+  ast_t* capture_type, capcheck_t whole, bool is_as)
 {
   bool limited = false;
   ast_t* bound = matchtype_bound(match_type, &limited, opt);
@@ -3333,7 +3025,7 @@ static capcheck_t bound_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
     return capcheck_under(whole, limited);
 
   capcheck_t result = capture_ephemeral_cap(opt, bound, capture_type,
-    root_match_type, is_as);
+    is_as);
   ast_free_unattached(bound);
   return (result == CAPCHECK_FAIL) ? whole : result;
 }
@@ -3363,17 +3055,14 @@ static bool only_nominals(ast_t* type)
 // This doesn't compare the capabilities of a member that needs no ephemeral
 // operand. The match check that runs before the ephemeral check does. It denies
 // an A captured as B with [A: (Y val | Y ref), B: (A | X iso)], because a Y val
-// could be captured as a Y ref. But it leaves a bound that allows any type to
-// the type arguments: with [B: (#read | X iso)] and a Y val captured as B, B
-// can be Y ref. Such a bound keeps `whole`.
+// could be captured as a Y ref.
 static capcheck_t split_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   ast_t* capture_type, capcheck_t whole, bool is_as)
 {
   ast_t* param = viewpoint_right_end(capture_type);
 
   // The members of a type parameter can't be split again, so this ends.
-  if(!only_nominals(match_type) || (ast_id(param) != TK_TYPEPARAMREF) ||
-    typeparam_bound_allows_any_type(param))
+  if(!only_nominals(match_type) || (ast_id(param) != TK_TYPEPARAMREF))
     return whole;
 
   ast_t* captures;
@@ -3391,20 +3080,18 @@ static capcheck_t split_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
     capture = ast_sibling(capture))
   {
     acc = capcheck_all(acc, capture_ephemeral_cap(opt, match_type, capture,
-      match_type, is_as));
+      is_as));
   }
 
   ast_free_unattached(captures);
   return acc;
 }
 
-// `root_match_type` is the operand, or the part of it that a nested check
-// started from, such as a tuple element. `match_type` is that type, a union
-// member of it after unfolding aliases, a type from the bound of a type
-// parameter in it or, for a tuple, one combination of the types in its
-// elements.
+// `match_type` is the operand or a part of it: a tuple element, a member of a
+// union after unfolding aliases, a type from the bound of a type parameter or,
+// for a tuple, one combination of the types in its elements.
 static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
-  ast_t* capture_type, ast_t* root_match_type, bool is_as)
+  ast_t* capture_type, bool is_as)
 {
   if(ast_id(match_type) == TK_TYPEALIASREF)
   {
@@ -3414,7 +3101,7 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
       return CAPCHECK_FAIL;
 
     capcheck_t result = operand_ephemeral_cap(opt, unfolded, capture_type,
-      root_match_type, is_as);
+      is_as);
     ast_free_unattached(unfolded);
     return result;
   }
@@ -3427,7 +3114,7 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
       (child != NULL) && (acc != CAPCHECK_FAIL); child = ast_sibling(child))
     {
       acc = capcheck_all(acc, operand_ephemeral_cap(opt, child, capture_type,
-        root_match_type, is_as));
+        is_as));
     }
 
     return acc;
@@ -3442,14 +3129,13 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
     return CAPCHECK_PASS;
 
   capcheck_t result = capcheck_under(operand_ephemeral_cap_overlapping(opt,
-    match_type, capture_type, root_match_type, is_as),
+    match_type, capture_type, is_as),
     overlap == OVERLAP_INDETERMINATE);
 
   if(result == CAPCHECK_PASS)
     return result;
 
-  result = bound_ephemeral_cap(opt, match_type, capture_type, root_match_type,
-    result, is_as);
+  result = bound_ephemeral_cap(opt, match_type, capture_type, result, is_as);
 
   if(result == CAPCHECK_PASS)
     return result;
@@ -3457,19 +3143,12 @@ static capcheck_t operand_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   return split_ephemeral_cap(opt, match_type, capture_type, result, is_as);
 }
 
-typedef struct ephemeral_check_t
-{
-  ast_t* root_match_type;
-  bool is_as;
-} ephemeral_check_t;
-
 static member_check_t check_ephemeral_member(ast_t* operand, ast_t* member,
   void* arg, pass_opt_t* opt)
 {
-  ephemeral_check_t* e = (ephemeral_check_t*)arg;
+  bool is_as = *(bool*)arg;
 
-  switch(capture_ephemeral_cap(opt, operand, member, e->root_match_type,
-    e->is_as))
+  switch(capture_ephemeral_cap(opt, operand, member, is_as))
   {
     case CAPCHECK_PASS: return MEMBER_PASS;
     case CAPCHECK_FAIL: return MEMBER_FAIL;
@@ -3496,11 +3175,11 @@ static member_check_t check_ephemeral_member(ast_t* operand, ast_t* member,
 // parameter, or a viewpoint on one, that doesn't pass as a whole is checked by
 // its bound (see bound_ephemeral_cap).
 //
-// The caller writes out the aliases of unions in `captures`. `root_match_type`
-// is as operand_ephemeral_cap takes it. If `failed` isn't NULL, a failure sets
-// it to a member of `captures` that doesn't pass and isn't covered.
+// The caller writes out the aliases of unions in `captures`. If `failed` isn't
+// NULL, a failure sets it to a member of `captures` that doesn't pass and isn't
+// covered.
 static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
-  ast_t* captures, ast_t* root_match_type, bool is_as, ast_t** failed)
+  ast_t* captures, bool is_as, ast_t** failed)
 {
   if(ast_id(match_type) == TK_TYPEALIASREF)
   {
@@ -3510,7 +3189,7 @@ static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
       return CAPCHECK_FAIL;
 
     capcheck_t result = union_ephemeral_cap(opt, unfolded, captures,
-      root_match_type, is_as, failed);
+      is_as, failed);
     ast_free_unattached(unfolded);
     return result;
   }
@@ -3523,15 +3202,14 @@ static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
       (child != NULL) && (acc != CAPCHECK_FAIL); child = ast_sibling(child))
     {
       acc = capcheck_all(acc, union_ephemeral_cap(opt, child, captures,
-        root_match_type, is_as, failed));
+        is_as, failed));
     }
 
     return acc;
   }
 
-  ephemeral_check_t e = {root_match_type, is_as};
   member_check_t whole = matchtype_check_members(match_type, captures,
-    check_ephemeral_member, &e, failed, opt);
+    check_ephemeral_member, &is_as, failed, opt);
 
   if(whole == MEMBER_PASS)
     return CAPCHECK_PASS;
@@ -3539,8 +3217,7 @@ static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   capcheck_t result = (whole == MEMBER_INDET) ? CAPCHECK_INDET : CAPCHECK_FAIL;
 
   if(ast_id(match_type) != TK_TUPLETYPE)
-    return bound_ephemeral_cap(opt, match_type, captures, root_match_type,
-      result, is_as);
+    return bound_ephemeral_cap(opt, match_type, captures, result, is_as);
 
   ast_t* tuples = expand_type_alternatives(match_type,
     MAX_CAPTURED_TUPLE_COMBINATIONS, opt);
@@ -3551,17 +3228,15 @@ static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
   // One combination has no unions left to split, so this ends.
   if(ast_childcount(tuples) > 1)
   {
-    result = union_ephemeral_cap(opt, tuples, captures, root_match_type, is_as,
-      failed);
+    result = union_ephemeral_cap(opt, tuples, captures, is_as, failed);
   }
 
   ast_free_unattached(tuples);
   return result;
 }
 
-static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,
-  ast_t* match_type, ast_t* capture_type, ast_t* root_match_type,
-  bool is_as)
+static capcheck_t capture_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
+  ast_t* capture_type, bool is_as)
 {
   if(!capture_needs_ephemeral(capture_type, is_as, opt))
     return CAPCHECK_PASS;
@@ -3574,7 +3249,7 @@ static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,
       return CAPCHECK_FAIL;
 
     capcheck_t result = capture_ephemeral_cap(opt, match_type, unfolded,
-      root_match_type, is_as);
+      is_as);
     ast_free_unattached(unfolded);
     return result;
   }
@@ -3583,13 +3258,12 @@ static capcheck_t capture_ephemeral_cap(pass_opt_t* opt,
   {
     ast_t* flat = typealias_flatten(capture_type);
     capcheck_t result = union_ephemeral_cap(opt, match_type,
-      (flat != NULL) ? flat : capture_type, root_match_type, is_as, NULL);
+      (flat != NULL) ? flat : capture_type, is_as, NULL);
     ast_free_unattached(flat);
     return result;
   }
 
-  return operand_ephemeral_cap(opt, match_type, capture_type, root_match_type,
-    is_as);
+  return operand_ephemeral_cap(opt, match_type, capture_type, is_as);
 }
 
 // What makes an operand that capture_soundness_cap failed pass.
@@ -3657,6 +3331,56 @@ static const char violates_caps[] =
   "this capture violates capabilities, because the match would need to "
   "differentiate by capability at runtime instead of matching on type alone";
 
+// Returns a type parameter that allows each type with each capability and that
+// a value of `type` can be or have as a tuple element, or NULL. With
+// [A, B: A], this is A for a B. The type arguments of an alias count, although
+// it might not use them.
+static ast_t* unlimited_typeparam(ast_t* type)
+{
+  if(ast_id(type) == TK_NOMINAL)
+    return NULL;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* param = typeparam_chain_end(type);
+    ast_t* constraint = typeparam_constraint(type);
+
+    if((constraint == NULL) || (is_bare_cap_set(constraint) &&
+      (type_cap(constraint) == TK_CAP_ANY)))
+      return param;
+
+    return NULL;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = unlimited_typeparam(child);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
+// Says that a missing constraint can be why the types don't fit.
+static void note_missing_constraint(errorframe_t* frame, ast_t* match_type,
+  ast_t* pattern_type)
+{
+  ast_t* param = unlimited_typeparam(pattern_type);
+
+  if(param == NULL)
+    param = unlimited_typeparam(match_type);
+
+  if(param == NULL)
+    return;
+
+  const char* name = ast_name(ast_child(param));
+  ast_error_frame(frame, param, "%s can be any type, with any capability. If "
+    "it doesn't have to, constrain it: with [%s: Any val], it is always a val",
+    name, name);
+}
+
 // If `capture_type` is a union, names a member of it that needs an ephemeral
 // operand and that no other member covers.
 static void note_uncovered_member(errorframe_t* frame, ast_t* pattern,
@@ -3680,7 +3404,7 @@ static void note_uncovered_member(errorframe_t* frame, ast_t* pattern,
   ast_t* failed = NULL;
 
   if((union_ephemeral_cap(opt, match_type,
-    (flat != NULL) ? flat : capture_type, match_type, is_as, &failed) ==
+    (flat != NULL) ? flat : capture_type, is_as, &failed) ==
     CAPCHECK_FAIL) && (failed != NULL))
   {
     ast_error_frame(frame, pattern,
@@ -3864,7 +3588,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
     {
       ast_t* capture_type = ast_type(pattern);
       capcheck_t r = capcheck_under(capture_ephemeral_cap(opt, match_type,
-        capture_type, match_type, is_as), undecided);
+        capture_type, is_as), undecided);
 
       if((r != CAPCHECK_PASS) && report)
         report_capture_unsound(opt, pattern, capture_type, match_type,
@@ -4093,7 +3817,7 @@ static capcheck_t capture_soundness_cap(pass_opt_t* opt, ast_t* pattern,
     return CAPCHECK_PASS;
 
   capcheck_t r = capcheck_under(capture_ephemeral_cap(opt, match_type,
-    pattern_type, match_type, is_as), undecided);
+    pattern_type, is_as), undecided);
 
   if((r != CAPCHECK_PASS) && report)
     report_capture_unsound(opt, pattern, pattern_type, match_type, match_expr,
@@ -4502,6 +4226,7 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
       errorframe_append(&frame, &info);
       ast_error_frame(&frame, match_expr,
         "the match expression with the inadequate capability is here");
+      note_missing_constraint(&frame, match_type, pattern_type);
       errorframe_report(&frame, opt->check.errors);
 
       ok = false;

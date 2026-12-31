@@ -207,29 +207,37 @@ TEST_F(MatchSharedBodyTest, ReportsAnErrorForEachTypeThatInheritsTheBody)
   DO(test_expected_error_frames(src, "verify", errors, frames));
 }
 
-TEST_F(MatchSharedBodyTest, ReportsAnErrorForEachTypeArgument)
+TEST_F(MatchSharedBodyTest, ReportsAnUnsafeCaptureOnce)
 {
-  const char* src =
-    "class X\n"
-    "class G[A: #any*]\n"
-    "primitive P\n"
-    "  fun f[A](n: U8, x: (G[X iso^] ref | A)): G[X iso^] ref ? =>\n"
-    "    match n\n"
-    "    | 1 | 2 => x as G[X iso^] ref\n"
-    "    else error\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    try P.f[G[X iso^] tag](1, G[X iso^])? end\n"
-    "    try P.f[(G[X iso^] tag | None)](1, G[X iso^])? end\n"
+  // A can be a G[X iso^] tag. The number of type arguments makes no difference.
+  for(const char* body : {"x as G[X iso^] ref",
+    "match x | let g: G[X iso^] ref => g else error end"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
 
-    // A G[X iso] is another type at run time, so this one is fine.
-    "    try P.f[G[X iso] tag](1, G[X iso^])? end\n";
+    std::string src = std::string(
+      "class X\n"
+      "class G[A: #any*]\n"
+      "primitive P\n"
+      "  fun f[A](n: U8, x: (G[X iso^] ref | A)): G[X iso^] ref ? =>\n"
+      "    match n\n"
+      "    | 1 | 2 => ") + body + "\n"
+      "    else error\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    try P.f[G[X iso^] tag](1, G[X iso^])? end\n"
+      "    try P.f[(G[X iso^] tag | None)](1, G[X iso^])? end\n";
 
-  const char* error = "this pattern is unsafe in this method for some type "
-    "arguments or receivers";
-  const char* errors[] = {error, error, NULL};
-  DO(test_expected_errors(src, "ir", errors));
+    const char* errors[] = {"this capture violates capabilities, because the "
+      "match would need to differentiate by capability at runtime instead of "
+      "matching on type alone", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errors));
+    DO(check_error_line(0, 6));
+    DO(check_frame_exact(0, "pattern type: G[X iso^] ref"));
+  }
 }
 
 TEST_F(MatchSharedBodyTest, ShowsWhatSendsAMessageInAFinalizerOnce)

@@ -21,26 +21,26 @@ class BM01Readable
   fun @number(a: (U32 | None)): U8 => 5
 
 primitive BM01Check
-  fun as_box[A, X: BM01OrNone[A] ref](x: X): (Bool, Bool) =>
-    (match x.number(None) | let n: U8 box => true else false end,
-      match x.number(1) | let n: U8 box => true else false end)
+  fun as_tag[A, X: BM01OrNone[A] ref](x: X): (Bool, Bool) =>
+    (match x.number(None) | let n: U8 tag => n is U8(5) else false end,
+      match x.number(1) | let n: U8 tag => n is U8(5) else false end)
 
-  fun as_val[A, X: BM01OrNone[A] ref](x: X): (Bool, Bool) =>
-    (match x.number(None) | let n: U8 => true else false end,
-      match x.number(1) | let n: U8 => true else false end)
+  fun as_box[A: Any #read, X: BM01OrNone[A] ref](x: X): (Bool, Bool) =>
+    (match x.number(None) | let n: U8 box => n == 5 else false end,
+      match x.number(1) | let n: U8 box => n == 5 else false end)
 
 class BM01Main
   new create(runner: _Runner, idx: USize) =>
     (let a, let b) =
-      BM01Check.as_box[BM01OpaqueWord,
+      BM01Check.as_tag[BM01OpaqueWord,
         (BM01Word[BM01OpaqueWord] & BM01OrNone[BM01OpaqueWord])](BM01Opaque)
 
-    (let c, let d) = BM01Check.as_val[U8 box,
+    (let c, let d) = BM01Check.as_box[U8 box,
       (BM01Word[U8] & BM01OrNone[U8 box])](BM01Readable)
 
     runner.done(
       idx,
-      (not a) and (not b) and c and d,
+      a and b and c and d,
       "a=" + a.string() + " b=" + b.string() + " c=" + c.string() +
       " d=" + d.string())
 

@@ -14,29 +14,29 @@ match-aliased-type-argument-inside-type-argument: recursive ok
 match-aliased-type-argument-inside-type-argument: lambda ok
 match-aliased-type-argument-inside-type-argument: intersection ok
 match-aliased-type-argument-inside-type-argument: nested ok
-match-bool-literal-type-arg-denies-capture: box true
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: D
-match-bool-literal-type-arg-denies-capture: K
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: false
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: u8 true
-match-bool-literal-type-arg-denies-capture: tag true
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: nested box
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: nested u8
-match-bool-literal-type-arg-denies-capture: nested tag
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: pair box
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: beside box
-match-bool-literal-type-arg-denies-capture: else
-match-bool-literal-type-arg-denies-capture: else
+match-bool-literal-type-arg-capture: box true
+match-bool-literal-type-arg-capture: C or D true
+match-bool-literal-type-arg-capture: else
+match-bool-literal-type-arg-capture: D
+match-bool-literal-type-arg-capture: K
+match-bool-literal-type-arg-capture: else
+match-bool-literal-type-arg-capture: false
+match-bool-literal-type-arg-capture: else
+match-bool-literal-type-arg-capture: u8 true
+match-bool-literal-type-arg-capture: tag true
+match-bool-literal-type-arg-capture: else
+match-bool-literal-type-arg-capture: nested box
+match-bool-literal-type-arg-capture: nested C or D
+match-bool-literal-type-arg-capture: else
+match-bool-literal-type-arg-capture: nested u8
+match-bool-literal-type-arg-capture: nested tag
+match-bool-literal-type-arg-capture: else
+match-bool-literal-type-arg-capture: pair box
+match-bool-literal-type-arg-capture: pair C or D
+match-bool-literal-type-arg-capture: else
+match-bool-literal-type-arg-capture: beside box
+match-bool-literal-type-arg-capture: beside C or D
+match-bool-literal-type-arg-capture: else
 match-generic-tuple-pattern-nosupertype-type-argument: false
 match-generic-tuple-pattern-nosupertype-type-argument: true
 match-many-iso-type-args: val
@@ -84,20 +84,20 @@ match-mutually-recursive-type-args-union-pattern: tuple G or Z
 match-mutually-recursive-type-args-union-pattern: Tr
 match-mutually-recursive-type-args-union-pattern: a name
 match-mutually-recursive-type-args-union-pattern: box
-match-primitive-with-wider-eq-type-arg-denies-capture: box K
-match-primitive-with-wider-eq-type-arg-denies-capture: else
-match-primitive-with-wider-eq-type-arg-denies-capture: else
-match-primitive-with-wider-eq-type-arg-denies-capture: box K
-match-primitive-with-wider-eq-type-arg-denies-capture: else
-match-primitive-with-wider-eq-type-arg-denies-capture: else
-match-primitive-with-wider-eq-type-arg-denies-capture: box K
-match-primitive-with-wider-eq-type-arg-denies-capture: else
-match-primitive-with-wider-eq-type-arg-denies-capture: else
-match-primitive-with-wider-eq-type-arg-denies-capture: box M
-match-primitive-with-wider-eq-type-arg-denies-capture: else
-match-primitive-with-wider-eq-type-arg-denies-capture: else
-match-primitive-with-wider-eq-type-arg-denies-capture: N
-match-primitive-with-wider-eq-type-arg-denies-capture: else
+match-primitive-with-wider-eq-type-arg-capture: box K
+match-primitive-with-wider-eq-type-arg-capture: C or D K
+match-primitive-with-wider-eq-type-arg-capture: else
+match-primitive-with-wider-eq-type-arg-capture: box K
+match-primitive-with-wider-eq-type-arg-capture: C or D K
+match-primitive-with-wider-eq-type-arg-capture: else
+match-primitive-with-wider-eq-type-arg-capture: box K
+match-primitive-with-wider-eq-type-arg-capture: C or D K
+match-primitive-with-wider-eq-type-arg-capture: else
+match-primitive-with-wider-eq-type-arg-capture: box M
+match-primitive-with-wider-eq-type-arg-capture: C or D M
+match-primitive-with-wider-eq-type-arg-capture: else
+match-primitive-with-wider-eq-type-arg-capture: N
+match-primitive-with-wider-eq-type-arg-capture: N
 match-struct-beside-undecided-type-args-of-other-ephemerality: 7
 match-struct-beside-undecided-type-args-of-other-ephemerality: 0
 match-struct-beside-undecided-type-args-of-other-ephemerality: S
@@ -144,51 +144,51 @@ match-tuple-pattern-nosupertype-element-from-union: tuple: 1
 match-tuple-pattern-nosupertype-element-from-union: ref first: matched
 match-tuple-pattern-nosupertype-element-from-union: ref last: matched
 match-tuple-with-nosupertype-element-against-any-pattern: any: no match
-match-type-arg-denies-capture-in-dead-case: some
-match-type-arg-denies-capture-in-dead-case: some
-match-type-arg-denies-capture-in-dead-case: some
-match-type-arg-denies-capture-in-dead-case: none
-match-type-arg-denies-capture-in-dead-case: left
-match-type-arg-denies-capture-in-dead-case: right
-match-type-arg-denies-capture-in-dead-tuple-case: value u8
-match-type-arg-denies-capture-in-dead-tuple-case: value none
-match-type-arg-denies-capture-in-dead-tuple-case: failure
-match-type-arg-denies-capture-in-dead-tuple-case: failure
-match-type-arg-denies-capture-in-dead-tuple-case: value true
-match-type-arg-denies-capture-in-dead-tuple-case: value false
-match-type-arg-denies-capture-in-dead-tuple-case: failure
-match-type-arg-denies-capture-in-dead-tuple-case: value
-match-type-arg-denies-capture-in-dead-tuple-case: failure
-match-type-arg-denies-capture-in-dead-tuple-case: value
-match-type-arg-denies-capture-in-dead-tuple-case: failure
-match-type-arg-denies-capture-in-dead-tuple-case: value
-match-type-arg-denies-capture-in-dead-tuple-case: failure
-match-type-arg-denies-capture-in-dead-tuple-case: value
-match-type-arg-denies-capture-in-dead-tuple-case: failure
-match-type-arg-denies-capture-in-dead-tuple-case: else
-match-type-arg-denies-capture-in-dead-tuple-case: C
-match-type-arg-denies-capture-in-dead-tuple-case: true
-match-type-arg-denies-capture-in-dead-tuple-case: else
-match-type-arg-denies-capture-in-dead-tuple-case: value
-match-type-arg-denies-capture-in-dead-tuple-case: failure
-match-type-arg-denies-capture-in-partly-covered-match: value
-match-type-arg-denies-capture-in-partly-covered-match: none
-match-type-arg-denies-capture-in-partly-covered-match: failure
-match-type-arg-denies-capture-in-partly-covered-match: value
-match-type-arg-denies-capture-in-partly-covered-match: value
-match-type-arg-denies-capture-in-partly-covered-match: failure
-match-type-arg-denies-capture-in-partly-covered-match: value
-match-type-arg-denies-capture-in-partly-covered-match: failure
-match-type-arg-denies-capture-in-partly-covered-match: box
-match-type-arg-denies-capture-in-partly-covered-match: else
-match-type-arg-denies-capture-in-partly-covered-match: box
-match-type-arg-denies-capture-in-partly-covered-match: else
-match-type-arg-denies-capture-in-partly-covered-match: box
-match-type-arg-denies-capture-in-partly-covered-match: else
-match-type-arg-denies-capture-in-partly-covered-match: box
-match-type-arg-denies-capture-in-partly-covered-match: else
-match-type-arg-denies-capture-in-partly-covered-match: box
-match-type-arg-denies-capture-in-partly-covered-match: else
+match-type-arg-takes-values-of-later-case: some
+match-type-arg-takes-values-of-later-case: some
+match-type-arg-takes-values-of-later-case: some
+match-type-arg-takes-values-of-later-case: none
+match-type-arg-takes-values-of-later-case: left
+match-type-arg-takes-values-of-later-case: right
+match-type-arg-takes-values-of-later-tuple-case: value u8
+match-type-arg-takes-values-of-later-tuple-case: value none
+match-type-arg-takes-values-of-later-tuple-case: failure
+match-type-arg-takes-values-of-later-tuple-case: failure
+match-type-arg-takes-values-of-later-tuple-case: value true
+match-type-arg-takes-values-of-later-tuple-case: value false
+match-type-arg-takes-values-of-later-tuple-case: failure
+match-type-arg-takes-values-of-later-tuple-case: value
+match-type-arg-takes-values-of-later-tuple-case: failure
+match-type-arg-takes-values-of-later-tuple-case: value
+match-type-arg-takes-values-of-later-tuple-case: failure
+match-type-arg-takes-values-of-later-tuple-case: value
+match-type-arg-takes-values-of-later-tuple-case: failure
+match-type-arg-takes-values-of-later-tuple-case: value
+match-type-arg-takes-values-of-later-tuple-case: failure
+match-type-arg-takes-values-of-later-tuple-case: I
+match-type-arg-takes-values-of-later-tuple-case: C
+match-type-arg-takes-values-of-later-tuple-case: true
+match-type-arg-takes-values-of-later-tuple-case: else
+match-type-arg-takes-values-of-later-tuple-case: value
+match-type-arg-takes-values-of-later-tuple-case: failure
+match-type-arg-capture-in-partly-covered-match: value
+match-type-arg-capture-in-partly-covered-match: none
+match-type-arg-capture-in-partly-covered-match: failure
+match-type-arg-capture-in-partly-covered-match: value
+match-type-arg-capture-in-partly-covered-match: value
+match-type-arg-capture-in-partly-covered-match: failure
+match-type-arg-capture-in-partly-covered-match: value
+match-type-arg-capture-in-partly-covered-match: failure
+match-type-arg-capture-in-partly-covered-match: box
+match-type-arg-capture-in-partly-covered-match: else
+match-type-arg-capture-in-partly-covered-match: box
+match-type-arg-capture-in-partly-covered-match: else
+match-type-arg-capture-in-partly-covered-match: box
+match-type-arg-capture-in-partly-covered-match: C or D
+match-type-arg-capture-in-partly-covered-match: box
+match-type-arg-capture-in-partly-covered-match: else
+match-type-arg-capture-in-partly-covered-match: box
+match-type-arg-capture-in-partly-covered-match: else
 match-type-arg-ephemeral-after-taken-type: C
 match-type-arg-ephemeral-after-taken-type: C
 match-type-arg-ephemeral-after-taken-type: else

@@ -515,14 +515,15 @@ class MP14G is (MP14T1 & MP14T2)
 primitive MP14P
   fun f[A](x: (A | None)): String =>
     match x
-    | let g: MP14T1 ref => "T1"
+    | let g: MP14T1 tag => "T1"
     else
       "else"
     end
 
 primitive MP14Run
   fun apply(out: _SyncOut) =>
-    out.push("match-intersection-type-arg-denies-capture", MP14P.f[(MP14T1 tag & MP14T2 tag)](MP14G))
+    out.push("match-intersection-type-arg-capture",
+      MP14P.f[(MP14T1 tag & MP14T2 tag)](MP14G))
 
 class MP15N0
 class MP15N1
@@ -992,13 +993,13 @@ class MP24C
 primitive MP24P
   fun named[A: (#alias | MP24C val)](x: (A! | None)): String =>
     match x
-    | let c: MP24C => "C"
-    | None => "None"
+    | let c: MP24C tag => "C"
+    | let n: None tag => "None"
     else
       "else"
     end
 
-  fun set[A: #alias](x: (MP24C val | None)): String =>
+  fun set[A: #share](x: (MP24C val | None)): String =>
     match x
     | let a: A => "A"
     | None => "None"
@@ -1013,7 +1014,8 @@ primitive MP24Run
     out.push("match-type-parameter-with-only-a-capability-set", MP24P.named[MP24C tag](MP24C))
     out.push("match-type-parameter-with-only-a-capability-set", MP24P.named[U8](1))
     out.push("match-type-parameter-with-only-a-capability-set", MP24P.set[MP24C val](recover MP24C end))
-    out.push("match-type-parameter-with-only-a-capability-set", MP24P.set[MP24C ref](recover MP24C end))
+    out.push("match-type-parameter-with-only-a-capability-set",
+      MP24P.set[MP24C tag](recover MP24C end))
     out.push("match-type-parameter-with-only-a-capability-set", MP24P.set[U8](recover MP24C end))
 
 trait MP25T1
@@ -1104,6 +1106,7 @@ class MP25OnlyT1 is MP25T1
 class MP25OnlyT2 is MP25T2
 type MP25Alias1 is (MP25OnlyT1 val | MP25T2 ref)
 type MP25Alias2 is (MP25OnlyT2 val | MP25T1 ref)
+type MP25Alias1Of[A] is (MP25G[A] val | MP25T2 ref)
 
 // Each alias holds the type that covers a type of the other.
 primitive MP25AliasesCoverEachOther
@@ -1115,9 +1118,9 @@ primitive MP25AliasesCoverEachOther
       "no"
     end
 
-  fun generic[A, B](v: Any ref): String =>
+  fun generic[A](v: Any ref): String =>
     try
-      let x = v as (A | B)
+      let x = v as (MP25Alias1Of[A] | MP25Alias2)
       "yes"
     else
       "no"
@@ -1161,9 +1164,9 @@ primitive MP25Run
       MP25AliasesCoverEachOther.written(MP25OnlyT1) + " " +
       MP25AliasesCoverEachOther.written(MP25OnlyT2) + " " +
       MP25AliasesCoverEachOther.written(MP25Foo) + " " +
-      MP25AliasesCoverEachOther.generic[MP25Alias1, MP25Alias2](MP25OnlyT1) +
+      MP25AliasesCoverEachOther.generic[U8](MP25OnlyT1) +
       " " +
-      MP25AliasesCoverEachOther.generic[MP25Alias1, MP25Alias2](MP25Foo))
+      MP25AliasesCoverEachOther.generic[U8](MP25Foo))
 
 type MP26Member is ((U64, Bool) | (String, Bool))
 
@@ -1363,17 +1366,13 @@ class MP31H[X: MP31A ref]
 primitive MP31ConsumeTag
   fun apply[T: Any #any](x: T): Bool =>
     let y = consume tag x
-    MP31Readable[T tag](consume y)
+    MP31Opaque[T tag](consume y)
 
-primitive MP31Readable
+primitive MP31Opaque
   fun apply[T](x: T): Bool =>
     match x
-    | let r: MP31A ref => true
-    | let b: MP31A box => true
-    | let u: (MP31A ref | MP31B ref) => true
-    | let u: (MP31A box | MP31B box) => true
-    | (let r: MP31A ref, let n: None) => true
-    | (let b: MP31A box, let n: None) => true
+    | let u: (MP31A tag | MP31B tag) => true
+    | (let a: MP31A tag, let n: None tag) => true
     else
       false
     end
@@ -1454,69 +1453,6 @@ primitive MP35Run
     match consume x
     | let _: T => "matched"
     else "no match" end
-
-class MP36X
-class MP36G[A]
-type MP36N is (U8 | U16)
-
-primitive MP36P
-  // The cases before the one for G must need more work than MAX_MATCH_WORK in
-  // src/libponyc/expr/match.c. With fewer elements in the tuple they don't. For
-  // A = MP36G[MP36X] val, the case for G never matches.
-  fun f[A, M: Any val](
-    x: ((A | None), M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M, M,
-      M, M, (Bool | None))): String
-  =>
-    match x
-    | (_, let a: U8, let b: U8, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      _, _, _, _, _) => "0"
-    | (_, _, _, let a: U8, let b: U8, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      _, _, _, _, _) => "1"
-    | (_, _, _, _, _, let a: U8, let b: U8, _, _, _, _, _, _, _, _, _, _, _, _,
-      _, _, _, _, _) => "2"
-    | (_, _, _, _, _, _, _, let a: U8, let b: U8, _, _, _, _, _, _, _, _, _, _,
-      _, _, _, _, _) => "3"
-    | (_, _, _, _, _, _, _, _, _, let a: U8, let b: U8, _, _, _, _, _, _, _, _,
-      _, _, _, _, _) => "4"
-    | (_, _, _, _, _, _, _, _, _, _, _, let a: U8, let b: U8, _, _, _, _, _, _,
-      _, _, _, _, _) => "5"
-    | (_, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8, let b: U8, _, _, _, _,
-      _, _, _, _, _) => "6"
-    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8, let b: U8, _, _,
-      _, _, _, _, _) => "7"
-    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8, let b: U8,
-      _, _, _, _, _) => "8"
-    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8,
-      let b: U8, _, _, _) => "9"
-    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let a: U8,
-      let b: U8, _) => "10"
-    | (let g: MP36G[MP36X] ref, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      _, _, _, _, _, _, _) => "G"
-    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      let b: Bool) => "bool"
-    | (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      None) => "none"
-    end
-
-primitive MP36Run
-  fun apply(out: _SyncOut) =>
-    let name = "denied-capture-after-too-many-combinations"
-    let n: U16 = 1
-    let u: U8 = 1
-    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((MP36G[MP36X], n, n, n, n,
-      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, true)))
-    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((MP36G[MP36X], n, n, n, n,
-      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
-    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((None, n, n, n, n, n, n, n,
-      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, false)))
-    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((MP36G[MP36X], u, u, n, n,
-      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
-    out.push(name, MP36P.f[MP36G[MP36X] val, MP36N]((MP36G[MP36X], n, n, n, n,
-      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, u, u, None)))
-    out.push(name, MP36P.f[MP36G[MP36X] ref, MP36N]((MP36G[MP36X], n, n, n, n,
-      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
-    out.push(name, MP36P.f[MP36G[MP36X] ref, MP36N]((None, n, n, n, n, n, n, n,
-      n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, None)))
 
 class val MP37C is Equatable[MP37C]
   let s: String

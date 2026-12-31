@@ -4943,12 +4943,12 @@ TEST_F(MatchTypeTest, CanTakeTypeParameterThatCanOnlyBeSafeTupleOutOfAnyIso)
 
     // Each part of the operand is a T or can't hold a tuple.
     {"[T: Any iso, S: T]", "OrD[S]", "T"},
-    {"[A]", "(A | None)", "A"},
+    {"[A: Any #any]", "(A | NoSup)", "A"},
 
     // `box->T` is safe for each tuple and covers T.
     {"[T: Any #read]", "Any iso", "(T | box->T)"},
-    {"[T]", "Any iso", "(T | box->T)"},
-    {"[T: #send]", "Any iso", "(T | box->T)"}
+    {"[T: Any #any]", "Any iso", "(T | box->T)"},
+    {"[T: Any #send]", "Any iso", "(T | box->T)"}
   };
 
   for(auto& c : cases)
@@ -5003,21 +5003,30 @@ TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
       "    match consume x\n"
       "    | let y: ref->T! => None\n"
       "    end", false},
-    // Unique empty-interface intersections are rejected; non-unique empty
-    // interfaces (direct, aliased, bounded, or viewpoint-adapted to non-unique)
-    // stay allowed (tracked in ponylang/ponyc#3956).
+    // An intersection of empty interfaces can hold a unique tuple too.
     {"[T](x: (Any iso & Empty iso)) =>\n"
       "    match consume x\n"
       "    | let y: T => None\n"
       "    end", false},
+    // The operand isn't unique, so two elements of a tuple can alias if each
+    // one can have its capability. An unconstrained T can be a val, which an
+    // Any ref or an Any box doesn't give.
+    {"[T: Any ref](x: Any ref) ? =>\n"
+      "    x as T", true},
     {"[T](x: Any ref) ? =>\n"
+      "    x as T", false},
+    {"[T: Any ref](x: MyAnyRef) ? =>\n"
       "    x as T", true},
     {"[T](x: MyAnyRef) ? =>\n"
+      "    x as T", false},
+    {"[A: Any ref, T: Any ref](x: A) ? =>\n"
       "    x as T", true},
     {"[A: Any ref, T](x: A) ? =>\n"
+      "    x as T", false},
+    {"[T: Any box](x: this->Any box) ? =>\n"
       "    x as T", true},
     {"[T](x: this->Any box) ? =>\n"
-      "    x as T", true},
+      "    x as T", false},
     {"[T: Any val](x: Any iso) =>\n"
       "    match consume x\n"
       "    | (let a: T, let b: U8) => None\n"
@@ -5199,12 +5208,11 @@ TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
       "      end\n"
       "    end", true},
 
-    // A D trn doesn't fit the constraint of T. The operand is a type parameter,
-    // so it isn't split into a T and a D trn.
+    // Each S is a T or a D trn.
     {"[T: Any iso, S: (T | D trn)](x: S) =>\n"
       "    match consume x\n"
       "    | let a: (T | D trn) => None\n"
-      "    end", false},
+      "    end", true},
 
     // A type parameter that iftype narrows.
     {"[T: Any #any](x: Any iso) =>\n"
@@ -5249,6 +5257,465 @@ TEST_F(MatchTypeTest, TypeParameterThatCanBeUnsafeTupleInOtherPatterns)
     } else {
       TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
     }
+  }
+}
+
+// A match or an `as` in a generic method is checked for every type argument
+// that the constraints allow, also when nothing uses the method. See
+// ponylang/ponyc#3952 and ponylang/ponyc#3956.
+TEST_F(MatchTypeTest, CaseUnsafeForSomeTypeArgumentIsErrorAtDefinition)
+{
+  struct
+  {
+    const char* method;
+    std::vector<std::pair<size_t, size_t>> errors;
+  } const cases[] =
+  {
+    // An A can be a tuple whose elements have other capabilities than another
+    // member of A. With A as ((C val, C tag) | C val), the C tag would be taken
+    // as an A, which can be a C val.
+    {"[A: Any #share](x: box->A) =>\n"
+      "    match x\n"
+      "    | (_, let b: A) => None\n"
+      "    end", {{8, 9}}},
+    {"[A: Any #share](x: val->A) =>\n"
+      "    match x\n"
+      "    | (let b: A, _) => None\n"
+      "    end", {{8, 16}}},
+    {"[A: Any #share](x: trn->A) =>\n"
+      "    match consume x\n"
+      "    | (_, let b: A) => None\n"
+      "    end", {{8, 9}}},
+    {"[A: Any #share](x: iso->A) =>\n"
+      "    match consume x\n"
+      "    | (_, let b: A) => None\n"
+      "    end", {{8, 9}}},
+    {"[A: #read](x: trn->A) =>\n"
+      "    match consume x\n"
+      "    | (let a: A, let b: A) => None\n"
+      "    end", {{8, 16}}},
+    {"[A: Any #share](x: box->A) =>\n"
+      "    match x\n"
+      "    | ((_, let b: A), _) => None\n"
+      "    end", {{8, 21}}},
+    {"[A: Any #share](x: box->A): (None, A) ? =>\n"
+      "    x as (None, A)", {{7, 15}}},
+    {"[A: Any #share](x: box->A): (Pr[A] | U8) ? =>\n"
+      "    x as Pr[A]", {{7, 10}}},
+    {"[A: Any #share](x: box->A): ((None, A) | U8) ? =>\n"
+      "    x as ((None, A) | U8)", {{7, 21}}},
+    {"[A: Any #share](x: box->A, e: E[A]) =>\n"
+      "    match x\n"
+      "    | (_, e) => None\n"
+      "    end", {{8, 9}}},
+    {"[A: Any #share](x: (None, A)) =>\n"
+      "    match x\n"
+      "    | let y: box->A => None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any #share](x: box->A) =>\n"
+      "    match x\n"
+      "    | (_, let b: Any tag) => None\n"
+      "    end", {}},
+    {"[A: Any #share](x: box->A) =>\n"
+      "    match x\n"
+      "    | let b: A => None\n"
+      "    end", {}},
+    {"[A: Any val](x: box->A) =>\n"
+      "    match x\n"
+      "    | (_, let b: A) => None\n"
+      "    end", {}},
+
+    // (C box, C box) covers (C ref, C box) for an A that it matches. It doesn't
+    // match a (C box, D box), and the C box is then taken as a C ref.
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any box](x: A) ? =>\n"
+      "    x as ((C box, C box) | (C ref, C box))", {{7, 26}}},
+    {"[A: Any box](x: box->A) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any box](x: (C box, A)) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any box](x: (A | U8)) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: (((C box, C box), U8) | ((C ref, C box), U8)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A](x: (C box, D box)) =>\n"
+      "    match x\n"
+      "    | let y: (A | box->A) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+
+    // An N isn't an Any, so an A can have an element that Any box doesn't
+    // match.
+    {"[A: #read](x: A) =>\n"
+      "    match x\n"
+      "    | let y: (Any box | (C ref, Any box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: #read](x: (A | C ref)) =>\n"
+      "    match x\n"
+      "    | let y: (Any box | (C ref, D box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+
+    // The member of the inner union that matches each A doesn't cover the
+    // other tuple.
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((((D box, Any box) | (C box, C box)), Any box)\n"
+      "      | ((C ref, C box), Any box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((((Any box, Any box, Any box) | (C box, C box)),\n"
+      "      Any box) | ((C ref, C box), Any box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((((D box, D box) | (C box, Any box)), Any box)\n"
+      "      | ((C ref, C box), Any box)) => None\n"
+      "    else None\n"
+      "    end", {}},
+
+    // Aliases.
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((CB, CB) | (CR, CB)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((TB, Any box) | (TR, Any box)) => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"[A: Any box](x: Id[A]) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+
+    // Each member of the operand is checked by itself.
+    {"[A: Any box](x: (A | (C box, C box))) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A](x: (A | (C val, U8))) =>\n"
+      "    match x\n"
+      "    | let y: (A | box->A) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+
+    // A type parameter in a type argument decides whether an element matches.
+    {"[A](x: (C box, E[A] box)) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, E[U8] box) | (C ref, E[U8] box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A](x: (C box, E[U8] box)) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, E[A] box) | (C ref, E[A] box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A](x: (C box, E[A] box)) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, E[A] box) | (C ref, E[A] box)) => None\n"
+      "    end", {}},
+    {"[A](x: (E[A] box, C box)) =>\n"
+      "    match x\n"
+      "    | let y: ((E[U8] box, C box) | (E[U8] box, C ref)) => None\n"
+      "    else None\n"
+      "    end", {}},
+
+    // An Any box can't hold an N.
+    {"[A: #read](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((N box, C val) | (N box, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any #read](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((D box, C val) | (D box, C box)) => None\n"
+      "    else None\n"
+      "    end", {}},
+
+    // A union that has a tuple as a member is taken apart.
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: (((C ref | (D box, D box)), Any box)\n"
+      "      | ((C box | (D box, D box)), Any box)) => None\n"
+      "    else None\n"
+      "    end", {}},
+
+    // The bound has a member that is denied.
+    {"[A: (C box | D box)](x: (C box, A)) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+
+    // The covering member matches each A that the other one is denied for.
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C box, C ref)) => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, Any box) | (C ref, D box)) => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: (Any box | (C ref, C box)) => None\n"
+      "    end", {}},
+    {"[A: #read](x: A) =>\n"
+      "    match x\n"
+      "    | let y: (Any box | (C box, C ref)) => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"[A: Any box](x: A) =>\n"
+      "    match x\n"
+      "    | let y: (C box | C ref) => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"(x: Any box) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"(x: (C box, D box)) =>\n"
+      "    match x\n"
+      "    | let y: ((C box, C box) | (C ref, C box)) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+
+    // A B is an A, but an A isn't always a B.
+    {"[A, B: A](x: B) =>\n"
+      "    match consume x\n"
+      "    | let y: A => None\n"
+      "    end", {}},
+    {"[A, B: A](x: B) =>\n"
+      "    match x\n"
+      "    | let y: A! => None\n"
+      "    end", {}},
+    {"[A, B: (A | None)](x: B) =>\n"
+      "    match consume x\n"
+      "    | let y: (A | None) => None\n"
+      "    end", {}},
+    {"[A, B: A](x: B) =>\n"
+      "    match x\n"
+      "    | let y: A => None\n"
+      "    end", {{8, 7}}},
+    {"[A, B: A](x: A) =>\n"
+      "    match consume x\n"
+      "    | let y: B => None\n"
+      "    end", {{8, 7}}},
+    {"[A, B: A](x: (B | None)) =>\n"
+      "    match consume x\n"
+      "    | let y: A => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+
+    // Each B is an A, but not always a T.
+    {"[A: Any #read, B: A, T: A](x: B) =>\n"
+      "    match x\n"
+      "    | let y: T => None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any #read, B: A, T: (A | None)](x: B) =>\n"
+      "    match x\n"
+      "    | let y: (T | U8) => None\n"
+      "    end", {{8, 7}}},
+    {"[A: Any #read, B: A, T: (A | None)](x: box->B) =>\n"
+      "    match x\n"
+      "    | let y: T => None\n"
+      "    end", {{8, 7}}},
+
+    // C tag and D tag take each value that B can take.
+    {"[A, B: (C ref | D ref)](x: A) =>\n"
+      "    match consume x\n"
+      "    | let y: (B | C tag | D tag) => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"[A, B: (C ref | D ref)](x: A) ? =>\n"
+      "    x as (B | C tag | D tag)", {}},
+    {"[A, B: (C ref | D ref)](x: A) =>\n"
+      "    match consume x\n"
+      "    | let y: (B | C tag) => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+
+    // With X as C ref and Y as C val, no case can tell the two apart.
+    {"[X, Y](x: (X | Y)) =>\n"
+      "    match x\n"
+      "    | let y: Y => None\n"
+      "    | let z: X => None\n"
+      "    end", {{8, 7}, {9, 7}}},
+    {"[X, Y: Any val](x: (X | Y)) =>\n"
+      "    match x\n"
+      "    | let y: Y => None\n"
+      "    | let z: X => None\n"
+      "    end", {{8, 7}, {9, 7}}},
+    {"[X: Any val, Y: Any val](x: (X | Y)) =>\n"
+      "    match x\n"
+      "    | let y: Y => None\n"
+      "    | let z: X => None\n"
+      "    end", {}},
+
+    // T can be C ref.
+    {"[T](x: (C val | T)) =>\n"
+      "    match x\n"
+      "    | let c: C val => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[T: Any val](x: (C val | T)) =>\n"
+      "    match x\n"
+      "    | let c: C val => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"[T](x: (C val | T)) =>\n"
+      "    match x\n"
+      "    | let c: C tag => None\n"
+      "    else None\n"
+      "    end", {}},
+    {"[T](x: (T | C val)): T ? =>\n"
+      "    (consume x) as T", {{7, 20}}},
+    {"[T: Any val](x: (T | C val)): T ? =>\n"
+      "    (consume x) as T", {}},
+
+    // T can be C val.
+    {"[T](x: T): C tag ? =>\n"
+      "    (consume x) as C iso", {{7, 20}}},
+    {"[T: (C iso | D iso)](x: T): C tag ? =>\n"
+      "    (consume x) as C iso", {}},
+
+    // T can be C ref, and the Any val can hold a (C val, U32).
+    {"[T](x: Any val): T ? =>\n"
+      "    (x as (T, U32))._1", {{7, 13}}},
+    {"[T: Any val](x: Any val): T ? =>\n"
+      "    (x as (T, U32))._1", {}},
+
+    // T can be S val.
+    {"[T](x: T) =>\n"
+      "    match x\n"
+      "    | let s: S ref => None\n"
+      "    else None\n"
+      "    end", {{8, 7}}},
+    {"[T](x: T) =>\n"
+      "    match x\n"
+      "    | let s: S tag => None\n"
+      "    else None\n"
+      "    end", {}},
+
+    // With A as (C iso | C val) and B as C val, a C iso would be captured as a
+    // C val.
+    {"[A: (C iso | C val), B: (A | None)](x: A!) =>\n"
+      "    match x\n"
+      "    | let y: B! => None\n"
+      "    end", {{8, 7}}},
+    {"[A, B: (A | None)](x: box->A!) =>\n"
+      "    match x\n"
+      "    | let y: B! => None\n"
+      "    end", {{8, 7}}},
+    {"[A: C val, B: (A | None)](x: A!) =>\n"
+      "    match x\n"
+      "    | let y: B! => None\n"
+      "    end", {}},
+    {"[A: Any val, B: (A | None)](x: box->A!) =>\n"
+      "    match x\n"
+      "    | let y: B! => None\n"
+      "    end", {}},
+
+    // T can be (C iso, C iso), and one object can be both elements.
+    {"[T](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | let y: T => None\n"
+      "    end", {{8, 7}}},
+    {"[T: #send](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | let y: T => None\n"
+      "    end", {{8, 7}}},
+    {"[T: #share](x: Any iso) =>\n"
+      "    match consume x\n"
+      "    | let y: T => None\n"
+      "    end", {}},
+
+    // T can be None ref for the capture, and None tag for the value pattern.
+    {"[T](x: (T | None)) =>\n"
+      "    match x\n"
+      "    | let y: T => None\n"
+      "    end", {{8, 7}}},
+    {"[T: #share](x: (T | None)) =>\n"
+      "    match x\n"
+      "    | let y: T => None\n"
+      "    end", {}},
+    {"[T](x: (T | None)) =>\n"
+      "    match x\n"
+      "    | None => None\n"
+      "    end", {{8, 7}}},
+    {"[T](x: (T | None)) =>\n"
+      "    match x\n"
+      "    | let _: None tag => None\n"
+      "    end", {}},
+
+    // No T is an N.
+    {"[T: Any #any](x: (T | N)) =>\n"
+      "    match consume x\n"
+      "    | N => None\n"
+      "    | let y: T => None\n"
+      "    end", {}}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class C\n"
+      "class D\n"
+      "struct S\n"
+      "primitive \\nosupertype\\ N\n"
+      "primitive P\n"
+      "  fun f") + c.method + "\n"
+      "type Pr[X] is (None, X)\n"
+      "type Id[X: Any box] is X\n"
+      "type CB is C box\n"
+      "type CR is C ref\n"
+      "type TB is (C box, Any box)\n"
+      "type TR is (C ref, C box)\n"
+      "class E[A]\n"
+      "  fun eq(o: A): Bool => true";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.errors.empty())
+    {
+      TEST_COMPILE(src.c_str());
+      continue;
+    }
+
+    std::vector<const char*> errs(c.errors.size(),
+      "this capture violates capabilities");
+    errs.push_back(NULL);
+    DO(test_expected_errors(src.c_str(), "expr", errs.data()));
+
+    for(size_t i = 0; i < c.errors.size(); i++)
+      DO(check_error_at(i, c.errors[i].first, c.errors[i].second));
   }
 }
 
@@ -5335,7 +5802,11 @@ TEST_F(MatchTypeTest, CantCoverTypeParameterThatCanBeOtherTuples)
     {"[S: Any iso, T: Any iso]", "Any iso", "(T | box->S)"},
 
     // The other view of T is unsafe too.
-    {"[T: Any iso]", "Any iso", "(T | ref->T)"}
+    {"[T: Any iso]", "Any iso", "(T | ref->T)"},
+
+    // T can have an element that isn't an Any. Then no view of T matches.
+    {"[T]", "Any iso", "(T | box->T)"},
+    {"[T: #send]", "Any iso", "(T | box->T)"}
   };
 
   for(auto& c : cases)
@@ -6713,6 +7184,13 @@ TEST_F(MatchTypeTest, CanCoverUnionMembers)
     {"[A]", "(K[A] ref | U8)", "(T2 val | T1 box)", true, "P.f[C](U8(1))"},
     {"[T: Any #read]", "(C ref | T)", "(T1 box | T2 val | T)", false,
       "P.f[Foo val](C)"},
+    {"[T: #read]", "(C ref | T)", "(T1 box | T2 val | T)", false,
+      "P.f[NoSup val](C)"},
+    // No member matches a tuple.
+    {"[T]", "(C ref | (T, U8))", "(T1 box | T2 val)", false,
+      "P.f[Foo val](C)"},
+    {"[T: Any #any]", "(C ref | (T, U8))", "(T1 box | T2 val)", false,
+      "P.f[Foo val](C)"},
 
     // The bound of U is another type parameter.
     {"[T: (C ref | U8), U: T]", "(U | None)", "(T1 box | T2 val)", false,
@@ -7270,8 +7748,6 @@ TEST_F(MatchTypeTest, CantCoverUnionMembers)
 
     // A part of the operand can be any type.
     {"[T]", "(C ref | T)", "(T1 box | T2 val)", false, NULL},
-    {"[T: #read]", "(C ref | T)", "(T1 box | T2 val | T)", false, NULL},
-    {"[T]", "(C ref | (T, U8))", "(T1 box | T2 val)", false, NULL},
     {"[T]", "(C ref | OrU16[T])", "(T1 box | T2 val)", false, NULL},
     {"[T]", "(C ref | this->T)", "(T1 box | T2 val)", false, NULL},
 
@@ -7389,7 +7865,7 @@ TEST_F(MatchTypeTest, CantCoverUnionMembers)
     // A box can't be captured as the covering member.
     {"", "C box", "(T1 ref | T2 iso)", false, NULL},
 
-    // T can be any type, so the operand isn't split.
+    // T can be a C tag, which no member can take.
     {"[S, T: S]", "(C ref | T)", "(T1 box | T2 val)", false, NULL},
     {"[T: #share]", "(C ref | T)", "(T1 box | T2 val)", false, NULL},
 
@@ -7664,32 +8140,27 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheUncoveredTypeInBoundOrAlias)
 
 TEST_F(MatchTypeTest, ErrorFrameNamesTheUncoveredMemberThatNeedsEphemeral)
 {
+  // With A and B as C iso^, B! is a C iso, and an A isn't ephemeral here. B can
+  // be None, so the tuple isn't always one of the pattern's either.
+  const char* params = "[A: C #any*, B: (A | None)]";
   const coverage_case_t cases[] = {
-    {"[T]", "T", "(T1 box | U16 | T2 iso | U32)", false, NULL},
-    {"[T]", "T", "OrU16[(T1 box | T2 iso)]", false, NULL},
-    {"[A, B: C iso]", "A", "(E box | B)", false, NULL}
+    {params, "(A, U8)", "(U16 | (B!, U8) | U32)", false, NULL},
+    {params, "(A, U8)", "OrU16[(B!, U8)]", false, NULL},
+    {params, "((A, U8) | None)", "((E box, U8) | (B!, U8))", false, NULL}
   };
-  const char* named[] = {"T2 iso", "T2 iso", "B iso"};
 
-  for(int i = 0; i < 3; i++)
+  for(const coverage_case_t& c : cases)
   {
-    std::string src = coverage_program(cases[i]);
-    std::string frame = std::string(named[i]) +
-      " needs an ephemeral operand, and no other type in the union covers it";
-    SCOPED_TRACE(cases[i].pattern);
-    DO(test_expected_error_with_frame(src.c_str(), "expr",
-      "this capture is unsound", frame.c_str()));
+    std::string src = coverage_program(c);
+    SCOPED_TRACE(src);
+    const char* errs[] = {"this capture is unsound",
+      "the compiler can't yet match a whole tuple against a type", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    DO(check_frame_exact(0, "(B #any* !, U8 val) needs an ephemeral operand, "
+      "and no other type in the union covers it"));
     errors_free(opt.check.errors);
     opt.check.errors = errors_alloc();
   }
-
-  const coverage_case_t part =
-    {"[A, B: (A | C iso)]", "(A | None)", "(E box | B)", false, NULL};
-  std::string src = coverage_program(part);
-  DO(test_expected_error_with_frame(src.c_str(), "expr",
-    "this capture violates capabilities",
-    "B #any needs an ephemeral operand, and no other type in the union covers "
-    "it"));
 }
 
 TEST_F(MatchTypeTest, CanGenerateMatchWhenCheckOfWholeAliasStops)
@@ -7720,37 +8191,53 @@ TEST_F(MatchTypeTest, CanGenerateMatchWhenCheckOfWholeAliasStops)
   DO(test_compile(src, "ir"));
 }
 
-TEST_F(MatchTypeTest, CanGenerateMatchWhenCoverageOfAliasElementsReachesLimit)
+TEST_F(MatchTypeTest, CodegenCoverageOfAliasElementsReachesLimit)
 {
-  // The check of whether one member of the second pattern covers the other
-  // reaches its limit. The first case takes every value, so that check doesn't
-  // matter.
-  std::string aliases;
-  std::string elements;
-
-  for(int i = 0; i < 300; i++)
-  {
-    std::string name = "W" + std::to_string(i);
-    aliases += "type " + name + " is U8\n";
-    elements += name + ", ";
-  }
-
-  std::string src =
-    "class Foo\n" + aliases +
+  // The check at the definition doesn't open T. For the type argument W, the
+  // check of whether the first tuple covers the second one opens an alias for
+  // each element and reaches its limit. Code generation then can't show that
+  // the capabilities fit.
+  const char* prefix =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "type AN is (NoSup | U8)\n"
+    "type W is U8\n"
     "primitive P\n"
-    "  fun f[T](x: T): U8 =>\n"
-    "    match x\n"
-    "    | let z: Any val => 0\n"
-    "    | let y: ((Foo val, " + elements + "U16) | (Foo ref, " + elements +
-      "U8)) => 1\n"
-    "    else 2\n"
-    "    end\n"
+    "  fun f";
+  auto method = [](const char* params, const std::string& element)
+  {
+    std::string elements;
+
+    for(int i = 0; i < 300; i++)
+      elements += ", " + element;
+
+    return std::string(params) + "(x: Any val): U8 =>\n"
+      "    match x\n"
+      "    | let y: ((Foo val, Any val" + elements + ") | (Foo ref, AN" +
+      elements + ")) => 1\n"
+      "    else 2\n"
+      "    end\n";
+  };
+
+  std::string src = prefix + method("[T: Any val]", "T") +
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let v: Any val = U8(1)\n"
-    "    P.f[Any val](v)";
+    "    P.f[W](U8(1))";
+  DO(test_compile(src.c_str(), "expr"));
+  TearDown();
+  SetUp();
+  DO(test_error(src.c_str(), "ir"));
+  ASSERT_NE(nullptr, strstr(errors_get_first(opt.check.errors)->msg,
+    "this pattern is unsafe in this method for some type arguments"));
 
-  DO(test_compile(src.c_str(), "ir"));
+  TearDown();
+  SetUp();
+
+  src = prefix + method("", "W");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this capture violates capabilities",
+    "the check of whether another member of the pattern covers this one "
+    "stopped before it decided"));
 }
 
 TEST_F(MatchTypeTest, CanCoverTupleWithMoreAliasElementsThanTheLimit)
@@ -7917,54 +8404,51 @@ TEST_F(MatchTypeTest, CanGenerateCastWhenCheckOfWholeAliasMemberStops)
 
 TEST_F(MatchTypeTest, CantCoverMemberThatNeedsEphemeralOperand)
 {
-  // The capability check passes at the definition, but a T can be a Foo tag,
-  // and then no member could take the value.
-  const coverage_case_t cases[] = {
-    {"[T]", "T", "(Foo box | Foo iso)", false, NULL},
-    {"[T]", "(None | T)", "(Foo box | Foo iso)", false, NULL},
-    {"[T]", "OrU16[T]", "(Foo box | Foo iso)", false, NULL},
+  struct
+  {
+    coverage_case_t program;
+    const char* frame;
+  } const cases[] = {
+    // A T can be a Foo tag, and then no member could take the value.
+    {{"[T]", "T", "(Foo box | Foo iso)", false, NULL},
+      "matching T #any with (Foo box^ | Foo iso^) could violate capabilities"},
+    {{"[T]", "(None | T)", "(Foo box | Foo iso)", false, NULL},
+      "matching (None val | T #any) with (Foo box^ | Foo iso^) could violate "
+      "capabilities"},
+    {{"[T]", "OrU16[T]", "(Foo box | Foo iso)", false, NULL},
+      "matching OrU16[T #any] with (Foo box^ | Foo iso^) could violate "
+      "capabilities"},
 
     // T needs an ephemeral operand itself, so it doesn't cover itself.
-    {"[T]", "Foo iso", "(T | U8)", false, NULL}
+    {{"[T]", "Foo iso", "(T | U8)", false, NULL},
+      "matching Foo iso with #any^ could violate capabilities: iso isn't a "
+      "subcap of #any^"},
+
+    // In a primitive method, `this` is never ref, so `this->T` is never a
+    // Foo iso.
+    {{"[T]", "this->T", "(Foo box | Foo iso)", false, NULL},
+      "matching val->T #any with (Foo box^ | Foo iso^) could violate "
+      "capabilities"}
   };
 
-  for(const coverage_case_t& c : cases)
+  for(const auto& c : cases)
   {
-    std::string src = coverage_program(c);
+    std::string src = coverage_program(c.program);
     SCOPED_TRACE(src);
     DO(test_expected_error_with_frame(src.c_str(), "expr",
-      "this capture is unsound", "capture type:"));
+      "this capture violates capabilities", c.frame));
 
     errors_free(opt.check.errors);
     opt.check.errors = errors_alloc();
   }
 
-  // In a class method, `this` can be ref, so consuming `this->T` satisfies
-  // the ephemeral check.
+  // In a class method, `this` can be ref, and `this->T` is then a T.
   const char* class_this[3] = {"[T]", "this->T", "(Foo box | Foo iso)"};
-  {
-    std::string src = viewpoint_program(class_this, false, NULL);
-    SCOPED_TRACE(src);
-    DO(test_expected_error_with_frame(src.c_str(), "expr",
-      "this capture is unsound", "capture type:"));
-
-    errors_free(opt.check.errors);
-    opt.check.errors = errors_alloc();
-  }
-
-  // In a primitive method, `this` is never ref, so consuming `this->T` still
-  // cannot produce a Foo iso.
-  const coverage_case_t prim_this =
-    {"[T]", "this->T", "(Foo box | Foo iso)", false, NULL};
-  {
-    std::string src = coverage_program(prim_this);
-    SCOPED_TRACE(src);
-    DO(test_expected_error_with_frame(src.c_str(), "expr",
-      "this capture violates capabilities", "capture type:"));
-
-    errors_free(opt.check.errors);
-    opt.check.errors = errors_alloc();
-  }
+  std::string src = viewpoint_program(class_this, false, NULL);
+  SCOPED_TRACE(src);
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this capture violates capabilities",
+    "matching T #any with (Foo box^ | Foo iso^) could violate capabilities"));
 }
 
 TEST_F(MatchTypeTest, CanCaptureDeeplyNestedAliases)
@@ -8002,13 +8486,21 @@ TEST_F(MatchTypeTest, CanCaptureDeeplyNestedAliases)
 
 TEST_F(MatchTypeTest, CanCaptureTypeParameterBesideNoneWithUnion)
 {
-  // None can be captured as A only because the whole operand holds an A^. In g,
-  // T2 iso also needs an ephemeral operand, and only T2 box covers it for a C
-  // ref.
+  // No A is a NoSup in G, or a None or a C in H, so only an A^ is captured as
+  // an A. In g, T2 iso also needs an ephemeral operand, and only T2 box covers
+  // it for a C ref.
   const char* src =
     "trait T2\n"
     "class C is T2\n"
-    "class G[A]\n"
+    "class Foo\n"
+    "primitive \\nosupertype\\ NoSup\n"
+    "class G[A: Any #any]\n"
+    "  var x: (A | NoSup) = NoSup\n"
+    "  fun ref f() =>\n"
+    "    match x = NoSup\n"
+    "    | let y: (A | U8) => None\n"
+    "    end\n"
+    "class H[A: Foo #any]\n"
     "  var x: (A | None) = None\n"
     "  var z: (A | None | C ref) = None\n"
     "  fun ref f() =>\n"
@@ -8438,14 +8930,13 @@ TEST_F(MatchTypeTest, UnionMatchKeepsResultForEachOperand)
 
 TEST_F(MatchTypeTest, ErrorFramesNameTheDeniedMemberOfNestedOperandUnion)
 {
-  // A can be any type, so the operand isn't split as a whole, and the error
-  // frames name the denied member, E ref, of its second element.
+  // The error frames name the denied member, E ref, of the second element.
   const char* src =
     "trait T1\n"
     "trait T2\n"
     "class C is (T1 & T2)\n"
     "class E is T2\n"
-    "class G[A]\n"
+    "class G[A: Any #read]\n"
     "  fun f(v: (A, (C ref | E ref))) =>\n"
     "    match v\n"
     "    | let x: ((A, (T1 box | T2 val)) | U32) => None\n"
@@ -8454,15 +8945,13 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheDeniedMemberOfNestedOperandUnion)
   const char* errs[] = {"this capture violates capabilities", NULL};
   const char* frame0[] = {
     "the match type allows for more than one possibility",
-    "pattern type: ((A #any, (T1 box | T2 val)) | U32 val)",
-    "matching A #any with A #any ^ could violate capabilities",
+    "pattern type: ((A #read, (T1 box | T2 val)) | U32 val)",
     "matching E ref with T2 val^ could violate capabilities",
-    "matching (C ref | E ref) with (T1 box^ | T2 val^) could violate "
-    "capabilities",
-    "matching (A #any, (C ref | E ref)) with (A #any ^, (T1 box^ | T2 val^)) "
+    "matching E ref with (T1 box^ | T2 val^) could violate capabilities",
+    "matching (A #read, E ref) with (A #read ^, (T1 box^ | T2 val^)) "
     "could violate capabilities",
-    "matching (A #any, (C ref | E ref)) with "
-    "((A #any ^, (T1 box^ | T2 val^)) | U32 val^) could violate capabilities",
+    "matching (A #read, (C ref | E ref)) with "
+    "((A #read ^, (T1 box^ | T2 val^)) | U32 val^) could violate capabilities",
     "the match expression with the inadequate capability is here",
     NULL};
   const char** frames[] = {frame0, NULL};
@@ -11202,13 +11691,21 @@ TEST_F(MatchTypeTest, AsDenialNotesStoppedOverlapCheck)
 // Capture checks. A capture that needs an ephemeral operand fails on a
 // non-ephemeral operand that can match it. Viewpoint-adapted `this->` captures
 // are checked directly by is_matchtype (reporting violates_caps and
-// stopped_advice when the overlap check stops). Unconstrained type-parameter
-// captures pass is_matchtype and are decided by capture_soundness_cap, which
-// reports may_be_unsound when the overlap check stops and is_unsound otherwise.
+// stopped_advice when the overlap check stops). With SOUNDNESS_PARAMS, an A
+// passes is_matchtype for a capture of type B!. capture_soundness_cap decides
+// it: B! is a C iso when A and B are C iso^, and a C iso that isn't ephemeral
+// can't be captured as one. It reports may_be_unsound when the overlap check
+// stops and is_unsound otherwise. B can also be None, so a tuple with an A
+// isn't always a subtype of one with a B!, which gives whole_tuple for a
+// capture of a tuple type.
+
+#define SOUNDNESS_PARAMS "[A: C #any*, B: (A | None)]"
 
 static const char* const may_be_unsound = "this capture may be unsound";
 static const char* const is_unsound = "this capture is unsound";
 static const char* const violates_caps = "this capture violates capabilities";
+static const char* const whole_tuple =
+  "the compiler can't yet match a whole tuple against a type";
 
 static bool error_frame_has(pass_opt_t* opt, const char* substr)
 {
@@ -11223,6 +11720,89 @@ static bool error_frame_has(pass_opt_t* opt, const char* substr)
   }
 
   return false;
+}
+
+TEST_F(MatchTypeTest, UnsafeCaseNamesTypeParameterWithoutConstraint)
+{
+  const char* note = "can be any type, with any capability";
+  struct
+  {
+    const char* method;
+    const char* param;
+  } const cases[] =
+  {
+    {"[A](x: (A | C val)) =>\n"
+      "    match x\n"
+      "    | let y: C val => None\n"
+      "    end", "with [A: Any val]"},
+    {"[A: Any val, B](x: (A | B)) =>\n"
+      "    match x\n"
+      "    | let y: A => None\n"
+      "    end", "with [B: Any val]"},
+    {"[A: #any](x: (A | C val)) =>\n"
+      "    match x\n"
+      "    | let y: C val => None\n"
+      "    end", "with [A: Any val]"},
+
+    // B has a constraint, so the note is for the one that has none.
+    {"[A, B: A](x: (B | None)) =>\n"
+      "    match x\n"
+      "    | let y: B => None\n"
+      "    end", "with [A: Any val]"},
+    {"[A: Any #any](x: (A | C val)) =>\n"
+      "    match x\n"
+      "    | let y: C val => None\n"
+      "    end", NULL},
+
+    // The note is for the type parameter in the pattern first.
+    {"[A, B](x: A) =>\n"
+      "    match x\n"
+      "    | let y: B => None\n"
+      "    end", "with [B: Any val]"},
+
+    // A constraint on A doesn't help.
+    {"[A](x: (Array[A] ref | Array[A] val)) =>\n"
+      "    match x\n"
+      "    | let y: Array[A] ref => None\n"
+      "    end", NULL},
+    {"[A](x: Array[A] ref) =>\n"
+      "    match x\n"
+      "    | let y: Array[A] val => None\n"
+      "    end", NULL},
+    {"[A](x: (Array[A] ref | C ref)) =>\n"
+      "    match x\n"
+      "    | let y: C val => None\n"
+      "    end", NULL},
+    {"(x: (C ref | D val)) =>\n"
+      "    match x\n"
+      "    | let y: C val => None\n"
+      "    end", NULL},
+  };
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class D\n"
+      "primitive P\n"
+      "  fun f") + c.method + "\n";
+    SCOPED_TRACE(src);
+    const char* errs[] = {violates_caps, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+
+    if(c.param != NULL)
+    {
+      DO(check_frame_contains(0, note));
+      DO(check_frame_contains(0, c.param));
+    }
+    else
+    {
+      ASSERT_FALSE(error_frame_has(&opt, note));
+    }
+
+    TearDown();
+    SetUp();
+  }
 }
 
 TEST_F(MatchTypeTest, CaptureOnStoppedOverlapMayBeUnsound)
@@ -11242,9 +11822,11 @@ TEST_F(MatchTypeTest, CaptureOnStoppedOverlapMayBeUnsound)
 
   std::string cap_src = with_stop_prelude(
     "class Q\n"
-    "  fun box f[A](x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "  fun box f" SOUNDNESS_PARAMS "\n"
+    "    (x: ((GrowBare[P1] box, A) | (C box, A^)))\n"
+    "  =>\n"
     "    match x\n"
-    "    | (let a: LoopI box, let b: A) => None\n"
+    "    | (let a: LoopI box, let b: B!) => None\n"
     "    end");
 
   DO(test_expected_error_with_frame(cap_src.c_str(), "expr", may_be_unsound,
@@ -11287,9 +11869,11 @@ TEST_F(MatchTypeTest, CaptureUnionArmDefiniteFailureWins)
 
   std::string cap_src = with_stop_prelude(
     "class Q\n"
-    "  fun box f[A](x: ((GrowBare[P1] box, C iso) | (C box, C iso))) =>\n"
+    "  fun box f" SOUNDNESS_PARAMS "\n"
+    "    (x: ((GrowBare[P1] box, A) | (C box, A)))\n"
+    "  =>\n"
     "    match x\n"
-    "    | (let a: LoopI box, let b: A) => None\n"
+    "    | (let a: LoopI box, let b: B!) => None\n"
     "    end");
   const char* cap_errs[] = {is_unsound, NULL};
   DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
@@ -11306,9 +11890,11 @@ TEST_F(MatchTypeTest, CaptureUnionArmDefiniteFailureWinsReversed)
 
   std::string cap_src = with_stop_prelude(
     "class Q\n"
-    "  fun box f[A](x: ((C box, C iso) | (GrowBare[P1] box, C iso))) =>\n"
+    "  fun box f" SOUNDNESS_PARAMS "\n"
+    "    (x: ((C box, A) | (GrowBare[P1] box, A)))\n"
+    "  =>\n"
     "    match x\n"
-    "    | (let a: LoopI box, let b: A) => None\n"
+    "    | (let a: LoopI box, let b: B!) => None\n"
     "    end");
   const char* cap_errs[] = {is_unsound, NULL};
   DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
@@ -11336,14 +11922,16 @@ TEST_F(MatchTypeTest, TupleCaptureEarlierStoppedPositionMarksLater)
   SetUp();
 
   std::string cap_src = with_stop_prelude(
-    "type T[A] is (LoopI box, A)\n"
+    "type T[X: #any*] is (LoopI box, X)\n"
     "class Q\n"
-    "  fun box f[A](x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "  fun box f" SOUNDNESS_PARAMS "\n"
+    "    (x: ((GrowBare[P1] box, A) | (C box, A^)))\n"
+    "  =>\n"
     "    match x\n"
-    "    | let t: T[A] => None\n"
+    "    | let t: T[B!] => None\n"
     "    end");
 
-  const char* cap_errs[] = {may_be_unsound, NULL};
+  const char* cap_errs[] = {may_be_unsound, whole_tuple, NULL};
   DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
@@ -11413,7 +12001,7 @@ TEST_F(MatchTypeTest, DisjointElementOfANestedTupleExemptsLater)
 TEST_F(MatchTypeTest, DisjointElementOfANestedTuplePatternExemptsLater)
 {
   // The first member can't match a nested pattern with a C, because it has an
-  // N there. So a C iso is never captured as an X, which can be a C iso.
+  // N there. So an A that isn't ephemeral is never captured as a B!.
   static const struct
   {
     const char* first;
@@ -11422,15 +12010,15 @@ TEST_F(MatchTypeTest, DisjointElementOfANestedTuplePatternExemptsLater)
     bool ok;
   } cases[] =
   {
-    {"((N box, U8), C iso)", "((C box, U8), C iso^)",
-      "((let a: C box, let b: U8), let c: X)", true},
-    {"((U8, N box), C iso)", "((U8, C box), C iso^)",
-      "((let a: U8, let b: C box), let c: X)", true},
-    {"((C box, U8), C iso)", "((C box, U8), C iso^)",
-      "((let a: C box, let b: U8), let c: X)", false},
-    // The N comes after the X.
-    {"((C iso, N box), U8)", "((C iso^, C box), U8)",
-      "((let a: X, let b: C box), let c: U8)", false}
+    {"((N box, U8), A)", "((C box, U8), A^)",
+      "((let a: C box, let b: U8), let c: B!)", true},
+    {"((U8, N box), A)", "((U8, C box), A^)",
+      "((let a: U8, let b: C box), let c: B!)", true},
+    {"((C box, U8), A)", "((C box, U8), A^)",
+      "((let a: C box, let b: U8), let c: B!)", false},
+    // The N comes after the B!.
+    {"((A, N box), U8)", "((A^, C box), U8)",
+      "((let a: B!, let b: C box), let c: U8)", false}
   };
 
   for(const auto& c : cases)
@@ -11441,7 +12029,8 @@ TEST_F(MatchTypeTest, DisjointElementOfANestedTuplePatternExemptsLater)
     std::string src = std::string("class C\n"
       "class \\nosupertype\\ N\n"
       "primitive P\n"
-      "  fun f[X](x: (") + c.first + " | " + c.second + ")) =>\n"
+      "  fun f" SOUNDNESS_PARAMS "(x: (") + c.first + " | " +
+      c.second + ")) =>\n"
       "    match x\n"
       "    | " + c.pattern + " => None\n"
       "    else None\n"
@@ -11475,9 +12064,11 @@ TEST_F(MatchTypeTest, TuplePatternEarlierStoppedPositionMarksLater)
 
   std::string cap_src = with_stop_prelude(
     "class Q\n"
-    "  fun box f[A](x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "  fun box f" SOUNDNESS_PARAMS "\n"
+    "    (x: ((GrowBare[P1] box, A) | (C box, A^)))\n"
+    "  =>\n"
     "    match x\n"
-    "    | (let a: LoopI box, let b: A) => None\n"
+    "    | (let a: LoopI box, let b: B!) => None\n"
     "    end");
 
   const char* cap_errs[] = {may_be_unsound, NULL};
@@ -11502,20 +12093,20 @@ TEST_F(MatchTypeTest, TuplePatternStoppedPositionMarksLaterPatterns)
       violates_caps},
     {"((C box, C iso) | (C box, C iso^))",
       "(let a: LoopI box, V[this->LoopI iso])", violates_caps},
-    {"((GrowBare[P1] box, C iso) | (C box, C iso^))",
-      "(let a: LoopI box, V[A])", may_be_unsound},
-    {"((GrowBare[P1] box, (C iso, U8)) | (C box, (C iso^, U8)))",
-      "(let a: LoopI box, (let b: A, let c: U8))", may_be_unsound},
-    {"((C box, C iso) | (C box, C iso^))",
-      "(let a: LoopI box, V[A])", is_unsound}};
+    {"((GrowBare[P1] box, A) | (C box, A^))",
+      "(let a: LoopI box, V[B!])", may_be_unsound},
+    {"((GrowBare[P1] box, (A, U8)) | (C box, (A^, U8)))",
+      "(let a: LoopI box, (let b: B!, let c: U8))", may_be_unsound},
+    {"((C box, A) | (C box, A^))",
+      "(let a: LoopI box, V[B!])", is_unsound}};
 
   for(auto& shape : shapes)
   {
     std::string src = with_stop_prelude((std::string(
-      "class V[A]\n"
-      "  fun eq(that: A): Bool => false\n"
+      "class V[X: #any*]\n"
+      "  fun eq(that: X): Bool => false\n"
       "class Q\n"
-      "  fun box f[A](x: ") + shape.operand + ") =>\n"
+      "  fun box f" SOUNDNESS_PARAMS "(x: ") + shape.operand + ") =>\n"
       "    match x\n"
       "    | " + shape.pattern + " => None\n"
       "    end").c_str());
@@ -11549,13 +12140,15 @@ TEST_F(MatchTypeTest, UndecidedPositionMarksLaterPositions)
     SetUp();
   }
 
-  for(const char* pattern : {"let t: T[A]",
-    "((let a: LoopI box, let b: A), let c: A)"})
+  for(const char* pattern : {"let t: T[B!]",
+    "((let a: LoopI box, let b: B!), let c: B!)"})
   {
     std::string src = with_stop_prelude((std::string(
-      "type T[A] is ((LoopI box, A), A)\n"
+      "type T[X: #any*] is ((LoopI box, X), X)\n"
       "class Q\n"
-      "  fun box f[A](x: ((GrowBare[P1] box, C iso), C iso)) =>\n"
+      "  fun box f" SOUNDNESS_PARAMS "\n"
+      "    (x: ((GrowBare[P1] box, A), A))\n"
+      "  =>\n"
       "    match x\n"
       "    | ") + pattern + " => None\n"
       "    end").c_str());
@@ -11896,14 +12489,16 @@ TEST_F(MatchTypeTest, TupleCaptureFailsAfterPositionThatMayMatch)
   SetUp();
 
   std::string cap_src = with_stop_prelude(
-    "type T[A] is (LoopI box, A)\n"
+    "type T[X: #any*] is (LoopI box, X)\n"
     "class Q\n"
-    "  fun box f[A](x: ((C box, C iso) | (C box, C iso^))) =>\n"
+    "  fun box f" SOUNDNESS_PARAMS "\n"
+    "    (x: ((C box, A) | (C box, A^)))\n"
+    "  =>\n"
     "    match x\n"
-    "    | let t: T[A] => None\n"
+    "    | let t: T[B!] => None\n"
     "    end");
 
-  const char* cap_errs[] = {is_unsound, NULL};
+  const char* cap_errs[] = {is_unsound, whole_tuple, NULL};
   DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
@@ -12256,8 +12851,8 @@ TEST_F(StoppedMemberTest, TypeParamPatternIntersection)
       EXPECT_FALSE(indet.set) << extract << " " << rev;
       match_indet_clear(&indet);
 
-      // (X | LoopI box) stops on LoopI box; remaining (G box & Any box) leaves
-      // the match undecided, while (D box & G box) rejects and settles it.
+      // Each X is an (X | LoopI box), so the check of LoopI box, which stops,
+      // doesn't matter. (D box & G box) rejects.
       ast_t* pat_self_stop_acc = rev ?
         typeexpr_of(TK_ISECTTYPE, {"any_box", "g_box", "xl"}) :
         typeexpr_of(TK_ISECTTYPE, {"xl", "g_box", "any_box"});
@@ -12265,7 +12860,7 @@ TEST_F(StoppedMemberTest, TypeParamPatternIntersection)
         is_extractable(x, pat_self_stop_acc, &indet, &opt) :
         is_matchtype_codegen_direct(x, pat_self_stop_acc, &indet, &opt);
       EXPECT_EQ(MATCHTYPE_ACCEPT, r) << extract << " " << rev;
-      EXPECT_TRUE(indet.set) << extract << " " << rev;
+      EXPECT_FALSE(indet.set) << extract << " " << rev;
       match_indet_clear(&indet);
 
       ast_t* pat_self_stop_rej = rev ?
@@ -12492,58 +13087,43 @@ TEST_F(StoppedMemberTest, EphemeralPatternTypeIsItsOwnResult)
   }
 }
 
-// is_matchtype_some_value: whether the pattern can safely match some value of
-// the operand, where is_matchtype_codegen denies the operand as a whole.
-class SomeValueTest : public StoppedMemberTest
+// Matches of unions, intersections and tuples in code generation. A denial
+// isn't a proof that no value can match, so it has its own result.
+class CodegenMatchTest : public StoppedMemberTest
 {
 protected:
   // K provides T1 and T2, and L provides neither. A K ref is safe to bind
-  // from a T1 ref, and not from a T1 box or a T1 tag.
-  void compile_some()
+  // from a T1 ref, and not from a T1 box.
+  void compile_types()
   {
     const char* src =
-      "primitive P1\n"
-      "class W[X]\n"
-      "interface LoopI\n"
-      "  fun f(): LoopI\n"
-      "class GrowBare[X]\n"
-      "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
       "trait T1\n"
       "trait T2\n"
       "trait T3\n"
       "class K is (T1 & T2)\n"
       "class L\n"
-      "class M is T1\n"
       "type KU is (K val | K ref)\n"
       "interface Test\n"
-      "  fun z(k_ref: K ref, k_box: K box, k_tag: K tag, l_ref: L ref,\n"
-      "    k_val: K val, any_iso: Any iso^,\n"
-      "    m_box: M box, ku: KU, t1_ref: T1 ref, t1_box: T1 box,\n"
-      "    t2_ref: T2 ref, t2_val: T2 val, t2_box: T2 box, t2_tag: T2 tag,\n"
-      "    t3_ref: T3 ref, t3_box: T3 box,\n"
-      "    grow_ref: GrowBare[P1] ref, loop_ref: LoopI ref)";
+      "  fun z(k_ref: K ref, k_box: K box, l_ref: L ref, ku: KU,\n"
+      "    t1_ref: T1 ref, t1_box: T1 box, t2_val: T2 val, t2_box: T2 box,\n"
+      "    t2_tag: T2 tag, t3_ref: T3 ref, t3_box: T3 box)";
 
     TEST_COMPILE(src);
   }
 
-  void some(ast_t* operand, ast_t* pattern, matchtype_t whole,
-    matchtype_t result)
+  void codegen(ast_t* operand, ast_t* pattern, matchtype_t result)
   {
     std::string what = std::string(ast_print_type(operand, opt.strtab)) + " " +
       ast_print_type(pattern, opt.strtab);
     match_indet_t indet = {false, NULL, NULL};
 
-    EXPECT_EQ(whole, is_matchtype_codegen(operand, pattern, &indet, &opt))
-      << what;
-    EXPECT_FALSE(indet.set) << what;
-    match_indet_clear(&indet);
-    EXPECT_EQ(result, is_matchtype_some_value(operand, pattern, &indet, &opt))
+    EXPECT_EQ(result, is_matchtype_codegen(operand, pattern, &indet, &opt))
       << what;
     EXPECT_FALSE(indet.set) << what;
     match_indet_clear(&indet);
 
     // The next match isn't affected.
-    EXPECT_EQ(whole, is_matchtype(operand, pattern, NULL, &opt)) << what;
+    EXPECT_EQ(result, is_matchtype(operand, pattern, NULL, &opt)) << what;
   }
 
   ast_t* both(token_id id, const char* a, const char* b, bool reversed)
@@ -12552,54 +13132,33 @@ protected:
   }
 };
 
-TEST_F(SomeValueTest, UnionMemberThatAcceptsWins)
-{
-  DO(compile_some());
-
-  for(bool reversed : {false, true})
-  {
-    ast_t* k_ref = type_of("k_ref");
-    some(both(TK_UNIONTYPE, "k_box", "k_ref", reversed), k_ref,
-      MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-    some(both(TK_UNIONTYPE, "k_box", "l_ref", reversed), k_ref,
-      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
-    some(both(TK_UNIONTYPE, "k_box", "k_tag", reversed), k_ref,
-      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
-
-    // A pattern member that accepts and doesn't cover the denied one.
-    some(type_of("t1_box"), both(TK_UNIONTYPE, "k_ref", "m_box", reversed),
-      MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-    some(type_of("t1_box"), both(TK_UNIONTYPE, "k_ref", "l_ref", reversed),
-      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
-  }
-}
-
 // A value of an intersection has the type of each member, so one member that
-// accepts is enough, unless another proves that no value can match.
-TEST_F(SomeValueTest, IntersectionOperandMemberThatAcceptsWins)
+// no value can match is enough to reject. Otherwise one that denies is enough
+// to deny.
+TEST_F(CodegenMatchTest, IntersectionOperandMemberThatRejectsWins)
 {
-  DO(compile_some());
+  DO(compile_types());
 
   for(bool reversed : {false, true})
   {
     ast_t* k_ref = type_of("k_ref");
-    some(both(TK_ISECTTYPE, "t1_ref", "t2_tag", reversed), k_ref,
-      MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-    some(both(TK_ISECTTYPE, "t1_box", "t2_tag", reversed), k_ref,
-      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
-    some(both(TK_ISECTTYPE, "t2_tag", "t3_ref", reversed), k_ref,
-      MATCHTYPE_REJECT, MATCHTYPE_REJECT);
-    some(both(TK_ISECTTYPE, "t1_ref", "t3_ref", reversed), k_ref,
-      MATCHTYPE_REJECT, MATCHTYPE_REJECT);
+    codegen(both(TK_ISECTTYPE, "t1_ref", "t2_tag", reversed), k_ref,
+      MATCHTYPE_DENY_CAP);
+    codegen(both(TK_ISECTTYPE, "t1_box", "t2_tag", reversed), k_ref,
+      MATCHTYPE_DENY_CAP);
+    codegen(both(TK_ISECTTYPE, "t2_tag", "t3_ref", reversed), k_ref,
+      MATCHTYPE_REJECT);
+    codegen(both(TK_ISECTTYPE, "t1_ref", "t3_ref", reversed), k_ref,
+      MATCHTYPE_REJECT);
   }
 }
 
-// In is_matchtype_some_value_direct and is_extractable, each member of an
-// intersection pattern can match a different member of an intersection
-// operand, while any disjoint pair still rejects.
-TEST_F(SomeValueTest, IntersectionOperandAgainstIntersectionPattern)
+// In is_extractable, each member of an intersection pattern can match a
+// different member of an intersection operand, while any disjoint pair still
+// rejects.
+TEST_F(CodegenMatchTest, IntersectionOperandAgainstIntersectionPattern)
 {
-  DO(compile_some());
+  DO(compile_types());
 
   for(bool op_rev : {false, true})
   {
@@ -12618,45 +13177,41 @@ TEST_F(SomeValueTest, IntersectionOperandAgainstIntersectionPattern)
       EXPECT_FALSE(indet.set);
       match_indet_clear(&indet);
       EXPECT_EQ(MATCHTYPE_ACCEPT,
-        is_matchtype_some_value_direct(
-          op_incompat, pat_incompat, &indet, &opt));
-      EXPECT_FALSE(indet.set);
-      match_indet_clear(&indet);
-      EXPECT_EQ(MATCHTYPE_ACCEPT,
         is_extractable(op_incompat, pat_incompat, &indet, &opt));
       EXPECT_FALSE(indet.set);
       match_indet_clear(&indet);
 
       ast_t* op_disjoint = both(TK_ISECTTYPE, "k_ref", "t2_box", op_rev);
       ast_t* pat_disjoint = both(TK_ISECTTYPE, "t1_box", "t3_box", pat_rev);
-      some(op_disjoint, pat_disjoint, MATCHTYPE_REJECT, MATCHTYPE_REJECT);
+      codegen(op_disjoint, pat_disjoint, MATCHTYPE_REJECT);
       EXPECT_EQ(MATCHTYPE_REJECT,
         is_extractable(op_disjoint, pat_disjoint, NULL, &opt));
     }
   }
 }
 
-// Each member of an intersection pattern has to accept.
-TEST_F(SomeValueTest, IntersectionPatternNeedsEveryMember)
+// One member of an intersection pattern that no value can match is enough to
+// reject.
+TEST_F(CodegenMatchTest, IntersectionPatternMemberThatRejectsWins)
 {
-  DO(compile_some());
+  DO(compile_types());
 
   for(bool reversed : {false, true})
   {
     ast_t* pattern = both(TK_ISECTTYPE, "t1_ref", "t2_tag", reversed);
-    some(type_of("k_box"), pattern, MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
-    some(both(TK_UNIONTYPE, "k_box", "k_ref", reversed), pattern,
-      MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-    some(type_of("k_box"), both(TK_ISECTTYPE, "t1_ref", "t3_ref", reversed),
-      MATCHTYPE_REJECT, MATCHTYPE_REJECT);
+    codegen(type_of("k_box"), pattern, MATCHTYPE_DENY_CAP);
+    codegen(both(TK_UNIONTYPE, "k_box", "k_ref", reversed), pattern,
+      MATCHTYPE_DENY_CAP);
+    codegen(type_of("k_box"), both(TK_ISECTTYPE, "t1_ref", "t3_ref", reversed),
+      MATCHTYPE_REJECT);
   }
 }
 
-// Each element of a tuple has to accept, and each finds its own part of the
-// operand. An alias means what it stands for.
-TEST_F(SomeValueTest, TupleNeedsEveryElement)
+// An element that no value can match is enough to reject, also before an
+// element that denies. An alias means what it stands for.
+TEST_F(CodegenMatchTest, TupleElementThatRejectsWins)
 {
-  DO(compile_some());
+  DO(compile_types());
   ast_t* k_ref = type_of("k_ref");
   ast_t* k_box = type_of("k_box");
   ast_t* l_ref = type_of("l_ref");
@@ -12669,86 +13224,18 @@ TEST_F(SomeValueTest, TupleNeedsEveryElement)
         both(id, "k_box", "k_ref", reversed) :
         both(id, "t2_tag", "t1_ref", reversed);
       ast_t* operand = tuple_of({mixed, k_box});
-      some(operand, tuple_of({k_ref, k_box}), MATCHTYPE_DENY_CAP,
-        MATCHTYPE_ACCEPT);
-      some(operand, tuple_of({k_ref, k_ref}), MATCHTYPE_DENY_CAP,
+      codegen(operand, tuple_of({k_ref, k_box}), MATCHTYPE_DENY_CAP);
+      codegen(operand, tuple_of({k_ref, k_ref}), MATCHTYPE_DENY_CAP);
+      codegen(tuple_of({k_box, mixed}), tuple_of({k_box, k_ref}),
         MATCHTYPE_DENY_CAP);
-      some(tuple_of({k_box, mixed}), tuple_of({k_box, k_ref}),
-        MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-      some(tuple_of({k_box, mixed}), tuple_of({l_ref, k_ref}),
-        MATCHTYPE_REJECT, MATCHTYPE_REJECT);
+      codegen(tuple_of({k_box, mixed}), tuple_of({l_ref, k_ref}),
+        MATCHTYPE_REJECT);
     }
   }
 
-  some(tuple_of({type_of("ku"), l_ref}), tuple_of({k_ref, l_ref}),
-    MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-  some(type_of("ku"), type_of("k_ref"), MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-}
-
-// Two elements of a tuple in an Any iso^ can be one object, so their types
-// must be able to alias. For a union, one member that can is enough.
-TEST_F(SomeValueTest, AliasCheckNeedsOneUnionMember)
-{
-  DO(compile_some());
-  ast_t* operand = type_of("any_iso");
-  ast_t* k_ref = type_of("k_ref");
-  ast_t* k_val = type_of("k_val");
-
-  some(operand, tuple_of({k_ref, k_val}), MATCHTYPE_DENY_CAP,
+  codegen(tuple_of({type_of("ku"), l_ref}), tuple_of({k_ref, l_ref}),
     MATCHTYPE_DENY_CAP);
-
-  for(bool reversed : {false, true})
-  {
-    ast_t* mixed = both(TK_UNIONTYPE, "k_val", "l_ref", reversed);
-    some(operand, tuple_of({k_ref, mixed}), MATCHTYPE_DENY_CAP,
-      MATCHTYPE_ACCEPT);
-    some(operand, tuple_of({mixed, k_ref}), MATCHTYPE_DENY_CAP,
-      MATCHTYPE_ACCEPT);
-
-    // Each element of an inner tuple still has to be able to alias.
-    some(operand, tuple_of({k_ref, tuple_of({k_val, type_of("l_ref")})}),
-      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
-  }
-}
-
-// A tuple of n unions has 2^n alternatives. The match looks at each element on
-// its own and has no limit to stop at.
-TEST_F(SomeValueTest, TupleOfManyUnionsHasNoLimit)
-{
-  DO(compile_some());
-  ast_t* mixed = typeexpr_of(TK_UNIONTYPE, {"k_box", "k_ref"});
-  std::vector<ast_t*> pattern(64, type_of("k_ref"));
-  ast_t* operand = tuple_of(std::vector<ast_t*>(64, mixed));
-
-  some(operand, tuple_of(pattern), MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-  pattern.back() = type_of("l_ref");
-  some(operand, tuple_of(pattern), MATCHTYPE_DENY_CAP, MATCHTYPE_REJECT);
-}
-
-// A match of the same types as a whole doesn't reuse the results.
-TEST_F(SomeValueTest, KeptResultsAreSeparate)
-{
-  DO(compile_some());
-  KeptResults kept(type_of("k_ref"));
-  ast_t* operand = type_of("t1_box");
-  ast_t* pattern = typeexpr_of(TK_UNIONTYPE, {"k_ref", "m_box"});
-  some(tuple_of({operand, operand}), tuple_of({pattern, pattern}),
-    MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
-}
-
-TEST_F(SomeValueTest, StoppedMemberIsRecorded)
-{
-  DO(compile_some());
-
-  for(bool reversed : {false, true})
-  {
-    match_indet_t indet = {false, NULL, NULL};
-    ast_t* operand = both(TK_UNIONTYPE, "k_box", "grow_ref", reversed);
-    ast_t* pattern = both(TK_UNIONTYPE, "k_ref", "loop_ref", reversed);
-    is_matchtype_some_value(operand, pattern, &indet, &opt);
-    EXPECT_TRUE(indet.set) << reversed;
-    match_indet_clear(&indet);
-  }
+  codegen(type_of("ku"), k_ref, MATCHTYPE_DENY_CAP);
 }
 
 // Matching the whole operand is a denial, and the check of whether LoopI covers
@@ -13002,34 +13489,34 @@ TEST_F(MatchTypeTest, CodegenStoppedCheckOfTypeArgumentsAdvice)
   EXPECT_FALSE(frames_hold(e->frame, "with `is`"));
 }
 
-// The match as a whole is denied at the first element: a D val can't be bound
-// as a D ref. Whether the case misses a tuple with a D ref depends on a check
-// of the second element that stops, so the case is an error.
-TEST_F(MatchTypeTest, CodegenStoppedCheckOfWhatDenialHidesIsError)
+// The first element of the pattern can match. Whether the second one can rests
+// on a check that stops, so the case is an error.
+TEST_F(MatchTypeTest, CodegenStoppedCheckOfLaterElementIsError)
 {
   std::string src = with_stop_prelude(
     "primitive Q\n"
-    "  fun f[A, B](x: ((D ref | B), A)): U32 =>\n"
+    "  fun f[A: LoopI val, B: Any ref](x: ((D ref | B), A)): U32 =>\n"
     "    match x\n"
-    "    | (let d: D ref, let c: (GrowBare[P1] ref | C box)) => 1\n"
+    "    | (let d: D ref, let c: (GrowBare[P1] val | C val)) => 1\n"
     "    else 2\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    Q.f[LoopI box, D val]((D, C))\n");
+    "    Q.f[LoopI val, C ref]((D, recover val C end))\n");
 
-  const char* errs[] = {undecided_match, NULL};
-  DO(test_expected_errors(src.c_str(), "ir", errs));
+  DO(test_expected_error_with_frame(src.c_str(), "ir", undecided_match,
+    "in Q.f[LoopI val, C ref]"));
+  DO(check_error_line(0, 13));
 }
 
-// The first case takes every value, but its result rests on a stopped check,
-// so it doesn't make the second case one that no value reaches. Both cases are
-// errors.
-TEST_F(MatchTypeTest, CodegenStoppedCaseCoversNothing)
+// The check of the first case stops, so that case is an error. The check of the
+// second case decides, so that one isn't, although the first case would take
+// each value that it can match.
+TEST_F(MatchTypeTest, CodegenStoppedCaseIsTheOnlyError)
 {
   std::string src = with_stop_prelude(
     "primitive Q\n"
-    "  fun f[A](x: (GrowBare[P1] ref | A)): U32 =>\n"
+    "  fun f[A: Any ref](x: (GrowBare[P1] ref | A)): U32 =>\n"
     "    match x\n"
     "    | let l: (LoopI box | GrowBare[P1] box) => 1\n"
     "    | let g: GrowBare[P1] ref => 2\n"
@@ -13037,68 +13524,66 @@ TEST_F(MatchTypeTest, CodegenStoppedCaseCoversNothing)
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    Q.f[GrowBare[P1] box](GrowBare[P1])\n");
+    "    Q.f[C ref](GrowBare[P1])\n");
 
-  const char* errs[] = {undecided_match,
-    "this pattern is unsafe in this method for some type arguments or "
-    "receivers", NULL};
+  const char* errs[] = {undecided_match, NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
+  DO(check_error_line(0, 13));
 
   // The method is in the program's own package, and Q doesn't inherit it.
-  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
-    e = e->next)
-  {
-    EXPECT_FALSE(frames_hold(e->frame, "perhaps through another type"));
-    EXPECT_FALSE(frames_hold(e->frame, "this type inherits the method"));
-  }
+  DO(check_no_frame_contains(0, "perhaps through another type"));
+  DO(check_no_frame_contains(0, "this type inherits the method"));
 }
 
 // A type argument in a provides list decides a case's types only for a method
 // that is inherited from a generic trait. The error for another method doesn't
 // say so.
-TEST_F(MatchTypeTest, CodegenUnsafeCaseInOwnMethodOfGenericType)
+TEST_F(MatchTypeTest, CodegenStoppedCaseNamesTypeThatInheritsFromGenericTrait)
 {
-  const char* src =
-    "class C\n"
-    "primitive Q[A]\n"
-    "  fun f(x: (A | C ref)): U32 =>\n"
-    "    match x\n"
-    "    | let r: C ref => 1\n"
-    "    else 2\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    Q[C box].f(C)\n";
+  struct
+  {
+    const char* type;
+    const char* params;
+    const char* last;
+    bool inherits;
+  } static const cases[] =
+  {
+    // A method of a generic type.
+    {"primitive Q[A: Any ref]\n", "",
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Q[C ref].f(GrowBare[P1])\n", false},
+    // An inherited generic method.
+    {"trait T\n", "[A: Any ref]",
+      "primitive Q is T\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Q.f[C ref](GrowBare[P1])\n", false},
+    {"trait T[A: Any ref]\n", "",
+      "primitive Q is T[C ref]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Q.f(GrowBare[P1])\n", true}
+  };
 
-  const char* errs[] = {
-    "this pattern is unsafe in this method for some type arguments or "
-    "receivers", NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  EXPECT_FALSE(frames_hold(errors_get_first(opt.check.errors)->frame,
-    "this type inherits the method"));
-}
+  for(const auto& c : cases)
+  {
+    std::string src = with_stop_prelude((std::string(c.type) +
+      "  fun f" + c.params + "(x: (GrowBare[P1] ref | A)): U32 =>\n"
+      "    match x\n"
+      "    | let l: (LoopI box | GrowBare[P1] box) => 1\n"
+      "    else 2\n"
+      "    end\n" + c.last).c_str());
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
 
-TEST_F(MatchTypeTest, CodegenUnsafeCaseInMethodOfTraitWithoutTypeParams)
-{
-  const char* src =
-    "class C\n"
-    "trait T\n"
-    "  fun f[A](x: (A | C ref)): U32 =>\n"
-    "    match x\n"
-    "    | let r: C ref => 1\n"
-    "    else 2\n"
-    "    end\n"
-    "primitive Q is T\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    Q.f[C box](C)\n";
-
-  const char* errs[] = {
-    "this pattern is unsafe in this method for some type arguments or "
-    "receivers", NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  EXPECT_FALSE(frames_hold(errors_get_first(opt.check.errors)->frame,
-    "this type inherits the method"));
+    const char* errs[] = {undecided_match, NULL};
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+    EXPECT_EQ(c.inherits, frames_hold(
+      errors_get_first(opt.check.errors)->frame,
+      "this type inherits the method"));
+  }
 }
 
 // G[X iso] and G[X iso^] are two types at run time, so neither a match nor a
@@ -14092,29 +14577,28 @@ TEST_F(MatchTypeTest, AsCastEphemeralTargetsRequireEphemeralOperand)
     "  fun trait_trn(x: (A trn | None)): Tr trn ? =>\n"
     "    x as Tr trn\n"
     "  fun isect_tuple(x: (I1 iso & I2 iso)): (A iso, B tag) ? =>\n"
-    "    x as (A iso, B tag)\n";
+    "    x as (A iso, B tag)\n"
+    "  fun consumed[T](x: A iso): T^ ? =>\n"
+    "    (consume x) as T^\n";
 
   TEST_COMPILE(ok_src);
   TearDown();
   SetUp();
 
-  // Consuming the operand can make these safe (A is a concrete class, not an
-  // empty interface, so T cannot extract an unsafe tuple from it).
-  const char* unsound_cases[] = {
+  // Consuming the operand makes this safe (A is a concrete class, not an empty
+  // interface, so T cannot extract an unsafe tuple from it).
+  DO(test_expected_error_with_frame(
     "class A\n"
     "primitive P\n"
     "  fun f[T](x: A iso): T^ ? =>\n"
-    "    x as T^\n"
-  };
+    "    x as T^\n",
+    "expr", "this capture violates capabilities",
+    "Perhaps you meant to consume this variable"));
+  TearDown();
+  SetUp();
 
-  for(const char* src : unsound_cases)
-  {
-    TEST_ERRORS_1(src, "this capture is unsound");
-    TearDown();
-    SetUp();
-  }
-
-  // Rejected by is_matchtype, or because no consume makes them safe.
+  // Consuming the operand doesn't make these safe, or the operand is a
+  // viewpoint or a union.
   const char* cap_cases[] = {
     // Unconstrained T can be an unsafe tuple even after consuming x (#7068).
     "interface I1\n"
@@ -14272,12 +14756,6 @@ TEST_F(MatchTypeTest, MatchTypeCodegenDirectVsConsumed)
   ASSERT_FALSE(indet.set);
 
   ASSERT_EQ(MATCHTYPE_DENY_CAP, is_matchtype_codegen_direct(
-    type_of("mixed_op"), type_of("iso_pat"), &indet, &opt));
-  ASSERT_FALSE(indet.set);
-  ASSERT_EQ(MATCHTYPE_ACCEPT, is_matchtype_some_value_direct(
-    type_of("mixed_op"), type_of("iso_pat"), &indet, &opt));
-  ASSERT_FALSE(indet.set);
-  ASSERT_EQ(MATCHTYPE_DENY_CAP, is_matchtype_some_value(
     type_of("mixed_op"), type_of("iso_pat"), &indet, &opt));
   ASSERT_FALSE(indet.set);
 }
@@ -14984,7 +15462,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
     "    end\n"
     "  fun f2[X: Con #read, Y: (X & X)](x: X) =>\n"
     "    match x | let y: Y => None end\n"
-    "  fun f3[X, Y: (X & X)](x: X) =>\n"
+    "  fun f3[X: Con #any, Y: (X & X)](x: X) =>\n"
     "    match consume x | let y: Y => None end\n"
     "  fun f4a[X: Con #read, Y: (X & T1 box)](x: X) =>\n"
     "    match x | let y: Y => None end\n"
@@ -15316,7 +15794,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   check_isect(ac_ta2, {ac_ta2u, ac_t1, ac_t2}, MATCHTYPE_ACCEPT);
   check_isect(ac_ta3, {ac_ta3u, ac_t1, ac_t2}, MATCHTYPE_REJECT);
 
-  // An operand with no upper bound falls through to matching each member.
+  // An operand without a constraint can be a tag, which can't be an Any ref.
   ast_t* nb_fun = lookup_member("Host", "no_bounds");
   ast_t* nb_params = ast_childidx(nb_fun, 3);
   ast_t* nb_by = ast_type(ast_childidx(nb_params, 0));
@@ -15326,7 +15804,7 @@ TEST_F(MatchTypeTest, TypeParamOperandPreservesIdentityInPatternIntersection)
   ASSERT_EQ(TK_ARROW, ast_id(nb_by));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(nb_cx));
   ASSERT_EQ(nullptr, typeparam_upper(nb_cx, &opt));
-  check_isect(nb_cx, {nb_by, nb_any}, MATCHTYPE_ACCEPT);
+  check_isect(nb_cx, {nb_by, nb_any}, MATCHTYPE_DENY_CAP);
 
   // Pattern member X accepts, while (T1 ref & T2 ref) denies (C val vs T1 ref).
   ast_t* od_params = ast_childidx(lookup_member("Host", "other_deny"), 3);
@@ -18251,9 +18729,9 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamUndecidedAsWholeChecksEachMember)
   TEST_COMPILE(src);
 }
 
-// B can be Any iso when A is, and then a value that isn't ephemeral would be
-// captured as an Any iso. The member that isn't safe is the first or the second
-// one of the constraint.
+// B can be Any iso when A is, and then a None val would be captured as an Any
+// iso. The member that isn't safe is the first or the second one of the
+// constraint.
 TEST_F(MatchTypeTest, CaptureOfTypeParamWithUnsafeConstraintMemberRejected)
 {
   const char* const methods[] =
@@ -18284,7 +18762,8 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamWithUnsafeConstraintMemberRejected)
     SetUp();
     std::string src = std::string("class Inner\nprimitive P\n  fun f") + method;
     DO(test_expected_error_with_frame(src.c_str(), "expr",
-      "this capture violates capabilities", "capture type: B"));
+      "this capture violates capabilities",
+      "matching None val^ with any iso^ could violate capabilities"));
   }
 }
 

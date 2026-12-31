@@ -1258,7 +1258,7 @@ TEST_F(FlattenTest, AliasCapOnTypeParamInMatchPatternAllowed)
     "type Id[X] is X\n"
 
     "class C[A]\n"
-    "  fun f(x: Any) =>\n"
+    "  fun f(x: Any val) =>\n"
     "    match x\n"
     "    | let y: Id[A] val => None\n"
     "    end";

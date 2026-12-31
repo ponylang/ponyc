@@ -148,6 +148,11 @@ matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, e
  * one, as for is_extractable(). Code generation must not generate a case from a
  * result with `indet` set, MATCHTYPE_ACCEPT included. The caller frees `indet`
  * with match_indet_clear.
+ *
+ * The expression pass has checked the same match for every type argument. So a
+ * MATCHTYPE_DENY_CAP here means that it accepted an unsafe match by mistake, or
+ * that the match is safe and this check can't show it: see report_unsafe_case
+ * in genmatch.c. Code generation reports both as an error.
  */
 matchtype_t is_matchtype_codegen(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
@@ -160,34 +165,12 @@ matchtype_t is_matchtype_codegen_direct(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
 /**
- * Same as is_matchtype_codegen(), but MATCHTYPE_ACCEPT means that the pattern
- * can safely take some value of `operand`, even when it can't safely take
- * others. For example, `C ref` accepts (C ref | C val). For a tuple,
- * MATCHTYPE_ACCEPT can be wrong: each pair of elements is checked alone, so the
- * pattern may take no value. When is_matchtype_codegen() denies a case that
- * this function accepts, a case generated as never matching can miss a value.
- *
- * Any other result means that no value can match, or only values that the
- * pattern can't safely take. With `indet` set, the caller must not rely on the
- * result, whatever it is.
- */
-matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
-  match_indet_t* indet, pass_opt_t* opt);
-
-/**
- * Same as is_matchtype_some_value(), without consuming `pattern` with
- * consume_binding_type().
- */
-matchtype_t is_matchtype_some_value_direct(ast_t* operand, ast_t* pattern,
-  match_indet_t* indet, pass_opt_t* opt);
-
-/**
  * Returns a new type that has every value of `type`, a type parameter or a
  * viewpoint on one, whatever the type argument is. This is the bound of the
- * type parameter, seen through the viewpoint. For a bound that is an
- * intersection holding a union, it is a union of the types that the bound
- * allows. Returns NULL if `type` is another type or if a type argument can be
- * any type.
+ * type parameter, seen through the viewpoint: `#any` for a type parameter
+ * without a constraint. For a bound that is an intersection holding a union, it
+ * is a union of the types that the bound allows. Returns NULL if `type` is
+ * another type, or if the type parameter has a constraint without a bound.
  *
  * Also returns NULL for such an intersection if it allows no type, if the
  * capability of the type parameter already has a viewpoint, if there are too
@@ -222,11 +205,9 @@ typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
  * intersection or a tuple, or has a type parameter. A type parameter, or a
  * viewpoint on one, also passes if two things hold. Each type in its bound
  * passes or is covered, and no tuple that the compiler checks for the bound is
- * unsafe to take out of `operand`. The compiler doesn't check a bound that
- * allows any type.
- * is_matchtype() applies the same rule to a member that denies, except that it
- * also lets a member cover another when `operand` has a part that can be any
- * type.
+ * unsafe to take out of `operand`. is_matchtype() applies this rule to a member
+ * that denies, and A must then also cover B for each type argument for which B
+ * is denied.
  *
  * A tuple is checked as it is. If one with unions in its elements doesn't pass,
  * the caller can check each combination of the element types by itself (see
@@ -237,11 +218,6 @@ typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
  *
  * The caller writes out the aliases of unions in the pattern (see
  * typealias_flatten()), so that their members can cover others and be covered.
- *
- * When operand is or holds a type parameter that can be any type, no member
- * covers another, and the bound of a type parameter in the pattern isn't used.
- * A type parameter in operand that is only in the type arguments of a class or
- * a trait doesn't count.
  */
 member_check_t matchtype_check_members(ast_t* operand, ast_t* pattern,
   member_check_fn check, void* arg, ast_t** failed, pass_opt_t* opt);

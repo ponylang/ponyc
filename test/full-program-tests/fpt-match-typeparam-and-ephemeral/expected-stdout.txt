@@ -1,16 +1,16 @@
 as-type-arg-ephemeral: iso 0
 as-type-arg-ephemeral: trn 7
 as-type-arg-ephemeral: none err
-as-unconstrained-typeparam-soundness: c1: false true
-as-unconstrained-typeparam-soundness: c2: 0 42 2
-as-unconstrained-typeparam-soundness: c3: 0 3
-as-unconstrained-typeparam-soundness: c4: false true
-as-unconstrained-typeparam-soundness: c5: false true
-as-unconstrained-typeparam-soundness: c6: false true
-as-unconstrained-typeparam-soundness: c7: 0 7
-as-unconstrained-typeparam-soundness: c8: 0 8
-as-unconstrained-typeparam-soundness: c9: false true
-as-unconstrained-typeparam-soundness: val.n: 0
+as-typeparam-to-iso-or-trn: c1: false true
+as-typeparam-to-iso-or-trn: c2: 0 42 2
+as-typeparam-to-iso-or-trn: c3: 0 3
+as-typeparam-to-iso-or-trn: c4: false true
+as-typeparam-to-iso-or-trn: c5: false true
+as-typeparam-to-iso-or-trn: c6: false true
+as-typeparam-to-iso-or-trn: c7: 0 7
+as-typeparam-to-iso-or-trn: c8: 0 8
+as-typeparam-to-iso-or-trn: c9: false true
+as-typeparam-to-iso-or-trn: val.n: 0
 match-ephemeral-type-arg-beside-type-param: else
 match-ephemeral-type-arg-beside-type-param: else
 match-ephemeral-type-arg-beside-type-param: else
@@ -18,21 +18,21 @@ match-ephemeral-type-arg-case-left-out: found K
 match-ephemeral-type-arg-from-type-param: ok
 match-ephemeral-type-arg-in-recursive-alias-in-codegen: K
 match-type-arg-capture-after-case-that-takes-every-tuple: first
-match-type-arg-denies-capture-after-bool-literals: false
-match-type-arg-denies-capture-after-bool-literals: true
-match-type-arg-denies-capture-before-type-param-case: s
-match-type-arg-denies-capture-before-type-param-case: none
-match-type-arg-denies-capture-before-type-param-case: bob
-match-type-arg-denies-capture-before-type-param-case: other
-match-type-arg-denies-capture-before-type-param-case: other
-match-type-arg-denies-capture-before-type-param-case: other
-match-type-arg-denies-capture-before-type-param-case: other
-match-type-arg-denies-capture-with-large-unions: a
-match-type-arg-denies-capture-with-large-unions: failure
-match-type-arg-denies-capture-with-large-unions: u8
-match-type-arg-denies-capture-with-large-unions: string
-match-type-arg-denies-capture-with-large-unions: key
-match-type-arg-denies-capture-with-large-unions: empty
+match-type-arg-capture-after-bool-literals: false
+match-type-arg-capture-after-bool-literals: true
+match-type-arg-capture-before-type-param-case: string
+match-type-arg-capture-before-type-param-case: none
+match-type-arg-capture-before-type-param-case: named
+match-type-arg-capture-before-type-param-case: other
+match-type-arg-capture-before-type-param-case: other
+match-type-arg-capture-before-type-param-case: other
+match-type-arg-capture-before-type-param-case: other
+match-type-arg-capture-with-large-unions: a
+match-type-arg-capture-with-large-unions: failure
+match-type-arg-capture-with-large-unions: u8
+match-type-arg-capture-with-large-unions: string
+match-type-arg-capture-with-large-unions: key
+match-type-arg-capture-with-large-unions: empty
 match-type-arg-denies-ephemeral-type-arg-capture: else
 match-type-arg-ephemeral-in-dead-case: C
 match-type-arg-ephemeral-in-dead-case: none

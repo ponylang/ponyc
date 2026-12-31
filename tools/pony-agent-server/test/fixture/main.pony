@@ -383,9 +383,9 @@ class ScopeNarrowing[A]
       true
     end
 
-  fun captured(union: (A | None)) =>
+  fun captured(union: ((A, None) | None)) =>
     match consume union
-    | let parameter: A =>
+    | (let parameter: A, _) =>
       let local: (A | None) = None
       iftype A <: Any val then
         recover val

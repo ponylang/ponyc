@@ -223,17 +223,6 @@ protected:
         [i](size_t j) { return (j / 2) == i; }));
   }
 
-  // What is left of `type`, a pattern that matches on type alone. `match_type`
-  // is what is left of the match type.
-  ast_t* left_of_pattern(match_left_t* left, ast_t* type, ast_t** match_type)
-  {
-    ast_t* pattern = ast_child(case_node());
-    ast_t* result = own(match_left_pattern_type(left, pattern, type, type,
-      match_type, &opt));
-    own(*match_type);
-    return result;
-  }
-
   // A case without a guard, whose pattern matches on type alone.
   ast_t* case_node()
   {
@@ -286,12 +275,10 @@ void MatchLeftTest::compare(const std::vector<const char*>& shapes,
       left.work = 1 + pick(4000);
 
     ast_t* the_case = case_node();
-    std::vector<ast_t*> cases;
 
     for(size_t n = 1 + pick(6); n > 0; n--)
     {
       ast_t* case_type = random_union(shapes, 1 + pick(2), case_traits);
-      cases.push_back(case_type);
       take_case(&left, the_case, case_type);
 
       for(size_t i = 0; i < values.size(); i++)
@@ -322,28 +309,6 @@ void MatchLeftTest::compare(const std::vector<const char*>& shapes,
 
     if(!limited)
       ASSERT_GT(left.work, (size_t)0);
-
-    // The values of another pattern that no case takes.
-    ast_t* other = random_union(shapes, 1, match_traits);
-    ast_t* match_left;
-    ast_t* type = left_of_pattern(&left, other, &match_left);
-    EXPECT_STREQ(ast_print_type(own(match_left_type(&left, &opt)), opt.strtab),
-      ast_print_type(match_left, opt.strtab));
-    std::string what = std::string(ast_print_type(other, opt.strtab)) +
-      " leaves " + ast_print_type(type, opt.strtab);
-
-    for(ast_t* value : values)
-    {
-      bool taken = false;
-
-      for(ast_t* case_type : cases)
-        taken = taken || holds(case_type, value);
-
-      if(!taken && holds(other, value))
-        ASSERT_TRUE(holds(type, value)) << what;
-      else if(!match_traits && (left.work > 0))
-        ASSERT_FALSE(holds(type, value)) << what;
-    }
 
     (left.work == 0 ? spent : not_spent)++;
     match_left_free(&left);
@@ -528,106 +493,6 @@ TEST_F(MatchLeftTest, TakenElementStaysWhole)
   match_left_free(&left);
 }
 
-// The cases leave little of the match type, and many parts of the pattern. The
-// match type then is whole too.
-TEST_F(MatchLeftTest, PatternSpendsTheWork)
-{
-  DO(compile_types());
-  const size_t size = 40;
-  ast_t* both = typeexpr_of(TK_UNIONTYPE, {"c0", "c1"});
-  ast_t* wide = tuple_of(size, both, both, [](size_t) { return true; });
-  ast_t* match_type = tuple_of(size, both, type_of("c1"),
-    [](size_t i) { return i < 2; });
-  match_left_t left;
-  match_left_init(&left, match_type);
-  DO(take_pairs(&left, size / 2, size, type_of("c0"), both));
-  EXPECT_EQ((size_t)2, ast_childcount(own(match_left_type(&left, &opt))));
-  EXPECT_GT(left.work, (size_t)0);
-
-  ast_t* match_left;
-  ast_t* type = left_of_pattern(&left, wide, &match_left);
-  EXPECT_EQ((size_t)0, left.work);
-  ASSERT_EQ((size_t)1, ast_childcount(type));
-  EXPECT_STREQ(ast_print_type(wide, opt.strtab),
-    ast_print_type(ast_child(type), opt.strtab));
-  ASSERT_EQ((size_t)1, ast_childcount(match_left));
-  EXPECT_STREQ(ast_print_type(match_type, opt.strtab),
-    ast_print_type(ast_child(match_left), opt.strtab));
-
-  // A case can still take all of the pattern.
-  take_case(&left, case_node(), wide);
-  EXPECT_EQ((size_t)0,
-    ast_childcount(left_of_pattern(&left, wide, &match_left)));
-  match_left_free(&left);
-}
-
-// The cases leave as many parts of the pattern in both matches. In the second
-// one they also leave many parts of the match type, and to compare each pair of
-// parts is too much work.
-TEST_F(MatchLeftTest, ComparisonSpendsTheWork)
-{
-  DO(compile_types());
-  const size_t size = 12;
-  ast_t* both = typeexpr_of(TK_UNIONTYPE, {"c0", "c1"});
-  ast_t* wide = tuple_of(size, both, both, [](size_t) { return true; });
-  size_t before = 0;
-
-  for(ast_t* match_type : {type_of("c2"), wide})
-  {
-    match_left_t left;
-    match_left_init(&left, match_type);
-    left.work = 200000;
-    DO(take_pairs(&left, size / 2, size, type_of("c0"), both));
-    ast_t* match_left = own(match_left_type(&left, &opt));
-    EXPECT_GT(left.work, (size_t)0);
-
-    if(match_type == wide)
-    {
-      EXPECT_EQ((size_t)64, ast_childcount(match_left));
-      // Enough for all but the comparison: see the first match.
-      left.work = before;
-    }
-
-    before = left.work;
-    ast_t* type = left_of_pattern(&left, wide, &match_left);
-    EXPECT_EQ((match_type == wide) ? 1 : 64, (int)ast_childcount(type));
-    EXPECT_EQ(match_type == wide, left.work == 0);
-    EXPECT_EQ((size_t)1, ast_childcount(match_left));
-    match_left_free(&left);
-  }
-}
-
-// The work for each pattern reduces the work that is left for the later ones.
-TEST_F(MatchLeftTest, WorkIsForAllCasesTogether)
-{
-  DO(compile_types());
-  const size_t size = 8;
-  ast_t* both = typeexpr_of(TK_UNIONTYPE, {"c0", "c1"});
-  ast_t* wide = tuple_of(size, both, both, [](size_t) { return true; });
-  match_left_t left;
-  match_left_init(&left, wide);
-  DO(take_pairs(&left, size / 2, size, type_of("c0"), both));
-  own(match_left_type(&left, &opt));
-  ast_t* match_left;
-  size_t before = left.work;
-  EXPECT_EQ((size_t)16,
-    ast_childcount(left_of_pattern(&left, wide, &match_left)));
-  size_t cost = before - left.work;
-  ASSERT_GT(cost, (size_t)0);
-
-  left.work = (cost * 2) + 1;
-  EXPECT_EQ((size_t)16,
-    ast_childcount(left_of_pattern(&left, wide, &match_left)));
-  EXPECT_EQ(cost + 1, left.work);
-  EXPECT_EQ((size_t)16,
-    ast_childcount(left_of_pattern(&left, wide, &match_left)));
-  EXPECT_EQ((size_t)1, left.work);
-  EXPECT_EQ((size_t)1,
-    ast_childcount(left_of_pattern(&left, wide, &match_left)));
-  EXPECT_EQ((size_t)0, left.work);
-  match_left_free(&left);
-}
-
 // `a` and `b` are one type, and so are `case_a` and `case_b`, with the members
 // in different orders. Compares what is left and the work of matches with each
 // of them.
@@ -651,10 +516,8 @@ void MatchLeftTest::same_in_every_order(ast_t* a, ast_t* b, ast_t* case_a,
     match_left_init(&left, match_type);
     DO(take_pairs(&left, 2, 4, one, case_elem));
     DO(take_pairs(&left, 2, 4, case_elem, match_elem));
-    ast_t* match_left;
-    ast_t* type = left_of_pattern(&left, match_type, &match_left);
-    std::string result = std::string(ast_print_type(type, opt.strtab)) + " " +
-      ast_print_type(match_left, opt.strtab);
+    std::string result =
+      ast_print_type(own(match_left_type(&left, &opt)), opt.strtab);
 
     if(i == 0)
     {
@@ -751,8 +614,7 @@ TEST_F(MatchLeftTest, ComparisonsAreWork)
   }
 }
 
-// An interface is compared method by method, in a case and in the comparison
-// that follows match_left_pattern_type.
+// An interface is compared method by method.
 TEST_F(MatchLeftTest, MethodsOfInterfacesAreWork)
 {
   const size_t methods = 20;
@@ -773,7 +635,6 @@ TEST_F(MatchLeftTest, MethodsOfInterfacesAreWork)
   TEST_COMPILE(src.c_str());
 
   size_t take_work[2];
-  size_t compare_work[2];
   const char* interfaces[] = {"few", "many"};
 
   for(size_t i = 0; i < 2; i++)
@@ -786,16 +647,9 @@ TEST_F(MatchLeftTest, MethodsOfInterfacesAreWork)
     own(match_left_type(&left, &opt));
     take_work[i] = before - left.work;
     match_left_free(&left);
-
-    match_left_init(&left, type_of("x"));
-    ast_t* match_type;
-    left_of_pattern(&left, type, &match_type);
-    compare_work[i] = before - left.work;
-    match_left_free(&left);
   }
 
   EXPECT_GT(take_work[1], take_work[0] + methods);
-  EXPECT_GT(compare_work[1], compare_work[0] + methods);
 }
 
 // A copy of a type has its type arguments too.

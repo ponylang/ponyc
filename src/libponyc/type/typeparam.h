@@ -16,11 +16,13 @@ PONY_EXTERN_C_BEGIN
 // type parameter it has passed.
 ast_t* typeparam_constraint(ast_t* typeparamref);
 
+// The type parameter that has the constraint which typeparam_constraint()
+// returns. With [A, B: A], this is A for a B.
+ast_t* typeparam_chain_end(ast_t* typeparamref);
+
 /**
  * Whether `bound`, the constraint or a bound of a type parameter, allows each
  * type. It does if it's NULL or only limits the capability, as `#send` does.
- * The body of a generic type or method can't tell whether a match on such a
- * type is safe. The type arguments decide that, and reach checks it for them.
  */
 bool typeparam_bound_allows_any_type(ast_t* bound);
 

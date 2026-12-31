@@ -402,7 +402,13 @@ INSTANTIATE_TEST_SUITE_P(Rejected, BareCapSetTest, testing::Values(
     "can't find definition of '_CapabilitySet'"},
   bare_set_program_t{"SingleCapability",
     "class Z[A: val]\n",
-    "a type cannot be only a capability"}),
+    "a type cannot be only a capability"},
+  // A can be `None tag`.
+  bare_set_program_t{"AnyMatchedWithNoneVal",
+    "primitive P\n"
+    "  fun f[A: #any](x: (A | None)): Bool =>\n"
+    "    match x | None => true else false end\n",
+    "this capture violates capabilities"}),
   program_name);
 
 INSTANTIATE_TEST_SUITE_P(Accepted, BareCapSetTest, testing::Values(
@@ -528,7 +534,7 @@ INSTANTIATE_TEST_SUITE_P(Accepted, BareCapSetTest, testing::Values(
   bare_set_program_t{"AnyMatchedWithNone",
     "primitive P\n"
     "  fun f[A: #any](x: (A | None)): Bool =>\n"
-    "    match x | None => true else false end\n",
+    "    match x | let _: None tag => true else false end\n",
     NULL},
   bare_set_program_t{"ViewOfTypeParam",
     "primitive P\n"

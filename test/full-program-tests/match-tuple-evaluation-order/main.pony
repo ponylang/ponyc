@@ -231,7 +231,7 @@ actor Main
     let foo_bar: Any tag = (Foo(17), Bar)
     _nosup_any_tag(foo_bar)
     _tags_from_type_arg[Any tag]((Foo(18), Bar))
-    _readable_from_type_arg[Any tag]((Foo(19), Bar))
+    _readable_from_type_arg[Any box]((Foo(19), Bar))
     _nosup_any_ref((Foo(18), NoSup))
     _nosup_any_iso((recover val Foo(16) end, recover val NoSup end))
     _nosup_any_val_prefix[Bool]((U32(1), true, recover val NoSup end))
@@ -526,7 +526,7 @@ actor Main
       _out.print("ta_tag:else")
     end
 
-  fun _readable_from_type_arg[A](x: A) =>
+  fun _readable_from_type_arg[A: Any #read](x: A) =>
     match x
     | (let f: Foo box, let b: Bar tag) =>
       _out.print("ta_box:body")

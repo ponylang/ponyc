@@ -1716,7 +1716,7 @@ primitive UA24Generic
 primitive UA24Unconstrained
   fun apply[A](value: A): Bool =>
     match value
-    | let n: U8 box => true
+    | let n: U8 tag => n is U8(5)
     else false
     end
 
@@ -1732,7 +1732,7 @@ class UA24Both is (UA24Wide[UA24OpaqueWord] & UA24Narrow[UA24OpaqueWord])
 primitive UA24Combined
   fun apply[A](both: (UA24Wide[A] & UA24Narrow[A])): Bool =>
     match both.number()
-    | let n: U8 box => true
+    | let n: U8 tag => n is U8(5)
     else false
     end
 
@@ -1780,8 +1780,8 @@ primitive UA24Run
 
     if (from_word == 5) and (from_union == 5) and (from_any == 5) and
       (from_tuple == 5) and (from_as == 5) and (UA24Generic[U8](5) == 1) and
-      from_object and from_unique and not UA24Unconstrained[U8 tag](5) and
-      not UA24Combined[UA24OpaqueWord](UA24Both) and
+      from_object and from_unique and UA24Unconstrained[U8 tag](5) and
+      UA24Combined[UA24OpaqueWord](UA24Both) and
       (receiver.string() == "5")
     then
       out.exit(case_label, 1)

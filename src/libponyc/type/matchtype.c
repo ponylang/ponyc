@@ -46,47 +46,37 @@ enum
   // TODO(#8086): remove with that function.
   MODE_SUBTYPE_ONLY = 1 << 1,
 
-  // Set while is_matchtype_some_value or is_matchtype_some_value_direct runs.
-  // A denial then says that the pattern can't safely take the values of one
-  // part of a type, and not that the whole match is denied:
-  //
-  // - Union: a member that accepts wins over one that denies.
-  // - Intersection operand: a value has every member's type, so the pattern
-  //   can take it through one member that accepts, unless another member
-  //   rejects, which proves that no value can match.
-  // - Alias check of a tuple's elements: a union passes with one member that
-  //   can alias the other element. Each pair of elements is checked on its
-  //   own, so this can accept a pattern that can take no value.
-  // - Tuple, and intersection pattern: every part must accept, as always.
-  MODE_SOME_VALUE = 1 << 2,
-
   // Set while is_extractable or is_extractable_subtype_only runs. See
   // is_extractable for what it changes.
-  MODE_EXTRACTABLE = 1 << 3,
+  MODE_EXTRACTABLE = 1 << 2,
 
   // The operand or the pattern of an enclosing match is a viewpoint.
-  MODE_VIEWPOINT = 1 << 4,
+  MODE_VIEWPOINT = 1 << 3,
 
   // The pattern is in the constraint of a type parameter. Not set if the
   // operand is a type parameter seen through a viewpoint, and each capability
   // that it can have fits each one that the pattern's type parameter can have.
   // See can_be_other_part.
-  MODE_PARAM_PART = 1 << 5,
+  MODE_PARAM_PART = 1 << 4,
 
   // Set while match_part_whole runs. Splits inside it share one limit (see
   // try_steps), so a result there can differ from the one outside it.
-  MODE_PART_WHOLE = 1 << 6,
+  MODE_PART_WHOLE = 1 << 5,
 
   // The pattern is in the constraint of a type parameter, or in a bound of a
   // viewpoint on one. The match with that type parameter or viewpoint checks
   // the tuples that it can be bound to (see typeparam_tuples_match). That
   // covers non-tuple constraints; is_x_match_tuple clears this flag so type
   // parameters nested inside a tuple still run their own tuple check.
-  MODE_TUPLES_CHECKED = 1 << 7,
+  MODE_TUPLES_CHECKED = 1 << 6,
 
   // Set while walk_bound_choices runs. Calls of it inside share one limit (see
   // bound_choices), so a result there can differ from the one outside it.
-  MODE_BOUND_CHOICES = 1 << 8
+  MODE_BOUND_CHOICES = 1 << 7,
+
+  // The operand is, or can be, the bound of a type parameter or a part of it.
+  // A type argument can be any subtype of it. See always_covers.
+  MODE_BOUND_OPERAND = 1 << 8
 };
 
 static __pony_thread_local int match_mode = 0;
@@ -226,12 +216,10 @@ static matchtype_t match_with_indet(ast_t* operand, ast_t* pattern,
 // The result then doesn't depend on the order of the members.
 static int union_rank(matchtype_t r)
 {
-  bool some = in_mode(MODE_SOME_VALUE);
-
   switch(r)
   {
-    case MATCHTYPE_DENY_CAP: return some ? 1 : 2;
-    case MATCHTYPE_ACCEPT: return some ? 2 : 1;
+    case MATCHTYPE_DENY_CAP: return 2;
+    case MATCHTYPE_ACCEPT: return 1;
     case MATCHTYPE_REJECT: return 0;
     case MATCHTYPE_DENY_EPH: break;
   }
@@ -275,8 +263,7 @@ static matchtype_t match_union(ast_t* operand, ast_t* pattern,
 // `split_operand` is as match_isect takes it.
 static int isect_rank(matchtype_t r, bool split_operand)
 {
-  bool any_accept = (in_mode(MODE_SOME_VALUE) || in_mode(MODE_EXTRACTABLE)) &&
-    split_operand;
+  bool any_accept = in_mode(MODE_EXTRACTABLE) && split_operand;
 
   switch(r)
   {
@@ -341,8 +328,8 @@ static matchtype_t isect_acc_finish(isect_acc_t* acc)
 // Matches each member of an intersection, which is `operand` if
 // `split_operand` and `pattern` otherwise, against the other type. A member
 // that rejects makes the result a rejection. Otherwise every member must
-// accept, except for an intersection operand in MODE_SOME_VALUE or
-// MODE_EXTRACTABLE where any accepting member suffices.
+// accept, except for an intersection operand in MODE_EXTRACTABLE where any
+// accepting member suffices.
 static matchtype_t match_isect(ast_t* operand, ast_t* pattern,
   bool split_operand, pass_opt_t* opt)
 {
@@ -464,14 +451,7 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-// Which type parameters has_typeparam_part looks for.
-typedef enum
-{
-  PART_TYPEPARAM,      // Each one.
-  PART_OPEN_TYPEPARAM  // One whose bound allows any type.
-} typeparam_part_t;
-
-static bool has_typeparam_part(ast_t* type, typeparam_part_t which);
+static bool has_typeparam_part(ast_t* type, bool in_tuple);
 
 static bool operand_holds_union(ast_t* type, pass_opt_t* opt);
 
@@ -673,14 +653,27 @@ static void note_no_proof(errorframe_t* errorf, ast_t* operand, ast_t* pattern,
 // it checks a match. bound_choices_union allows fewer.
 #define MAX_BOUND_CHOICES 4096
 
-// Returns the bound of the type parameter `param` as a new type, or NULL if it
-// can be any type.
+// Returns the bound of the type parameter `param` as a new type. A type
+// parameter without a constraint has the bound `#any`: [A] is [A: #any].
+// Returns NULL if it has a constraint without a bound.
 static ast_t* known_bound(ast_t* param, pass_opt_t* opt)
 {
-  if(typeparam_bound_allows_any_type(param))
-    return NULL;
+  ast_t* upper = typeparam_upper(param, opt);
 
-  return typeparam_upper(param, opt);
+  if((upper != NULL) || (typeparam_constraint(param) != NULL))
+    return upper;
+
+  token_id cap = type_start_cap(param);
+  ast_t* arg = type_bare_cap_set(typeparam_root((ast_t*)ast_data(param)),
+    (cap == TK_NONE) ? TK_CAP_ANY : cap, opt);
+
+  pony_assert(arg != NULL);
+  ast_t* bound = reify_typeparamref_typearg(param, arg, opt);
+
+  if(bound != arg)
+    ast_free_unattached(arg);
+
+  return bound;
 }
 
 static ast_t* bound_choices_union(ast_t* bound, ast_t* view, bool* limited,
@@ -848,7 +841,7 @@ static cover_t operand_cover(ast_t* operand, ast_t* coverer,
   if(cover_subtype(operand, coverer, false, stop, opt))
     return COVER_ALL;
 
-  if(has_typeparam_part(coverer, PART_TYPEPARAM) ||
+  if(has_typeparam_part(coverer, false) ||
     type_contains_thistype(coverer))
     return COVER_SUBTYPE;
 
@@ -860,8 +853,9 @@ static cover_t operand_cover(ast_t* operand, ast_t* coverer,
 // one type.
 typedef struct cover_check_t
 {
-  // How many more aliases and type parameters it can open for this coverer, and
-  // whether a limit stopped it for any coverer.
+  // How many more steps it can take for this coverer, and whether a limit
+  // stopped it for any coverer. `covers` counts the aliases and type parameters
+  // that it opens, and `always_covers` each type that it takes apart.
   size_t budget;
   bool limited;
 
@@ -895,8 +889,7 @@ static bool is_same_typeparam_view(ast_t* a, ast_t* b)
 static bool covers(cover_t cover, ast_t* operand, ast_t* type, ast_t* coverer,
   bool element, bool open, cover_check_t* c, pass_opt_t* opt);
 
-// Counts one alias or type parameter that is opened. Returns false at the
-// limit.
+// Counts one step of `budget`. Returns false at the limit.
 static bool cover_budget_step(cover_check_t* c)
 {
   if(c->budget == 0)
@@ -1012,7 +1005,7 @@ static bool covers(cover_t cover, ast_t* operand, ast_t* type, ast_t* coverer,
   if(same && !element)
     return true;
 
-  if((!element && !shaped && !has_typeparam_part(type, PART_TYPEPARAM)) ||
+  if((!element && !shaped && !has_typeparam_part(type, false)) ||
     !may_hold_top_type(operand, opt) ||
     cover_subtype(type, operand, true, &c->stop, opt))
   {
@@ -1127,9 +1120,6 @@ typedef struct union_check_t
   // A copy of the type that the last call of type_check failed on, or NULL. The
   // error report names it instead of the member that it is a part of.
   ast_t* failed;
-
-  // Whether a part of `operand` can be any type, or -1 if that isn't known yet.
-  int any_type_part;
 } union_check_t;
 
 static void union_check_init(union_check_t* u, ast_t* operand, ast_t* pattern,
@@ -1146,7 +1136,6 @@ static void union_check_init(union_check_t* u, ast_t* operand, ast_t* pattern,
   u->arg = arg;
   u->opt = opt;
   u->failed = NULL;
-  u->any_type_part = -1;
   memset(u->members, 0, u->count * sizeof(member_t));
 
   for(size_t i = 0; i < u->count; i++)
@@ -1186,11 +1175,209 @@ static member_check_t member_check(union_check_t* u, member_t* m,
   return (member_check_t)m->check;
 }
 
+static bool pattern_may_hold_tuple(ast_t* type, pass_opt_t* opt);
+
+// Whether `type` is another type for another type argument or receiver. Unlike
+// has_typeparam_part, this counts type arguments: a G[A] can match a G[U8] for
+// one A and not for another.
+static bool can_vary(ast_t* type)
+{
+  return type_has_typeparamref(type) || type_contains_thistype(type);
+}
+
+// Whether `operand` matches `coverer` for each type argument and receiver.
+static bool always_matches(ast_t* operand, ast_t* coverer, cover_check_t* c,
+  pass_opt_t* opt)
+{
+  if(is_same_typeparam_view(operand, coverer) ||
+    (operand_cover(operand, coverer, &c->stop, opt) == COVER_ALL))
+    return true;
+
+  if(in_mode(MODE_BOUND_OPERAND) || can_vary(operand))
+    return false;
+
+  // An empty interface can hold each type that is within it.
+  if(can_vary(coverer))
+    return is_top_type(operand, true, opt) &&
+      cover_subtype(coverer, operand, true, &c->stop, opt);
+
+  return match_quiet(operand, coverer, opt) == MATCHTYPE_ACCEPT;
+}
+
+// Whether `type` is within Any, with capabilities ignored.
+static bool is_within_any(ast_t* type, cover_check_t* c, pass_opt_t* opt)
+{
+  ast_t* any = type_builtin(opt, type, "Any");
+  bool r = cover_subtype(type, any, true, &c->stop, opt);
+  ast_free_unattached(any);
+  return r;
+}
+
+// Whether `coverer`, which covers `type` for `operand`, also does that for each
+// type argument for which `type` is denied.
+//
+// With [A: Any box], (C box, C box) matches an A and covers (C ref, C box). But
+// it doesn't match when A is (C box, D box), and (C ref, C box) is then denied
+// for its first element. This needs a tuple: two types that aren't tuples have
+// one runtime type to compare, so a type argument that is denied for `type`
+// matches each type that covers `type`.
+//
+// `element` is whether the types are elements of a tuple.
+static bool always_covers(ast_t* operand, ast_t* type, ast_t* coverer,
+  bool element, cover_check_t* c, pass_opt_t* opt)
+{
+  if(!in_mode(MODE_BOUND_OPERAND) && !can_vary(operand) && !can_vary(type) &&
+    !can_vary(coverer))
+    return true;
+
+  // An empty interface as `type` is denied only for a tuple that is within it.
+  // A coverer is then wide enough for that tuple.
+  bool open_type = (ast_id(type) == TK_TYPEALIASREF) ||
+    (ast_id(viewpoint_right_end(type)) == TK_TYPEPARAMREF);
+
+  if((!pattern_may_hold_tuple(type, opt) &&
+    !(open_type && may_hold_top_type(type, opt))) ||
+    (!pattern_may_hold_tuple(operand, opt) &&
+    !may_hold_top_type(operand, opt)) ||
+    always_matches(operand, coverer, c, opt))
+    return true;
+
+  if(!cover_budget_step(c))
+    return false;
+
+  // Take apart the operand, then the types that are compared with it.
+  if((ast_id(operand) == TK_TYPEALIASREF) ||
+    (ast_id(viewpoint_right_end(operand)) == TK_TYPEPARAMREF))
+  {
+    bool is_alias = ast_id(operand) == TK_TYPEALIASREF;
+    ast_t* opened = is_alias ? typealias_unfold(operand) :
+      matchtype_bound(operand, NULL, opt);
+
+    if(opened == NULL)
+      return false;
+
+    int saved = match_mode;
+
+    if(!is_alias)
+      mode_enter(MODE_BOUND_OPERAND);
+
+    bool ok = always_covers(opened, type, coverer, element, c, opt);
+    match_mode = saved;
+    ast_free_unattached(opened);
+    return ok;
+  }
+
+  if(ast_id(operand) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(operand); child != NULL;
+      child = ast_sibling(child))
+    {
+      if((match_quiet(child, type, opt) == MATCHTYPE_DENY_CAP) &&
+        !always_covers(child, type, coverer, element, c, opt))
+        return false;
+    }
+
+    return true;
+  }
+
+  if((ast_id(type) == TK_TYPEALIASREF) || (ast_id(coverer) == TK_TYPEALIASREF))
+  {
+    bool is_type = ast_id(type) == TK_TYPEALIASREF;
+    ast_t* unfolded = typealias_unfold(is_type ? type : coverer);
+
+    if(unfolded == NULL)
+      return false;
+
+    bool ok = always_covers(operand, is_type ? unfolded : type,
+      is_type ? coverer : unfolded, element, c, opt);
+    ast_free_unattached(unfolded);
+    return ok;
+  }
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      if((match_quiet(operand, child, opt) == MATCHTYPE_DENY_CAP) &&
+        !always_covers(operand, child, coverer, element, c, opt))
+        return false;
+    }
+
+    return true;
+  }
+
+  if(ast_id(coverer) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(coverer); child != NULL;
+      child = ast_sibling(child))
+    {
+      // The union covers `type`, but this member alone might not.
+      if(covers_part(operand, type, child, element, true, c, opt) &&
+        always_covers(operand, type, child, element, c, opt))
+        return true;
+    }
+
+    return false;
+  }
+
+  // An empty interface that holds a tuple holds each element.
+  bool top = is_top_type(operand, true, opt);
+  bool top_to = is_top_type(coverer, true, opt);
+
+  if((ast_id(type) != TK_TUPLETYPE) ||
+    (!top && (ast_id(operand) != TK_TUPLETYPE)) ||
+    (!top_to && (ast_id(coverer) != TK_TUPLETYPE)))
+    return false;
+
+  // With [A: #read], a type that isn't an Any is within the bound. But an A can
+  // be an Any box, which can't hold it, and then no coverer matches.
+  if(top && typeparam_bound_allows_any_type(operand) &&
+    !is_within_any(type, c, opt))
+    return false;
+
+  // The elements are compared in order. Up to the first one that is denied for
+  // a type argument, `type` accepts the elements, and so does `coverer`. Each
+  // one after it has to match `coverer` whatever the type argument is.
+  ast_t* from = top ? operand : ast_child(operand);
+  ast_t* to = top_to ? coverer : ast_child(coverer);
+  bool denied = false;
+
+  for(ast_t* child = ast_child(type);
+    (child != NULL) && (from != NULL) && (to != NULL);
+    child = ast_sibling(child))
+  {
+    if(denied)
+    {
+      if(!always_matches(from, to, c, opt))
+        return false;
+    } else if(match_quiet(from, child, opt) == MATCHTYPE_DENY_CAP) {
+      if(!always_covers(from, child, to, true, c, opt))
+        return false;
+
+      denied = true;
+    }
+
+    if(!top_to)
+      to = ast_sibling(to);
+
+    if(!top)
+      from = ast_sibling(from);
+  }
+
+  return true;
+}
+
 // Whether a member of `u` covers `type`, which didn't pass itself: that member
 // passes and matches the operand, and covers `type` for it (see covers). A
 // value bound through the union then holds what the covering member allows, and
 // a later match on it checks every member of the union, the covering one
 // included. Two members that both fail don't cover each other.
+//
+// For a denied member, that must be so for each type argument (see
+// always_covers), or code generation would deny it later. It doesn't repeat a
+// caller's check. A member that fails that check is safe where the covering
+// member doesn't match, because no value reaches it.
 //
 // Sets `*stopped` when the result is false because a check stopped before it
 // decided. If that was a subtype check at its guard, also moves the first such
@@ -1220,6 +1407,13 @@ static bool type_covered(union_check_t* u, ast_t* type, bool* stopped,
     covered = covers(m->cover, u->operand, type, coverer, false, true, &c,
       u->opt);
 
+    if(covered && (u->check == NULL))
+    {
+      c.budget = MAX_CHECK_STEPS;
+      covered = always_covers(u->operand, type, coverer, false, &c,
+        u->opt);
+    }
+
     if((first == NULL) && (m->stop.sub != NULL))
       first = &m->stop;
     else if((first == NULL) && (c.stop.sub != NULL))
@@ -1232,9 +1426,8 @@ static bool type_covered(union_check_t* u, ast_t* type, bool* stopped,
     match_indet_move(pair, &stop);
   }
 
-  // No pair is recorded for the limit. gen_match reports each case that rests
-  // on a pair as an error, and code generation can often decide a denied case
-  // without this check (see check_denied_case).
+  // No pair is recorded when the limit ends the check. gen_match then reports
+  // the case as denied, and not as one that the compiler can't decide.
   if(!covered && (c.limited || (first != NULL)))
     *stopped = true;
 
@@ -1793,21 +1986,10 @@ static member_check_t bound_check(union_check_t* u, ast_t* type, ast_t* bound,
   return r;
 }
 
-// Whether the operand is or holds a type parameter that can be any type. The
-// bound of a type parameter in the pattern isn't used then: whether the match
-// is safe depends on the type arguments (see typeparam_bound_allows_any_type).
-static bool operand_can_be_any_type(union_check_t* u)
-{
-  if(u->any_type_part < 0)
-    u->any_type_part = has_typeparam_part(u->operand, PART_OPEN_TYPEPARAM);
-
-  return u->any_type_part != 0;
-}
-
 // The result for `type`, which didn't pass its own check: `r` is that result.
-// `type` passes if a member of `u` covers it. If no part of the operand can be
-// any type, a type parameter or a viewpoint on one also passes if each type in
-// its bound does (see bound_check) and typeparam_tuples_match is true for it.
+// `type` passes if a member of `u` covers it. A type parameter or a viewpoint
+// on one also passes if each type in its bound does (see bound_check) and
+// typeparam_tuples_match is true for it.
 // `indet` has the pair that `r` rests on, and gets the one that the new result
 // rests on. `budget` counts down the bounds.
 static member_check_t denied_type_check(union_check_t* u, ast_t* type,
@@ -1821,7 +2003,7 @@ static member_check_t denied_type_check(union_check_t* u, ast_t* type,
   ast_t* param = viewpoint_right_end(type);
   ast_t* bound = NULL;
 
-  if((ast_id(param) == TK_TYPEPARAMREF) && !operand_can_be_any_type(u) &&
+  if((ast_id(param) == TK_TYPEPARAMREF) &&
     typeparam_tuples_match(u->operand, type, NULL, u->opt))
     bound = known_bound(param, u->opt);
 
@@ -1936,7 +2118,7 @@ member_check_t matchtype_check_members(ast_t* operand, ast_t* pattern,
   {
     member_check_t r = member_check(&u, m, member);
 
-    if((r != MEMBER_PASS) && !operand_can_be_any_type(&u))
+    if(r != MEMBER_PASS)
     {
       match_indet_t ignored = {false, NULL, NULL};
       r = denied_type_check(&u, member, r, &budget, &ignored);
@@ -2188,8 +2370,7 @@ static bool denied_member_passes(union_match_t* u, member_t* m, ast_t* member,
   // Without an alias or a type parameter to take apart, the result is the same.
   if((u->flat_pattern == NULL) &&
     (ast_id(member) != TK_TYPEALIASREF) &&
-    ((ast_id(viewpoint_right_end(member)) != TK_TYPEPARAMREF) ||
-      operand_can_be_any_type(w)))
+    (ast_id(viewpoint_right_end(member)) != TK_TYPEPARAMREF))
     return false;
 
   match_indet_t parts = {false, NULL, NULL};
@@ -2233,9 +2414,7 @@ static matchtype_t match_union_members(ast_t* operand, ast_t* pattern,
     match_indet_t pair = {false, NULL, NULL};
     bool stopped = false;
 
-    // With MODE_SOME_VALUE, a covered denial can't change the result: the
-    // member that covers it accepts.
-    if((r == MATCHTYPE_DENY_CAP) && !in_mode(MODE_SOME_VALUE) &&
+    if((r == MATCHTYPE_DENY_CAP) &&
       denied_member_passes(&u, m, child, &stopped, &pair, NULL))
     {
       // A type that covers another accepts. It can be a part of a member that
@@ -2296,6 +2475,21 @@ static bool match_reify_arrow(ast_t* operand, ast_t* pattern,
 static matchtype_t eval_reified_pair(ast_t* r_operand, ast_t* r_pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt);
 
+// Matches `part` of the operand against the members of the pattern.
+static matchtype_t match_split_part(ast_t* part, split_match_t* m)
+{
+  int saved = match_mode;
+
+  // The split can have opened a type parameter, and `part`, or an element of
+  // it, can be from the bound.
+  if(has_typeparam_part(m->whole, false))
+    mode_enter(MODE_BOUND_OPERAND);
+
+  matchtype_t r = match_union_members(part, m->pattern, m->opt);
+  match_mode = saved;
+  return r;
+}
+
 // Matches `part`, which stands for several alternatives, as one type. Returns
 // false when it is denied, because only some of the alternatives may be, and
 // when the limit is reached (see try_steps). Otherwise adds the result, which
@@ -2320,7 +2514,7 @@ static bool match_part_whole(ast_t* part, split_match_t* m)
   // on the pairs of the alternatives.
   match_indet_t indet;
   indet_scope_t scope = indet_scope_begin(in_mode(MODE_RECORD));
-  matchtype_t r = match_union_members(part, m->pattern, m->opt);
+  matchtype_t r = match_split_part(part, m);
   indet_scope_end(scope, &indet);
   match_mode = saved;
   try_steps = outer;
@@ -2344,7 +2538,7 @@ static bool match_alternative(ast_t* alternative, split_match_t* m)
 
   if((ast_id(alternative) != TK_ARROW) ||
     !match_reify_arrow(alternative, m->pattern, true, &r, NULL, false, m->opt))
-    r = match_union_members(alternative, m->pattern, m->opt);
+    r = match_split_part(alternative, m);
   matchtype_t before = m->result;
   union_add(&m->result, r);
 
@@ -2836,16 +3030,9 @@ static matchtype_t match_union_pattern_impl(ast_t* operand, ast_t* pattern,
   match_indet_t whole;
   indet_scope_end(scope, &whole);
 
-  // The operand isn't split if a part of it can be any type. Whether such a
-  // match is safe depends on the type arguments (see
-  // typeparam_bound_allows_any_type), and a split would accept unsafe ones.
-  // With MODE_SOME_VALUE, a split would give the same result: is_x_match_x has
-  // taken the operand's unions apart, or does so for each tuple element.
   walk_t w = WALK_FAILED;
 
-  if(!in_mode(MODE_SOME_VALUE) && (ok == MATCHTYPE_DENY_CAP) &&
-    has_alternatives(operand, opt) &&
-    !has_typeparam_part(operand, PART_OPEN_TYPEPARAM))
+  if((ok == MATCHTYPE_DENY_CAP) && has_alternatives(operand, opt))
   {
     ok = match_union_alternatives(operand, pattern,
       (denial != NULL) ? &denial->alternative : NULL, &w, opt);
@@ -2960,9 +3147,26 @@ static bool reify_open_arrow_in_pair(ast_t* operand, ast_t* pattern,
   return found;
 }
 
+// Whether `operand` is a type parameter whose values all have the type
+// `pattern`. With [A, B: A], each B is an A. The match of the bounds can't show
+// that: it compares each capability of a B with each one of an A.
+//
+// It isn't so when `pattern` is only in the constraint of the type parameter
+// that is matched. With [A, B: A, C: A], each B is an A, but it can be another
+// type than C.
+static bool typeparam_always_fits(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  return (ast_id(operand) == TK_TYPEPARAMREF) && !in_mode(MODE_PARAM_PART) &&
+    is_subtype(operand, pattern, NULL, opt);
+}
+
 static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
+  if(typeparam_always_fits(operand, pattern, opt))
+    return MATCHTYPE_ACCEPT;
+
   // Split top-level arrow operands before `match_union_pattern` so each
   // instantiation is checked against the whole union; nested and pattern-side
   // arrows wait until a denial below so `union_memo` stays scoped to one pair.
@@ -3002,7 +3206,7 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   match_indet_t unsplit;
   indet_scope_end(scope, &unsplit);
 
-  if((ok == MATCHTYPE_DENY_CAP) && !in_mode(MODE_SOME_VALUE))
+  if(ok == MATCHTYPE_DENY_CAP)
   {
     ast_t* r_operand = NULL;
     ast_t* r_pattern = NULL;
@@ -3791,8 +3995,8 @@ static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
       return MATCHTYPE_REJECT;
 
     // Keep an intersection operand whole so pattern members split first: in
-    // MODE_SOME_VALUE and MODE_EXTRACTABLE different operand members can match
-    // different pattern members.
+    // MODE_EXTRACTABLE different operand members can match different pattern
+    // members.
     case TK_ISECTTYPE:
     case TK_NOMINAL:
     case TK_TUPLETYPE:
@@ -4102,8 +4306,7 @@ static bool cap_can_be_unique(ast_t* type)
 // holds each of its elements, and a union one of its members, so each is
 // compared part by part; a union's tuple members are left out when
 // is_omitted_tuple_member returns true. An untyped `_` holds nothing. On
-// failure, sets `bad_a` and `bad_b` to the first two parts that can't alias,
-// or, with MODE_SOME_VALUE, to the last two.
+// failure, sets `bad_a` and `bad_b` to the first two parts that can't alias.
 static bool parts_alias_compat(ast_t* operand, ast_t* a, ast_t* b,
   ast_t** bad_a, ast_t** bad_b, pass_opt_t* opt)
 {
@@ -4133,17 +4336,14 @@ static bool parts_alias_compat(ast_t* operand, ast_t* a, ast_t* b,
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     {
-      // With MODE_SOME_VALUE, one member of a union is enough.
-      bool any = in_mode(MODE_SOME_VALUE) && (ast_id(a) == TK_UNIONTYPE);
-
       for(ast_t* c = ast_child(a); c != NULL; c = ast_sibling(c))
       {
         if(!is_omitted_tuple_member(operand, a, c, opt) &&
-          (parts_alias_compat(operand, c, b, bad_a, bad_b, opt) == any))
-          return any;
+          !parts_alias_compat(operand, c, b, bad_a, bad_b, opt))
+          return false;
       }
 
-      return !any;
+      return true;
     }
 
     default:
@@ -4174,17 +4374,14 @@ static bool parts_alias_compat(ast_t* operand, ast_t* a, ast_t* b,
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     {
-      // With MODE_SOME_VALUE, one member of a union is enough.
-      bool any = in_mode(MODE_SOME_VALUE) && (ast_id(b) == TK_UNIONTYPE);
-
       for(ast_t* c = ast_child(b); c != NULL; c = ast_sibling(c))
       {
         if(!is_omitted_tuple_member(operand, b, c, opt) &&
-          (parts_alias_compat(operand, a, c, bad_a, bad_b, opt) == any))
-          return any;
+          !parts_alias_compat(operand, a, c, bad_a, bad_b, opt))
+          return false;
       }
 
-      return !any;
+      return true;
     }
 
     default:
@@ -4224,16 +4421,14 @@ static bool parts_self_compat(ast_t* operand, ast_t* type, ast_t** bad_a,
 
     case TK_UNIONTYPE:
     {
-      bool any = in_mode(MODE_SOME_VALUE);
-
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
         if(!is_omitted_tuple_member(operand, type, m, opt) &&
-          (parts_self_compat(operand, m, bad_a, bad_b, opt) == any))
-          return any;
+          !parts_self_compat(operand, m, bad_a, bad_b, opt))
+          return false;
       }
 
-      return !any;
+      return true;
     }
 
     case TK_TYPEALIASREF:
@@ -4461,9 +4656,8 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
 
   if(operand_def == pattern_def)
   {
-    // Without a viewpoint, the match compares the two as one type argument even
-    // if they can be different parts of it, and code generation rejects type
-    // arguments that make it unsafe (ponylang/ponyc#3956).
+    // The two can be different parts of one type argument. Without a viewpoint,
+    // match_bound_member checks that.
     if(match_has_viewpoint(operand) && can_be_other_part(pattern_def))
     {
       // The caller compares with each type in X's constraint instead.
@@ -4552,22 +4746,16 @@ static matchtype_t is_typeparam_match_x(ast_t* operand, ast_t* pattern,
       return ok;
   }
 
-  ast_t* operand_upper = typeparam_upper(operand, opt);
+  ast_t* operand_upper = known_bound(operand, opt);
 
   if(operand_upper == NULL)
-    return (typeparam_constraint(operand) == NULL) ? MATCHTYPE_ACCEPT :
-      MATCHTYPE_REJECT;
-
-  // A typeparam whose bound allows any type could match anything.
-  if(typeparam_bound_allows_any_type(operand_upper))
-  {
-    ast_free_unattached(operand_upper);
-    return MATCHTYPE_ACCEPT;
-  }
+    return MATCHTYPE_REJECT;
 
   // Check if the constraint can match the pattern.
+  int saved = mode_enter(MODE_BOUND_OPERAND);
   matchtype_t ok = is_x_match_x(operand_upper, pattern, errorf, report_reject,
     opt);
+  match_mode = saved;
   ast_free_unattached(operand_upper);
   return ok;
 }
@@ -4673,9 +4861,15 @@ static bool match_reify_arrow(ast_t* operand, ast_t* pattern,
 
   if(next != NULL)
   {
+    int saved = match_mode;
+
+    if(arrow_is_operand && has_typeparam_part(arrow, false))
+      mode_enter(MODE_BOUND_OPERAND);
+
     *result = arrow_is_operand ?
       is_x_match_x(next, pattern, errorf, report_reject, opt) :
       is_x_match_x(operand, next, errorf, report_reject, opt);
+    match_mode = saved;
     ast_free_unattached(next);
     return true;
   }
@@ -4759,115 +4953,6 @@ static bool arrow_base_may_hold_top_type(ast_t* type, pass_opt_t* opt)
 {
   alias_memo_t* visited = NULL;
   bool r = arrow_base_may_hold_top_type_walk(type, &visited, opt);
-  alias_memo_free(visited);
-  return r;
-}
-
-// Whether `type` may hold an empty interface whose capability can be `iso` or
-// `trn`. Unfolds aliases, type-parameter bounds, and viewpoint capabilities so
-// non-unique empty interfaces keep their pre-ponylang/ponyc#7068 behavior
-// (tracked in ponylang/ponyc#3956).
-static bool may_hold_unique_top_type_walk(ast_t* type, alias_memo_t** visited,
-  pass_opt_t* opt)
-{
-  switch(ast_id(type))
-  {
-    case TK_UNIONTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(may_hold_unique_top_type_walk(child, visited, opt))
-          return true;
-      }
-
-      return false;
-
-    case TK_ISECTTYPE:
-    {
-      bool has_unique = false;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!may_hold_top_type(child, opt))
-          return false;
-
-        if(may_hold_unique_top_type_walk(child, visited, opt))
-          has_unique = true;
-      }
-
-      return has_unique;
-    }
-
-    case TK_ARROW:
-    {
-      if(!may_hold_top_type(ast_childidx(type, 1), opt))
-        return false;
-
-      token_id caps[CAP_SPLIT_MAX];
-      int count = 0;
-
-      if(!leaf_caps(type, caps, &count, opt) || (count == 0))
-        return true;
-
-      for(int i = 0; i < count; i++)
-      {
-        if(cap_has_iso_or_trn(caps[i]))
-          return true;
-      }
-
-      return false;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      const void* known;
-
-      if(alias_memo_get(*visited, type, &known))
-        return false;
-
-      alias_memo_add(visited, type, NULL);
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool r = may_hold_unique_top_type_walk(unfolded, visited, opt);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    case TK_TYPEPARAMREF:
-    {
-      const void* known;
-
-      if(alias_memo_get(*visited, type, &known))
-        return false;
-
-      alias_memo_add(visited, type, NULL);
-      ast_t* upper = typeparam_upper(type, opt);
-
-      if(upper == NULL)
-        return cap_can_be_unique(type);
-
-      bool r = may_hold_unique_top_type_walk(upper, visited, opt);
-      ast_free_unattached(upper);
-      return r;
-    }
-
-    case TK_NOMINAL:
-      return is_top_type(type, true, opt) && cap_can_be_unique(type);
-
-    default:
-      return false;
-  }
-}
-
-static bool may_hold_unique_top_type(ast_t* type, pass_opt_t* opt)
-{
-  alias_memo_t* visited = NULL;
-  bool r = may_hold_unique_top_type_walk(type, &visited, opt);
   alias_memo_free(visited);
   return r;
 }
@@ -4996,11 +5081,20 @@ static matchtype_t arrow_null_bound_result(ast_t* operand, ast_t* pattern,
 //
 // Try the bound first. Y: (X & T box) says how Y relates to X, and the split of
 // X loses that.
+//
+// The split takes both types as the same whole type argument. In a tuple, a
+// type parameter is only a part of it, and the parts of one type argument can
+// have different capabilities. With A: #share, box->A can be a (C val, C tag).
+// If A is ((C val, C tag) | C val), a pattern (_, A) would take the C tag as an
+// A, and an A can be a C val.
 static bool accepts_each_instance(ast_t* operand, ast_t* pattern,
   bool arrow_is_operand, pass_opt_t* opt)
 {
   if(is_subtype(operand, pattern, NULL, opt))
     return true;
+
+  if(has_typeparam_part(arrow_is_operand ? pattern : operand, true))
+    return false;
 
   ast_t* r_operand = NULL;
   ast_t* r_pattern = NULL;
@@ -5118,14 +5212,19 @@ static matchtype_t is_x_match_tuple(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-static bool has_typeparam_part_walk(ast_t* type, typeparam_part_t which,
+static bool has_typeparam_part_walk(ast_t* type, bool in_tuple,
   alias_memo_t** visited)
 {
   switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
-      return (which == PART_TYPEPARAM) ||
-        typeparam_bound_allows_any_type(type);
+      return !in_tuple;
+
+    case TK_TUPLETYPE:
+      if(in_tuple)
+        return has_typeparam_part(type, false);
+
+      break;
 
     case TK_NOMINAL:
       return false;
@@ -5154,7 +5253,7 @@ static bool has_typeparam_part_walk(ast_t* type, typeparam_part_t which,
       if(unfolded == NULL)
         return false;
 
-      bool r = has_typeparam_part_walk(unfolded, which, visited);
+      bool r = has_typeparam_part_walk(unfolded, in_tuple, visited);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -5165,21 +5264,21 @@ static bool has_typeparam_part_walk(ast_t* type, typeparam_part_t which,
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(has_typeparam_part_walk(child, which, visited))
+    if(has_typeparam_part_walk(child, in_tuple, visited))
       return true;
   }
 
   return false;
 }
 
-// Whether a type parameter that `which` selects is `type` or a part of it: a
-// member of a union or an intersection, an element of a tuple, or a side of a
-// viewpoint. A type parameter in the type arguments of a nominal type isn't a
-// part. Type aliases are unfolded.
-static bool has_typeparam_part(ast_t* type, typeparam_part_t which)
+// Whether a type parameter is `type` or a part of it: a member of a union or an
+// intersection, an element of a tuple, or a side of a viewpoint. A type
+// parameter in the type arguments of a nominal type isn't a part. Type aliases
+// are unfolded. With `in_tuple`, only a part of a tuple's elements counts.
+static bool has_typeparam_part(ast_t* type, bool in_tuple)
 {
   alias_memo_t* visited = NULL;
-  bool r = has_typeparam_part_walk(type, which, &visited);
+  bool r = has_typeparam_part_walk(type, in_tuple, &visited);
 
   if(visited != NULL)
     alias_memo_free(visited);
@@ -5825,14 +5924,10 @@ static matchtype_t match_bound_choices(ast_t* operand, ast_t* bound,
 //
 // With a viewpoint in `view`, the same goes for the capabilities of one member
 // (see bound_leaf_denied).
-//
-// With MODE_SOME_VALUE, one type that accepts is enough, so that result is
-// kept.
 static matchtype_t match_bound_member(ast_t* operand, ast_t* bound, ast_t* view,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  if((view == NULL) || in_mode(MODE_SOME_VALUE) ||
-    !(has_choices(bound) || is_arrow_view(view)))
+  if((view == NULL) || !(has_choices(bound) || is_arrow_view(view)))
     return is_x_match_viewed(operand, bound, view, errorf, report_reject, opt);
 
   // The matches below get to a type parameter in `bound` more than once.
@@ -5912,20 +6007,11 @@ static matchtype_t is_x_match_bound(ast_t* operand, ast_t* bound, ast_t* view,
 // `pattern` has the type parameter that the tuple is for. It is NULL when
 // `operand` is an element of a tuple, which can line up with any part of a type
 // argument.
-//
-// `in_isect` is whether `operand` is in a member of an intersection, and is
-// false for the first call. A part that allows any type doesn't make the other
-// members safe, so it doesn't give the tuple there. Matching a type that holds
-// such a part would hide it, so the parts are checked one at a time.
-static bool parts_give_tuple(ast_t* operand, ast_t* pattern, bool in_isect,
-  ast_t* tuple, errorframe_t* errorf, pass_opt_t* opt)
+static bool parts_give_tuple(ast_t* operand, ast_t* pattern, ast_t* tuple,
+  errorframe_t* errorf, pass_opt_t* opt)
 {
   ast_t* param = viewpoint_right_end(operand);
-  bool any_type = typeparam_bound_allows_any_type(param);
-  bool opens = !any_type && (ast_id(param) == TK_TYPEPARAMREF);
-
-  if(in_isect && any_type)
-    return false;
+  bool opens = (ast_id(param) == TK_TYPEPARAMREF);
 
   switch(ast_id(operand))
   {
@@ -5936,8 +6022,7 @@ static bool parts_give_tuple(ast_t* operand, ast_t* pattern, bool in_isect,
       if(unfolded == NULL)
         return true;
 
-      bool ok = parts_give_tuple(unfolded, pattern, in_isect, tuple, errorf,
-        opt);
+      bool ok = parts_give_tuple(unfolded, pattern, tuple, errorf, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -5950,7 +6035,7 @@ static bool parts_give_tuple(ast_t* operand, ast_t* pattern, bool in_isect,
       for(ast_t* child = ast_child(operand); child != NULL;
         child = ast_sibling(child))
       {
-        if(!parts_give_tuple(child, pattern, in_isect, tuple, errorf, opt))
+        if(!parts_give_tuple(child, pattern, tuple, errorf, opt))
           return false;
       }
 
@@ -5959,10 +6044,7 @@ static bool parts_give_tuple(ast_t* operand, ast_t* pattern, bool in_isect,
     default: {}
   }
 
-  bool has_parts = opens || (ast_id(operand) == TK_ISECTTYPE);
-
-  if(!(in_isect && has_parts) &&
-    (match_quiet(operand, tuple, opt) != MATCHTYPE_DENY_CAP))
+  if(match_quiet(operand, tuple, opt) != MATCHTYPE_DENY_CAP)
     return true;
 
   // When each value of `operand` has the type of the pattern, nothing is taken
@@ -5977,21 +6059,21 @@ static bool parts_give_tuple(ast_t* operand, ast_t* pattern, bool in_isect,
     for(ast_t* child = ast_child(operand); child != NULL;
       child = ast_sibling(child))
     {
-      if(parts_give_tuple(child, pattern, true, tuple, NULL, opt))
+      if(parts_give_tuple(child, pattern, tuple, NULL, opt))
         return true;
     }
   }
 
   // With [T: Any iso, A: (T | C iso)], an A is a T or a C iso, and T can take
   // both.
-  ast_t* upper = opens ? typeparam_upper(param, opt) : NULL;
+  ast_t* upper = opens ? known_bound(param, opt) : NULL;
   ast_t* bound = (upper != NULL) ? viewpoint_view_as(operand, upper, opt) :
     NULL;
   ast_free_unattached(upper);
 
   if(bound != NULL)
   {
-    bool ok = parts_give_tuple(bound, pattern, in_isect, tuple, errorf, opt);
+    bool ok = parts_give_tuple(bound, pattern, tuple, errorf, opt);
 
     if(!ok && (errorf != NULL))
       ast_error_frame(errorf, operand, "%s can be %s",
@@ -6064,9 +6146,9 @@ static ast_t* conservative_any_top(ast_t* from, pass_opt_t* opt)
   return tops;
 }
 
-// Synthesizes an `Any` top type for an unconstrained or cyclic type parameter
-// reference `ref`, replaying any recorded capability changes on `ref`. Always
-// returns a non-NULL AST.
+// Returns a new `Any` type for `ref`, a reference to a type parameter in its
+// own bound, with the capability changes that `ref` records. Never returns
+// NULL.
 static ast_t* synth_top_for_typeparam(ast_t* ref, pass_opt_t* opt)
 {
   token_id cap = type_start_cap(ref);
@@ -6152,17 +6234,13 @@ static ast_t* tops_in_bound(ast_t* bound, astlist_t* seen, size_t* steps,
       }
 
       seen = astlist_push(seen, root);
-      ast_t* opened = typeparam_upper(bound, opt);
+      ast_t* opened = known_bound(bound, opt);
       ast_t* tops = NULL;
 
       if(opened != NULL)
       {
         tops = tops_in_bound(opened, seen, steps, opt);
         ast_free_unattached(opened);
-      } else if(typeparam_constraint(bound) == NULL) {
-        ast_t* synth = synth_top_for_typeparam(bound, opt);
-        tops = tops_in_bound(synth, seen, steps, opt);
-        ast_free_unattached(synth);
       } else {
         tops = ast_from(bound, TK_UNIONTYPE);
       }
@@ -6331,7 +6409,7 @@ static ast_t* unsafe_tuple_in_bound(ast_t* operand, ast_t* param,
     ast_append(tuple, ast_dup(element));
 
     if(!known ||
-      !parts_give_tuple(operand, pattern, false, tuple, NULL, opt))
+      !parts_give_tuple(operand, pattern, tuple, NULL, opt))
       unsafe = tuple;
     else
       ast_free_unattached(tuple);
@@ -6355,10 +6433,6 @@ static bool typeparam_tuples_match(ast_t* operand, ast_t* pattern,
   if((pattern == param) && !may_hold_top_type(operand, opt))
     return true;
 
-  if(typeparam_bound_allows_any_type(param) &&
-    !may_hold_unique_top_type(operand, opt))
-    return true;
-
   ast_t* tuple = unsafe_tuple_in_bound(operand, param, pattern, opt);
 
   if((tuple != NULL) && (errorf != NULL))
@@ -6367,7 +6441,7 @@ static bool typeparam_tuples_match(ast_t* operand, ast_t* pattern,
       "%s can be a tuple of two elements that each fit %s",
       ast_print_type(pattern, opt->strtab),
       ast_print_type(ast_child(tuple), opt->strtab));
-    parts_give_tuple(operand, pattern, false, tuple, errorf, opt);
+    parts_give_tuple(operand, pattern, tuple, errorf, opt);
   }
 
   bool ok = tuple == NULL;
@@ -6378,47 +6452,33 @@ static bool typeparam_tuples_match(ast_t* operand, ast_t* pattern,
 static matchtype_t match_typeparam_pattern(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
+  if(typeparam_always_fits(operand, pattern, opt))
+    return MATCHTYPE_ACCEPT;
+
   matchtype_t ok = is_x_match_base_typeparam(operand, pattern, errorf,
     report_reject, opt);
 
   if(ok != MATCHTYPE_REJECT)
     return ok;
 
-  // With B: A, each B is an A. The check of the constraints below can't tell
-  // that both have the same capability.
-  if((ast_id(operand) == TK_TYPEPARAMREF) && !in_mode(MODE_PARAM_PART) &&
-    is_subtype(operand, pattern, NULL, opt))
-    return MATCHTYPE_ACCEPT;
-
-  ast_t* pattern_upper = typeparam_upper(pattern, opt);
+  ast_t* pattern_upper = known_bound(pattern, opt);
 
   if(pattern_upper == NULL)
-  {
-    if(typeparam_constraint(pattern) != NULL)
-      return MATCHTYPE_REJECT;
+    return MATCHTYPE_REJECT;
 
-    ok = MATCHTYPE_ACCEPT;
-  } else if(typeparam_bound_allows_any_type(pattern_upper)) {
-    // A typeparam whose bound allows any type can match anything, except it
-    // still must not extract an unsafe tuple from an empty interface.
-    ast_free_unattached(pattern_upper);
-    ok = MATCHTYPE_ACCEPT;
-  } else {
-    // Otherwise, match the constraint.
-    int saved = mode_enter(MODE_PARAM_PART | MODE_TUPLES_CHECKED);
+  int saved = mode_enter(MODE_PARAM_PART | MODE_TUPLES_CHECKED);
 
-    if((ast_id(operand) == TK_TYPEPARAMREF) && match_has_viewpoint(operand) &&
-      every_cap_fits(operand, pattern, opt))
-      match_mode &= ~MODE_PARAM_PART;
+  if((ast_id(operand) == TK_TYPEPARAMREF) && match_has_viewpoint(operand) &&
+    every_cap_fits(operand, pattern, opt))
+    match_mode &= ~MODE_PARAM_PART;
 
-    // If a viewpoint changed the capabilities of `pattern`, is_x_match_arrow
-    // checks each type in the bound.
-    ok = is_x_match_bound(operand, pattern_upper,
-      cap_series_has_view(pattern) ? NULL : pattern, errorf, report_reject,
-      opt);
-    match_mode = saved;
-    ast_free_unattached(pattern_upper);
-  }
+  // If a viewpoint changed the capabilities of `pattern`, is_x_match_arrow
+  // checks each type in the bound.
+  ok = is_x_match_bound(operand, pattern_upper,
+    cap_series_has_view(pattern) ? NULL : pattern, errorf, report_reject,
+    opt);
+  match_mode = saved;
+  ast_free_unattached(pattern_upper);
 
   if((ok == MATCHTYPE_ACCEPT) &&
     !typeparam_tuples_match(operand, pattern, errorf, opt))
@@ -6606,31 +6666,6 @@ static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
   if(ast_id(pattern) == TK_DONTCARETYPE)
     return MATCHTYPE_ACCEPT;
 
-  if(in_mode(MODE_SOME_VALUE))
-  {
-    // Match each type that a value can have on its own before splitting a
-    // union pattern.
-    switch(ast_id(operand))
-    {
-      case TK_UNIONTYPE:
-        return match_union(operand, pattern, opt);
-
-      case TK_TYPEALIASREF:
-      {
-        ast_t* unfolded = typealias_unfold(operand);
-
-        if(unfolded == NULL)
-          return MATCHTYPE_REJECT;
-
-        matchtype_t ok = match_quiet(unfolded, pattern, opt);
-        ast_free_unattached(unfolded);
-        return ok;
-      }
-
-      default: {}
-    }
-  }
-
   switch(ast_id(pattern))
   {
     case TK_UNIONTYPE:
@@ -6748,26 +6783,4 @@ matchtype_t is_matchtype_codegen_direct(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt)
 {
   return matchtype_codegen(operand, pattern, false, indet, opt);
-}
-
-static matchtype_t matchtype_some_value(ast_t* operand, ast_t* pattern,
-  bool consume_pattern, match_indet_t* indet, pass_opt_t* opt)
-{
-  int saved = mode_enter(MODE_SOME_VALUE);
-  matchtype_t r = matchtype_codegen(operand, pattern, consume_pattern, indet,
-    opt);
-  match_mode = saved;
-  return r;
-}
-
-matchtype_t is_matchtype_some_value(ast_t* operand, ast_t* pattern,
-  match_indet_t* indet, pass_opt_t* opt)
-{
-  return matchtype_some_value(operand, pattern, true, indet, opt);
-}
-
-matchtype_t is_matchtype_some_value_direct(ast_t* operand, ast_t* pattern,
-  match_indet_t* indet, pass_opt_t* opt)
-{
-  return matchtype_some_value(operand, pattern, false, indet, opt);
 }

@@ -1,21 +1,25 @@
 class MT01C
   var n: U64 = 0
 
+primitive \nosupertype\ MT01Missing
+
 primitive MT01P
-  fun f[A: #any*](make: {(): (A^ | None)} val): A^ ? =>
+  fun f[A: Any #any*](make: {(): (A^ | MT01Missing)} val): A^ ? =>
     make() as A^
 
 primitive MT01Run
   fun apply(out: _SyncOut) =>
     try
-      let v: MT01C val = MT01P.f[MT01C iso^]({(): (MT01C iso^ | None) => recover iso MT01C end })?
+      let v: MT01C val = MT01P.f[MT01C iso^](
+        {(): (MT01C iso^ | MT01Missing) => recover iso MT01C end })?
       out.push("as-type-arg-ephemeral", "iso " + v.n.string())
     else
       out.push("as-type-arg-ephemeral", "iso err")
     end
 
     try
-      let r: MT01C ref = MT01P.f[MT01C trn^]({(): (MT01C trn^ | None) => recover trn MT01C end })?
+      let r: MT01C ref = MT01P.f[MT01C trn^](
+        {(): (MT01C trn^ | MT01Missing) => recover trn MT01C end })?
       r.n = 7
       out.push("as-type-arg-ephemeral", "trn " + r.n.string())
     else
@@ -23,7 +27,8 @@ primitive MT01Run
     end
 
     try
-      let _: MT01C val = MT01P.f[MT01C iso^]({(): (MT01C iso^ | None) => None })?
+      let _: MT01C val = MT01P.f[MT01C iso^](
+        {(): (MT01C iso^ | MT01Missing) => MT01Missing })?
       out.push("as-type-arg-ephemeral", "none ok")
     else
       out.push("as-type-arg-ephemeral", "none err")
@@ -32,12 +37,14 @@ primitive MT01Run
 class MT02Foo
   var n: U64 = 0
 
+class MT02Other
+
 class MT02Box[X]
   var v: X
   new create(v': X) => v = consume v'
 
 primitive MT02Casts
-  fun consumed_iso[T](x: T): Bool =>
+  fun consumed_iso[T: Any iso](x: T): Bool =>
     try
       ((consume x) as MT02Foo iso).n = 1
       true
@@ -45,7 +52,7 @@ primitive MT02Casts
       false
     end
 
-  fun consumed_union[T](x: T): U64 =>
+  fun consumed_union[T: (MT02Foo iso | MT02Other iso | U32)](x: T): U64 =>
     try
       match (consume x) as (MT02Foo iso | U32)
       | let u: U32 => u.u64()
@@ -55,7 +62,7 @@ primitive MT02Casts
       0
     end
 
-  fun consumed_iso_eph[T](x: T): U64 =>
+  fun consumed_iso_eph[T: Any iso](x: T): U64 =>
     try
       let f: MT02Foo iso = (consume x) as MT02Foo iso^
       f.n = 3
@@ -64,7 +71,7 @@ primitive MT02Casts
       0
     end
 
-  fun unconsumed_iso[T](x: T): Bool =>
+  fun unconsumed_iso[T: Any iso](x: T): Bool =>
     try
       (x as MT02Foo iso).n = 4
       true
@@ -72,7 +79,7 @@ primitive MT02Casts
       false
     end
 
-  fun unconsumed_trn[T](x: T): Bool =>
+  fun unconsumed_trn[T: Any trn](x: T): Bool =>
     try
       (x as MT02Foo trn).n = 5
       true
@@ -80,7 +87,7 @@ primitive MT02Casts
       false
     end
 
-  fun consumed_trn[T](x: T): Bool =>
+  fun consumed_trn[T: Any trn](x: T): Bool =>
     try
       ((consume x) as MT02Foo trn).n = 6
       true
@@ -88,7 +95,7 @@ primitive MT02Casts
       false
     end
 
-  fun consumed_trn_eph[T](x: T): U64 =>
+  fun consumed_trn_eph[T: Any trn](x: T): U64 =>
     try
       let f: MT02Foo trn = (consume x) as MT02Foo trn^
       f.n = 7
@@ -97,7 +104,7 @@ primitive MT02Casts
       0
     end
 
-  fun consumed_tuple_iso[T](x: T): U64 =>
+  fun consumed_tuple_iso[T: Any iso](x: (T, U32)): U64 =>
     try
       (let f: MT02Foo iso, let u: U32) = (consume x) as (MT02Foo iso^, U32)
       f.n = u.u64()
@@ -106,7 +113,7 @@ primitive MT02Casts
       0
     end
 
-  fun consumed_generic_iso[T](x: T): Bool =>
+  fun consumed_generic_iso[T: Any ref](x: T): Bool =>
     try
       ((consume x) as MT02Box[MT02Foo iso] ref).v.n = 9
       true
@@ -118,39 +125,56 @@ primitive MT02Run
   fun apply(out: _SyncOut) =>
     let v: MT02Foo val = MT02Foo
     let bv: MT02Box[MT02Foo val] = MT02Box[MT02Foo val](v)
-    let c1_val = MT02Casts.consumed_iso[MT02Foo val](v)
+    let c1_other = MT02Casts.consumed_iso[MT02Other iso](
+      recover iso MT02Other end)
     let c1_iso = MT02Casts.consumed_iso[MT02Foo iso](recover iso MT02Foo end)
-    let c2_val = MT02Casts.consumed_union[MT02Foo val](v)
+    let c2_other = MT02Casts.consumed_union[MT02Other iso](
+      recover iso MT02Other end)
     let c2_u32 = MT02Casts.consumed_union[U32](42)
     let c2_iso = MT02Casts.consumed_union[MT02Foo iso](recover iso MT02Foo end)
-    let c3_val = MT02Casts.consumed_iso_eph[MT02Foo val](v)
+    let c3_other = MT02Casts.consumed_iso_eph[MT02Other iso](
+      recover iso MT02Other end)
     let c3_iso = MT02Casts.consumed_iso_eph[MT02Foo iso](recover iso MT02Foo end)
-    let c4_val = MT02Casts.unconsumed_iso[MT02Foo val](v)
+    let c4_other = MT02Casts.unconsumed_iso[MT02Other iso](
+      recover iso MT02Other end)
     let c4_iso = MT02Casts.unconsumed_iso[MT02Foo iso](recover iso MT02Foo end)
-    let c5_val = MT02Casts.unconsumed_trn[MT02Foo val](v)
+    let c5_other = MT02Casts.unconsumed_trn[MT02Other trn](
+      recover trn MT02Other end)
     let c5_trn = MT02Casts.unconsumed_trn[MT02Foo trn](recover trn MT02Foo end)
-    let c6_val = MT02Casts.consumed_trn[MT02Foo val](v)
+    let c6_other = MT02Casts.consumed_trn[MT02Other trn](
+      recover trn MT02Other end)
     let c6_trn = MT02Casts.consumed_trn[MT02Foo trn](recover trn MT02Foo end)
-    let c7_val = MT02Casts.consumed_trn_eph[MT02Foo val](v)
+    let c7_other = MT02Casts.consumed_trn_eph[MT02Other trn](
+      recover trn MT02Other end)
     let c7_trn = MT02Casts.consumed_trn_eph[MT02Foo trn](recover trn MT02Foo end)
-    let c8_val = MT02Casts.consumed_tuple_iso[(MT02Foo val, U32)]((v, 8))
-    let c8_iso = MT02Casts.consumed_tuple_iso[(MT02Foo iso, U32)](
+    let c8_other = MT02Casts.consumed_tuple_iso[MT02Other iso](
+      (recover iso MT02Other end, 8))
+    let c8_iso = MT02Casts.consumed_tuple_iso[MT02Foo iso](
       (recover iso MT02Foo end, 8))
     let c9_val = MT02Casts.consumed_generic_iso[MT02Box[MT02Foo val]](bv)
     let c9_iso = MT02Casts.consumed_generic_iso[MT02Box[MT02Foo iso]](
       MT02Box[MT02Foo iso](recover iso MT02Foo end))
 
-    out.push("as-unconstrained-typeparam-soundness", "c1: " + c1_val.string() + " " + c1_iso.string())
-    out.push("as-unconstrained-typeparam-soundness", "c2: " + c2_val.string() + " " + c2_u32.string() + " " +
+    out.push("as-typeparam-to-iso-or-trn",
+      "c1: " + c1_other.string() + " " + c1_iso.string())
+    out.push("as-typeparam-to-iso-or-trn",
+      "c2: " + c2_other.string() + " " + c2_u32.string() + " " +
       c2_iso.string())
-    out.push("as-unconstrained-typeparam-soundness", "c3: " + c3_val.string() + " " + c3_iso.string())
-    out.push("as-unconstrained-typeparam-soundness", "c4: " + c4_val.string() + " " + c4_iso.string())
-    out.push("as-unconstrained-typeparam-soundness", "c5: " + c5_val.string() + " " + c5_trn.string())
-    out.push("as-unconstrained-typeparam-soundness", "c6: " + c6_val.string() + " " + c6_trn.string())
-    out.push("as-unconstrained-typeparam-soundness", "c7: " + c7_val.string() + " " + c7_trn.string())
-    out.push("as-unconstrained-typeparam-soundness", "c8: " + c8_val.string() + " " + c8_iso.string())
-    out.push("as-unconstrained-typeparam-soundness", "c9: " + c9_val.string() + " " + c9_iso.string())
-    out.push("as-unconstrained-typeparam-soundness", "val.n: " + v.n.string())
+    out.push("as-typeparam-to-iso-or-trn",
+      "c3: " + c3_other.string() + " " + c3_iso.string())
+    out.push("as-typeparam-to-iso-or-trn",
+      "c4: " + c4_other.string() + " " + c4_iso.string())
+    out.push("as-typeparam-to-iso-or-trn",
+      "c5: " + c5_other.string() + " " + c5_trn.string())
+    out.push("as-typeparam-to-iso-or-trn",
+      "c6: " + c6_other.string() + " " + c6_trn.string())
+    out.push("as-typeparam-to-iso-or-trn",
+      "c7: " + c7_other.string() + " " + c7_trn.string())
+    out.push("as-typeparam-to-iso-or-trn",
+      "c8: " + c8_other.string() + " " + c8_iso.string())
+    out.push("as-typeparam-to-iso-or-trn",
+      "c9: " + c9_val.string() + " " + c9_iso.string())
+    out.push("as-typeparam-to-iso-or-trn", "val.n: " + v.n.string())
 
 class MT03X
 trait MT03T[A: #any*]
@@ -274,10 +298,11 @@ primitive MT07Run
     out.push("match-type-arg-capture-after-case-that-takes-every-tuple", MT07P.f[((MT07C val | MT07C ref | None), Bool)]((1, u)))
 
 primitive MT07P
-  fun f[A](x: (U32, A)): String =>
+  fun f[A: Any #read](x: (U32, A)): String =>
     match x
-    | (let a: U32, let p: ((MT07C tag, Bool) | (None, Bool))) => "first"
-    | (let a: U32, (let q: MT07C ref, let z: Bool)) => "second"
+    | (let a: U32, let p: ((MT07C tag, Bool box) | (None box, Bool box))) =>
+      "first"
+    | (let a: U32, (let q: MT07C box, let z: Bool box)) => "second"
     else
       "else"
     end
@@ -285,19 +310,21 @@ primitive MT07P
 class MT08C
 
 primitive MT08P
-  fun f[A](x: (Bool, (A | MT08C ref))): String =>
+  fun f[A: Any #read](x: (Bool, (A | MT08C ref))): String =>
     match x
     | (true, let t: MT08C box) => "true"
     | (false, let t: MT08C box) => "false"
-    | (let b: Bool, let r: MT08C ref) => "ref"
+    | (let b: Bool, let r: MT08C tag) => "tag"
     else
       "else"
     end
 
 primitive MT08Run
   fun apply(out: _SyncOut) =>
-    out.push("match-type-arg-denies-capture-after-bool-literals", MT08P.f[MT08C box]((false, MT08C)))
-    out.push("match-type-arg-denies-capture-after-bool-literals", MT08P.f[MT08C box]((true, MT08C)))
+    out.push("match-type-arg-capture-after-bool-literals",
+      MT08P.f[MT08C box]((false, MT08C)))
+    out.push("match-type-arg-capture-after-bool-literals",
+      MT08P.f[MT08C box]((true, MT08C)))
 
 interface val MT09Named
   fun name_mt09(): String
@@ -308,21 +335,28 @@ class val MT09Bob is MT09Named
 primitive MT09P
   fun show[A](x: A): String =>
     match \exhaustive\ x
-    | let s: String => s
-    | let n: MT09Named => n.name_mt09()
-    | None => "none"
+    | let s: String tag => "string"
+    | let n: MT09Named tag => "named"
+    | let n: None tag => "none"
     | let a: A! => "other"
     end
 
 primitive MT09Run
   fun apply(env: Env, out: _SyncOut) =>
-    out.push("match-type-arg-denies-capture-before-type-param-case", MT09P.show[String]("s"))
-    out.push("match-type-arg-denies-capture-before-type-param-case", MT09P.show[(String | None)](None))
-    out.push("match-type-arg-denies-capture-before-type-param-case", MT09P.show[MT09Bob](MT09Bob))
-    out.push("match-type-arg-denies-capture-before-type-param-case", MT09P.show[Array[U8] ref](Array[U8]))
-    out.push("match-type-arg-denies-capture-before-type-param-case", MT09P.show[Stringable](U8(1)))
-    out.push("match-type-arg-denies-capture-before-type-param-case", MT09P.show[OutStream](env.out))
-    out.push("match-type-arg-denies-capture-before-type-param-case", MT09P.show[Seq[U8]](Array[U8]))
+    out.push("match-type-arg-capture-before-type-param-case",
+      MT09P.show[String]("s"))
+    out.push("match-type-arg-capture-before-type-param-case",
+      MT09P.show[(String | None)](None))
+    out.push("match-type-arg-capture-before-type-param-case",
+      MT09P.show[MT09Bob](MT09Bob))
+    out.push("match-type-arg-capture-before-type-param-case",
+      MT09P.show[Array[U8] ref](Array[U8]))
+    out.push("match-type-arg-capture-before-type-param-case",
+      MT09P.show[Stringable](U8(1)))
+    out.push("match-type-arg-capture-before-type-param-case",
+      MT09P.show[OutStream](env.out))
+    out.push("match-type-arg-capture-before-type-param-case",
+      MT09P.show[Seq[U8]](Array[U8]))
 
 primitive MT10A0
 primitive MT10A1
@@ -348,7 +382,7 @@ type MT10Bs is (MT10A0 | MT10A1 | MT10A2 | MT10A3 | MT10A4 | MT10A5 | MT10A6 | M
 class val MT10Failure
 
 primitive MT10P
-  fun dead_case[A, B: Any val, C: Any val](
+  fun dead_case[A: Any val, B: Any val, C: Any val](
     x: ((A | None | MT10Failure), B, C)): String
   =>
     match x
@@ -381,12 +415,19 @@ class MT10Cell[A: Any val, B: Any val]
 
 primitive MT10Run
   fun apply(out: _SyncOut) =>
-    out.push("match-type-arg-denies-capture-with-large-unions", MT10P.dead_case[Stringable, MT10As, MT10As]((None, MT10A1, MT10A2)))
-    out.push("match-type-arg-denies-capture-with-large-unions", MT10P.dead_case[Stringable, MT10As, MT10As]((MT10Failure, MT10A1, MT10A2)))
-    out.push("match-type-arg-denies-capture-with-large-unions", MT10P.exhaustive[MT10Bs, MT10Bs]((MT10A1, MT10A2, U8(1))))
-    out.push("match-type-arg-denies-capture-with-large-unions", MT10P.exhaustive[MT10Bs, MT10Bs]((MT10A1, MT10A2, "s")))
-    out.push("match-type-arg-denies-capture-with-large-unions", MT10Cell[MT10As, MT10As](MT10A1, None).show())
-    out.push("match-type-arg-denies-capture-with-large-unions", MT10Cell[MT10As, MT10As](None, None).show())
+    out.push("match-type-arg-capture-with-large-unions",
+      MT10P.dead_case[Stringable val, MT10As, MT10As]((None, MT10A1, MT10A2)))
+    out.push("match-type-arg-capture-with-large-unions",
+      MT10P.dead_case[Stringable val, MT10As, MT10As](
+        (MT10Failure, MT10A1, MT10A2)))
+    out.push("match-type-arg-capture-with-large-unions",
+      MT10P.exhaustive[MT10Bs, MT10Bs]((MT10A1, MT10A2, U8(1))))
+    out.push("match-type-arg-capture-with-large-unions",
+      MT10P.exhaustive[MT10Bs, MT10Bs]((MT10A1, MT10A2, "s")))
+    out.push("match-type-arg-capture-with-large-unions",
+      MT10Cell[MT10As, MT10As](MT10A1, None).show())
+    out.push("match-type-arg-capture-with-large-unions",
+      MT10Cell[MT10As, MT10As](None, None).show())
 
 class MT11C
 
@@ -408,15 +449,17 @@ primitive MT11Run
 
 class MT12C
 
+primitive \nosupertype\ MT12Missing
+
 primitive MT12P
-  fun all[A: #any*](make: {(): (A^ | None)} val): String =>
+  fun all[A: Any #any*](make: {(): (A^ | MT12Missing)} val): String =>
     match \exhaustive\ make()
     | let c: MT12C tag => "C"
-    | let n: None => "none"
+    | let n: MT12Missing => "none"
     | let a: A! => "A"
     end
 
-  fun rest[A: #any*](make: {(): (A^ | None)} val): String =>
+  fun rest[A: Any #any*](make: {(): (A^ | MT12Missing)} val): String =>
     match make()
     | let c: MT12C tag => "C"
     | let a: A! => "A"
@@ -426,8 +469,8 @@ primitive MT12P
 
 primitive MT12Run
   fun apply(out: _SyncOut) =>
-    let some = {(): (MT12C iso^ | None) => recover iso MT12C end }
-    let none = {(): (MT12C iso^ | None) => None }
+    let some = {(): (MT12C iso^ | MT12Missing) => recover iso MT12C end }
+    let none = {(): (MT12C iso^ | MT12Missing) => MT12Missing }
     out.push("match-type-arg-ephemeral-in-dead-case", MT12P.all[MT12C iso^](some))
     out.push("match-type-arg-ephemeral-in-dead-case", MT12P.all[MT12C iso^](none))
     out.push("match-type-arg-ephemeral-in-dead-case", MT12P.rest[MT12C iso^](some))
@@ -435,24 +478,26 @@ primitive MT12Run
 
 class MT13C
 
-class MT13Src[A]
+primitive \nosupertype\ MT13Missing
+
+class MT13Src[A: Any #any]
   let _make: {(): A^} val
   var _n: USize = 0
 
   new create(make: {(): A^} val) => _make = make
 
-  fun ref next(): (A^ | None) =>
+  fun ref next(): (A^ | MT13Missing) =>
     _n = _n + 1
-    if (_n % 2) == 1 then _make() else None end
+    if (_n % 2) == 1 then _make() else MT13Missing end
 
-primitive MT13P[A]
+primitive MT13P[A: Any #any]
   fun f(x: MT13Src[A] ref): String =>
     match \exhaustive\ x.next()
-    | let n: None => "none"
+    | let n: MT13Missing => "none"
     | let a: A => "some"
     end
 
-  fun g(make: {(): (A^ | None)} val): String =>
+  fun g(make: {(): (A^ | MT13Missing)} val): String =>
     match make()
     | let a: A => "some"
     else
@@ -467,7 +512,9 @@ primitive MT13Run
     let t = MT13Src[MT13C trn]({(): MT13C trn^ => recover trn MT13C end })
     out.push("match-type-arg-ephemeral-without-hat", MT13P[MT13C trn].f(t))
     out.push("match-type-arg-ephemeral-without-hat", MT13P[MT13C trn].f(t))
-    out.push("match-type-arg-ephemeral-without-hat", MT13P[MT13C iso].g({(): (MT13C iso^ | None) => recover iso MT13C end }))
+    out.push("match-type-arg-ephemeral-without-hat",
+      MT13P[MT13C iso].g(
+        {(): (MT13C iso^ | MT13Missing) => recover iso MT13C end }))
 
 class MT14C
 

@@ -20003,7 +20003,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
   // Tuple result r_mangled collision: reaching `addressof x.m`, whose result
   // is `(U128, (One & Two))`, before a `\noalloc\` match on generic
   // `R = (U128, One)` must leave the narrowed result for `finish_call_result`,
-  // so the match does not box.
+  // so the match does not box. `R` can be any type, so the pattern is `tag`.
   for(const char* type : {"(T[(U128, One)] & I)", "(I[(U128, One)] & T)"})
   {
     SCOPED_TRACE(std::string("tuple result combined_result collision ") + type);
@@ -20042,7 +20042,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "  fun \\noalloc\\ second(x: " + x + "): U128 =>\n"
       "    gi[(U128, One), " + x + "](x)\n"
       "  fun \\noinline\\ gi[R, X: " + wide_bound + "](x: X): U128 =>\n"
-      "    match x.m() | let _: ((U128, Two) | None) => 1 else 0 end\n"
+      "    match x.m()\n"
+      "    | let _: ((U128 tag, Two tag) | None tag) => 1 else 0 end\n"
       "actor Main\n"
       "  new create(env: Env) =>\n";
     for(const char* name : {"C", "D", "E", "F", "G"})
@@ -20101,7 +20102,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "  fun f1[X: T1 ref](x: X): (U8, One) => x.m()\n"
       "  fun f2[R, X: T2[R] ref](x: X): U8 =>\n"
       "    match x.m()\n"
-      "    | let p: ((U8, Both) | None) => 1\n"
+      "    | let p: ((U8 tag, Both tag) | None tag) => 1\n"
       "    else\n"
       "      0\n"
       "    end\n"
@@ -20155,7 +20156,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "  fun f1[X: T1 ref](x: X): (U8, One) => x.m()\n"
       "  fun f2[R, X: T2[R] ref](x: X): U8 =>\n"
       "    match x.m()\n"
-      "    | let p: ((U8, Both) | None) => 1\n"
+      "    | let p: ((U8 tag, Both tag) | None tag) => 1\n"
       "    else\n"
       "      0\n"
       "    end\n"

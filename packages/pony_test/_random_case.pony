@@ -53,6 +53,13 @@ class \nodoc\ iso _StringifyTest is UnitTest
     let a: Array[U8] = [ U8(0); U8(42) ]
     (let _, s) = _Stringify.apply[Array[U8]](a)
     h.assert_eq[String](s, "[0 42]")
+    (let _, s) = _Stringify.apply[(String | None)](None)
+    h.assert_eq[String](s, "None")
+    // An iso, and a value that can be a tag, can't be read.
+    (let _, s) = _Stringify.apply[String iso]("a".clone())
+    h.assert_true(s.at("<identity:"))
+    (let _, s) = _Stringify.apply[(String | Env tag)]("a")
+    h.assert_true(s.at("<identity:"))
 
 class \nodoc\ iso _SuccessfulProperty is Property[U8]
   fun name(): String => "as_unit_test/successful/property"
