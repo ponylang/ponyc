@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Remove label
-        uses: ponylang/github-labeler@0.1.0
-        with:
-          repo-token: ${{ secrets.PONYLANG_MAIN_API_TOKEN }}
-          remove-labels: "discuss during sync"
+        uses: docker://ghcr.io/ponylang/github-labeler:0.1.0
+        env:
+          LABELER_TOKEN: ${{ secrets.PONYLANG_MAIN_API_TOKEN }}
+          LABELER_REMOVE: "discuss during sync"
