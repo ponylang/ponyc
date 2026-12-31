@@ -25,6 +25,101 @@ class val K
   fun name(): String => "K" + _id.string()
 
 type WithStruct is (S val, Any val)
+type Narrow is (U64, Bool)
+type Combos is ((U64, Bool) | (None, Bool))
+type NumOrText is ((U64, U8) | (String, U8))
+type Texts is ((String, K) | (None, K))
+
+// Its eq takes the operand in another layout.
+class val TakesCombos
+  new val create() => None
+  fun eq(that: Combos): Bool =>
+    match that
+    | (let n: U64, let b: Bool) => (n == 7) and b
+    | (None, let b: Bool) => b
+    end
+
+// The operand's type, or a part of it, isn't a subtype of the pattern's type.
+// Its values still match by their elements.
+primitive Unions
+  fun show(p: Combos): String =>
+    match p
+    | (let n: U64, let b: Bool) => n.string() + " " + b.string()
+    | (None, let b: Bool) => "None " + b.string()
+    end
+
+  fun combos(x: ((U64 | None), Bool)): Combos =>
+    match \exhaustive\ x
+    | let p: Combos => p
+    end
+
+  fun nested(x: (((U64 | None), Bool), U8)): String =>
+    match \exhaustive\ x
+    | (let p: Combos, let u: U8) => show(p) + "/" + u.string()
+    end
+
+  fun type_only(x: ((U64 | None), Bool)): String =>
+    match x
+    | let _: (Narrow | String) => "narrow"
+    else
+      "else"
+    end
+
+  fun value(x: ((U64 | None), Bool)): String =>
+    match x
+    | TakesCombos => "eq"
+    else
+      "ne"
+    end
+
+  fun cast(x: ((U64 | None), Bool)): String =>
+    try
+      match x as (Narrow | String)
+      | (let n: U64, _) => n.string()
+      | let s: String => s
+      end
+    else
+      "else"
+    end
+
+  fun part(x: (((U8 | String), Bool) | F32)): String =>
+    match \exhaustive\ x
+    | let p: ((U8, Bool) | F32) =>
+      match p
+      | (let u: U8, _) => u.string()
+      | let f: F32 => "f"
+      end
+    | (let s: String, let b: Bool) => s + " " + b.string()
+    end
+
+  fun narrow(x: (((U64 | None), Bool) | String)): U64 =>
+    match x
+    | let p: Narrow => p._1
+    else
+      0
+    end
+
+  fun param[A: Any val](x: (A, U8)): String =>
+    match x
+    | let p: NumOrText =>
+      match p
+      | (let n: U64, _) => n.string()
+      | (let s: String, _) => s
+      end
+    else
+      "else"
+    end
+
+  // The operand is a subtype here. (K | K) keeps both members.
+  fun same_twice[B: K tag](x: ((K | K), String)): String =>
+    match x
+    | let z: (((K | K), String) | B) => "same"
+    end
+
+  fun param_in_pattern[A: Any val, B: Any val](x: ((A | B), U8)): Bool =>
+    match x
+    | let p: ((A, U8) | (B, U8)) => true
+    end
 
 class val Pair
   let _want: U8
@@ -222,7 +317,40 @@ actor Main
     _out.print(Match.from_any((K(5), U8(6))))
     _out.print(Match.from_any((K(5), U64(6))))
 
+    let numbers: Array[((U64 | None), Bool)] =
+      [(7, true); (None, true); (8, false)]
+    for x in numbers.values() do
+      _out.print(Unions.show(Unions.combos(x)))
+      _out.print(Unions.nested((x, 3)))
+      _out.print(Unions.type_only(x))
+      _out.print(Unions.value(x))
+      _out.print(Unions.cast(x))
+      _out.print(Unions.narrow(x).string())
+    end
+    _out.print(Unions.narrow("text").string())
+    _out.print(Unions.part((U8(4), true)))
+    _out.print(Unions.part(("text", true)))
+    _out.print(Unions.part(F32(1)))
+    _out.print(Unions.param[U64]((5, 1)))
+    _out.print(Unions.param[(U64 | None)]((6, 1)))
+    _out.print(Unions.param[(U64 | None)]((None, 1)))
+    _out.print(Unions.param[Any val](("any", 1)))
+    _out.print(Unions.param_in_pattern[U64, String](("s", 1)).string())
+    _out.print(Unions.same_twice[K tag]((K(1), "s")))
+
     // The captured values stay alive when the boxes they came from don't.
+    let texts: Array[Texts] iso = recover Array[Texts] end
+    let combos: Array[Combos] iso = recover Array[Combos] end
+    var c: U64 = 0
+    while c < 500 do
+      combos.push(Unions.combos((if (c % 5) == 0 then None else c end, true)))
+      let text: ((String | None), K) =
+        (if (c % 5) == 0 then None else c.string() end, K(c))
+      match text | let t: Texts => texts.push(t) end
+      c = c + 1
+    end
+    collect_combos(consume combos, consume texts, 10)
+
     let kept: Array[AnyAny] iso = recover Array[AnyAny] end
     var i: U64 = 0
     while i < 500 do
@@ -254,4 +382,39 @@ actor Main
         i = i + 1
       end
       _out.print("bad " + bad.string())
+    end
+
+  be collect_combos(kept: Array[Combos] val, texts: Array[Texts] val,
+    left: USize)
+  =>
+    @pony_triggergc(@pony_ctx())
+    var n: USize = 0
+    while n < 1000 do recover val String.>append("garbage") end; n = n + 1 end
+
+    if left > 0 then
+      collect_combos(kept, texts, left - 1)
+    else
+      var bad: USize = 0
+      var i: U64 = 0
+      for v in kept.values() do
+        let want: String =
+          (if (i % 5) == 0 then "None" else i.string() end) + " true"
+        if Unions.show(v) != want then bad = bad + 1 end
+        i = i + 1
+      end
+      _out.print("bad combos " + bad.string())
+
+      bad = 0
+      i = 0
+      for t in texts.values() do
+        let got = match \exhaustive\ t
+          | (let s: String, let k: K) => s + k.name()
+          | (None, let k: K) => "None" + k.name()
+          end
+        let want: String =
+          (if (i % 5) == 0 then "None" else i.string() end) + "K" + i.string()
+        if got != want then bad = bad + 1 end
+        i = i + 1
+      end
+      _out.print("bad texts " + bad.string() + " of " + i.string())
     end

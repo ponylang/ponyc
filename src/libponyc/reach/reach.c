@@ -487,6 +487,7 @@ static void reach_type_free(reach_type_t* t)
 {
   ast_free(t->ast);
   ast_free(t->ast_cap);
+  ast_free_unattached(t->within_any);
 
   while(t->spellings != NULL)
   {
@@ -5359,6 +5360,7 @@ reach_t* reach_new()
   r->limit_exceeded = false;
   r->finished = false;
   r->stored_tuples = NULL;
+  r->any_within_any = false;
   r->default_arg_asts = NULL;
   r->omitting_asts = NULL;
   r->any_typeargs_differ = false;
@@ -7694,11 +7696,71 @@ bool reach_never_runs(reach_method_t* m, pass_opt_t* opt)
   return m->never_runs || ifdef_excludes_method(m->fun->ast, opt);
 }
 
+// Returns a reachable empty interface as a new type, or NULL if there is none.
+// It has the capability tag, so the meet of a type with it keeps the type's
+// capability.
+static ast_t* reachable_top_type(reach_t* r)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_type_cache_next(&r->traits, &i)) != NULL)
+  {
+    if((t->underlying == TK_INTERFACE) && is_top_type(t->ast, true, NULL))
+      return replace_cap_and_ephemeral(t->ast, TK_TAG, TK_NONE);
+  }
+
+  return NULL;
+}
+
+// Sets within_any (see reach_type_t) for the reachable tuples that don't have
+// it yet, and makes those types reachable. Returns whether it set any.
+static bool add_tuples_within_any(reach_t* r, pass_opt_t* opt)
+{
+  ast_t* top = reachable_top_type(r);
+
+  if(top == NULL)
+    return false;
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+  ast_t* found = ast_from(top, TK_UNIONTYPE);
+
+  while((t = reach_type_cache_next(&r->concretes, &i)) != NULL)
+  {
+    if((t->underlying != TK_TUPLETYPE) || (t->within_any != NULL) ||
+      is_subtype_ignore_cap(t->ast_cap, top, NULL, opt))
+      continue;
+
+    ast_t* within = meet_types(t->ast_cap, top, opt);
+
+    if(within == NULL)
+      continue;
+
+    type_use_storage(&within, opt);
+    t->within_any = within;
+    r->any_within_any = true;
+    ast_append(found, ast_dup(within));
+  }
+
+  // Adding a type changes the map, so do that last.
+  bool added = ast_child(found) != NULL;
+
+  for(ast_t* within = ast_child(found); within != NULL;
+    within = ast_sibling(within))
+    add_type(r, within, opt);
+
+  ast_free_unattached(found);
+  ast_free_unattached(top);
+  return added;
+}
+
 void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt)
 {
   pass_timers_start(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
 
-  while(!r->limit_exceeded && add_pending_edges(r, opt))
+  while(!r->limit_exceeded &&
+    (add_pending_edges(r, opt) || add_tuples_within_any(r, opt)))
     handle_method_stack(r, opt);
 
   if(!r->limit_exceeded)

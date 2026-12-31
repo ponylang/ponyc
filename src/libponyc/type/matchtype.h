@@ -197,6 +197,17 @@ typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
   void* arg, pass_opt_t* opt);
 
 /**
+ * Whether splitting the element `index` of `tuple` can change the result of a
+ * check of the tuple against the union `pattern`. It can't if every member of
+ * `pattern` that can match the tuple is a tuple that holds the whole element:
+ * then each type that the element can be fits there too. The caller writes out
+ * the aliases in `pattern`. A member that is still an alias counts as one that
+ * doesn't hold the element.
+ */
+bool matchtype_element_can_matter(ast_t* tuple, size_t index, ast_t* pattern,
+  pass_opt_t* opt);
+
+/**
  * Checks `operand`, which isn't a union or an alias of one, against each member
  * of the union `pattern` with `check`. A member that doesn't pass doesn't count
  * if another member covers it. Member A covers member B when A passes,
@@ -210,8 +221,8 @@ typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
  * is denied.
  *
  * A tuple is checked as it is. If one with unions in its elements doesn't pass,
- * the caller can check each combination of the element types by itself (see
- * expand_type_alternatives()).
+ * the caller can check the tuple again with a union replaced by each of its
+ * members.
  *
  * If `failed` isn't NULL and the result is MEMBER_FAIL, sets `failed` to a
  * member of the pattern that doesn't pass and isn't covered.

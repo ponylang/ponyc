@@ -4621,28 +4621,20 @@ actor Main
 
 This program compiled and crashed when it ran. `ponyc` now rejects it with `right side must be a subtype of left side`.
 
-A `match` could also break memory safety with these types. A `match` on a value of type `(((U8 | String), Bool) | F32)` with the case `| let p: ((U8, Bool) | F32) =>` could run the wrong case and crash. `ponyc` now rejects that capture. The section "A tuple of unions is no longer a subtype of the union of its combinations" describes the rule.
+A `match` could also break memory safety with these types. A `match` on a value of type `(((U8 | String), Bool) | F32)` with the case `| let p: ((U8, Bool) | F32) =>` could run the wrong case and crash. Now that case takes each value with a `U8` in it, and no other tuple.
 
 ## A tuple of unions is no longer a subtype of the union of its combinations
 
 `((A | B), C)` is no longer a subtype of `((A, C) | (B, C))`. The other direction still holds: `((A, C) | (B, C))` is a subtype of `((A | B), C)`. Code that passes, assigns or returns a tuple of unions where the union of tuples is required no longer compiles. The same holds for a type argument, and an `iftype` no longer treats the tuple of unions as a subtype of the union of tuples.
 
-A `match` case can also no longer bind a whole tuple as a type that the tuple isn't a subtype of, even when each element could match. This applies to a capture `let p: T`, to `let _: T`, and to a value pattern whose `eq` takes such a type, also inside a tuple pattern. It applies to `x as T` too, for each part of `T` that isn't written as a tuple. The error is `the compiler can't yet match a whole tuple against a type that the tuple isn't a subtype of for every type argument`. Match the tuple's elements with a tuple pattern. For `x: ((U64 | None), Bool)`, write `x as (U64, Bool)` with the tuple type itself.
-
-The rule also applies to a tuple with an interface, trait or type-parameter element, such as `(Any val, Bool)` matched with a capture whose type is an alias of `(U64, Bool)`, and to a capture type that has a type parameter as a tuple element. A tuple whose elements are all classes, actors, primitives or structs isn't affected.
-
-The compiler doesn't apply this check when the match operand's type is a type parameter. If the type argument is such a tuple, the case matches when each element does.
-
-The After example also shows how to pass a tuple of unions where the union of tuples is required: match the elements and build the tuple again.
+A `match` still takes a tuple by its elements, so it can turn a tuple of unions into the union of tuples.
 
 Before:
 
 ```pony
 primitive P
   fun f(x: ((U64 | None), Bool)): U64 =>
-    match x
-    | let p: ((U64, Bool) | (None, Bool)) => g(p)
-    end
+    g(x)
 
   fun g(p: ((U64, Bool) | (None, Bool))): U64 =>
     match p
@@ -4657,8 +4649,7 @@ After:
 primitive P
   fun f(x: ((U64 | None), Bool)): U64 =>
     match x
-    | (let u: U64, let b: Bool) => g((u, b))
-    | (None, let b: Bool) => g((None, b))
+    | let p: ((U64, Bool) | (None, Bool)) => g(p)
     end
 
   fun g(p: ((U64, Bool) | (None, Bool))): U64 =>

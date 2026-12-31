@@ -26,6 +26,7 @@
 #include "../type/viewpoint.h"
 #include "../type/lookup.h"
 #include "../ast/printbuf.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
 typedef enum
@@ -60,15 +61,20 @@ typedef struct match_prefix_t
   bool consume_pattern;
 } match_prefix_t;
 
+// `from` in the functions below is a type for the tested value, or NULL. It's
+// only used to find the tuples with values that are an Any although the tuple's
+// own type isn't (see match_source). It can lack values: the one for an element
+// leaves out those of a tuple that was stored as an Any.
 static bool check_type(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
-  ast_t* pattern_type, LLVMBasicBlockRef next_block, match_weight_t weight);
+  ast_t* pattern_type, ast_t* from, LLVMBasicBlockRef next_block,
+  match_weight_t weight);
 
 static match_result_t dynamic_match_ptr(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern, ast_t* leaf_type,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* leaf_type,
   match_prefix_t* prefix, ast_t** slotp, LLVMBasicBlockRef next_block);
 
 static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
-  LLVMValueRef desc, ast_t* pattern, ast_t* leaf_type,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* leaf_type,
   match_prefix_t* prefix, ast_t** slotp, LLVMBasicBlockRef next_block);
 
 static match_result_t static_match(compile_t* c, LLVMValueRef value,
@@ -476,8 +482,78 @@ static bool check_bare_element(compile_t* c, LLVMValueRef desc, size_t size,
   return bare;
 }
 
+// The value for `from` in the functions that test a value of `type`: `type`, or
+// NULL if no reachable tuple has within_any set (see reach_type_t).
+static ast_t* match_source(compile_t* c, ast_t* type)
+{
+  return c->reach->any_within_any ? type : NULL;
+}
+
+// The types of the element `index` in the tuples of `from` that have `size`
+// elements, as a new union. The other members of `from`, such as an Any, add
+// nothing. NULL if `from` is NULL or has no such tuple.
+static ast_t* element_source(ast_t* from, size_t size, size_t index)
+{
+  if(from == NULL)
+    return NULL;
+
+  ast_t* members = type_union_members(from);
+  ast_t* result = ast_from(from, TK_UNIONTYPE);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if((ast_id(m) == TK_TUPLETYPE) && (ast_childcount(m) == size))
+      ast_append(result, ast_dup(ast_childidx(m, index)));
+  }
+
+  ast_free_unattached(members);
+
+  if(ast_child(result) != NULL)
+    return result;
+
+  ast_free_unattached(result);
+  return NULL;
+}
+
+// A tuple type that a boxed tuple can match although the box's type isn't a
+// subtype of the pattern's type.
+typedef struct tuple_match_t
+{
+  // The type to test and to load, as it's stored.
+  ast_t* type;
+
+  // The `from` for that test. Can be NULL.
+  ast_t* from;
+
+  struct tuple_match_t* next;
+} tuple_match_t;
+
+static void tuple_matches_free(tuple_match_t* list)
+{
+  while(list != NULL)
+  {
+    tuple_match_t* next = list->next;
+    ast_free_unattached(list->type);
+    ast_free_unattached(list->from);
+    POOL_FREE(tuple_match_t, list);
+    list = next;
+  }
+}
+
+static tuple_match_t** tuple_matches_add(tuple_match_t** end, ast_t* type,
+  ast_t* from)
+{
+  tuple_match_t* m = POOL_ALLOC(tuple_match_t);
+  m->type = type;
+  m->from = (from != NULL) ? ast_dup(from) : NULL;
+  m->next = NULL;
+  *end = m;
+  return &m->next;
+}
+
 static bool check_tuple(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
-  ast_t* pattern_type, LLVMBasicBlockRef next_block, match_weight_t weight)
+  ast_t* pattern_type, ast_t* from, LLVMBasicBlockRef next_block,
+  match_weight_t weight)
 {
   // First check cardinality.
   size_t size = ast_childcount(pattern_type);
@@ -493,6 +569,8 @@ static bool check_tuple(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
       pattern_child = ast_sibling(pattern_child);
       continue;
     }
+
+    ast_t* elem_from = element_source(from, size, i);
 
     // Get the field offset and field descriptor from the tuple descriptor.
     LLVMValueRef field_info = gendesc_fieldinfo(c, desc, i);
@@ -517,18 +595,23 @@ static bool check_tuple(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
 
     object_ptr = safe_ptr_to_fields(c, object, object_desc);
 
-    if(!check_type(c, object_ptr, object_desc, pattern_child, next_block,
-      weight))
-      return false;
+    bool ok = check_type(c, object_ptr, object_desc, pattern_child, elem_from,
+      next_block, weight);
 
-    LLVMBuildBr(c->builder, continue_block);
+    if(ok)
+    {
+      LLVMBuildBr(c->builder, continue_block);
 
-    // Continue with the pointer and descriptor.
-    LLVMMoveBasicBlockAfter(nonnull_block, LLVMGetInsertBlock(c->builder));
-    LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
+      // Continue with the pointer and descriptor.
+      LLVMMoveBasicBlockAfter(nonnull_block, LLVMGetInsertBlock(c->builder));
+      LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
+      ok = check_type(c, field_ptr, field_desc, pattern_child, elem_from,
+        next_block, weight);
+    }
 
-    if(!check_type(c, field_ptr, field_desc, pattern_child, next_block,
-      weight))
+    ast_free_unattached(elem_from);
+
+    if(!ok)
       return false;
 
     LLVMBuildBr(c->builder, continue_block);
@@ -580,66 +663,101 @@ static bool may_have_type(reach_type_t* from, reach_type_t* to)
   return true;
 }
 
-// The tuples in the union `type` that a boxed tuple can match with its
-// elements, although the type of the box isn't a subtype of the union. They are
-// the members of a new union, as they're stored. NULL if there are none.
-static ast_t* tuples_matched_by_elements(compile_t* c, ast_t* type)
+// The tuples that a boxed tuple with a value of `from` can match `type` as,
+// although the type of the box isn't a subtype of `type`. NULL if there are
+// none. The caller frees the list.
+//
+// If `type` is a union, the list has each tuple in it that a box can match with
+// its elements. If `type` is an empty interface or has one, the list also has
+// the within_any of each tuple in `from`: a ((U64 | N), Bool) with a U64 in it
+// is an Any, although N is a \nosupertype\ class.
+static tuple_match_t* tuples_matched_by_elements(compile_t* c, ast_t* type,
+  ast_t* from)
 {
   reach_type_t* t = reach_type(c->reach, type, c->opt);
 
-  if((t == NULL) || (t->underlying != TK_UNIONTYPE))
+  if(t == NULL)
     return NULL;
 
-  ast_t* members = type_union_members(type);
-  ast_t* tuples = ast_from(type, TK_UNIONTYPE);
-  ast_t* m;
+  bool has_top_type = (from != NULL) && is_top_type(type, true, c->opt);
+  tuple_match_t* list = NULL;
+  tuple_match_t** end = &list;
 
-  while((m = ast_pop(members)) != NULL)
+  if(t->underlying == TK_UNIONTYPE)
   {
-    bool matched = false;
+    ast_t* members = type_union_members(type);
+    ast_t* m;
 
-    if(ast_id(m) == TK_TUPLETYPE)
+    while((m = ast_pop(members)) != NULL)
     {
-      type_use_storage(&m, c->opt);
-      reach_type_t* member = reach_type(c->reach, m, c->opt);
-      reach_type_t* other;
-      size_t i = HASHMAP_BEGIN;
+      bool matched = false;
 
-      while((member != NULL) && !matched &&
-        ((other = reach_types_next(&c->reach->types, &i)) != NULL))
+      if(ast_id(m) == TK_TUPLETYPE)
       {
-        size_t j = HASHMAP_UNKNOWN;
-        matched = (other->underlying == TK_TUPLETYPE) &&
-          may_have_type(other, member) &&
-          (reach_type_cache_get(&t->subtypes, other, &j) == NULL);
+        type_use_storage(&m, c->opt);
+        reach_type_t* member = reach_type(c->reach, m, c->opt);
+        reach_type_t* other;
+        size_t i = HASHMAP_BEGIN;
+
+        while((member != NULL) && !matched &&
+          ((other = reach_types_next(&c->reach->types, &i)) != NULL))
+        {
+          size_t j = HASHMAP_UNKNOWN;
+          matched = (other->underlying == TK_TUPLETYPE) &&
+            may_have_type(other, member) &&
+            (reach_type_cache_get(&t->subtypes, other, &j) == NULL);
+        }
+      } else if((from != NULL) && !has_top_type) {
+        has_top_type = is_top_type(m, true, c->opt);
       }
+
+      if(matched)
+        end = tuple_matches_add(end, m, from);
+      else
+        ast_free_unattached(m);
     }
 
-    if(matched)
-      ast_append(tuples, m);
-    else
-      ast_free_unattached(m);
+    ast_free_unattached(members);
   }
 
-  ast_free_unattached(members);
+  if(has_top_type)
+  {
+    ast_t* sources = type_union_members(from);
 
-  if(ast_child(tuples) != NULL)
-    return tuples;
+    for(ast_t* m = ast_child(sources); m != NULL; m = ast_sibling(m))
+    {
+      if(ast_id(m) != TK_TUPLETYPE)
+        continue;
 
-  ast_free_unattached(tuples);
-  return NULL;
+      reach_type_t* source = reach_type(c->reach, m, c->opt);
+      bool add = (source != NULL) && (source->within_any != NULL);
+
+      // Tuples with the same element give that element's type more than once.
+      for(ast_t* prev = ast_child(sources); add && (prev != m);
+        prev = ast_sibling(prev))
+        add = (ast_id(prev) != TK_TUPLETYPE) ||
+          (reach_type(c->reach, prev, c->opt) != source);
+
+      if(add)
+        end = tuple_matches_add(end, ast_dup(source->within_any), m);
+    }
+
+    ast_free_unattached(sources);
+  }
+
+  return list;
 }
 
-static bool may_match_by_elements(compile_t* c, ast_t* type)
+static bool may_match_by_elements(compile_t* c, ast_t* type, ast_t* from)
 {
-  ast_t* tuples = tuples_matched_by_elements(c, type);
+  tuple_match_t* tuples = tuples_matched_by_elements(c, type, from);
   bool any = tuples != NULL;
-  ast_free_unattached(tuples);
+  tuple_matches_free(tuples);
   return any;
 }
 
-static bool check_union_or_isect(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern_type, LLVMBasicBlockRef next_block,
+static bool check_abstract(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
+  ast_t* pattern_type, ast_t* from, LLVMBasicBlockRef next_block,
   match_weight_t weight)
 {
   LLVMValueRef test = gendesc_istrait(c, desc, pattern_type);
@@ -648,12 +766,12 @@ static bool check_union_or_isect(compile_t* c, LLVMValueRef ptr,
     return false;
 
   LLVMBasicBlockRef continue_block = codegen_block(c, "pattern_continue");
-  ast_t* tuples = NULL;
+  tuple_match_t* tuples = NULL;
 
   if(next_block == NULL)
     next_block = continue_block;
   else
-    tuples = tuples_matched_by_elements(c, pattern_type);
+    tuples = tuples_matched_by_elements(c, pattern_type, from);
 
   LLVMBasicBlockRef other_block = (tuples == NULL) ? next_block :
     codegen_block(c, "pattern_member");
@@ -665,18 +783,18 @@ static bool check_union_or_isect(compile_t* c, LLVMValueRef ptr,
 
   if(tuples != NULL)
   {
-    for(ast_t* m = ast_child(tuples); ok && (m != NULL); m = ast_sibling(m))
+    for(tuple_match_t* m = tuples; ok && (m != NULL); m = m->next)
     {
       LLVMPositionBuilderAtEnd(c->builder, other_block);
-      other_block = (ast_sibling(m) == NULL) ? next_block :
+      other_block = (m->next == NULL) ? next_block :
         codegen_block(c, "pattern_member");
-      ok = check_tuple(c, ptr, desc, m, other_block, weight);
+      ok = check_tuple(c, ptr, desc, m->type, m->from, other_block, weight);
 
       if(ok)
         LLVMBuildBr(c->builder, continue_block);
     }
 
-    ast_free_unattached(tuples);
+    tuple_matches_free(tuples);
   }
 
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
@@ -684,28 +802,33 @@ static bool check_union_or_isect(compile_t* c, LLVMValueRef ptr,
 }
 
 static bool check_type(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
-  ast_t* pattern_type, LLVMBasicBlockRef next_block, match_weight_t weight)
+  ast_t* pattern_type, ast_t* from, LLVMBasicBlockRef next_block,
+  match_weight_t weight)
 {
   switch(ast_id(pattern_type))
   {
     case TK_NOMINAL:
       // We are trying to capture the match expression as a nominal.
+      if((from != NULL) && may_match_by_elements(c, pattern_type, from))
+        return check_abstract(c, ptr, desc, pattern_type, from, next_block,
+          weight);
+
       return check_nominal(c, desc, pattern_type, next_block, weight);
 
     case TK_TUPLETYPE:
       // We are trying to capture the match expression as a tuple.
-      return check_tuple(c, ptr, desc, pattern_type, next_block, weight);
+      return check_tuple(c, ptr, desc, pattern_type, from, next_block, weight);
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
       // We are trying to capture the match expression as a union or intersection.
-      return check_union_or_isect(c, ptr, desc, pattern_type, next_block,
+      return check_abstract(c, ptr, desc, pattern_type, from, next_block,
         weight);
 
     case TK_ARROW:
       // We are trying to capture the match expression as a viewpoint type, so
       // try again with the right-hand side of the arrow.
-      return check_type(c, ptr, desc, ast_childidx(pattern_type, 1),
+      return check_type(c, ptr, desc, ast_childidx(pattern_type, 1), from,
         next_block, weight);
 
     case TK_TYPEALIASREF:
@@ -713,7 +836,7 @@ static bool check_type(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
       ast_t* unfolded = typealias_unfold(pattern_type);
       pony_assert(unfolded != NULL);
 
-      bool ok = check_type(c, ptr, desc, unfolded, next_block, weight);
+      bool ok = check_type(c, ptr, desc, unfolded, from, next_block, weight);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -816,8 +939,8 @@ static match_result_t match_bare_element(compile_t* c, LLVMValueRef ptr,
 }
 
 static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block, size_t size, int elem)
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, match_prefix_t* prefix,
+  ast_t** slotp, LLVMBasicBlockRef next_block, size_t size, int elem)
 {
   ast_t* leaf_type = NULL;
 
@@ -908,7 +1031,7 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
     "dte");
 
   match_result_t null_res = dynamic_match_object(c, object, object_desc,
-    pattern, leaf_type, prefix, slotp, next_block);
+    from, pattern, leaf_type, prefix, slotp, next_block);
 
   if(null_res == MATCH_ERR)
   {
@@ -933,7 +1056,7 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
   LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
 
   match_result_t nonnull_res = dynamic_match_ptr(c, field_ptr, field_desc,
-    pattern, leaf_type, prefix, slotp, next_block);
+    from, pattern, leaf_type, prefix, slotp, next_block);
   ast_free_unattached(leaf_type);
 
   if(nonnull_res == MATCH_ERR)
@@ -956,8 +1079,8 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
 }
 
 static match_result_t dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block)
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, match_prefix_t* prefix,
+  ast_t** slotp, LLVMBasicBlockRef next_block)
 {
   // First check cardinality.
   size_t size = ast_childcount(pattern);
@@ -971,8 +1094,11 @@ static match_result_t dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
   {
     ast_t* pattern_expr = unwrap_pattern(pattern_child);
     ast_t* elem_slot = (prefix != NULL) ? ast_childidx(*slotp, i) : NULL;
-    match_result_t res = dynamic_tuple_element(c, ptr, desc, pattern_expr,
-      prefix, (prefix != NULL) ? &elem_slot : NULL, next_block, size, i);
+    ast_t* elem_from = element_source(from, size, i);
+    match_result_t res = dynamic_tuple_element(c, ptr, desc, elem_from,
+      pattern_expr, prefix, (prefix != NULL) ? &elem_slot : NULL, next_block,
+      size, i);
+    ast_free_unattached(elem_from);
 
     if(res != MATCH_OK)
       return res;
@@ -984,31 +1110,31 @@ static match_result_t dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
 }
 
 static LLVMValueRef load_tuple_field_value(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern_type);
+  LLVMValueRef desc, ast_t* pattern_type, ast_t* from);
 
-static LLVMValueRef load_union_value(compile_t* c, LLVMValueRef object,
-  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type);
+static LLVMValueRef load_abstract_value(compile_t* c, LLVMValueRef object,
+  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* from);
 
 static LLVMValueRef load_pointer_value(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* pattern_type);
 
 // Returns the value to pass to gen_assign_cast with type, which object matches:
 // the loaded tuple if type is a tuple, and otherwise object, or a box that
-// load_union_value copied it to. ptr points to the object's fields.
+// load_abstract_value copied it to. ptr points to the object's fields.
 static LLVMValueRef load_object_value(compile_t* c, LLVMValueRef object,
-  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type)
+  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* from)
 {
   reach_type_t* t = reach_type(c->reach, type, c->opt);
 
   if((t != NULL) && (t->underlying == TK_TUPLETYPE))
-    return load_tuple_field_value(c, ptr, desc, type);
+    return load_tuple_field_value(c, ptr, desc, type, from);
 
-  return load_union_value(c, object, ptr, desc, type);
+  return load_abstract_value(c, object, ptr, desc, type, from);
 }
 
 // Load a tuple that matches t from ptr, with the layout that desc describes.
 static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, reach_type_t* t)
+  LLVMValueRef desc, reach_type_t* t, ast_t* from)
 {
   LLVMTypeRef tuple_type = ((compile_type_t*)t->c_type)->use_type;
   LLVMValueRef result = LLVMGetUndef(tuple_type);
@@ -1028,6 +1154,7 @@ static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
     }
 
     LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
+    ast_t* elem_from = element_source(from, t->field_count, i);
 
     // A field without a descriptor is a pointer to an object.
     LLVMBasicBlockRef null_block = codegen_block(c, "load_null_desc");
@@ -1043,12 +1170,14 @@ static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
     {
       LLVMValueRef object_desc = gendesc_fetch(c, value);
       value = load_tuple_field_value(c,
-        gendesc_ptr_to_fields(c, value, object_desc), object_desc, type);
-    } else if(may_match_by_elements(c, type)) {
+        gendesc_ptr_to_fields(c, value, object_desc), object_desc, type,
+        elem_from);
+    } else if(may_match_by_elements(c, type, elem_from)) {
       LLVMValueRef object_desc = gentagged_fetch_desc_or_heap_all(c, value,
         "field");
-      value = load_union_value(c, value,
-        safe_ptr_to_fields(c, value, object_desc), object_desc, type);
+      value = load_abstract_value(c, value,
+        safe_ptr_to_fields(c, value, object_desc), object_desc, type,
+        elem_from);
     }
 
     LLVMValueRef values[2];
@@ -1059,7 +1188,7 @@ static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
 
     LLVMMoveBasicBlockAfter(nonnull_block, blocks[0]);
     LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
-    value = load_tuple_field_value(c, field_ptr, field_desc, type);
+    value = load_tuple_field_value(c, field_ptr, field_desc, type, elem_from);
     values[1] = gen_assign_cast(c, elem_type, value, type);
     blocks[1] = LLVMGetInsertBlock(c->builder);
     LLVMBuildBr(c->builder, continue_block);
@@ -1069,6 +1198,7 @@ static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
     LLVMValueRef phi = LLVMBuildPhi(c->builder, elem_type, "");
     LLVMAddIncoming(phi, values, blocks, 2);
     result = LLVMBuildInsertValue(c->builder, result, phi, i, "");
+    ast_free_unattached(elem_from);
   }
 
   return result;
@@ -1078,7 +1208,7 @@ static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
 // describes, and not always t's: a (U8, U8) matches (Any val, U8), and an
 // (Any val, U8) can match (U8, U8).
 static LLVMValueRef load_tuple(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, reach_type_t* t)
+  LLVMValueRef desc, reach_type_t* t, ast_t* from)
 {
   compile_type_t* c_t = (compile_type_t*)t->c_type;
   LLVMBasicBlockRef same_block = codegen_block(c, "tuple_same_layout");
@@ -1098,7 +1228,7 @@ static LLVMValueRef load_tuple(compile_t* c, LLVMValueRef ptr,
 
   LLVMMoveBasicBlockAfter(other_block, same_block);
   LLVMPositionBuilderAtEnd(c->builder, other_block);
-  values[1] = load_tuple_elements(c, ptr, desc, t);
+  values[1] = load_tuple_elements(c, ptr, desc, t, from);
   LLVMBuildBr(c->builder, merge_block);
   blocks[1] = LLVMGetInsertBlock(c->builder);
 
@@ -1142,29 +1272,29 @@ static bool has_unboxed_subtype(reach_type_t* t)
 // the raw value into a heap object so the caller sees a uniform pointer
 // representation.
 static LLVMValueRef load_tuple_field_value(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern_type)
+  LLVMValueRef desc, ast_t* pattern_type, ast_t* from)
 {
   reach_type_t* t = reach_type(c->reach, pattern_type, c->opt);
 
   if(t->underlying == TK_TUPLETYPE)
-    return load_tuple(c, ptr, desc, t);
+    return load_tuple(c, ptr, desc, t, from);
 
-  return load_union_value(c, NULL, ptr, desc, pattern_type);
+  return load_abstract_value(c, NULL, ptr, desc, pattern_type, from);
 }
 
 // Returns the value to use as `type`, which it matches and which isn't a tuple.
 // If `object` is NULL, the value is at `ptr`. If not, `object` is the value and
 // `ptr` points to its fields.
 //
-// A tuple can match a tuple in `type` element by element, and have another type
-// than each member of `type`. It's copied to a box with the type of the tuple
-// that it matches. The value of a union has to have the run-time type of one of
-// the union's reachable subtypes, because gen_assign_cast and genident.c switch
-// on them.
-static LLVMValueRef load_union_value(compile_t* c, LLVMValueRef object,
-  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type)
+// A tuple can match a tuple or an empty interface in `type` element by element,
+// and have another type than each member of `type`. It's copied to a box with
+// the type that tuples_matched_by_elements gives. The value of a union has to
+// have the run-time type of one of the union's reachable subtypes, because
+// gen_assign_cast and genident.c switch on them.
+static LLVMValueRef load_abstract_value(compile_t* c, LLVMValueRef object,
+  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* from)
 {
-  ast_t* tuples = tuples_matched_by_elements(c, type);
+  tuple_match_t* tuples = tuples_matched_by_elements(c, type, from);
 
   if(tuples == NULL)
     return (object != NULL) ? object : load_pointer_value(c, ptr, desc, type);
@@ -1181,29 +1311,30 @@ static LLVMValueRef load_union_value(compile_t* c, LLVMValueRef object,
   LLVMPositionBuilderAtEnd(c->builder, same_block);
   LLVMValueRef value = (object != NULL) ? object :
     load_pointer_value(c, ptr, desc, type);
-  LLVMBasicBlockRef from = LLVMGetInsertBlock(c->builder);
-  LLVMAddIncoming(phi, &value, &from, 1);
+  LLVMBasicBlockRef from_block = LLVMGetInsertBlock(c->builder);
+  LLVMAddIncoming(phi, &value, &from_block, 1);
   LLVMBuildBr(c->builder, merge_block);
 
-  for(ast_t* m = ast_child(tuples); m != NULL; m = ast_sibling(m))
+  for(tuple_match_t* m = tuples; m != NULL; m = m->next)
   {
     LLVMPositionBuilderAtEnd(c->builder, next_block);
 
     // check_type has found that one matches, so the last one needs no test.
-    if(ast_sibling(m) != NULL)
+    if(m->next != NULL)
     {
       next_block = codegen_block(c, "member_other");
-      check_tuple(c, ptr, desc, m, next_block, WEIGHT_NONE);
+      check_tuple(c, ptr, desc, m->type, m->from, next_block, WEIGHT_NONE);
     }
 
-    value = gen_box(c, m, load_tuple_field_value(c, ptr, desc, m));
+    value = gen_box(c, m->type,
+      load_tuple_field_value(c, ptr, desc, m->type, m->from));
     pony_assert(value != NULL);
-    from = LLVMGetInsertBlock(c->builder);
-    LLVMAddIncoming(phi, &value, &from, 1);
+    from_block = LLVMGetInsertBlock(c->builder);
+    LLVMAddIncoming(phi, &value, &from_block, 1);
     LLVMBuildBr(c->builder, merge_block);
   }
 
-  ast_free_unattached(tuples);
+  tuple_matches_free(tuples);
   LLVMPositionBuilderAtEnd(c->builder, merge_block);
   return phi;
 }
@@ -1260,40 +1391,40 @@ static LLVMValueRef load_pointer_value(compile_t* c, LLVMValueRef ptr,
 }
 
 static match_result_t dynamic_value_ptr(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern, ast_t* param_type,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* param_type,
   LLVMBasicBlockRef next_block)
 {
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
-  if(!check_type(c, ptr, desc, param_type, next_block,
+  if(!check_type(c, ptr, desc, param_type, from, next_block,
     case_weight(c, pattern)))
     return MATCH_ERR;
 
-  LLVMValueRef value = load_tuple_field_value(c, ptr, desc, param_type);
+  LLVMValueRef value = load_tuple_field_value(c, ptr, desc, param_type, from);
 
   return check_value(c, pattern, param_type, param_type, value, next_block);
 }
 
 static match_result_t dynamic_capture_ptr(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern, ast_t* pattern_type,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* pattern_type,
   LLVMBasicBlockRef next_block)
 {
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
-  if(!check_type(c, ptr, desc, pattern_type, next_block,
+  if(!check_type(c, ptr, desc, pattern_type, from, next_block,
     case_weight(c, pattern)))
     return MATCH_ERR;
 
   if(ast_id(pattern) == TK_MATCH_DONTCARE)
     return MATCH_OK;
 
-  LLVMValueRef value = load_tuple_field_value(c, ptr, desc, pattern_type);
+  LLVMValueRef value = load_tuple_field_value(c, ptr, desc, pattern_type, from);
   LLVMValueRef r = gen_assign_value(c, pattern, value, pattern_type);
   return (r != NULL) ? MATCH_OK : MATCH_ERR;
 }
 
 static match_result_t dynamic_match_ptr(compile_t* c, LLVMValueRef ptr,
-  LLVMValueRef desc, ast_t* pattern, ast_t* leaf_type,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* leaf_type,
   match_prefix_t* prefix, ast_t** slotp, LLVMBasicBlockRef next_block)
 {
   pony_assert(pattern == unwrap_pattern(pattern));
@@ -1305,44 +1436,47 @@ static match_result_t dynamic_match_ptr(compile_t* c, LLVMValueRef ptr,
     case TK_MATCH_CAPTURE:
     case TK_MATCH_DONTCARE:
       // Capture the match expression (or element thereof).
-      return dynamic_capture_ptr(c, ptr, desc, pattern, leaf_type, next_block);
+      return dynamic_capture_ptr(c, ptr, desc, from, pattern, leaf_type,
+        next_block);
 
     case TK_TUPLE:
       // Destructure the match expression (or element thereof).
-      return dynamic_tuple_ptr(c, ptr, desc, pattern, prefix, slotp,
+      return dynamic_tuple_ptr(c, ptr, desc, from, pattern, prefix, slotp,
         next_block);
 
     default:
       // Test the match expression (or element thereof).
-      return dynamic_value_ptr(c, ptr, desc, pattern, leaf_type, next_block);
+      return dynamic_value_ptr(c, ptr, desc, from, pattern, leaf_type,
+        next_block);
   }
 }
 
 static match_result_t dynamic_value_object(compile_t* c, LLVMValueRef object,
-  LLVMValueRef desc, ast_t* pattern, ast_t* param_type,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* param_type,
   LLVMBasicBlockRef next_block)
 {
   LLVMValueRef ptr = safe_ptr_to_fields(c, object, desc);
 
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
-  if(!check_type(c, ptr, desc, param_type, next_block,
+  if(!check_type(c, ptr, desc, param_type, from, next_block,
     case_weight(c, pattern)))
     return MATCH_ERR;
 
-  LLVMValueRef value = load_object_value(c, object, ptr, desc, param_type);
+  LLVMValueRef value = load_object_value(c, object, ptr, desc, param_type,
+    from);
   return check_value(c, pattern, param_type, param_type, value, next_block);
 }
 
 static match_result_t dynamic_capture_object(compile_t* c, LLVMValueRef object,
-  LLVMValueRef desc, ast_t* pattern, ast_t* pattern_type,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* pattern_type,
   LLVMBasicBlockRef next_block)
 {
   LLVMValueRef ptr = safe_ptr_to_fields(c, object, desc);
 
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
-  if(!check_type(c, ptr, desc, pattern_type, next_block,
+  if(!check_type(c, ptr, desc, pattern_type, from, next_block,
     case_weight(c, pattern)))
     return MATCH_ERR;
 
@@ -1351,13 +1485,14 @@ static match_result_t dynamic_capture_object(compile_t* c, LLVMValueRef object,
 
   // As long as the type is correct, we can assign it. We pass the type of the
   // pattern as the type of the value, and gen_assign_value() unboxes a number.
-  LLVMValueRef value = load_object_value(c, object, ptr, desc, pattern_type);
+  LLVMValueRef value = load_object_value(c, object, ptr, desc, pattern_type,
+    from);
   LLVMValueRef r = gen_assign_value(c, pattern, value, pattern_type);
   return (r != NULL) ? MATCH_OK : MATCH_ERR;
 }
 
 static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
-  LLVMValueRef desc, ast_t* pattern, ast_t* leaf_type,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* leaf_type,
   match_prefix_t* prefix, ast_t** slotp, LLVMBasicBlockRef next_block)
 {
   pony_assert(pattern == unwrap_pattern(pattern));
@@ -1369,7 +1504,7 @@ static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
     case TK_MATCH_CAPTURE:
     case TK_MATCH_DONTCARE:
       // Capture the match expression (or element thereof).
-      return dynamic_capture_object(c, object, desc, pattern, leaf_type,
+      return dynamic_capture_object(c, object, desc, from, pattern, leaf_type,
         next_block);
 
     case TK_TUPLE:
@@ -1377,13 +1512,13 @@ static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
       LLVMValueRef ptr = safe_ptr_to_fields(c, object, desc);
 
       // Destructure the match expression (or element thereof).
-      return dynamic_tuple_ptr(c, ptr, desc, pattern, prefix, slotp,
+      return dynamic_tuple_ptr(c, ptr, desc, from, pattern, prefix, slotp,
         next_block);
     }
 
     default:
       // Test the match expression (or element thereof).
-      return dynamic_value_object(c, object, desc, pattern, leaf_type,
+      return dynamic_value_object(c, object, desc, from, pattern, leaf_type,
         next_block);
   }
 }
@@ -1469,8 +1604,8 @@ static match_result_t static_tuple(compile_t* c, LLVMValueRef value,
         desc = gendesc_fetch(c, value);
 
       LLVMValueRef ptr = safe_ptr_to_fields(c, value, desc);
-      res = dynamic_tuple_ptr(c, ptr, desc, pattern, prefix, slotp,
-        next_block);
+      res = dynamic_tuple_ptr(c, ptr, desc, match_source(c, repr_type),
+        pattern, prefix, slotp, next_block);
       break;
     }
 
@@ -1514,7 +1649,7 @@ static bool is_static_subtype(compile_t* c, LLVMValueRef value, ast_t* type,
 // Whether `value`, of the type `t`, can match `pattern_type`, a type that `t`
 // isn't a subtype of. A struct or a bare value has no descriptor to read. A
 // value that's stored in place has the type `t`, but a tuple can still match
-// another tuple, or one in a union, element by element.
+// another tuple, one in a union, or an empty interface element by element.
 static bool can_match_dynamically(compile_t* c, LLVMValueRef value,
   reach_type_t* t, ast_t* pattern_type)
 {
@@ -1535,9 +1670,7 @@ static bool can_match_dynamically(compile_t* c, LLVMValueRef value,
   if((p != NULL) && (p->underlying == TK_TUPLETYPE))
     return true;
 
-  ast_t* tuples = tuples_matched_by_elements(c, pattern_type);
-  ast_free_unattached(tuples);
-  return tuples != NULL;
+  return may_match_by_elements(c, pattern_type, match_source(c, t->ast_cap));
 }
 
 static match_result_t static_value(compile_t* c, LLVMValueRef value,
@@ -1585,8 +1718,8 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
     else
       desc = gendesc_fetch(c, value);
 
-    match_result_t res = dynamic_value_object(c, value, desc, pattern,
-      param_type, next_block);
+    match_result_t res = dynamic_value_object(c, value, desc,
+      match_source(c, type), pattern, param_type, next_block);
     ast_free_unattached(param_type);
     return res;
   }
@@ -1655,8 +1788,8 @@ static match_result_t static_capture(compile_t* c, LLVMValueRef value,
     else
       desc = gendesc_fetch(c, value);
 
-    match_result_t res = dynamic_capture_object(c, value, desc, pattern,
-      pattern_type, next_block);
+    match_result_t res = dynamic_capture_object(c, value, desc,
+      match_source(c, type), pattern, pattern_type, next_block);
     ast_free_unattached(pattern_type);
     return res;
   }

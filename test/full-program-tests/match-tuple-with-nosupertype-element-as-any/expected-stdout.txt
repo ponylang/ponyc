@@ -1,0 +1,52 @@
+any (7,true)
+any (7,true)
+empty (7,true)
+any (7,true)
+(7,true)/1
+bytes ((7,true),1)
+cast (7,true)
+eq
+generic
+mixed ((7,true),2)
+deep (((7,true),None),3)
+union
+both
+stored
+stored
+(7,true)/1
+eq
+any
+any
+nosup n
+nosup n
+nosup n
+nosup n
+else
+else
+else
+ne
+else
+else
+first n
+else
+nosup n
+else
+else
+else
+ne
+else
+else
+none
+ne
+mixed (9,2)
+else
+second d
+true
+false
+(1,true)
+(x,true)
+else
+matched
+no match
+bad 0
+bad texts 0 of 200

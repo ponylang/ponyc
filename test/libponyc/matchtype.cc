@@ -74,8 +74,8 @@ TEST_F(MatchTypeTest, SimpleTypes)
 }
 
 
-// A pattern can't bind a whole tuple as a type that the tuple matches through
-// its elements but isn't a subtype of (ponylang/ponyc#7775).
+// A pattern can bind a whole tuple as a type that the tuple matches through its
+// elements, although the tuple isn't a subtype of that type.
 TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsUnionOfTuples)
 {
   const char* src =
@@ -85,10 +85,7 @@ TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsUnionOfTuples)
     "    | let p: ((U64, Bool) | (None, Bool)) => None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, BoxedTupleOfUnionsCapturedAsUnionOfTuples)
@@ -101,15 +98,11 @@ TEST_F(MatchTypeTest, BoxedTupleOfUnionsCapturedAsUnionOfTuples)
     "    | let s: String => None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
-// The capture covers one combination of the tuple. The exhaustiveness check
-// counts it, so without the error the last case would run unchecked for a
-// value the capture's runtime test doesn't match.
+// The capture covers one combination of the tuple, and the last case the other
+// one.
 TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsPartOfItsCombinations)
 {
   const char* src =
@@ -120,10 +113,7 @@ TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsPartOfItsCombinations)
     "    | (let s: String, let b: Bool) => None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, TupleOfUnionsCapturedWithNarrowerElementUnion)
@@ -136,10 +126,7 @@ TEST_F(MatchTypeTest, TupleOfUnionsCapturedWithNarrowerElementUnion)
     "    else None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsNarrowerTuple)
@@ -154,10 +141,7 @@ TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsNarrowerTuple)
     "    else None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 // `let _: T` tests the type as a capture does.
@@ -171,10 +155,7 @@ TEST_F(MatchTypeTest, TupleOfUnionsMatchedByTypeAsUnionOfTuples)
     "    else None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, NestedTupleOfUnionsCapturedAsUnionOfTuples)
@@ -186,10 +167,7 @@ TEST_F(MatchTypeTest, NestedTupleOfUnionsCapturedAsUnionOfTuples)
     "    | (let p: ((U64, Bool) | (None, Bool)), _) => None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 // `as` with a type that isn't a tuple is a match with one capture.
@@ -200,10 +178,7 @@ TEST_F(MatchTypeTest, TupleOfUnionsAsUnionOfTuples)
     "  fun f(x: ((U64 | None), Bool)) ? =>\n"
     "    x as ((U64, Bool) | String)";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 // A capture type that the tuple is a subtype of is valid.
@@ -274,10 +249,7 @@ TEST_F(MatchTypeTest, TupleOfUnionsMatchedByValuePatternWithUnionOfTuplesEq)
     "    else None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, TupleWithInterfaceElementCapturedAsNarrowerTuple)
@@ -292,14 +264,9 @@ TEST_F(MatchTypeTest, TupleWithInterfaceElementCapturedAsNarrowerTuple)
     "    else None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
-// The type argument could be a union, so this is an error for every type
-// argument.
 TEST_F(MatchTypeTest, TupleWithTypeParameterElementCapturedAsNarrowerTuple)
 {
   const char* src =
@@ -312,10 +279,7 @@ TEST_F(MatchTypeTest, TupleWithTypeParameterElementCapturedAsNarrowerTuple)
     "    else None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, NestedTupleOfUnionsMatchedByTypeAsUnionOfTuples)
@@ -327,10 +291,7 @@ TEST_F(MatchTypeTest, NestedTupleOfUnionsMatchedByTypeAsUnionOfTuples)
     "    | (let _: ((U64, Bool) | (None, Bool)), _) => None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, TupleOfUnionsAsNarrowerTuple)
@@ -343,8 +304,6 @@ TEST_F(MatchTypeTest, TupleOfUnionsAsNarrowerTuple)
   DO(test_compile(src, "expr"));
 }
 
-// A tuple of concrete types matches only a type it is a subtype of, or a
-// type parameter, so no layout can be wrong at definition.
 TEST_F(MatchTypeTest, ConcreteTupleCapturedAsTypeParameter)
 {
   const char* src =
@@ -451,15 +410,9 @@ TEST_F(MatchTypeTest,
     "    else None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
-// The subtype test accepts a type parameter in the capture type through its
-// constraint. A type argument can make the layouts differ, so this is an
-// error for every type argument.
 TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsTupleWithTypeParameterElement)
 {
   const char* src =
@@ -472,13 +425,10 @@ TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsTupleWithTypeParameterElement)
     "    else None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, IntersectionWithTupleOfUnionsCapturedAsUnionOfTuples)
+TEST_F(MatchTypeTest, TupleOfUnionsInAnIntersectionIsAnErrorBeforeItsCapture)
 {
   const char* src =
     "primitive P\n"
@@ -491,12 +441,11 @@ TEST_F(MatchTypeTest, IntersectionWithTupleOfUnionsCapturedAsUnionOfTuples)
   const char* errs[] = {
     "((U64 val | None val), Bool val) is a tuple type, so it can't be a "
       "member of an intersection type: only traits and interfaces can",
-    "the compiler can't yet match a whole tuple against a type",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(MatchTypeTest, TwoWholeTupleErrorsInOneTuplePattern)
+TEST_F(MatchTypeTest, TwoTuplesOfUnionsCapturedInOneTuplePattern)
 {
   const char* src =
     "primitive P\n"
@@ -506,14 +455,9 @@ TEST_F(MatchTypeTest, TwoWholeTupleErrorsInOneTuplePattern)
     "      let q: ((U8, Bool) | (None, Bool))) => None\n"
     "    end";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type",
-    "the compiler can't yet match a whole tuple against a type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_COMPILE(src);
 }
 
-// An alias of a concrete type is a concrete element.
 TEST_F(MatchTypeTest, TupleWithAliasedConcreteElementCapturedAsTypeParameter)
 {
   const char* src =
@@ -8153,8 +8097,7 @@ TEST_F(MatchTypeTest, ErrorFrameNamesTheUncoveredMemberThatNeedsEphemeral)
   {
     std::string src = coverage_program(c);
     SCOPED_TRACE(src);
-    const char* errs[] = {"this capture is unsound",
-      "the compiler can't yet match a whole tuple against a type", NULL};
+    const char* errs[] = {"this capture is unsound", NULL};
     DO(test_expected_errors(src.c_str(), "expr", errs));
     DO(check_frame_exact(0, "(B #any* !, U8 val) needs an ephemeral operand, "
       "and no other type in the union covers it"));
@@ -8541,10 +8484,10 @@ TEST_F(MatchTypeTest, ErrorFramesNameTheLimitOfTheOperandSplit)
     " stands for stopped at its limit, which counts combinations"));
 }
 
-TEST_F(MatchTypeTest, CaptureCheckTriesAtMost256TupleCombinations)
+TEST_F(MatchTypeTest, CaptureCheckOfManyTupleCombinations)
 {
   // C box or E box covers T1 iso for each of the 2^n tuples that the operand
-  // stands for.
+  // stands for. Only the first element decides which one.
   for(int n = 8; n <= 9; n++)
   {
     std::string operand = "((C ref | E ref)";
@@ -8563,13 +8506,238 @@ TEST_F(MatchTypeTest, CaptureCheckTriesAtMost256TupleCombinations)
       {"", operand.c_str(), pattern.c_str(), false, NULL});
     SCOPED_TRACE(n);
 
-    if(n == 8)
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// Only one element decides which member of the pattern covers T2 iso. The
+// others don't count toward the limit on the combinations, wherever that
+// element is, also if it's a union in a nested tuple.
+TEST_F(MatchTypeTest, CaptureOfLargeTupleSplitsTheElementThatMatters)
+{
+  for(int n : {9, 30})
+  {
+    for(int at : {0, n / 2, n - 1})
     {
-      TEST_COMPILE(src.c_str());
-    } else {
-      TEST_ERRORS_1(src.c_str(), "this capture may be unsound");
+      for(int variant = 0; variant < 4; variant++)
+      {
+        bool covered = (variant & 1) == 0;
+        bool nested = (variant & 2) != 0;
+        std::string operand, cover, unique;
+
+        auto element = [&](const char* type) {
+          return nested ? ("(U16, " + std::string(type) + ")") : type;
+        };
+
+        for(int i = 0; i < n; i++)
+        {
+          std::string sep = (i == 0) ? "(" : ", ";
+          operand += sep +
+            ((i != at) ? "(C ref | U8)" : element("(C ref | U8)"));
+          cover += sep +
+            ((i != at) ? "Any box" : element(covered ? "T1 box" : "U8"));
+          unique += sep + ((i != at) ? "Any box" : element("T2 iso"));
+        }
+
+        std::string src = "trait T1\ntrait T2\nclass C is (T1 & T2)\n"
+          "primitive P\n"
+          "  fun f(x: " + operand + ")) =>\n"
+          "    match x\n"
+          "    | let y: (" + cover + ") | " + unique + ") | U8) => None\n"
+          "    end";
+        SCOPED_TRACE(src);
+
+        if(covered)
+        {
+          TEST_COMPILE(src.c_str());
+        } else {
+          TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+        }
+
+        TearDown();
+        SetUp();
+      }
     }
   }
+}
+
+// One split isn't enough here: T1 box covers T2 iso only for each type of the
+// second element.
+TEST_F(MatchTypeTest, CaptureOfTupleSplitsMoreThanOneElement)
+{
+  struct
+  {
+    const char* operand;
+    const char* before;
+    const char* after;
+  } const cases[] = {
+    {"(CU, CU)", "", ""},
+    {"((CU, CU), U8)", "(", ", U8)"},
+    // A member of the element's union is an alias.
+    {"((CU | U16), (CU | U16))", "", ""}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool covered : {true, false})
+    {
+      auto member = [&](const char* type) {
+        return c.before + std::string(type) + c.after;
+      };
+
+      std::string src =
+        "trait T1\ntrait T2\nclass C is (T1 & T2)\n"
+        "type CU is (C ref | U8)\n"
+        "primitive P\n"
+        "  fun f(x: " + std::string(c.operand) + ") =>\n"
+        "    match x\n"
+        "    | let y: (" + member("(T1 box, T1 box)") + " | " +
+        (covered ? (member("(T1 box, U8)") + " | " +
+          member("(T1 box, U16)") + " | ") : "") +
+        member("(U8, Any box)") + " | " + member("(U16, Any box)") + " | " +
+        member("(T2 iso, Any box)") + ") => None\n"
+        "    end";
+      SCOPED_TRACE(src);
+
+      if(covered)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+      }
+
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+// In a tuple, a type parameter counts as the types in its constraint.
+TEST_F(MatchTypeTest, CaptureOfTupleWithTypeParameterSplitsItsConstraint)
+{
+  struct
+  {
+    const char* method;
+    // The other member of the pattern is the same with T2 iso in place of @.
+    const char* pattern;
+  } const cases[] = {
+    {"f[T: (C ref | U8)](x: (T, U8))", "(@, U8)"},
+    {"f[T: (C ref | U8)](x: ((U16, (T, U8)), U8))", "((U16, (@, U8)), U8)"},
+    {"f[S: (C ref | U8), T: S](x: (T, U8))", "(@, U8)"},
+    {"f[T: Members](x: (T, U8))", "(@, U8)"},
+    {"f[T: (C ref | U8)](h: Holder[T] box, x: None = None)", "(@, U8)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* cover : {"T1 box", "U8"})
+    {
+      auto with = [&](const char* type) {
+        std::string r = c.pattern;
+        return r.replace(r.find('@'), 1, type);
+      };
+
+      bool in_field = strstr(c.method, "Holder") != NULL;
+      std::string src = "trait T1\ntrait T2\nclass C is (T1 & T2)\n"
+        "type Members is (C ref | U8)\n"
+        "class Holder[A]\n"
+        "  let pair: (A, U8)\n"
+        "  new create(a: A) => pair = (consume a, 1)\n"
+        "primitive P\n"
+        "  fun " + std::string(c.method) + " =>\n"
+        "    match " + (in_field ? "h.pair" : "x") + "\n"
+        "    | let y: (" + with(cover) + " | " + with("T2 iso") + ") => None\n"
+        "    end";
+      SCOPED_TRACE(src);
+
+      if(strcmp(cover, "T1 box") == 0)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+      }
+
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+// Each kind of pattern that takes a tuple in another layout reaches code
+// generation.
+TEST_F(MatchTypeTest, WholeTupleInAnotherLayoutCompiles)
+{
+  struct
+  {
+    const char* operand;
+    const char* value;
+    const char* cases;
+  } const cases[] = {
+    {"((U64 | None), Bool)", "(U64(1), true)", "let p: Combos => 1"},
+    {"((U64 | None), Bool)", "(None, true)", "let _: Combos => 1"},
+    {"((U64 | None), Bool)", "(U64(1), true)", "let p: Pair => 1 else 2"},
+    {"((U64 | None), Bool)", "(U64(1), true)", "Probe => 1 else 2"},
+    {"(((U64 | None), Bool) | String)", "(U64(1), true)",
+      "let p: Combos => 1 | let s: String => 2"},
+    {"(((U64 | None), Bool) | F32)", "F32(1)",
+      "let p: PairOrF32 => 1 | (None, let b: Bool) => 2"},
+    {"(((U64 | None), Bool), U8)", "((U64(1), true), 1)",
+      "(let p: Combos, _) => 1"},
+    {"(((U64 | None), Bool), U8)", "((U64(1), true), 1)",
+      "(Probe, _) => 1 else 2"},
+    {"(Any val, Bool)", "(U64(1), true)", "let p: Pair => 1 else 2"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "type Pair is (U64, Bool)\n"
+      "type Combos is ((U64, Bool) | (None, Bool))\n"
+      "type PairOrF32 is (Pair | F32)\n"
+      "class val Probe\n"
+      "  new val create() => None\n"
+      "  fun eq(that: Combos): Bool => true\n"
+      "primitive P\n"
+      "  fun f(x: " + std::string(c.operand) + "): U8 =>\n"
+      "    match x | " + c.cases + " end\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f(" + c.value + ")\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "ir"));
+  }
+}
+
+// A ((U8 | NoSup), Bool) isn't an Any, but its values with a U8 are.
+TEST_F(MatchTypeTest, EmptyInterfaceTakesTheTuplesWithinIt)
+{
+  const std::string head =
+    "class \\nosupertype\\ val NoSup\n"
+    "  new val create() => None\n"
+    "interface val E1\n"
+    "interface val E2\n"
+    "type S is ((U8 | NoSup), Bool)\n"
+    "type AnyOrPair is (Any val | (NoSup, Bool))\n"
+    "primitive P\n"
+    "  fun f(x: S): U8 =>\n"
+    "    match \\exhaustive\\ x\n";
+  const std::string tail =
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f((U8(1), true)); P.f((NoSup, true))\n";
+
+  for(const char* cases : {
+    "    | let a: Any val => 1\n    | (let n: NoSup, _) => 2\n",
+    "    | (let n: NoSup, _) => 2\n    | let a: Any val => 1\n",
+    "    | (let n: NoSup, _) => 2\n    | let a: (E1 & E2) => 1\n",
+    "    | let a: AnyOrPair => 1\n"})
+  {
+    SCOPED_TRACE(cases);
+    DO(test_compile((head + cases + tail).c_str(), "ir"));
+  }
+
+  const char* errs[] = {"match marked \\exhaustive\\ is not exhaustive", NULL};
+  DO(test_expected_errors(
+    (head + "    | let a: Any val => 1\n" + tail).c_str(), "expr", errs));
 }
 
 TEST_F(MatchTypeTest, SplitOpensTypeParametersInAtMost256Steps)
@@ -10737,7 +10905,7 @@ TEST_F(MatchTypeTest, DirectTupleVsEmptyTraitReportsRejectHint)
   ASSERT_TRUE(saw_hint);
 }
 
-TEST_F(MatchTypeTest, TupleOfUnionWithNosupRejectedByLayoutCheckAgainstAnyVal)
+TEST_F(MatchTypeTest, TupleOfUnionWithNosupCapturedAsAnyVal)
 {
   const char* src =
     "class \\nosupertype\\ NoSup\n"
@@ -10747,8 +10915,7 @@ TEST_F(MatchTypeTest, TupleOfUnionWithNosupRejectedByLayoutCheckAgainstAnyVal)
     "    | let a: Any val => None\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "the compiler can't yet match a whole tuple against a type");
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, ExtractableIgnoresWeakerTupleNextToAnyUnionMember)
@@ -11695,17 +11862,13 @@ TEST_F(MatchTypeTest, AsDenialNotesStoppedOverlapCheck)
 // passes is_matchtype for a capture of type B!. capture_soundness_cap decides
 // it: B! is a C iso when A and B are C iso^, and a C iso that isn't ephemeral
 // can't be captured as one. It reports may_be_unsound when the overlap check
-// stops and is_unsound otherwise. B can also be None, so a tuple with an A
-// isn't always a subtype of one with a B!, which gives whole_tuple for a
-// capture of a tuple type.
+// stops and is_unsound otherwise.
 
 #define SOUNDNESS_PARAMS "[A: C #any*, B: (A | None)]"
 
 static const char* const may_be_unsound = "this capture may be unsound";
 static const char* const is_unsound = "this capture is unsound";
 static const char* const violates_caps = "this capture violates capabilities";
-static const char* const whole_tuple =
-  "the compiler can't yet match a whole tuple against a type";
 
 static bool error_frame_has(pass_opt_t* opt, const char* substr)
 {
@@ -11931,7 +12094,7 @@ TEST_F(MatchTypeTest, TupleCaptureEarlierStoppedPositionMarksLater)
     "    | let t: T[B!] => None\n"
     "    end");
 
-  const char* cap_errs[] = {may_be_unsound, whole_tuple, NULL};
+  const char* cap_errs[] = {may_be_unsound, NULL};
   DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
@@ -12498,7 +12661,7 @@ TEST_F(MatchTypeTest, TupleCaptureFailsAfterPositionThatMayMatch)
     "    | let t: T[B!] => None\n"
     "    end");
 
-  const char* cap_errs[] = {is_unsound, whole_tuple, NULL};
+  const char* cap_errs[] = {is_unsound, NULL};
   DO(test_expected_errors(cap_src.c_str(), "expr", cap_errs));
 }
 
@@ -12518,9 +12681,9 @@ TEST_F(MatchTypeTest, TuplePatternExemptsMemberThatIsNoTuple)
 }
 
 // Whether (G[A] ref, U8) or (G[C ref] ref, U8) is a subtype of the capture's
-// type depends on the type argument or the receiver, so the layout isn't an
-// error here.
-TEST_F(MatchTypeTest, WholeTupleLayoutWaitsForTypeArgument)
+// type depends on the type argument or the receiver. The capture compiles for
+// each of them.
+TEST_F(MatchTypeTest, WholeTupleCaptureDependsOnTypeArgument)
 {
   std::string src = with_stop_prelude(
     "class G[A]\n"
@@ -12535,7 +12698,7 @@ TEST_F(MatchTypeTest, WholeTupleLayoutWaitsForTypeArgument)
   TEST_COMPILE(src.c_str());
 }
 
-TEST_F(MatchTypeTest, WholeTupleLayoutWaitsForReceiver)
+TEST_F(MatchTypeTest, WholeTupleCaptureDependsOnReceiver)
 {
   std::string src = with_stop_prelude(
     "class G[A]\n"
@@ -16476,19 +16639,7 @@ TEST_F(MatchTypeTest, TupleUnionMemberStructuralInterfaceLayout)
     "      \"no match\"\n"
     "    end\n";
 
-  const char* errs[] = {
-    "the compiler can't yet match a whole tuple against a type that it isn't "
-    "a subtype of for every type argument or receiver; match the tuple's "
-    "elements",
-    NULL
-  };
-  const char* frame0[] = {
-    "type to match: Whole[B val]",
-    "tuple type in the match type: (A val, Items[A val] val)",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, TypeArgsDifferingInEphemerality)
@@ -20122,4 +20273,46 @@ TEST_F(MatchTypeTest, OpenDispatchedThisPairAliasCompat)
     "actor Main\n"
     "  new create(env: Env) => None\n";
   DO(test_expected_errors(kept_bad_src, "expr", errs));
+}
+
+// The tuple for the values that are an Any has the capabilities of the tuple
+// that they come from. The collector uses them.
+TEST_F(MatchTypeTest, TupleWithinAnyKeepsTheCapabilitiesOfItsElements)
+{
+  const char* src =
+    "class C\n"
+    "class \\nosupertype\\ val NoSup\n"
+    "  new val create() => None\n"
+    "type S is ((C val | NoSup), C tag, C ref)\n"
+    "primitive P\n"
+    "  fun f(x: S): U8 =>\n"
+    "    match x | let a: Any tag => 1 else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f((recover val C end, C, C))\n";
+  DO(test_compile(src, "ir"));
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+  int found = 0;
+
+  while((t = reach_types_next(&compile->reach->types, &i)) != NULL)
+  {
+    // The tuple itself doesn't have one, because all of its values are an Any.
+    if((t->underlying == TK_TUPLETYPE) &&
+      (ast_id(ast_child(t->ast)) == TK_NOMINAL))
+      EXPECT_EQ((void*)NULL, t->within_any);
+
+    if(t->within_any == NULL)
+      continue;
+
+    found++;
+    ASSERT_EQ(TK_TUPLETYPE, ast_id(t->within_any));
+    ASSERT_EQ((size_t)3, ast_childcount(t->within_any));
+    ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(t->within_any)));
+    EXPECT_EQ(TK_VAL, type_cap(ast_child(t->within_any)));
+    EXPECT_EQ(TK_TAG, type_cap(ast_childidx(t->within_any, 1)));
+    EXPECT_EQ(TK_REF, type_cap(ast_childidx(t->within_any, 2)));
+  }
+
+  ASSERT_LT(0, found);
 }
