@@ -880,6 +880,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash and slow compiles with deeply nested type aliases ([PR #9700](https://github.com/ponylang/ponyc/pull/9700))
 - Include license texts in ponyc archives ([PR #9701](https://github.com/ponylang/ponyc/pull/9701))
 - Fix crashes when a `match` or `as` binds a whole tuple as another type ([PR #9705](https://github.com/ponylang/ponyc/pull/9705))
+- Count each async property sample once in PonyTest ([PR #9707](https://github.com/ponylang/ponyc/pull/9707))
 
 ### Added
 
