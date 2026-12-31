@@ -5,6 +5,7 @@ interface ref _PropertyExecution
   Non-generic interface for property execution, driven by _TestRunner.
   """
   fun ref run_sample(h: PropertyHelper)
+  fun sample_rejected(): Bool
   fun ref last_sample_passed(): Bool
   fun timeout(): U64
   fun ref has_error(): Bool
@@ -184,6 +185,8 @@ class ref _PropertyExec[T] is _PropertyExecution
       _pass = false
       return
     end
+
+  fun sample_rejected(): Bool => false
 
   fun ref last_sample_passed(): Bool => _pass
 

@@ -6,7 +6,14 @@ type StepResult[Cmd] is (Cmd | StepReject | StepFail)
 primitive StepReject
   """
   Returned from `step()` when a command is invalid for the current state.
-  The runner discards the sample and starts fresh.
+  For a generated sample, PonyTest discards the results of every step,
+  including assertions, pending actions, coverage and target scores.
+  It keeps the log and the property timeout. The attempt counts toward
+  `num_samples`. More than `max_generator_retries` consecutive rejections
+  fail the property, even on the last attempt. Otherwise PonyTest starts
+  a fresh sample if any attempts remain.
+
+  Return `StepFail` to report a failed step.
   """
 
 primitive StepFail
@@ -104,13 +111,15 @@ trait StatefulProperty[S, M, Cmd: Stringable val]
 
     Return the command on success, `StepReject` when the command is
     invalid for the current state, or `StepFail` when the system under
-    test breaks. `StepReject` discards the sample and retries.
+    test breaks. See `StepReject` for the retry rules.
     `StepFail` records the step and triggers shrinking.
     """
 
   fun invariant(ctx: StatefulContext[S, M] box, h: PropertyHelper): Bool =>
     """
     Checked after each step. Return `false` to fail the property.
+    If a later step returns `StepReject` in a generated sample, PonyTest
+    discards the invariant result and any failed assertions with the sample.
 
     The context is `box` (read-only). Use `h.assert_*` methods and
     chain with `and`:

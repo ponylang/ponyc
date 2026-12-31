@@ -193,10 +193,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
           return
         end
         _current_sample = _current_sample + 1
-        if _current_sample >= _params.num_samples then
-          return
-        end
-        run_sample(h)
+        // The runner gives the next attempt its own sample ID.
         return
       | StepFail =>
         _step_errored = true
@@ -227,6 +224,8 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     | None =>
       _sample_repr_str = ""
     end
+
+  fun sample_rejected(): Bool => _consecutive_rejections > 0
 
   fun ref last_sample_passed(): Bool => _pass
 

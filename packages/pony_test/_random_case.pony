@@ -3387,16 +3387,17 @@ class \nodoc\ iso _DirectStepAlwaysRejectsTest is UnitTest
     let exec =
       _StatefulPropertyExec[USize, USize, _NoOp](
         consume prop, params, h, h.env)
-    let ph = PropertyHelper._create(h, 0)
-    exec.run_sample(ph)
-    h.assert_false(
-      exec.last_sample_passed(),
-      "step-always-errors should fail")
+    for id in Range[U64].till(0, 3) do
+      h.assert_true(exec.has_more_samples())
+      exec.run_sample(PropertyHelper._create(h, id))
+      h.assert_true(exec.sample_rejected())
+      h.assert_eq[Bool](id == 2, exec.has_error())
+    end
+    h.assert_false(exec.last_sample_passed())
 
 class \nodoc\ iso _DirectStepRetryTest is UnitTest
   """
-  Verifies that a step error below the retry threshold discards the
-  sample and retries with a fresh one rather than failing the property.
+  The first rejection uses one of five attempts. The other four pass.
   """
   fun name(): String => "stateful/direct/step_retry"
 
@@ -3406,23 +3407,17 @@ class \nodoc\ iso _DirectStepRetryTest is UnitTest
     let exec =
       _StatefulPropertyExec[USize, USize, _NoOp](
         consume prop, params, h, h.env)
-    let ph = PropertyHelper._create(h, 0)
-    var all_passed = true
-    while exec.has_more_samples() do
-      exec.run_sample(ph)
-      if exec.has_error() then
-        all_passed = false
-        break
+    for id in Range[U64].till(0, 5) do
+      h.assert_true(exec.has_more_samples())
+      exec.run_sample(PropertyHelper._create(h, id))
+      h.assert_false(exec.has_error())
+      h.assert_eq[Bool](id == 0, exec.sample_rejected())
+      if not exec.sample_rejected() then
+        h.assert_true(exec.last_sample_passed())
+        exec.sample_passed()
       end
-      if not exec.last_sample_passed() then
-        all_passed = false
-        break
-      end
-      exec.sample_passed()
     end
-    h.assert_true(
-      all_passed,
-      "step error below retry threshold should retry, not fail")
+    h.assert_false(exec.has_more_samples())
 
 class \nodoc\ iso _DirectFinalCheckFailureTest is UnitTest
   fun name(): String => "stateful/direct/final_check_failure"
