@@ -7,6 +7,7 @@
 #include "../ast/lexint.h"
 #include "../ast/astbuild.h"
 #include "viewpoint.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -3594,27 +3595,6 @@ uint8_t cap_box_this_mask(token_id cap, token_id eph, bool kept)
   }
 }
 
-uint8_t cap_merge_this_masks(uint8_t m1, uint8_t m2)
-{
-  if((m1 == CAP_DISPATCH_MASK_NONE) || (m2 == CAP_DISPATCH_MASK_NONE))
-    return CAP_DISPATCH_MASK_NONE;
-
-  uint8_t out = CAP_DISPATCH_MASK_NONE;
-
-  if((m1 & CAP_DISPATCH_MASK_REF) && (m2 & CAP_DISPATCH_MASK_REF))
-    out |= CAP_DISPATCH_MASK_REF;
-
-  if((m1 & CAP_DISPATCH_MASK_VAL) && (m2 & CAP_DISPATCH_MASK_VAL))
-    out |= CAP_DISPATCH_MASK_VAL;
-
-  if((m1 & CAP_DISPATCH_MASK_BOX) || (m2 & CAP_DISPATCH_MASK_BOX) ||
-    ((m1 & CAP_DISPATCH_MASK_REF) && (m2 & CAP_DISPATCH_MASK_VAL)) ||
-    ((m1 & CAP_DISPATCH_MASK_VAL) && (m2 & CAP_DISPATCH_MASK_REF)))
-    out |= CAP_DISPATCH_MASK_BOX;
-
-  return out;
-}
-
 static bool cap_isect_meet(token_id* c1, token_id* e1, token_id c2, token_id e2)
 {
   cap_aliasing(c1, e1);
@@ -3629,86 +3609,6 @@ static bool cap_isect_meet(token_id* c1, token_id* e1, token_id c2, token_id e2)
 
   return is_cap_sub_cap(*c1, *e1, c2, e2);
 }
-
-typedef enum dispatch_this_res_t
-{
-  DTR_REF = DISPATCH_THIS_REF,
-  DTR_VAL = DISPATCH_THIS_VAL,
-  DTR_BOX = DISPATCH_THIS_BOX,
-  DTR_OPEN = DISPATCH_THIS_OPEN,
-  DTR_UNDEFINED = DISPATCH_THIS_UNDEFINED,
-  DTR_CYCLE,
-  DTR_EMPTY
-} dispatch_this_res_t;
-
-typedef struct dispatch_active_t
-{
-  ast_t* ref;
-  bool kept;
-  bool hit_cycle;
-  struct dispatch_active_t* prev;
-} dispatch_active_t;
-
-static void dispatch_active_mark_cycle(dispatch_active_t* active,
-  dispatch_active_t* stop)
-{
-  for(dispatch_active_t* c = active; c != NULL; c = c->prev)
-  {
-    c->hit_cycle = true;
-
-    if(c == stop)
-      break;
-  }
-}
-
-static bool dispatch_active_has(dispatch_active_t* active, ast_t* ref,
-  bool kept)
-{
-  for(dispatch_active_t* a = active; a != NULL; a = a->prev)
-  {
-    if((a->kept == kept) && type_same_tree(a->ref, ref))
-    {
-      dispatch_active_mark_cycle(active, a);
-      return true;
-    }
-  }
-
-  return false;
-}
-
-static bool dispatch_active_has_any(dispatch_active_t* active, ast_t* ref)
-{
-  for(dispatch_active_t* a = active; a != NULL; a = a->prev)
-  {
-    if(type_same_tree(a->ref, ref))
-    {
-      dispatch_active_mark_cycle(active, a);
-      return true;
-    }
-  }
-
-  return false;
-}
-
-static dispatch_this_res_t dispatch_res_from_cap(token_id cap)
-{
-  switch(cap)
-  {
-    case TK_REF: return DTR_REF;
-    case TK_VAL: return DTR_VAL;
-    case TK_BOX: return DTR_BOX;
-    default: return DTR_OPEN;
-  }
-}
-
-typedef enum isect_cap_res_t
-{
-  ISECT_CAP_OK,
-  ISECT_CAP_CYCLE,
-  ISECT_CAP_OPEN,
-  ISECT_CAP_EMPTY,
-  ISECT_CAP_UNDEFINED
-} isect_cap_res_t;
 
 static uint8_t concrete_pair_bit(token_id c, token_id e)
 {
@@ -3788,715 +3688,6 @@ static bool extract_concrete_single_cap(ast_t* type, token_id* cap,
   }
 }
 
-// One arrow on the way from a dispatch receiver down to a member of its right
-// side. `prev` is the arrow around this one, or NULL at the outermost arrow.
-// `arrow` supplies the whole-arrow `!` and `^` steps.
-typedef struct arrow_chain_t
-{
-  token_id l_cap;
-  token_id l_eph;
-  ast_t* arrow;
-  const struct arrow_chain_t* prev;
-} arrow_chain_t;
-
-// Views the concrete `(rc, re)` of a right-side member through each arrow of
-// `chain`, innermost first. Returns false if one of them can't be seen
-// through.
-static bool arrow_chain_apply(const arrow_chain_t* chain, token_id* rc,
-  token_id* re)
-{
-  for(const arrow_chain_t* c = chain; c != NULL; c = c->prev)
-  {
-    if(!cap_view_upper(c->l_cap, c->l_eph, rc, re))
-      return false;
-
-    pony_assert(c->arrow != NULL);
-
-    if(!arrow_mods_empty(c->arrow))
-      arrow_mods_apply_pair(c->arrow, rc, re);
-  }
-
-  return true;
-}
-
-static bool arrow_chain_has_tag(const arrow_chain_t* chain)
-{
-  for(const arrow_chain_t* c = chain; c != NULL; c = c->prev)
-  {
-    if(c->l_cap == TK_TAG)
-      return true;
-  }
-
-  return false;
-}
-
-// Collect the bitmask of concrete `(cap, eph)` pairs for a member of an
-// intersection, distributing over any nested `TK_UNIONTYPE` (directly or via
-// alias) so `(U1 | U2) & M` evaluates `(U1 & M) | (U2 & M)`.
-static isect_cap_res_t isect_concrete_caps(ast_t* type,
-  alias_memo_t** isect_memo, dispatch_active_t* active, uint8_t* out_bits)
-{
-  *out_bits = 0;
-
-  if(type == NULL)
-    return ISECT_CAP_OPEN;
-
-  switch(ast_id(type))
-  {
-    case TK_TUPLETYPE:
-      return ISECT_CAP_UNDEFINED;
-
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-    case TK_NOMINAL:
-    {
-      token_id c = TK_NONE;
-      token_id e = TK_NONE;
-
-      if(!extract_concrete_single_cap(type, &c, &e))
-        return ISECT_CAP_OPEN;
-
-      *out_bits = concrete_pair_bit(c, e);
-      return (*out_bits != 0) ? ISECT_CAP_OK : ISECT_CAP_OPEN;
-    }
-
-    case TK_DISPATCHTHIS:
-    case TK_DISPATCHTHIS_KEPT:
-    {
-      switch(cap_dispatch_this(ast_child(type), ast_dispatch_this_kept(type)))
-      {
-        case DISPATCH_THIS_REF: *out_bits = concrete_pair_bit(TK_REF, TK_NONE);
-          return ISECT_CAP_OK;
-        case DISPATCH_THIS_VAL: *out_bits = concrete_pair_bit(TK_VAL, TK_NONE);
-          return ISECT_CAP_OK;
-        case DISPATCH_THIS_BOX: *out_bits = concrete_pair_bit(TK_BOX, TK_NONE);
-          return ISECT_CAP_OK;
-        case DISPATCH_THIS_UNDEFINED: return ISECT_CAP_UNDEFINED;
-        case DISPATCH_THIS_OPEN: break;
-      }
-
-      return ISECT_CAP_OPEN;
-    }
-
-    case TK_ARROW:
-    {
-      if(ast_arrow_view_ctx(type) != NULL)
-        return ISECT_CAP_OPEN;
-
-      AST_GET_CHILDREN(type, left, right);
-      arrow_chain_t link = { TK_NONE, TK_NONE, type, NULL };
-
-      if(!extract_concrete_single_cap(left, &link.l_cap, &link.l_eph))
-        return ISECT_CAP_OPEN;
-
-      uint8_t r_bits = 0;
-      isect_cap_res_t r = isect_concrete_caps(right, isect_memo, active,
-        &r_bits);
-
-      if(r != ISECT_CAP_OK)
-        return r;
-
-      uint8_t bits = 0;
-
-      for(int i = 0; i < 8; i++)
-      {
-        if((r_bits & (1u << i)) == 0)
-          continue;
-
-        token_id rc, re;
-        concrete_bit_to_pair(i, &rc, &re);
-
-        if(!arrow_chain_apply(&link, &rc, &re))
-          return ISECT_CAP_OPEN;
-
-        bits |= concrete_pair_bit(rc, re);
-      }
-
-      if(bits == 0)
-        return ISECT_CAP_OPEN;
-
-      *out_bits = bits;
-      return ISECT_CAP_OK;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      if(dispatch_active_has_any(active, type))
-        return ISECT_CAP_CYCLE;
-
-      const void* cached = NULL;
-
-      if((*isect_memo != NULL) && alias_memo_get(*isect_memo, type, &cached))
-      {
-        uintptr_t enc = (uintptr_t)cached - 1;
-        *out_bits = (uint8_t)(enc & 0xFF);
-        return (isect_cap_res_t)(enc >> 8);
-      }
-
-      ast_t* unfolded = typealias_unfold_nested(type);
-
-      if(unfolded == NULL)
-        return ISECT_CAP_OPEN;
-
-      dispatch_active_t frame = { type, false, false, active };
-      uint8_t bits = 0;
-      isect_cap_res_t r = isect_concrete_caps(unfolded, isect_memo, &frame,
-        &bits);
-      ast_free_unattached(unfolded);
-
-      if(!frame.hit_cycle && (r != ISECT_CAP_CYCLE))
-      {
-        uintptr_t enc = (((uintptr_t)r << 8) | (uintptr_t)bits) + 1;
-        alias_memo_add(isect_memo, type, (const void*)enc);
-      }
-
-      *out_bits = bits;
-      return r;
-    }
-
-    case TK_UNIONTYPE:
-    {
-      uint8_t acc = 0;
-      bool has_ok = false;
-      bool has_empty = false;
-      bool has_open = false;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        uint8_t cb = 0;
-        isect_cap_res_t r = isect_concrete_caps(child, isect_memo, active,
-          &cb);
-
-        if(r == ISECT_CAP_UNDEFINED)
-          return ISECT_CAP_UNDEFINED;
-
-        if(r == ISECT_CAP_CYCLE)
-          continue;
-
-        if(r == ISECT_CAP_OPEN)
-        {
-          has_open = true;
-          continue;
-        }
-
-        if(r == ISECT_CAP_EMPTY)
-        {
-          has_empty = true;
-          continue;
-        }
-
-        acc |= cb;
-        has_ok = true;
-      }
-
-      if(has_open)
-        return ISECT_CAP_OPEN;
-
-      if(has_ok)
-      {
-        *out_bits = acc;
-        return ISECT_CAP_OK;
-      }
-
-      return has_empty ? ISECT_CAP_EMPTY : ISECT_CAP_CYCLE;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      uint8_t acc = 0;
-      bool has_concrete = false;
-      bool has_open = false;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        uint8_t cb = 0;
-        isect_cap_res_t r = isect_concrete_caps(child, isect_memo, active,
-          &cb);
-
-        if(r == ISECT_CAP_UNDEFINED)
-          return ISECT_CAP_UNDEFINED;
-
-        if(r == ISECT_CAP_CYCLE)
-          continue;
-
-        if(r == ISECT_CAP_OPEN)
-        {
-          has_open = true;
-          continue;
-        }
-
-        if(r == ISECT_CAP_EMPTY)
-          return ISECT_CAP_EMPTY;
-
-        if(!has_concrete)
-        {
-          acc = cb;
-          has_concrete = true;
-        } else {
-          uint8_t next = 0;
-
-          for(int i = 0; i < 8; i++)
-          {
-            if((acc & (1u << i)) == 0)
-              continue;
-
-            for(int j = 0; j < 8; j++)
-            {
-              if((cb & (1u << j)) == 0)
-                continue;
-
-              token_id c1, e1, c2, e2;
-              concrete_bit_to_pair(i, &c1, &e1);
-              concrete_bit_to_pair(j, &c2, &e2);
-
-              if(cap_isect_meet(&c1, &e1, c2, e2))
-                next |= concrete_pair_bit(c1, e1);
-            }
-          }
-
-          if(next == 0)
-            return ISECT_CAP_EMPTY;
-
-          acc = next;
-        }
-      }
-
-      if(has_open)
-        return ISECT_CAP_OPEN;
-
-      if(!has_concrete)
-        return ISECT_CAP_CYCLE;
-
-      *out_bits = acc;
-      return ISECT_CAP_OK;
-    }
-
-    default:
-      return ISECT_CAP_OPEN;
-  }
-}
-
-static dispatch_this_res_t cap_dispatch_arrow_right(
-  const arrow_chain_t* chain, ast_t* right, bool kept, alias_memo_t** rhs_memo,
-  alias_memo_t** isect_memo, dispatch_active_t* active)
-{
-  if(right == NULL)
-    return DTR_OPEN;
-
-  switch(ast_id(right))
-  {
-    case TK_TUPLETYPE:
-      return DTR_UNDEFINED;
-
-    case TK_NOMINAL:
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-    {
-      // Check for a `tag` left side first, so that a bare type seen through
-      // one doesn't become `val`.
-      if(arrow_chain_has_tag(chain))
-        return DTR_OPEN;
-
-      if((ast_id(right) == TK_NOMINAL) && is_bare_nominal(right))
-        return DTR_VAL;
-
-      token_id r_cap = TK_NONE;
-      token_id r_eph = TK_NONE;
-
-      if(!extract_concrete_single_cap(right, &r_cap, &r_eph))
-        return DTR_OPEN;
-
-      if(!arrow_chain_apply(chain, &r_cap, &r_eph))
-        return DTR_OPEN;
-
-      return dispatch_res_from_cap(cap_box_this(r_cap, r_eph, kept));
-    }
-
-    case TK_ISECTTYPE:
-    {
-      if(arrow_chain_has_tag(chain))
-        return DTR_OPEN;
-
-      uint8_t bits = 0;
-      isect_cap_res_t ir = isect_concrete_caps(right, isect_memo, active,
-        &bits);
-
-      if(ir == ISECT_CAP_UNDEFINED)
-        return DTR_UNDEFINED;
-
-      if(ir == ISECT_CAP_OPEN)
-        return DTR_OPEN;
-
-      if(ir == ISECT_CAP_EMPTY)
-        return DTR_EMPTY;
-
-      if(ir == ISECT_CAP_CYCLE)
-        return DTR_CYCLE;
-
-      bool has_res = false;
-      dispatch_this_res_t acc = DTR_REF;
-
-      for(int i = 0; i < 8; i++)
-      {
-        if((bits & (1u << i)) == 0)
-          continue;
-
-        token_id rc = TK_NONE;
-        token_id re = TK_NONE;
-        concrete_bit_to_pair(i, &rc, &re);
-
-        if(!arrow_chain_apply(chain, &rc, &re))
-          return DTR_OPEN;
-
-        dispatch_this_res_t r = dispatch_res_from_cap(
-          cap_box_this(rc, re, kept));
-
-        if(!has_res)
-        {
-          acc = r;
-          has_res = true;
-        }
-        else if(acc != r)
-        {
-          acc = DTR_BOX;
-        }
-      }
-
-      return has_res ? acc : DTR_EMPTY;
-    }
-
-    case TK_ARROW:
-    {
-      if(ast_arrow_view_ctx(right) != NULL)
-        return DTR_OPEN;
-
-      AST_GET_CHILDREN(right, i_left, i_right);
-      arrow_chain_t link = { TK_NONE, TK_NONE, right, chain };
-
-      if(!extract_concrete_single_cap(i_left, &link.l_cap, &link.l_eph))
-        return DTR_OPEN;
-
-      alias_memo_t* inner_memo = NULL;
-      dispatch_this_res_t res = cap_dispatch_arrow_right(&link, i_right, kept,
-        &inner_memo, isect_memo, active);
-      alias_memo_free(inner_memo);
-      return res;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      if(dispatch_active_has(active, right, kept))
-        return DTR_CYCLE;
-
-      const void* cached = NULL;
-
-      if((*rhs_memo != NULL) && alias_memo_get(*rhs_memo, right, &cached))
-        return (dispatch_this_res_t)((uintptr_t)cached - 1);
-
-      ast_t* unfolded = typealias_unfold_nested(right);
-
-      if(unfolded == NULL)
-        return DTR_OPEN;
-
-      dispatch_active_t frame = { right, kept, false, active };
-      dispatch_this_res_t res = cap_dispatch_arrow_right(chain, unfolded, kept,
-        rhs_memo, isect_memo, &frame);
-      ast_free_unattached(unfolded);
-
-      if(!frame.hit_cycle && (res != DTR_CYCLE))
-        alias_memo_add(rhs_memo, right, (const void*)(uintptr_t)(res + 1));
-
-      return res;
-    }
-
-    case TK_UNIONTYPE:
-    {
-      bool has_open = false;
-      bool has_concrete = false;
-      bool has_empty = false;
-      dispatch_this_res_t acc = DTR_REF;
-
-      for(ast_t* child = ast_child(right); child != NULL;
-        child = ast_sibling(child))
-      {
-        dispatch_this_res_t r = cap_dispatch_arrow_right(chain, child, kept,
-          rhs_memo, isect_memo, active);
-
-        if(r == DTR_UNDEFINED)
-          return DTR_UNDEFINED;
-
-        if(r == DTR_CYCLE)
-          continue;
-
-        if(r == DTR_EMPTY)
-        {
-          has_empty = true;
-          continue;
-        }
-
-        if(r == DTR_OPEN)
-        {
-          has_open = true;
-          continue;
-        }
-
-        if(!has_concrete)
-        {
-          acc = r;
-          has_concrete = true;
-        }
-        else if(acc != r)
-        {
-          acc = DTR_BOX;
-        }
-      }
-
-      if(has_open)
-        return DTR_OPEN;
-
-      if(has_concrete)
-        return acc;
-
-      return has_empty ? DTR_EMPTY : DTR_CYCLE;
-    }
-
-    default:
-      return DTR_OPEN;
-  }
-}
-
-// Concrete-only evaluator kept separate from `cap_dispatch_mask_eval` so
-// callers without `pass_opt_t*` preserve order-independent `UNDEFINED` vs
-// `OPEN` classification across unions.
-static dispatch_this_res_t cap_dispatch_this_rec(ast_t* type, bool kept,
-  alias_memo_t* memo[2], alias_memo_t** isect_memo, dispatch_active_t* active)
-{
-  if(type == NULL)
-    return DTR_OPEN;
-
-  switch(ast_id(type))
-  {
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-    case TK_NOMINAL:
-    {
-      token_id c = TK_NONE;
-      token_id e = TK_NONE;
-
-      if(!extract_concrete_single_cap(type, &c, &e))
-        return DTR_OPEN;
-
-      return dispatch_res_from_cap(cap_box_this(c, e, kept));
-    }
-
-    case TK_TUPLETYPE:
-      return DTR_UNDEFINED;
-
-    case TK_ARROW:
-    {
-      if(ast_arrow_view_ctx(type) != NULL)
-        return DTR_OPEN;
-
-      AST_GET_CHILDREN(type, left, right);
-
-      if(ast_id(right) == TK_TUPLETYPE)
-        return DTR_UNDEFINED;
-
-      arrow_chain_t link = { TK_NONE, TK_NONE, type, NULL };
-
-      if(!extract_concrete_single_cap(left, &link.l_cap, &link.l_eph))
-        return DTR_OPEN;
-
-      alias_memo_t* rhs_memo = NULL;
-      dispatch_this_res_t res = cap_dispatch_arrow_right(&link, right, kept,
-        &rhs_memo, isect_memo, active);
-      alias_memo_free(rhs_memo);
-      return res;
-    }
-
-    case TK_TYPEPARAMREF:
-    case TK_THISTYPE:
-      return DTR_OPEN;
-
-    case TK_DISPATCHTHIS:
-    case TK_DISPATCHTHIS_KEPT:
-      return cap_dispatch_this_rec(ast_child(type),
-        ast_dispatch_this_kept(type), memo, isect_memo, active);
-
-    case TK_TYPEALIASREF:
-    {
-      if(dispatch_active_has(active, type, kept))
-        return DTR_CYCLE;
-
-      int idx = kept ? 1 : 0;
-      const void* cached = NULL;
-
-      if((memo[idx] != NULL) && alias_memo_get(memo[idx], type, &cached))
-        return (dispatch_this_res_t)((uintptr_t)cached - 1);
-
-      ast_t* unfolded = typealias_unfold_nested(type);
-
-      if(unfolded == NULL)
-        return DTR_OPEN;
-
-      dispatch_active_t frame = { type, kept, false, active };
-      dispatch_this_res_t res = cap_dispatch_this_rec(unfolded, kept, memo,
-        isect_memo, &frame);
-      ast_free_unattached(unfolded);
-
-      if(!frame.hit_cycle && (res != DTR_CYCLE))
-        alias_memo_add(&memo[idx], type, (const void*)(uintptr_t)(res + 1));
-
-      return res;
-    }
-
-    case TK_UNIONTYPE:
-    {
-      bool has_open = false;
-      bool has_concrete = false;
-      bool has_empty = false;
-      dispatch_this_res_t acc = DTR_REF;
-
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        dispatch_this_res_t r = cap_dispatch_this_rec(child, kept, memo,
-          isect_memo, active);
-
-        if(r == DTR_UNDEFINED)
-          return DTR_UNDEFINED;
-
-        if(r == DTR_CYCLE)
-          continue;
-
-        if(r == DTR_EMPTY)
-        {
-          has_empty = true;
-          continue;
-        }
-
-        if(r == DTR_OPEN)
-        {
-          has_open = true;
-          continue;
-        }
-
-        if(!has_concrete)
-        {
-          acc = r;
-          has_concrete = true;
-        }
-        else if(acc != r)
-        {
-          acc = DTR_BOX;
-        }
-      }
-
-      if(has_open)
-        return DTR_OPEN;
-
-      if(has_concrete)
-        return acc;
-
-      return has_empty ? DTR_EMPTY : DTR_CYCLE;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      uint8_t bits = 0;
-      isect_cap_res_t r = isect_concrete_caps(type, isect_memo, active, &bits);
-
-      switch(r)
-      {
-        case ISECT_CAP_OK:
-        {
-          bool has = false;
-          dispatch_this_res_t acc = DTR_REF;
-
-          for(int i = 0; i < 8; i++)
-          {
-            if((bits & (1u << i)) == 0)
-              continue;
-
-            token_id c, e;
-            concrete_bit_to_pair(i, &c, &e);
-            dispatch_this_res_t arm =
-              dispatch_res_from_cap(cap_box_this(c, e, kept));
-
-            if(!has)
-            {
-              acc = arm;
-              has = true;
-            }
-            else if(acc != arm)
-            {
-              acc = DTR_BOX;
-            }
-          }
-
-          return has ? acc : DTR_OPEN;
-        }
-
-        case ISECT_CAP_OPEN:
-          return DTR_OPEN;
-
-        case ISECT_CAP_EMPTY:
-          return DTR_EMPTY;
-
-        case ISECT_CAP_CYCLE:
-          return DTR_CYCLE;
-
-        case ISECT_CAP_UNDEFINED:
-          return DTR_UNDEFINED;
-      }
-
-      return DTR_OPEN;
-    }
-
-    default:
-      return DTR_OPEN;
-  }
-}
-
-dispatch_this_t cap_dispatch_this(ast_t* type, bool kept)
-{
-  alias_memo_t* memo[2] = { NULL, NULL };
-  alias_memo_t* isect_memo = NULL;
-  dispatch_this_res_t r = cap_dispatch_this_rec(type, kept, memo, &isect_memo,
-    NULL);
-  alias_memo_free(memo[0]);
-  alias_memo_free(memo[1]);
-  alias_memo_free(isect_memo);
-
-  if((r == DTR_CYCLE) || (r == DTR_EMPTY))
-    return DISPATCH_THIS_UNDEFINED;
-
-  return (dispatch_this_t)r;
-}
-
-bool cap_dispatch_is_all_tag(ast_t* type)
-{
-  alias_memo_t* isect_memo = NULL;
-  uint8_t bits = 0;
-  isect_cap_res_t r = isect_concrete_caps(type, &isect_memo, NULL, &bits);
-  alias_memo_free(isect_memo);
-  return (r == ISECT_CAP_OK) && (bits == concrete_pair_bit(TK_TAG, TK_NONE));
-}
-
 static bool cap_type_can_be_union_rec(ast_t* type, cap_tp_union_fn tp_fn,
   cap_step_fn step_fn, void* ctx, alias_memo_t** seen)
 {
@@ -4561,6 +3752,32 @@ static bool cap_type_can_be_union(ast_t* type, cap_tp_union_fn tp_fn,
   return res;
 }
 
+// A set of pairs, one concrete_pair_bit for each. As a combination, it holds
+// the pairs that a receiver has together at one instantiation. There is more
+// than one if the receiver is a union, or an intersection or arrow with a union
+// in it.
+typedef uint8_t cap_pairs_t;
+
+#define CAP_PAIR_COUNT 8
+
+// What pair i of one type and pair j of another give together, or 0 if they
+// give nothing.
+typedef cap_pairs_t cap_pair_table_t[CAP_PAIR_COUNT][CAP_PAIR_COUNT];
+
+struct cap_dispatch_frame_t
+{
+  ast_t* ref;
+  bool hit_cycle;
+  struct cap_dispatch_frame_t* prev;
+};
+
+struct cap_dispatch_result_t
+{
+  cap_dispatch_status_t status;
+  cap_combos_t combos;
+  struct cap_dispatch_result_t* next;
+};
+
 static bool cap_dispatch_frame_active(cap_dispatch_frame_t* active,
   ast_t* ref)
 {
@@ -4583,380 +3800,388 @@ static bool cap_dispatch_frame_active(cap_dispatch_frame_t* active,
   return false;
 }
 
-enum
+void cap_dispatch_memo_free(cap_dispatch_memo_t* memo)
 {
-  CAP_DISPATCH_MEMO_FAIL = 1,
-  CAP_DISPATCH_MEMO_EMPTY = 2,
-  CAP_DISPATCH_MEMO_OFFSET = 3
-};
+  alias_memo_free(memo->aliases);
+  memo->aliases = NULL;
 
-static const void* cap_dispatch_memo_encode_mask(bool ok, bool empty,
-  uint8_t mask)
-{
-  uintptr_t enc = !ok ? CAP_DISPATCH_MEMO_FAIL :
-    (empty ? CAP_DISPATCH_MEMO_EMPTY :
-      ((uintptr_t)mask + CAP_DISPATCH_MEMO_OFFSET));
-  return (const void*)enc;
+  while(memo->results != NULL)
+  {
+    cap_dispatch_result_t* next = memo->results->next;
+    POOL_FREE(cap_dispatch_result_t, memo->results);
+    memo->results = next;
+  }
 }
 
-static bool cap_dispatch_memo_decode_mask(const void* cached,
-  uint8_t* out_mask, bool* out_empty)
+static void combos_add(cap_combos_t* set, cap_pairs_t pairs)
 {
-  uintptr_t enc = (uintptr_t)cached;
+  if(pairs != 0)
+    set->bits[pairs >> 6] |= (uint64_t)1 << (pairs & 63);
+}
 
-  if(enc == CAP_DISPATCH_MEMO_FAIL)
-    return false;
+static void combos_add_subsets(cap_combos_t* set, cap_pairs_t pairs)
+{
+  for(unsigned int sub = pairs; sub != 0; sub = (sub - 1) & pairs)
+    combos_add(set, (cap_pairs_t)sub);
+}
 
-  if(enc == CAP_DISPATCH_MEMO_EMPTY)
+static bool combos_empty(const cap_combos_t* set)
+{
+  return (set->bits[0] | set->bits[1] | set->bits[2] | set->bits[3]) == 0;
+}
+
+// The first combination in `set` after `prev`, or 0 if there are no more. Start
+// with 0, which is never in a set.
+static cap_pairs_t combos_next(const cap_combos_t* set, cap_pairs_t prev)
+{
+  for(int i = prev + 1; i < 256; i++)
   {
-    *out_empty = true;
-    return true;
+    uint64_t rest = set->bits[i >> 6] >> (i & 63);
+
+    if(rest == 0)
+      i |= 63;
+    else if((rest & 1) != 0)
+      return (cap_pairs_t)i;
   }
 
-  *out_mask = (uint8_t)(enc - CAP_DISPATCH_MEMO_OFFSET);
-  return *out_mask != CAP_DISPATCH_MASK_NONE;
+  return 0;
 }
 
-static bool cap_dispatch_pair_add(token_id c, token_id e, token_id* caps,
-  token_id* ephs, int* count)
+static cap_pairs_t combos_all_pairs(const cap_combos_t* set)
 {
-  cap_aliasing(&c, &e);
-  return cap_pair_add(c, e, caps, ephs, count);
+  cap_pairs_t all = 0;
+
+  for(cap_pairs_t p = combos_next(set, 0); p != 0; p = combos_next(set, p))
+    all |= p;
+
+  return all;
 }
 
-static bool cap_dispatch_isect_caps(ast_t* node, const cap_dispatch_ops_t* ops,
-  cap_dispatch_frame_t* active, token_id* caps, token_id* ephs, int* count,
-  bool* out_cycle, bool* out_empty, bool* can_be_union)
+// Adds each combination that several of those in `set` give together.
+static void combos_add_joins(cap_combos_t* set)
 {
-  *count = 0;
-  *out_cycle = false;
-  *out_empty = false;
+  cap_pairs_t all = combos_all_pairs(set);
 
-  if(node == NULL)
-    return false;
-
-  if((ops->step_ok != NULL) && !ops->step_ok(ops->ctx))
-    return false;
-
-  switch(ast_id(node))
+  for(unsigned int join = all; join != 0; join = (join - 1) & all)
   {
-    case TK_TUPLETYPE:
-      return false;
+    cap_pairs_t found = 0;
 
-    case TK_NOMINAL:
-      if(is_bare_nominal(node))
-        return cap_dispatch_pair_add(TK_VAL, TK_NONE, caps, ephs, count);
-      break;
-
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
+    for(cap_pairs_t p = combos_next(set, 0); p != 0; p = combos_next(set, p))
     {
-      token_id c = ast_id(node);
-      token_id e = ((c == TK_ISO) || (c == TK_TRN)) ?
-        ast_bare_cap_eph(node) : TK_NONE;
-      return cap_dispatch_pair_add(c, e, caps, ephs, count);
+      if((p & ~join) == 0)
+        found |= p;
     }
 
-    case TK_DISPATCHTHIS:
-    case TK_DISPATCHTHIS_KEPT:
+    combos_add(set, found);
+  }
+}
+
+void cap_combos_merge(cap_combos_t* set, const cap_combos_t* other)
+{
+  for(int i = 0; i < 4; i++)
+    set->bits[i] |= other->bits[i];
+}
+
+// What the members of a union give together if they are one type with different
+// capabilities. A subtype adds nothing to a union, and an iso^ or trn^ is a
+// subtype of a val.
+static cap_pairs_t pairs_of_one_type(cap_pairs_t pairs)
+{
+  if((pairs & concrete_pair_bit(TK_VAL, TK_NONE)) != 0)
+    pairs &= (cap_pairs_t)~(concrete_pair_bit(TK_ISO, TK_EPHEMERAL) |
+      concrete_pair_bit(TK_TRN, TK_EPHEMERAL));
+
+  return pairs;
+}
+
+// Sets `out` to what each combination of `a` and each one of `b` give together,
+// by `table`. With `one_type`, the pairs of `a` give one type with different
+// capabilities when they are combined with the same pair of `b`.
+static void combos_product(const cap_combos_t* a, const cap_combos_t* b,
+  const cap_pair_table_t table, bool one_type, cap_combos_t* out)
+{
+  memset(out, 0, sizeof(cap_combos_t));
+
+  for(cap_pairs_t x = combos_next(a, 0); x != 0; x = combos_next(a, x))
+  {
+    cap_pairs_t row[CAP_PAIR_COUNT] = {0};
+
+    for(int i = 0; i < CAP_PAIR_COUNT; i++)
     {
-      ast_t* inner = ast_child(node);
+      if((x & (1u << i)) == 0)
+        continue;
 
-      if((ops->can_be_tuple != NULL) && ops->can_be_tuple(inner, ops->ctx))
-        return false;
-
-      uint8_t m = CAP_DISPATCH_MASK_NONE;
-      bool cyc = false;
-      bool empty = false;
-
-      if(!cap_dispatch_mask_eval(inner, ast_dispatch_this_kept(node), ops,
-        active, &m, &cyc, &empty))
-        return false;
-
-      if(cyc)
-      {
-        *out_cycle = true;
-        return true;
-      }
-
-      if(empty)
-      {
-        *out_empty = true;
-        return true;
-      }
-
-      if((m & CAP_DISPATCH_MASK_REF) &&
-        !cap_dispatch_pair_add(TK_REF, TK_NONE, caps, ephs, count))
-        return false;
-
-      if((m & CAP_DISPATCH_MASK_VAL) &&
-        !cap_dispatch_pair_add(TK_VAL, TK_NONE, caps, ephs, count))
-        return false;
-
-      if((m & CAP_DISPATCH_MASK_BOX) &&
-        !cap_dispatch_pair_add(TK_BOX, TK_NONE, caps, ephs, count))
-        return false;
-
-      return *count > 0;
+      for(int j = 0; j < CAP_PAIR_COUNT; j++)
+        row[j] |= table[i][j];
     }
 
-    case TK_UNIONTYPE:
+    for(cap_pairs_t y = combos_next(b, 0); y != 0; y = combos_next(b, y))
     {
-      *can_be_union = true;
-      bool any = false;
-      bool any_empty = false;
+      cap_pairs_t pairs = 0;
 
-      for(ast_t* child = ast_child(node); child != NULL;
-        child = ast_sibling(child))
+      for(int j = 0; j < CAP_PAIR_COUNT; j++)
       {
-        token_id c_caps[CAP_SPLIT_MAX];
-        token_id c_ephs[CAP_SPLIT_MAX];
-        int c_count = 0;
-        bool ccyc = false;
-        bool cempty = false;
-
-        if(!cap_dispatch_isect_caps(child, ops, active, c_caps, c_ephs,
-          &c_count, &ccyc, &cempty, can_be_union))
-          return false;
-
-        if(ccyc)
-          continue;
-
-        if(cempty)
-        {
-          any_empty = true;
-          continue;
-        }
-
-        for(int i = 0; i < c_count; i++)
-        {
-          if(!cap_dispatch_pair_add(c_caps[i], c_ephs[i], caps, ephs, count))
-            return false;
-        }
-
-        any = true;
+        if((y & (1u << j)) != 0)
+          pairs |= one_type ? pairs_of_one_type(row[j]) : row[j];
       }
 
-      if(any)
-        return *count > 0;
+      combos_add(out, pairs);
+    }
+  }
+}
 
-      if(any_empty)
-      {
-        *out_empty = true;
-        return true;
-      }
+static uint8_t combos_this_mask(const cap_combos_t* set, bool kept)
+{
+  uint8_t mask = CAP_DISPATCH_MASK_NONE;
 
-      *out_cycle = true;
-      return true;
+  for(cap_pairs_t p = combos_next(set, 0); p != 0; p = combos_next(set, p))
+  {
+    uint8_t joined = CAP_DISPATCH_MASK_NONE;
+
+    for(int i = 0; i < CAP_PAIR_COUNT; i++)
+    {
+      if((p & (1u << i)) == 0)
+        continue;
+
+      token_id c, e;
+      concrete_bit_to_pair(i, &c, &e);
+      joined |= cap_box_this_mask(c, e, kept);
     }
 
-    case TK_ISECTTYPE:
-    {
-      token_id acc_caps[CAP_SPLIT_MAX];
-      token_id acc_ephs[CAP_SPLIT_MAX];
-      int acc_count = 0;
-      bool has_member = false;
-
-      for(ast_t* child = ast_child(node); child != NULL;
-        child = ast_sibling(child))
-      {
-        token_id c_caps[CAP_SPLIT_MAX];
-        token_id c_ephs[CAP_SPLIT_MAX];
-        int c_count = 0;
-        bool ccyc = false;
-        bool cempty = false;
-
-        if(!cap_dispatch_isect_caps(child, ops, active, c_caps, c_ephs,
-          &c_count, &ccyc, &cempty, can_be_union))
-          return false;
-
-        if(ccyc)
-          continue;
-
-        if(cempty)
-        {
-          *out_empty = true;
-          return true;
-        }
-
-        if(c_count == 0)
-          return false;
-
-        if(!has_member)
-        {
-          for(int i = 0; i < c_count; i++)
-          {
-            if(!cap_dispatch_pair_add(c_caps[i], c_ephs[i], acc_caps, acc_ephs,
-              &acc_count))
-              return false;
-          }
-
-          has_member = true;
-        } else {
-          token_id next_caps[CAP_SPLIT_MAX];
-          token_id next_ephs[CAP_SPLIT_MAX];
-          int next_count = 0;
-
-          for(int i = 0; i < acc_count; i++)
-          {
-            for(int j = 0; j < c_count; j++)
-            {
-              token_id c = acc_caps[i];
-              token_id e = acc_ephs[i];
-
-              if(cap_isect_meet(&c, &e, c_caps[j], c_ephs[j]))
-              {
-                if(!cap_dispatch_pair_add(c, e, next_caps, next_ephs,
-                  &next_count))
-                  return false;
-              }
-            }
-          }
-
-          if(next_count == 0)
-          {
-            *out_empty = true;
-            return true;
-          }
-
-          memcpy(acc_caps, next_caps, (size_t)next_count * sizeof(token_id));
-          memcpy(acc_ephs, next_ephs, (size_t)next_count * sizeof(token_id));
-          acc_count = next_count;
-        }
-      }
-
-      if(!has_member)
-      {
-        *out_cycle = true;
-        return true;
-      }
-
-      for(int i = 0; i < acc_count; i++)
-      {
-        if(!cap_dispatch_pair_add(acc_caps[i], acc_ephs[i], caps, ephs, count))
-          return false;
-      }
-
-      return *count > 0;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      if(cap_dispatch_frame_active(active, node))
-      {
-        *out_cycle = true;
-        return true;
-      }
-
-      alias_memo_t** slot = (ops->memo_slot != NULL) ?
-        ops->memo_slot(false, true, ops->ctx) : NULL;
-      const void* cached = NULL;
-
-      if((slot != NULL) && alias_memo_get(*slot, node, &cached))
-      {
-        uintptr_t enc = (uintptr_t)cached;
-
-        if(enc == CAP_DISPATCH_MEMO_FAIL)
-          return false;
-
-        if(enc == CAP_DISPATCH_MEMO_EMPTY)
-        {
-          *out_empty = true;
-          return true;
-        }
-
-        uintptr_t payload = enc - CAP_DISPATCH_MEMO_OFFSET;
-
-        if((payload & 1u) != 0)
-          *can_be_union = true;
-
-        uint8_t bits = (uint8_t)(payload >> 1);
-
-        for(int i = 0; i < 8; i++)
-        {
-          if((bits & (1u << i)) == 0)
-            continue;
-
-          token_id c, e;
-          concrete_bit_to_pair(i, &c, &e);
-
-          if(!cap_dispatch_pair_add(c, e, caps, ephs, count))
-            return false;
-        }
-
-        return *count > 0;
-      }
-
-      ast_t* unfolded = typealias_unfold_nested(node);
-
-      if(unfolded == NULL)
-        return false;
-
-      cap_dispatch_frame_t frame = { node, false, active };
-      size_t epoch_before = (ops->cycle_epoch != NULL) ?
-        ops->cycle_epoch(ops->ctx) : 0;
-      bool local_union = false;
-      bool ok = cap_dispatch_isect_caps(unfolded, ops, &frame, caps, ephs,
-        count, out_cycle, out_empty, &local_union);
-      ast_free_unattached(unfolded);
-
-      if(local_union)
-        *can_be_union = true;
-
-      size_t epoch_after = (ops->cycle_epoch != NULL) ?
-        ops->cycle_epoch(ops->ctx) : 0;
-
-      if(!frame.hit_cycle && !(*out_cycle) && (slot != NULL) &&
-        (epoch_before != CAP_CYCLE_EPOCH_NO_MEMO) &&
-        (epoch_after == epoch_before))
-      {
-        uintptr_t enc = CAP_DISPATCH_MEMO_FAIL;
-
-        if(ok)
-        {
-          if(*out_empty)
-          {
-            enc = CAP_DISPATCH_MEMO_EMPTY;
-          } else {
-            uint8_t bits = 0;
-
-            for(int i = 0; i < *count; i++)
-              bits |= concrete_pair_bit(caps[i], ephs[i]);
-
-            enc = (((uintptr_t)bits << 1) | (local_union ? 1u : 0u)) +
-              CAP_DISPATCH_MEMO_OFFSET;
-          }
-        }
-
-        alias_memo_add(slot, node, (const void*)enc);
-      }
-
-      return ok;
-    }
-
-    case TK_TYPEPARAMREF:
-      if((ops->tp_can_be_union != NULL) && ops->tp_can_be_union(node, ops->ctx))
-        *can_be_union = true;
-      break;
-
-    case TK_ARROW:
-      if(cap_type_can_be_union(node, ops->tp_can_be_union, ops->step_ok,
-        ops->ctx))
-        *can_be_union = true;
-      break;
-
-    default: {}
+    mask |= (cap_dispatch_mask_single(joined) != TK_NONE) ?
+      joined : CAP_DISPATCH_MASK_BOX;
   }
 
-  return ops->leaf_caps(node, caps, ephs, count, ops->ctx) && (*count > 0);
+  return mask;
 }
 
-// Whether the type at the right end of the arrows in `type` is a union or an
-// alias, which can make the members of the arrow's result differ in
+static cap_dispatch_status_t dispatch_status_max(cap_dispatch_status_t a,
+  cap_dispatch_status_t b)
+{
+  return (a > b) ? a : b;
+}
+
+static bool dispatch_step(const cap_dispatch_ops_t* ops)
+{
+  return (ops->step_ok == NULL) || ops->step_ok(ops->ctx);
+}
+
+static cap_dispatch_status_t dispatch_leaf(ast_t* node,
+  const cap_dispatch_ops_t* ops, cap_combos_t* out)
+{
+  if(ops->leaf_caps == NULL)
+    return CAP_DISPATCH_UNKNOWN;
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  cap_dispatch_status_t status = ops->leaf_caps(node, caps, ephs, &count,
+    ops->ctx);
+  pony_assert((status != CAP_DISPATCH_CYCLE) &&
+    (status != CAP_DISPATCH_EMPTY));
+
+  if(status != CAP_DISPATCH_OK)
+    return status;
+
+  cap_pairs_t all = 0;
+
+  for(int i = 0; i < count; i++)
+  {
+    cap_pairs_t pair = concrete_pair_bit(caps[i], ephs[i]);
+
+    if(pair == 0)
+      return CAP_DISPATCH_UNKNOWN;
+
+    combos_add(out, pair);
+    all |= pair;
+  }
+
+  // The members of a union can have any of the pairs together.
+  if(((all & (all - 1)) != 0) && cap_type_can_be_union(node,
+    ops->tp_can_be_union, ops->step_ok, ops->ctx))
+    combos_add_subsets(out, all);
+
+  return CAP_DISPATCH_OK;
+}
+
+static cap_dispatch_status_t dispatch_recv_mask(ast_t* recv, bool kept,
+  const cap_dispatch_ops_t* ops, cap_dispatch_frame_t* active,
+  uint8_t* out_mask)
+{
+  *out_mask = CAP_DISPATCH_MASK_NONE;
+  cap_combos_t combos;
+  cap_dispatch_status_t status = cap_dispatch_combos(recv,
+    CAP_DISPATCH_POS_TOP, ops, active, &combos);
+
+  if(status != CAP_DISPATCH_OK)
+    return status;
+
+  if((ops->can_be_tuple != NULL) && ops->can_be_tuple(recv, ops->ctx))
+    return CAP_DISPATCH_UNKNOWN;
+
+  *out_mask = combos_this_mask(&combos, kept);
+  return CAP_DISPATCH_OK;
+}
+
+// Whether the set for `type` can lack combinations, because `leaf_caps` doesn't
+// list every pair and the members of a union in `type` can differ.
+static bool may_lack_combos(ast_t* type, const cap_dispatch_ops_t* ops)
+{
+  return (ops->leaf_caps != NULL) && !ops->leaf_lists_all &&
+    cap_type_can_be_union(type, ops->tp_can_be_union, ops->step_ok, ops->ctx);
+}
+
+static cap_dispatch_status_t dispatch_union(ast_t* type,
+  cap_dispatch_pos_t pos, const cap_dispatch_ops_t* ops,
+  cap_dispatch_frame_t* active, cap_combos_t* out)
+{
+  if((pos != CAP_DISPATCH_POS_PART) && (ops->try_union_split != NULL))
+  {
+    cap_dispatch_status_t status = CAP_DISPATCH_UNKNOWN;
+
+    if(ops->try_union_split(type, pos, active, &status, out, ops->ctx))
+      return status;
+  }
+
+  cap_dispatch_status_t worst = CAP_DISPATCH_CYCLE;
+  bool has_member = false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    cap_combos_t member;
+    cap_dispatch_status_t status = cap_dispatch_combos(child, pos, ops, active,
+      &member);
+
+    if(status == CAP_DISPATCH_UNDEFINED)
+      return status;
+
+    if(status != CAP_DISPATCH_OK)
+      worst = dispatch_status_max(worst, status);
+
+    if((status != CAP_DISPATCH_OK) || (worst > CAP_DISPATCH_EMPTY))
+      continue;
+
+    if(!has_member)
+    {
+      *out = member;
+      has_member = true;
+      continue;
+    }
+
+    cap_combos_t both;
+    memset(&both, 0, sizeof(cap_combos_t));
+
+    for(cap_pairs_t x = combos_next(out, 0); x != 0; x = combos_next(out, x))
+    {
+      for(cap_pairs_t y = combos_next(&member, 0); y != 0;
+        y = combos_next(&member, y))
+        combos_add(&both, x | y);
+    }
+
+    *out = both;
+  }
+
+  if(!has_member || (worst > CAP_DISPATCH_EMPTY))
+    return worst;
+
+  return CAP_DISPATCH_OK;
+}
+
+static void combos_meet_table(const cap_combos_t* a, const cap_combos_t* b,
+  cap_pair_table_t table)
+{
+  cap_pairs_t a_pairs = combos_all_pairs(a);
+  cap_pairs_t b_pairs = combos_all_pairs(b);
+  memset(table, 0, sizeof(cap_pair_table_t));
+
+  for(int i = 0; i < CAP_PAIR_COUNT; i++)
+  {
+    for(int j = 0; j < CAP_PAIR_COUNT; j++)
+    {
+      if(((a_pairs & (1u << i)) == 0) || ((b_pairs & (1u << j)) == 0))
+        continue;
+
+      token_id c1, e1, c2, e2;
+      concrete_bit_to_pair(i, &c1, &e1);
+      concrete_bit_to_pair(j, &c2, &e2);
+
+      if(cap_isect_meet(&c1, &e1, c2, e2))
+        table[i][j] = concrete_pair_bit(c1, e1);
+    }
+  }
+}
+
+static cap_dispatch_status_t dispatch_isect(ast_t* type,
+  const cap_dispatch_ops_t* ops, cap_dispatch_frame_t* active,
+  cap_combos_t* out)
+{
+  cap_dispatch_status_t worst = CAP_DISPATCH_CYCLE;
+  bool has_member = false;
+  bool empty_member = false;
+  bool members_exist = true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    cap_combos_t member;
+    cap_dispatch_status_t status = cap_dispatch_combos(child,
+      CAP_DISPATCH_POS_PART, ops, active, &member);
+
+    if(status == CAP_DISPATCH_UNDEFINED)
+      return status;
+
+    if(status == CAP_DISPATCH_EMPTY)
+    {
+      empty_member = true;
+      continue;
+    }
+
+    if(status != CAP_DISPATCH_OK)
+    {
+      worst = dispatch_status_max(worst, status);
+      continue;
+    }
+
+    if(empty_member || (worst != CAP_DISPATCH_CYCLE))
+      continue;
+
+    members_exist = members_exist && !combos_empty(&member);
+
+    if(!has_member)
+    {
+      *out = member;
+      has_member = true;
+      continue;
+    }
+
+    cap_pair_table_t meet;
+    combos_meet_table(out, &member, meet);
+    cap_combos_t both;
+    combos_product(out, &member, meet, false, &both);
+    *out = both;
+  }
+
+  if(empty_member)
+    return CAP_DISPATCH_EMPTY;
+
+  // If the capabilities of a member aren't known, an empty meet of the others
+  // doesn't make the intersection empty. The meet of ref and val is empty, but
+  // the one of ref, iso^ and val isn't.
+  if(!has_member || (worst != CAP_DISPATCH_CYCLE))
+    return worst;
+
+  if(members_exist && combos_empty(out))
+    return CAP_DISPATCH_EMPTY;
+
+  if(may_lack_combos(type, ops))
+    combos_add_subsets(out, combos_all_pairs(out));
+
+  return CAP_DISPATCH_OK;
+}
+
+// Whether the type at the right end of the arrows in `type` is written as a
+// union or an alias. Then the members of the arrow's result can differ in
 // capability.
 static bool arrow_end_may_be_union(ast_t* type)
 {
@@ -4966,581 +4191,338 @@ static bool arrow_end_may_be_union(ast_t* type)
   return (ast_id(type) == TK_UNIONTYPE) || (ast_id(type) == TK_TYPEALIASREF);
 }
 
-static bool cap_dispatch_arrow_left_mask(ast_t* arrow, ast_t* right,
-  const arrow_chain_t* chain, bool kept, const cap_dispatch_ops_t* ops,
-  cap_dispatch_frame_t* l_active, cap_dispatch_frame_t* active,
-  uint8_t* out_mask, bool* out_cycle, bool* out_empty);
-
-static bool cap_dispatch_arrow_right_mask(const arrow_chain_t* chain,
-  ast_t* right, bool kept, const cap_dispatch_ops_t* ops,
-  alias_memo_t** rhs_memo, cap_dispatch_frame_t* active, uint8_t* out_mask,
-  bool* out_cycle, bool* out_empty)
+// Whether the right side of `arrow` is, through any aliases, a union or another
+// arrow. Also true if the aliases can't be unfolded to an end. Evaluating the
+// right side then gives the status for that.
+static bool arrow_right_has_parts(ast_t* arrow, const cap_dispatch_ops_t* ops)
 {
-  *out_mask = CAP_DISPATCH_MASK_NONE;
-  *out_cycle = false;
-  *out_empty = false;
+  alias_memo_t* seen = NULL;
+  ast_t* owned = NULL;
+  ast_t* right = ast_childidx(arrow, 1);
+  bool has_parts = true;
 
-  if(right == NULL)
-    return false;
-
-  if((ops->step_ok != NULL) && !ops->step_ok(ops->ctx))
-    return false;
-
-  switch(ast_id(right))
+  while(true)
   {
-    case TK_TUPLETYPE:
-      return false;
-
-    case TK_ARROW:
+    if(ast_id(right) != TK_TYPEALIASREF)
     {
-      if(ast_arrow_view_ctx(right) != NULL)
-        return false;
-
-      if(!arrow_end_may_be_union(right))
-        break;
-
-      return cap_dispatch_arrow_left_mask(right, ast_childidx(right, 1), chain,
-        kept, ops, active, active, out_mask, out_cycle, out_empty);
+      has_parts = (ast_id(right) == TK_UNIONTYPE) ||
+        (ast_id(right) == TK_ARROW);
+      break;
     }
 
-    case TK_TYPEALIASREF:
-    {
-      if(cap_dispatch_frame_active(active, right))
-      {
-        *out_cycle = true;
-        return true;
-      }
+    const void* ignored = NULL;
 
-      const void* cached = NULL;
+    if(!dispatch_step(ops) || alias_memo_get(seen, right, &ignored))
+      break;
 
-      if((*rhs_memo != NULL) && alias_memo_get(*rhs_memo, right, &cached))
-        return cap_dispatch_memo_decode_mask(cached, out_mask, out_empty);
+    alias_memo_add(&seen, right, NULL);
+    ast_t* unfolded = typealias_unfold_nested(right);
 
-      ast_t* unfolded = typealias_unfold_nested(right);
+    if(unfolded == NULL)
+      break;
 
-      if(unfolded == NULL)
-        return false;
-
-      cap_dispatch_frame_t frame = { right, false, active };
-      size_t epoch_before = (ops->cycle_epoch != NULL) ?
-        ops->cycle_epoch(ops->ctx) : 0;
-      bool ok = cap_dispatch_arrow_right_mask(chain, unfolded, kept, ops,
-        rhs_memo, &frame, out_mask, out_cycle, out_empty);
-      ast_free_unattached(unfolded);
-      size_t epoch_after = (ops->cycle_epoch != NULL) ?
-        ops->cycle_epoch(ops->ctx) : 0;
-
-      if(!frame.hit_cycle && !(*out_cycle) &&
-        (epoch_before != CAP_CYCLE_EPOCH_NO_MEMO) &&
-        (epoch_after == epoch_before))
-      {
-        alias_memo_add(rhs_memo, right,
-          cap_dispatch_memo_encode_mask(ok, *out_empty, *out_mask));
-      }
-
-      return ok;
-    }
-
-    case TK_UNIONTYPE:
-    {
-      uint8_t acc = CAP_DISPATCH_MASK_NONE;
-      bool has_member = false;
-      bool has_empty = false;
-
-      for(ast_t* child = ast_child(right); child != NULL;
-        child = ast_sibling(child))
-      {
-        uint8_t cm = CAP_DISPATCH_MASK_NONE;
-        bool ccyc = false;
-        bool cempty = false;
-
-        if(!cap_dispatch_arrow_right_mask(chain, child, kept, ops, rhs_memo,
-          active, &cm, &ccyc, &cempty))
-          return false;
-
-        if(ccyc)
-          continue;
-
-        if(cempty)
-        {
-          has_empty = true;
-          continue;
-        }
-
-        if(!has_member)
-        {
-          acc = cm;
-          has_member = true;
-        } else {
-          acc = cap_merge_this_masks(acc, cm);
-        }
-      }
-
-      if(has_member)
-      {
-        *out_mask = acc;
-        return acc != CAP_DISPATCH_MASK_NONE;
-      }
-
-      if(has_empty)
-      {
-        *out_empty = true;
-        return true;
-      }
-
-      *out_cycle = true;
-      return true;
-    }
-
-    default: {}
+    ast_free_unattached(owned);
+    owned = unfolded;
+    right = unfolded;
   }
 
-  token_id r_caps[CAP_SPLIT_MAX];
-  token_id r_ephs[CAP_SPLIT_MAX];
-  int r_count = 0;
-  bool can_be_union = false;
-  bool cyc = false;
-  bool empty = false;
-
-  if(!cap_dispatch_isect_caps(right, ops, active, r_caps, r_ephs, &r_count,
-    &cyc, &empty, &can_be_union))
-    return false;
-
-  if(cyc)
-  {
-    *out_cycle = true;
-    return true;
-  }
-
-  if(empty)
-  {
-    *out_empty = true;
-    return true;
-  }
-
-  uint8_t m = CAP_DISPATCH_MASK_NONE;
-
-  for(int i = 0; i < r_count; i++)
-  {
-    token_id rc = r_caps[i];
-    token_id re = r_ephs[i];
-
-    if(!arrow_chain_apply(chain, &rc, &re))
-      return false;
-
-    m |= cap_box_this_mask(rc, re, kept);
-  }
-
-  if(can_be_union && (m & CAP_DISPATCH_MASK_REF) &&
-    (m & CAP_DISPATCH_MASK_VAL))
-    m |= CAP_DISPATCH_MASK_BOX;
-
-  *out_mask = m;
-  return m != CAP_DISPATCH_MASK_NONE;
+  alias_memo_free(seen);
+  ast_free_unattached(owned);
+  return has_parts;
 }
 
-// Evaluates `arrow`, with right side `right` (the arrow's right side, or the
-// type its alias unfolds to), for each capability its left side can have. `chain`
-// holds the arrows around `arrow`. `l_active` holds the aliases being unfolded
-// around the left side, and `active` those around `right`.
-static bool cap_dispatch_arrow_left_mask(ast_t* arrow, ast_t* right,
-  const arrow_chain_t* chain, bool kept, const cap_dispatch_ops_t* ops,
-  cap_dispatch_frame_t* l_active, cap_dispatch_frame_t* active,
-  uint8_t* out_mask, bool* out_cycle, bool* out_empty)
+// Whether to evaluate `arrow` from its two sides. Otherwise it is evaluated as
+// a whole, so that a type parameter or `this` that is on both sides has the
+// same capability on each.
+static bool arrow_has_two_parts(ast_t* arrow, cap_dispatch_pos_t pos,
+  const cap_dispatch_ops_t* ops)
 {
-  *out_mask = CAP_DISPATCH_MASK_NONE;
-  *out_cycle = false;
-  *out_empty = false;
+  if(ops->leaf_caps == NULL)
+    return true;
 
-  token_id l_caps[CAP_SPLIT_MAX];
-  token_id l_ephs[CAP_SPLIT_MAX];
-  int l_count = 0;
-  bool l_can_union = false;
-  bool l_cyc = false;
-  bool l_empty = false;
+  if((pos == CAP_DISPATCH_POS_PART) || !arrow_end_may_be_union(arrow))
+    return false;
 
-  bool l_ok = cap_dispatch_isect_caps(ast_child(arrow), ops, l_active,
-    l_caps, l_ephs, &l_count, &l_cyc, &l_empty, &l_can_union);
+  return (pos == CAP_DISPATCH_POS_RIGHT) || arrow_right_has_parts(arrow, ops);
+}
 
-  if(!l_ok || l_cyc || l_empty || (l_count == 0))
+static cap_dispatch_status_t dispatch_arrow(ast_t* type,
+  cap_dispatch_pos_t pos, const cap_dispatch_ops_t* ops,
+  cap_dispatch_frame_t* active, cap_combos_t* out)
+{
+  // An arrow with a view context is only evaluated as a whole. On the right
+  // side of an arrow that is evaluated from its two sides, its result is
+  // unknown.
+  if(ast_arrow_view_ctx(type) != NULL)
+    return (pos == CAP_DISPATCH_POS_RIGHT) ? CAP_DISPATCH_UNKNOWN :
+      dispatch_leaf(type, ops, out);
+
+  if(!arrow_has_two_parts(type, pos, ops))
+    return dispatch_leaf(type, ops, out);
+
+  AST_GET_CHILDREN(type, left, right);
+  cap_combos_t l_set;
+  cap_combos_t r_set;
+  cap_dispatch_status_t l_status = cap_dispatch_combos(left,
+    CAP_DISPATCH_POS_PART, ops, active, &l_set);
+
+  if(l_status == CAP_DISPATCH_UNDEFINED)
+    return l_status;
+
+  cap_dispatch_status_t r_status = cap_dispatch_combos(right,
+    (pos == CAP_DISPATCH_POS_PART) ? pos : CAP_DISPATCH_POS_RIGHT, ops, active,
+    &r_set);
+  const cap_pairs_t tag = concrete_pair_bit(TK_TAG, TK_NONE);
+
+  if((l_status == CAP_DISPATCH_OK) && !combos_empty(&l_set))
   {
-    *out_cycle = l_cyc;
-    *out_empty = l_empty;
-    return l_cyc || l_empty;
+    bool any_tag = false;
+    bool all_tag = true;
+    cap_combos_t readable;
+    memset(&readable, 0, sizeof(cap_combos_t));
+
+    for(cap_pairs_t p = combos_next(&l_set, 0); p != 0;
+      p = combos_next(&l_set, p))
+    {
+      if((p & tag) != 0)
+        any_tag = true;
+      else
+        all_tag = false;
+
+      combos_add(&readable, (cap_pairs_t)(p & ~tag));
+    }
+
+    if(ops->skip_unreadable)
+    {
+      l_set = readable;
+
+      if(combos_empty(&l_set))
+        l_status = CAP_DISPATCH_UNREADABLE;
+    } else if(any_tag) {
+      l_status = all_tag ? CAP_DISPATCH_UNREADABLE : CAP_DISPATCH_UNKNOWN;
+    }
   }
 
-  uint8_t m = CAP_DISPATCH_MASK_NONE;
-  bool any_valid = false;
-  bool any_empty = false;
-  bool any_cyc = false;
+  cap_dispatch_status_t status = dispatch_status_max(l_status, r_status);
 
-  for(int i = 0; i < l_count; i++)
+  if(status != CAP_DISPATCH_OK)
+    return status;
+
+  cap_pairs_t l_pairs = combos_all_pairs(&l_set);
+  cap_pairs_t r_pairs = combos_all_pairs(&r_set);
+  cap_pair_table_t view;
+  memset(view, 0, sizeof(view));
+
+  for(int i = 0; i < CAP_PAIR_COUNT; i++)
   {
-    arrow_chain_t link = { l_caps[i], l_ephs[i], arrow, chain };
-    cap_aliasing(&link.l_cap, &link.l_eph);
+    if((l_pairs & (1u << i)) == 0)
+      continue;
 
-    if(link.l_cap == TK_TAG)
+    for(int j = 0; j < CAP_PAIR_COUNT; j++)
     {
-      if(ops->skip_unreadable)
+      if((r_pairs & (1u << j)) == 0)
         continue;
 
-      return false;
+      token_id lc, le, rc, re;
+      concrete_bit_to_pair(i, &lc, &le);
+      concrete_bit_to_pair(j, &rc, &re);
+
+      if(!cap_view_upper(lc, le, &rc, &re))
+        return CAP_DISPATCH_UNKNOWN;
+
+      if(!arrow_mods_empty(type))
+        arrow_mods_apply_pair(type, &rc, &re);
+
+      view[i][j] = concrete_pair_bit(rc, re);
+
+      if(view[i][j] == 0)
+        return CAP_DISPATCH_UNKNOWN;
     }
-
-    uint8_t lm = CAP_DISPATCH_MASK_NONE;
-    bool cyc = false;
-    bool empty = false;
-    alias_memo_t* rhs_memo = NULL;
-    bool rok = cap_dispatch_arrow_right_mask(&link, right, kept, ops,
-      &rhs_memo, active, &lm, &cyc, &empty);
-    alias_memo_free(rhs_memo);
-
-    if(!rok)
-      return false;
-
-    if(cyc)
-    {
-      any_cyc = true;
-      continue;
-    }
-
-    if(empty)
-    {
-      any_empty = true;
-      continue;
-    }
-
-    m |= lm;
-    any_valid = true;
   }
 
-  if(!any_valid)
-  {
-    if(any_empty)
-    {
-      *out_empty = true;
-      return true;
-    }
+  bool may_lack = may_lack_combos(left, ops);
 
-    if(any_cyc)
-    {
-      *out_cycle = true;
-      return true;
-    }
+  if(may_lack)
+    combos_add_subsets(&l_set, l_pairs);
 
-    return false;
-  }
+  combos_product(&l_set, &r_set, view, true, out);
 
-  if(l_can_union && (m & CAP_DISPATCH_MASK_REF) &&
-    (m & CAP_DISPATCH_MASK_VAL))
-    m |= CAP_DISPATCH_MASK_BOX;
+  if(may_lack)
+    combos_add_joins(out);
 
-  *out_mask = m;
-  return m != CAP_DISPATCH_MASK_NONE;
+  return CAP_DISPATCH_OK;
 }
 
-bool cap_dispatch_mask_eval(ast_t* recv, bool kept,
-  const cap_dispatch_ops_t* ops, cap_dispatch_frame_t* active,
-  uint8_t* out_mask, bool* out_cycle, bool* out_empty)
+static cap_dispatch_status_t dispatch_alias(ast_t* type,
+  cap_dispatch_pos_t pos, const cap_dispatch_ops_t* ops,
+  cap_dispatch_frame_t* active, cap_combos_t* out)
 {
-  *out_mask = CAP_DISPATCH_MASK_NONE;
-  *out_cycle = false;
-  *out_empty = false;
+  if(cap_dispatch_frame_active(active, type))
+    return CAP_DISPATCH_CYCLE;
 
-  if(recv == NULL)
-    return false;
+  cap_dispatch_memo_t* memo = (ops->memo_slot != NULL) ?
+    ops->memo_slot(pos, ops->ctx) : NULL;
+  const void* cached = NULL;
 
-  if((ops->step_ok != NULL) && !ops->step_ok(ops->ctx))
-    return false;
+  if((memo != NULL) && alias_memo_get(memo->aliases, type, &cached))
+  {
+    const cap_dispatch_result_t* result = (const cap_dispatch_result_t*)cached;
+    *out = result->combos;
+    return result->status;
+  }
 
-  if((active == NULL) && (ops->can_be_tuple != NULL) &&
-    ops->can_be_tuple(recv, ops->ctx))
-    return false;
+  ast_t* unfolded = typealias_unfold_nested(type);
 
-  switch(ast_id(recv))
+  if(unfolded == NULL)
+    return CAP_DISPATCH_UNKNOWN;
+
+  cap_dispatch_frame_t frame = { type, false, active };
+  size_t epoch_before = (ops->cycle_epoch != NULL) ?
+    ops->cycle_epoch(ops->ctx) : 0;
+  cap_dispatch_status_t status = cap_dispatch_combos(unfolded, pos, ops,
+    &frame, out);
+  ast_free_unattached(unfolded);
+  size_t epoch_after = (ops->cycle_epoch != NULL) ?
+    ops->cycle_epoch(ops->ctx) : 0;
+
+  if((memo != NULL) && !frame.hit_cycle && (status != CAP_DISPATCH_CYCLE) &&
+    (epoch_before != CAP_CYCLE_EPOCH_NO_MEMO) &&
+    (epoch_after == epoch_before))
+  {
+    cap_dispatch_result_t* result = POOL_ALLOC(cap_dispatch_result_t);
+    result->status = status;
+    result->combos = *out;
+    result->next = memo->results;
+    memo->results = result;
+    alias_memo_add(&memo->aliases, type, result);
+  }
+
+  return status;
+}
+
+cap_dispatch_status_t cap_dispatch_combos(ast_t* type, cap_dispatch_pos_t pos,
+  const cap_dispatch_ops_t* ops, cap_dispatch_frame_t* active,
+  cap_combos_t* out)
+{
+  memset(out, 0, sizeof(cap_combos_t));
+
+  if((type == NULL) || !dispatch_step(ops))
+    return CAP_DISPATCH_UNKNOWN;
+
+  switch(ast_id(type))
   {
     case TK_TUPLETYPE:
-      return false;
+      return CAP_DISPATCH_UNDEFINED;
 
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-    {
-      token_id c = ast_id(recv);
-      token_id e = ((c == TK_ISO) || (c == TK_TRN)) ?
-        ast_bare_cap_eph(recv) : TK_NONE;
-      *out_mask = cap_box_this_mask(c, e, kept);
-      return *out_mask != CAP_DISPATCH_MASK_NONE;
-    }
+    case TK_UNIONTYPE:
+      return dispatch_union(type, pos, ops, active, out);
+
+    case TK_ISECTTYPE:
+      return dispatch_isect(type, ops, active, out);
+
+    case TK_ARROW:
+      return dispatch_arrow(type, pos, ops, active, out);
+
+    case TK_TYPEALIASREF:
+      return dispatch_alias(type, pos, ops, active, out);
 
     case TK_DISPATCHTHIS:
     case TK_DISPATCHTHIS_KEPT:
     {
-      ast_t* inner = ast_child(recv);
+      uint8_t mask = CAP_DISPATCH_MASK_NONE;
+      cap_dispatch_status_t status = dispatch_recv_mask(ast_child(type),
+        ast_dispatch_this_kept(type), ops, active, &mask);
 
-      if((ops->can_be_tuple != NULL) && ops->can_be_tuple(inner, ops->ctx))
-        return false;
+      if((mask & CAP_DISPATCH_MASK_REF) != 0)
+        combos_add(out, concrete_pair_bit(TK_REF, TK_NONE));
 
-      return cap_dispatch_mask_eval(inner, ast_dispatch_this_kept(recv), ops,
-        active, out_mask, out_cycle, out_empty);
-    }
+      if((mask & CAP_DISPATCH_MASK_VAL) != 0)
+        combos_add(out, concrete_pair_bit(TK_VAL, TK_NONE));
 
-    case TK_TYPEALIASREF:
-    {
-      if(cap_dispatch_frame_active(active, recv))
-      {
-        *out_cycle = true;
-        return true;
-      }
+      if((mask & CAP_DISPATCH_MASK_BOX) != 0)
+        combos_add(out, concrete_pair_bit(TK_BOX, TK_NONE));
 
-      alias_memo_t** slot = (ops->memo_slot != NULL) ?
-        ops->memo_slot(kept, false, ops->ctx) : NULL;
-      const void* cached = NULL;
-
-      if((slot != NULL) && alias_memo_get(*slot, recv, &cached))
-        return cap_dispatch_memo_decode_mask(cached, out_mask, out_empty);
-
-      ast_t* unfolded = typealias_unfold_nested(recv);
-
-      if(unfolded == NULL)
-        return false;
-
-      cap_dispatch_frame_t frame = { recv, false, active };
-      size_t epoch_before = (ops->cycle_epoch != NULL) ?
-        ops->cycle_epoch(ops->ctx) : 0;
-      bool ok = cap_dispatch_mask_eval(unfolded, kept, ops, &frame, out_mask,
-        out_cycle, out_empty);
-      ast_free_unattached(unfolded);
-      size_t epoch_after = (ops->cycle_epoch != NULL) ?
-        ops->cycle_epoch(ops->ctx) : 0;
-
-      if(!frame.hit_cycle && !(*out_cycle) && (slot != NULL) &&
-        (epoch_before != CAP_CYCLE_EPOCH_NO_MEMO) &&
-        (epoch_after == epoch_before))
-      {
-        alias_memo_add(slot, recv,
-          cap_dispatch_memo_encode_mask(ok, *out_empty, *out_mask));
-      }
-
-      return ok;
-    }
-
-    case TK_UNIONTYPE:
-    {
-      if(ops->try_union_split != NULL)
-      {
-        bool handled = false;
-        bool ok = ops->try_union_split(recv, kept, active, out_mask, out_cycle,
-          out_empty, &handled, ops->ctx);
-
-        if(handled)
-          return ok;
-      }
-
-      uint8_t acc = CAP_DISPATCH_MASK_NONE;
-      bool has_member = false;
-      bool has_empty = false;
-
-      for(ast_t* child = ast_child(recv); child != NULL;
-        child = ast_sibling(child))
-      {
-        uint8_t cm = CAP_DISPATCH_MASK_NONE;
-        bool ccyc = false;
-        bool cempty = false;
-
-        if(!cap_dispatch_mask_eval(child, kept, ops, active, &cm, &ccyc,
-          &cempty))
-          return false;
-
-        if(ccyc)
-          continue;
-
-        if(cempty)
-        {
-          has_empty = true;
-          continue;
-        }
-
-        if(!has_member)
-        {
-          acc = cm;
-          has_member = true;
-        } else {
-          acc = cap_merge_this_masks(acc, cm);
-        }
-      }
-
-      if(has_member)
-      {
-        *out_mask = acc;
-        return acc != CAP_DISPATCH_MASK_NONE;
-      }
-
-      if(has_empty)
-      {
-        *out_empty = true;
-        return true;
-      }
-
-      *out_cycle = true;
-      return true;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      token_id acc_caps[CAP_SPLIT_MAX];
-      token_id acc_ephs[CAP_SPLIT_MAX];
-      int acc_count = 0;
-      bool can_be_union = false;
-
-      if(!cap_dispatch_isect_caps(recv, ops, active, acc_caps, acc_ephs,
-        &acc_count, out_cycle, out_empty, &can_be_union))
-        return false;
-
-      if(*out_cycle || *out_empty)
-        return true;
-
-      uint8_t m = CAP_DISPATCH_MASK_NONE;
-
-      for(int i = 0; i < acc_count; i++)
-        m |= cap_box_this_mask(acc_caps[i], acc_ephs[i], kept);
-
-      if(can_be_union && (m & CAP_DISPATCH_MASK_REF) &&
-        (m & CAP_DISPATCH_MASK_VAL))
-        m |= CAP_DISPATCH_MASK_BOX;
-
-      *out_mask = m;
-      return m != CAP_DISPATCH_MASK_NONE;
-    }
-
-    case TK_ARROW:
-    {
-      AST_GET_CHILDREN(recv, left, right);
-
-      if((ast_arrow_view_ctx(recv) == NULL) && arrow_end_may_be_union(recv))
-      {
-        ast_t* owned[64];
-        cap_dispatch_frame_t r_frames[64];
-        int owned_count = 0;
-        int frame_count = 0;
-        ast_t* work_right = right;
-        cap_dispatch_frame_t* next_active = active;
-        bool right_cycle = false;
-        bool right_fail = false;
-
-        while(ast_id(work_right) == TK_TYPEALIASREF)
-        {
-          if(cap_dispatch_frame_active(next_active, work_right))
-          {
-            right_cycle = true;
-            break;
-          }
-
-          if((frame_count >= 64) ||
-            ((ops->step_ok != NULL) && !ops->step_ok(ops->ctx)))
-          {
-            right_fail = true;
-            break;
-          }
-
-          ast_t* next = typealias_unfold_nested(work_right);
-
-          if(next == NULL)
-            break;
-
-          r_frames[frame_count].ref = work_right;
-          r_frames[frame_count].hit_cycle = false;
-          r_frames[frame_count].prev = next_active;
-          next_active = &r_frames[frame_count++];
-          owned[owned_count++] = next;
-          work_right = next;
-        }
-
-        if(right_cycle || right_fail)
-        {
-          for(int u = owned_count - 1; u >= 0; u--)
-            ast_free_unattached(owned[u]);
-
-          if(right_cycle)
-          {
-            *out_cycle = true;
-            return true;
-          }
-
-          return false;
-        }
-
-        if((ast_id(work_right) == TK_UNIONTYPE) ||
-          (ast_id(work_right) == TK_ARROW))
-        {
-          bool ok = cap_dispatch_arrow_left_mask(recv, work_right, NULL, kept,
-            ops, active, next_active, out_mask, out_cycle, out_empty);
-
-          for(int u = owned_count - 1; u >= 0; u--)
-            ast_free_unattached(owned[u]);
-
-          return ok;
-        }
-
-        for(int u = owned_count - 1; u >= 0; u--)
-          ast_free_unattached(owned[u]);
-      }
-
-      token_id l_caps[CAP_SPLIT_MAX];
-      token_id l_ephs[CAP_SPLIT_MAX];
-      int l_count = 0;
-
-      if(!ops->leaf_caps(recv, l_caps, l_ephs, &l_count, ops->ctx) ||
-        (l_count == 0))
-        return false;
-
-      uint8_t m = CAP_DISPATCH_MASK_NONE;
-
-      for(int i = 0; i < l_count; i++)
-        m |= cap_box_this_mask(l_caps[i], l_ephs[i], kept);
-
-      if((m & CAP_DISPATCH_MASK_REF) && (m & CAP_DISPATCH_MASK_VAL) &&
-        cap_type_can_be_union(recv, ops->tp_can_be_union, ops->step_ok,
-          ops->ctx))
-        m |= CAP_DISPATCH_MASK_BOX;
-
-      *out_mask = m;
-      return m != CAP_DISPATCH_MASK_NONE;
+      return status;
     }
 
     default:
     {
-      if((ast_id(recv) == TK_NOMINAL) && is_bare_nominal(recv))
-      {
-        *out_mask = CAP_DISPATCH_MASK_VAL;
-        return true;
-      }
+      token_id cap, eph;
 
-      token_id l_caps[CAP_SPLIT_MAX];
-      token_id l_ephs[CAP_SPLIT_MAX];
-      int l_count = 0;
+      if(!extract_concrete_single_cap(type, &cap, &eph))
+        return dispatch_leaf(type, ops, out);
 
-      if(!ops->leaf_caps(recv, l_caps, l_ephs, &l_count, ops->ctx) ||
-        (l_count == 0))
-        return false;
-
-      uint8_t m = CAP_DISPATCH_MASK_NONE;
-
-      for(int i = 0; i < l_count; i++)
-        m |= cap_box_this_mask(l_caps[i], l_ephs[i], kept);
-
-      if((ast_id(recv) == TK_TYPEPARAMREF) &&
-        (m & CAP_DISPATCH_MASK_REF) && (m & CAP_DISPATCH_MASK_VAL) &&
-        (ops->tp_can_be_union != NULL) && ops->tp_can_be_union(recv, ops->ctx))
-        m |= CAP_DISPATCH_MASK_BOX;
-
-      *out_mask = m;
-      return m != CAP_DISPATCH_MASK_NONE;
+      cap_pairs_t pair = concrete_pair_bit(cap, eph);
+      combos_add(out, pair);
+      return (pair != 0) ? CAP_DISPATCH_OK : CAP_DISPATCH_UNKNOWN;
     }
   }
+}
+
+cap_dispatch_status_t cap_dispatch_mask_eval(ast_t* recv, bool kept,
+  const cap_dispatch_ops_t* ops, uint8_t* out_mask)
+{
+  return dispatch_recv_mask(recv, kept, ops, NULL, out_mask);
+}
+
+static cap_dispatch_memo_t* concrete_memo_slot(cap_dispatch_pos_t pos,
+  void* ctx)
+{
+  return &((cap_dispatch_memo_t*)ctx)[pos];
+}
+
+// Evaluates `type` without type arguments or the capability of `this`. A type
+// parameter or `this` in it is CAP_DISPATCH_UNKNOWN.
+static cap_dispatch_status_t dispatch_concrete(ast_t* type, cap_combos_t* out)
+{
+  cap_dispatch_memo_t memo[CAP_DISPATCH_POS_COUNT];
+  memset(memo, 0, sizeof(memo));
+  cap_dispatch_ops_t ops;
+  memset(&ops, 0, sizeof(ops));
+  ops.memo_slot = concrete_memo_slot;
+  ops.ctx = memo;
+  cap_dispatch_status_t status = cap_dispatch_combos(type,
+    CAP_DISPATCH_POS_TOP, &ops, NULL, out);
+
+  for(int i = 0; i < CAP_DISPATCH_POS_COUNT; i++)
+    cap_dispatch_memo_free(&memo[i]);
+
+  return status;
+}
+
+dispatch_this_t cap_dispatch_this(ast_t* type, bool kept)
+{
+  cap_combos_t combos;
+
+  switch(dispatch_concrete(type, &combos))
+  {
+    case CAP_DISPATCH_OK:
+      switch(cap_dispatch_mask_single(combos_this_mask(&combos, kept)))
+      {
+        case TK_REF: return DISPATCH_THIS_REF;
+        case TK_VAL: return DISPATCH_THIS_VAL;
+        case TK_BOX: return DISPATCH_THIS_BOX;
+        default: return DISPATCH_THIS_OPEN;
+      }
+
+    case CAP_DISPATCH_UNKNOWN:
+    case CAP_DISPATCH_UNREADABLE:
+      return DISPATCH_THIS_OPEN;
+
+    case CAP_DISPATCH_CYCLE:
+    case CAP_DISPATCH_EMPTY:
+    case CAP_DISPATCH_UNDEFINED:
+      return DISPATCH_THIS_UNDEFINED;
+  }
+
+  return DISPATCH_THIS_OPEN;
+}
+
+bool cap_dispatch_is_all_tag(ast_t* type)
+{
+  cap_combos_t combos;
+  return (dispatch_concrete(type, &combos) == CAP_DISPATCH_OK) &&
+    (combos_all_pairs(&combos) == concrete_pair_bit(TK_TAG, TK_NONE));
 }
 
 static token_id cap_dispatch_eph(ast_t* type, token_id* eph, bool* is_tuple);

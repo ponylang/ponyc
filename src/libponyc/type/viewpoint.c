@@ -5639,10 +5639,8 @@ typedef struct possible_caps_cache_t
   // Indexed by [with_mods ? 1 : 0][own_slot][enc_slot], where each slot is:
   // 0 = initial_this_cap, 1 = TK_REF, 2 = TK_VAL, 3 = TK_BOX.
   alias_memo_t* slots[2][4][4];
-  // Indexed by [kept ? 1 : 0][own_slot][enc_slot] for cap_dispatch_mask_eval.
-  alias_memo_t* dispatch_slots[2][4][4];
-  // Indexed by [own_slot][enc_slot] for intersection member caps in dispatch.
-  alias_memo_t* isect_slots[4][4];
+  // Indexed by [position][own_slot][enc_slot] for cap_dispatch_mask_eval.
+  cap_dispatch_memo_t dispatch_slots[CAP_DISPATCH_POS_COUNT][4][4];
 } possible_caps_cache_t;
 
 static void possible_caps_cache_free(possible_caps_cache_t* cache)
@@ -5658,26 +5656,25 @@ static void possible_caps_cache_free(possible_caps_cache_t* cache)
       {
         if(cache->slots[m][o][e] != NULL)
           alias_memo_free(cache->slots[m][o][e]);
-
-        if(cache->dispatch_slots[m][o][e] != NULL)
-          alias_memo_free(cache->dispatch_slots[m][o][e]);
       }
 
-      if(cache->isect_slots[o][e] != NULL)
-        alias_memo_free(cache->isect_slots[o][e]);
+      for(int p = 0; p < CAP_DISPATCH_POS_COUNT; p++)
+        cap_dispatch_memo_free(&cache->dispatch_slots[p][o][e]);
     }
   }
 }
 
-static bool arrow_possible_caps(ast_t* arrow, this_caps_t this_caps,
-  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
-  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt);
+static cap_dispatch_status_t arrow_possible_caps(ast_t* arrow,
+  this_caps_t this_caps, const cap_member_t* start, bool with_mods,
+  possible_caps_mode_t mode, const viewpoint_case_t* vcase, token_id* caps,
+  token_id* ephs, int* count, int* split_budget,
+  possible_caps_cache_t* cache, pass_opt_t* opt);
 
-static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
-  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
-  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt);
+static cap_dispatch_status_t possible_caps_rec(ast_t* type,
+  this_caps_t this_caps, const cap_member_t* start, bool with_mods,
+  possible_caps_mode_t mode, const viewpoint_case_t* vcase, token_id* caps,
+  token_id* ephs, int* count, int* split_budget,
+  possible_caps_cache_t* cache, pass_opt_t* opt);
 
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
   const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
@@ -5689,8 +5686,9 @@ static bool typeparam_can_be_union(ast_t* ref, possible_caps_mode_t mode);
 static ast_t* dispatch_this_identity_origin(ast_t* norm, bool kept,
   possible_caps_mode_t mode, pass_opt_t* opt);
 
-static bool dispatch_this_possible_caps_mask_top(ast_t* recv, bool kept,
-  possible_caps_mode_t mode, uint8_t* out_mask, pass_opt_t* opt);
+static cap_dispatch_status_t dispatch_this_possible_caps_mask_top(
+  ast_t* recv, bool kept, possible_caps_mode_t mode, uint8_t* out_mask,
+  pass_opt_t* opt);
 
 static ast_t* type_with_declared_refs(ast_t* type);
 
@@ -6003,8 +6001,8 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
     bool kept = ast_dispatch_this_kept(arrow);
 
     if(!viewpoint_origin_simplify_unsatisfiable(ast_child(arrow), opt) &&
-      dispatch_this_possible_caps_mask_top(ast_child(arrow), kept,
-      POSSIBLE_CAPS_EXACT, &mask, opt))
+      (dispatch_this_possible_caps_mask_top(ast_child(arrow), kept,
+      POSSIBLE_CAPS_EXACT, &mask, opt) == CAP_DISPATCH_OK))
     {
       token_id single = cap_dispatch_mask_single(mask);
 
@@ -7575,7 +7573,9 @@ static capset_t ref_caps_given(ast_t* ref, ast_t* other, capset_t given);
 static capset_t member_caps(ast_t* ref, cap_member_t member);
 static bool same_root(ast_t* a, ast_t* b);
 
-static void probe_node_with_bounded(ast_t* cur_recv, bool kept, ast_t* ref,
+// Adds to `acc` each capability that `this` can have in a call on `cur_recv`.
+// Returns false if they aren't all known.
+static bool probe_node_with_bounded(ast_t* cur_recv, bool kept, ast_t* ref,
   cap_member_t member, ast_t* const* bounded, int b_idx, int b_count,
   uint8_t* acc, pass_opt_t* opt)
 {
@@ -7584,10 +7584,11 @@ static void probe_node_with_bounded(ast_t* cur_recv, bool kept, ast_t* ref,
     uint8_t m = CAP_DISPATCH_MASK_NONE;
 
     if(dispatch_this_possible_caps_mask_top(cur_recv, kept,
-      POSSIBLE_CAPS_EXACT, &m, opt))
-      *acc |= m;
+      POSSIBLE_CAPS_EXACT, &m, opt) == CAP_DISPATCH_UNKNOWN)
+      return false;
 
-    return;
+    *acc |= m;
+    return true;
   }
 
   ast_t* bref = bounded[b_idx];
@@ -7602,10 +7603,15 @@ static void probe_node_with_bounded(ast_t* cur_recv, bool kept, ast_t* ref,
     ast_t* next_recv = viewpoint_replace(cur_recv, bref, l_tp, true, false,
       opt);
     ast_free_unattached(l_tp);
-    probe_node_with_bounded(next_recv, kept, ref, member, bounded, b_idx + 1,
-      b_count, acc, opt);
+    bool ok = probe_node_with_bounded(next_recv, kept, ref, member, bounded,
+      b_idx + 1, b_count, acc, opt);
     ast_free_unattached(next_recv);
+
+    if(!ok)
+      return false;
   }
+
+  return true;
 }
 
 static void probe_dispatch_masks(ast_t* ref, astlist_t* later_refs,
@@ -7690,10 +7696,17 @@ static void probe_dispatch_masks(ast_t* ref, astlist_t* later_refs,
 
       ast_t* work_recv = viewpoint_replace(recv, ref, r_tp, true, false, opt);
       uint8_t acc = CAP_DISPATCH_MASK_NONE;
-      probe_node_with_bounded(work_recv, kept, ref, members[i], bounded, 0,
-        b_count, &acc, opt);
+      bool ok = probe_node_with_bounded(work_recv, kept, ref, members[i],
+        bounded, 0, b_count, &acc, opt);
       masks[i][k] = acc;
       ast_free_unattached(work_recv);
+
+      if(!ok)
+      {
+        *probe_overflow = true;
+        ast_free_unattached(r_tp);
+        return;
+      }
     }
 
     ast_free_unattached(r_tp);
@@ -9989,7 +10002,7 @@ static ast_t* viewpoint_simplify_in_type_impl(ast_t* type, bool defer_arrow,
       uint8_t mask = CAP_DISPATCH_MASK_NONE;
 
       if(dispatch_this_possible_caps_mask_top(ast_child(cur), kept,
-        POSSIBLE_CAPS_EXACT, &mask, opt))
+        POSSIBLE_CAPS_EXACT, &mask, opt) == CAP_DISPATCH_OK)
       {
         token_id single = cap_dispatch_mask_single(mask);
 
@@ -10265,11 +10278,41 @@ static ast_t* arrow_without_outer_mods(ast_t* arrow, bool with_mods)
   return copy;
 }
 
-static bool arrow_possible_caps_split_this(ast_t* arrow, this_caps_t this_caps,
-  this_binding_t binding, const cap_member_t* start, bool with_mods,
-  possible_caps_mode_t mode, const viewpoint_case_t* vcase, token_id* caps,
-  token_id* ephs, int* count, int* split_budget, possible_caps_cache_t* cache,
-  pass_opt_t* opt)
+// The status of a type that has either of two alternatives. Each alternative
+// that is OK has already added its capabilities to a shared list. One that is
+// CYCLE or EMPTY has none, so CAP_DISPATCH_CYCLE is the status to start from.
+// With POSSIBLE_CAPS_SKIP_UNREADABLE, an unreadable one is ignored if the other
+// is OK or EMPTY. Any other two that differ give CAP_DISPATCH_UNKNOWN: an
+// unreadable alternative can be a false one, or one of several that occur.
+static cap_dispatch_status_t either_alternative(cap_dispatch_status_t a,
+  cap_dispatch_status_t b, possible_caps_mode_t mode)
+{
+  if((a == b) || (b == CAP_DISPATCH_CYCLE))
+    return a;
+
+  if(a == CAP_DISPATCH_CYCLE)
+    return b;
+
+  if(mode == POSSIBLE_CAPS_SKIP_UNREADABLE)
+  {
+    if((a == CAP_DISPATCH_UNREADABLE) && (b <= CAP_DISPATCH_EMPTY))
+      return b;
+
+    if((b == CAP_DISPATCH_UNREADABLE) && (a <= CAP_DISPATCH_EMPTY))
+      return a;
+  }
+
+  if(a == CAP_DISPATCH_EMPTY)
+    return b;
+
+  return (b == CAP_DISPATCH_EMPTY) ? a : CAP_DISPATCH_UNKNOWN;
+}
+
+static cap_dispatch_status_t arrow_possible_caps_split_this(ast_t* arrow,
+  this_caps_t this_caps, this_binding_t binding, const cap_member_t* start,
+  bool with_mods, possible_caps_mode_t mode, const viewpoint_case_t* vcase,
+  token_id* caps, token_id* ephs, int* count, int* split_budget,
+  possible_caps_cache_t* cache, pass_opt_t* opt)
 {
   token_id split_caps[3];
   int split_count = 0;
@@ -10281,20 +10324,25 @@ static bool arrow_possible_caps_split_this(ast_t* arrow, this_caps_t this_caps,
   split_caps[split_count++] = TK_VAL;
   split_caps[split_count++] = TK_BOX;
 
+  cap_dispatch_status_t status = CAP_DISPATCH_CYCLE;
+
   for(int i = 0; i < split_count; i++)
   {
     this_caps_t next_caps = this_caps;
     next_caps.cap[binding] = split_caps[i];
 
-    if(!arrow_possible_caps(arrow, next_caps, start, with_mods, mode,
-      vcase, caps, ephs, count, split_budget, cache, opt))
-      return false;
+    status = either_alternative(status, arrow_possible_caps(arrow, next_caps,
+      start, with_mods, mode, vcase, caps, ephs, count, split_budget, cache,
+      opt), mode);
+
+    if(status == CAP_DISPATCH_UNKNOWN)
+      break;
   }
 
-  return true;
+  return status;
 }
 
-static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
+static cap_dispatch_status_t arrow_possible_caps_split_typeparams(ast_t* arrow,
   this_caps_t this_caps, bool with_mods, possible_caps_mode_t mode,
   token_id* caps, token_id* ephs, int* count, int* split_budget,
   possible_caps_cache_t* cache, bool* handled, pass_opt_t* opt)
@@ -10302,7 +10350,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
   *handled = false;
 
   if(*split_budget <= 0)
-    return false;
+    return CAP_DISPATCH_UNKNOWN;
 
   AST_GET_CHILDREN(arrow, left, right);
   bool has_ctx = ast_arrow_view_ctx(arrow) != NULL;
@@ -10310,7 +10358,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
   if(!has_ctx &&
     (token_is_simple_non_this(left) || (ast_id(left) == TK_THISTYPE) ||
     token_is_simple_non_this(right) || (ast_id(right) == TK_THISTYPE)))
-    return false;
+    return CAP_DISPATCH_UNKNOWN;
 
   astlist_t* l_refs = NULL;
   astlist_t* owned = NULL;
@@ -10321,7 +10369,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
   if((l_refs == NULL) && !has_ctx)
   {
     free_owned_asts(owned);
-    return false;
+    return CAP_DISPATCH_UNKNOWN;
   }
 
   astlist_t* r_refs = NULL;
@@ -10346,7 +10394,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
     astlist_free(r_refs);
     astlist_free(ctx_refs);
     free_owned_asts(owned);
-    return false;
+    return CAP_DISPATCH_UNKNOWN;
   }
 
   astlist_t* all_refs = NULL;
@@ -10360,7 +10408,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
   for(astlist_t* p = ctx_refs; p != NULL; p = astlist_next(p))
     ref_list_add_narrowest(&all_refs, astlist_data(p));
 
-  bool ok = false;
+  cap_dispatch_status_t status = CAP_DISPATCH_UNKNOWN;
   bool arrow_has_dispatch = type_contains_dispatch_this(arrow);
   astlist_t* visited_seeds = NULL;
 
@@ -10377,8 +10425,8 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
       continue;
 
     pair_split_t s = {
-      NULL, NULL, NULL, true, arrow_has_dispatch, (size_t)*split_budget, 0,
-      false, NULL, opt, NULL, NULL
+      NULL, NULL, NULL, true, arrow_has_dispatch, (size_t)*split_budget,
+      0, false, NULL, opt, NULL, NULL
     };
     s.refs = astlist_push(NULL, seed_ref);
     add_linked(&s, all_refs);
@@ -10450,7 +10498,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
         ast_free_unattached(work_arrow);
 
       *handled = true;
-      ok = true;
+      status = CAP_DISPATCH_OK;
       break;
     }
 
@@ -10479,7 +10527,7 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
     }
 
     *handled = true;
-    ok = true;
+    status = CAP_DISPATCH_CYCLE;
     bool has_temp_defs = ast_data(s.r_a) != NULL;
     possible_caps_cache_t local_cache;
     possible_caps_cache_t* use_cache = cache;
@@ -10492,13 +10540,15 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
       use_cache = &local_cache;
     }
 
-    for(ast_t* one = ast_child(s.r_a); ok && (one != NULL);
+    for(ast_t* one = ast_child(s.r_a);
+      (status != CAP_DISPATCH_UNKNOWN) && (one != NULL);
       one = ast_sibling(one))
     {
       // Outer mods were already removed on work_arrow when !with_mods; keep
       // any inner arrow's own mods active.
-      ok = possible_caps_rec(one, this_caps, NULL, true, mode, NULL,
-        caps, ephs, count, split_budget, use_cache, opt);
+      status = either_alternative(status, possible_caps_rec(one, this_caps,
+        NULL, true, mode, NULL, caps, ephs, count, split_budget, use_cache,
+        opt), mode);
     }
 
     if(has_temp_defs)
@@ -10516,13 +10566,14 @@ static bool arrow_possible_caps_split_typeparams(ast_t* arrow,
   astlist_free(r_refs);
   astlist_free(ctx_refs);
   free_owned_asts(owned);
-  return ok;
+  return status;
 }
 
-static bool arrow_possible_caps(ast_t* arrow, this_caps_t this_caps,
-  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
-  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt)
+static cap_dispatch_status_t arrow_possible_caps(ast_t* arrow,
+  this_caps_t this_caps, const cap_member_t* start, bool with_mods,
+  possible_caps_mode_t mode, const viewpoint_case_t* vcase, token_id* caps,
+  token_id* ephs, int* count, int* split_budget,
+  possible_caps_cache_t* cache, pass_opt_t* opt)
 {
   AST_GET_CHILDREN(arrow, left, right);
 
@@ -10621,10 +10672,10 @@ static bool arrow_possible_caps(ast_t* arrow, this_caps_t this_caps,
       {
         // Outer mods were already removed on work_arrow when !with_mods;
         // keep any inner arrow's own mods active.
-        bool ok = possible_caps_rec(inst, this_caps, NULL, true, mode, NULL,
-          caps, ephs, count, split_budget, cache, opt);
+        cap_dispatch_status_t status = possible_caps_rec(inst, this_caps,
+          NULL, true, mode, NULL, caps, ephs, count, split_budget, cache, opt);
         ast_free_unattached(inst);
-        return ok;
+        return status;
       }
 
       ast_free_unattached(inst);
@@ -10635,11 +10686,12 @@ static bool arrow_possible_caps(ast_t* arrow, this_caps_t this_caps,
     ((mode == POSSIBLE_CAPS_EXACT) || (mode == POSSIBLE_CAPS_SKIP_UNREADABLE)))
   {
     bool handled = false;
-    bool ok = arrow_possible_caps_split_typeparams(arrow, this_caps, with_mods,
-      mode, caps, ephs, count, split_budget, cache, &handled, opt);
+    cap_dispatch_status_t status = arrow_possible_caps_split_typeparams(arrow,
+      this_caps, with_mods, mode, caps, ephs, count, split_budget, cache,
+      &handled, opt);
 
     if(handled)
-      return ok;
+      return status;
   }
 
   token_id l_caps[CAP_SPLIT_MAX];
@@ -10649,11 +10701,13 @@ static bool arrow_possible_caps(ast_t* arrow, this_caps_t this_caps,
   int l_count = 0;
   int r_count = 0;
 
-  if(!possible_caps_rec(left, this_caps, NULL, true, mode, vcase,
-      l_caps, l_ephs, &l_count, split_budget, cache, opt) ||
-    !possible_caps_rec(right, this_caps, start, true, mode, vcase,
-      r_caps, r_ephs, &r_count, split_budget, cache, opt))
-    return false;
+  cap_dispatch_status_t l_status = possible_caps_rec(left, this_caps, NULL,
+    true, mode, vcase, l_caps, l_ephs, &l_count, split_budget, cache, opt);
+  cap_dispatch_status_t r_status = possible_caps_rec(right, this_caps, start,
+    true, mode, vcase, r_caps, r_ephs, &r_count, split_budget, cache, opt);
+
+  if((l_status != CAP_DISPATCH_OK) || (r_status != CAP_DISPATCH_OK))
+    return (l_status > r_status) ? l_status : r_status;
 
   viewpoint_downgrade_t downgrade = VIEWPOINT_DOWNGRADE_NEVER;
 
@@ -10689,9 +10743,22 @@ static bool arrow_possible_caps(ast_t* arrow, this_caps_t this_caps,
     downgrade = downgrade_in_case(d, arrow, vcase, opt);
   }
 
-  return combine_arrow_caps(arrow, downgrade, l_caps, l_ephs, l_count,
+  if(combine_arrow_caps(arrow, downgrade, l_caps, l_ephs, l_count,
     r_caps, r_ephs, r_count, with_mods,
-    mode == POSSIBLE_CAPS_SKIP_UNREADABLE, caps, ephs, count);
+    mode == POSSIBLE_CAPS_SKIP_UNREADABLE, caps, ephs, count))
+    return CAP_DISPATCH_OK;
+
+  // The list can include a tag that doesn't occur, so the view is only known to
+  // be unreadable if there is nothing else in it.
+  for(int i = 0; i < l_count; i++)
+  {
+    cap_aliasing(&l_caps[i], &l_ephs[i]);
+
+    if(l_caps[i] != TK_TAG)
+      return CAP_DISPATCH_UNKNOWN;
+  }
+
+  return CAP_DISPATCH_UNREADABLE;
 }
 
 static bool has_direct_synthesized_guard(ast_t* def)
@@ -11422,7 +11489,7 @@ bool type_has_open_ref(ast_t* type, bool with_this)
 }
 
 #define CAP_MEMO_BIT_OK ((uintptr_t)1 << 0)
-#define CAP_MEMO_BIT_FAIL ((uintptr_t)1 << 1)
+#define CAP_MEMO_ACTIVE ((uintptr_t)1 << 1)
 #define CAP_MEMO_PAIR_SHIFT 2
 
 static int cap_token_index(token_id cap)
@@ -11519,7 +11586,6 @@ static void possible_caps_cache_init_slots(possible_caps_cache_t* cache)
   {
     memset(cache->slots, 0, sizeof(cache->slots));
     memset(cache->dispatch_slots, 0, sizeof(cache->dispatch_slots));
-    memset(cache->isect_slots, 0, sizeof(cache->isect_slots));
     cache->used = true;
   }
 }
@@ -11542,8 +11608,8 @@ static alias_memo_t** possible_caps_cache_slot(possible_caps_cache_t* cache,
   return &cache->slots[with_mods ? 1 : 0][own_slot][enc_slot];
 }
 
-static alias_memo_t** dispatch_this_cache_slot(possible_caps_cache_t* cache,
-  this_caps_t this_caps, bool kept)
+static cap_dispatch_memo_t* dispatch_this_cache_slot(
+  possible_caps_cache_t* cache, this_caps_t this_caps, cap_dispatch_pos_t pos)
 {
   if(cache == NULL)
     return NULL;
@@ -11557,25 +11623,7 @@ static alias_memo_t** dispatch_this_cache_slot(possible_caps_cache_t* cache,
     return NULL;
 
   possible_caps_cache_init_slots(cache);
-  return &cache->dispatch_slots[kept ? 1 : 0][own_slot][enc_slot];
-}
-
-static alias_memo_t** isect_cache_slot(possible_caps_cache_t* cache,
-  this_caps_t this_caps)
-{
-  if(cache == NULL)
-    return NULL;
-
-  int own_slot = possible_caps_this_slot(this_caps.cap[THIS_BINDING_OWN],
-    cache->initial_this_cap);
-  int enc_slot = possible_caps_this_slot(
-    this_caps.cap[THIS_BINDING_ENCLOSING], cache->initial_this_cap);
-
-  if((own_slot < 0) || (enc_slot < 0))
-    return NULL;
-
-  possible_caps_cache_init_slots(cache);
-  return &cache->isect_slots[own_slot][enc_slot];
+  return &cache->dispatch_slots[pos][own_slot][enc_slot];
 }
 
 bool viewpoint_typeparam_can_be_union(ast_t* ref, bool declared_only)
@@ -11655,18 +11703,20 @@ typedef struct vp_dispatch_ctx_t
   pass_opt_t* opt;
 } vp_dispatch_ctx_t;
 
-static bool vp_dispatch_leaf_caps(ast_t* node, token_id* caps, token_id* ephs,
-  int* count, void* ctx)
+static cap_dispatch_status_t vp_dispatch_leaf_caps(ast_t* node, token_id* caps,
+  token_id* ephs, int* count, void* ctx)
 {
   vp_dispatch_ctx_t* vp = (vp_dispatch_ctx_t*)ctx;
+  cap_dispatch_status_t status = possible_caps_rec(node, vp->this_caps, NULL,
+    true, vp->mode, vp->vcase, caps, ephs, count, vp->split_budget, vp->cache,
+    vp->opt);
 
-  if((ast_id(node) == TK_NOMINAL) && !is_bare_nominal(node) &&
-    !cap_series_ends_in_view(node) && !is_cap_set(type_cap(node)) &&
-    (type_cap(node) != TK_NONE))
-    return add_cap_pair(type_cap(node), type_eph(node), caps, ephs, count);
+  // An empty list can mean that every capability was unreadable and left out.
+  if((status == CAP_DISPATCH_OK) && (*count == 0) &&
+    (vp->mode == POSSIBLE_CAPS_SKIP_UNREADABLE))
+    return CAP_DISPATCH_UNREADABLE;
 
-  return possible_caps_rec(node, vp->this_caps, NULL, true, vp->mode,
-    vp->vcase, caps, ephs, count, vp->split_budget, vp->cache, vp->opt);
+  return status;
 }
 
 static bool vp_dispatch_tp_can_be_union(ast_t* ref, void* ctx)
@@ -11681,23 +11731,16 @@ static bool vp_dispatch_can_be_tuple(ast_t* recv, void* ctx)
   return type_can_be_tuple(recv, vp->opt);
 }
 
-static alias_memo_t** vp_dispatch_memo_slot(bool kept, bool is_isect,
+static cap_dispatch_memo_t* vp_dispatch_memo_slot(cap_dispatch_pos_t pos,
   void* ctx)
 {
   vp_dispatch_ctx_t* vp = (vp_dispatch_ctx_t*)ctx;
-
-  if(vp->vcase != NULL)
-    return NULL;
-
-  if(is_isect)
-    return isect_cache_slot(vp->cache, vp->this_caps);
-
-  return dispatch_this_cache_slot(vp->cache, vp->this_caps, kept);
+  return dispatch_this_cache_slot(vp->cache, vp->this_caps, pos);
 }
 
-static bool vp_dispatch_try_union_split(ast_t* union_node, bool kept,
-  cap_dispatch_frame_t* active, uint8_t* out_mask, bool* out_cycle,
-  bool* out_empty, bool* out_handled, void* ctx);
+static bool vp_dispatch_try_union_split(ast_t* union_node,
+  cap_dispatch_pos_t pos, cap_dispatch_frame_t* active,
+  cap_dispatch_status_t* status, cap_combos_t* out, void* ctx);
 
 static cap_dispatch_ops_t vp_dispatch_ops(vp_dispatch_ctx_t* vp)
 {
@@ -11708,22 +11751,42 @@ static cap_dispatch_ops_t vp_dispatch_ops(vp_dispatch_ctx_t* vp)
     vp_dispatch_try_union_split,
     vp_dispatch_memo_slot,
     NULL,
+
+    // No cycle can be found below vp_dispatch_leaf_caps. A cycle of aliases goes
+    // through a type argument, and type arguments aren't evaluated.
     NULL,
     vp->mode == POSSIBLE_CAPS_SKIP_UNREADABLE,
+    true,
     vp
   };
   return ops;
 }
 
-static bool vp_dispatch_try_union_split(ast_t* union_node, bool kept,
-  cap_dispatch_frame_t* active, uint8_t* out_mask, bool* out_cycle,
-  bool* out_empty, bool* out_handled, void* ctx)
+// Evaluates one alternative of a union, and adds what it found to `status` and
+// `out`.
+static void vp_dispatch_alternative(ast_t* union_node, cap_dispatch_pos_t pos,
+  cap_dispatch_frame_t* active, vp_dispatch_ctx_t* vp,
+  cap_dispatch_status_t* status, cap_combos_t* out)
+{
+  cap_dispatch_ops_t ops = vp_dispatch_ops(vp);
+  cap_combos_t combos;
+  cap_dispatch_status_t s = cap_dispatch_combos(union_node, pos, &ops, active,
+    &combos);
+
+  if(s == CAP_DISPATCH_OK)
+    cap_combos_merge(out, &combos);
+
+  *status = either_alternative(*status, s, vp->mode);
+}
+
+static bool vp_dispatch_try_union_split(ast_t* union_node,
+  cap_dispatch_pos_t pos, cap_dispatch_frame_t* active,
+  cap_dispatch_status_t* status, cap_combos_t* out, void* ctx)
 {
   vp_dispatch_ctx_t* vp = (vp_dispatch_ctx_t*)ctx;
-  *out_handled = false;
-
-  uint8_t next_no_this = vp->no_this_mask;
+  vp_dispatch_ctx_t sub_vp = *vp;
   uint8_t want_this = 0;
+  *status = CAP_DISPATCH_CYCLE;
 
   if((vp->this_caps.cap[THIS_BINDING_OWN] == TK_CAP_READ) &&
     ((vp->no_this_mask & THIS_MASK_OWN) == 0))
@@ -11738,183 +11801,86 @@ static bool vp_dispatch_try_union_split(ast_t* union_node, bool kept,
     alias_memo_t* seen = NULL;
     uint8_t tmask = type_contains_thistype_seen(union_node, want_this, &seen);
     alias_memo_free(seen);
-    next_no_this |= (uint8_t)(want_this & ~tmask);
+    sub_vp.no_this_mask |= (uint8_t)(want_this & ~tmask);
 
     for(int b = 0; b < THIS_BINDING_COUNT; b++)
     {
       uint8_t bit = (b == THIS_BINDING_OWN) ?
         THIS_MASK_OWN : THIS_MASK_ENCLOSING;
 
-      if(((tmask & bit) != 0) && (vp->this_caps.cap[b] == TK_CAP_READ))
+      if(((tmask & bit) == 0) || (vp->this_caps.cap[b] != TK_CAP_READ))
+        continue;
+
+      bool enc = (b == THIS_BINDING_ENCLOSING);
+      bool skip_ref = (vp->mode != POSSIBLE_CAPS_DECLARED) &&
+        (vp->mode != POSSIBLE_CAPS_WRITTEN) &&
+        !viewpoint_this_binding_can_be_ref(enc, vp->opt);
+      static const token_id tcaps[3] = { TK_REF, TK_VAL, TK_BOX };
+
+      for(int i = 0; i < 3; i++)
       {
-        bool enc = (b == THIS_BINDING_ENCLOSING);
-        bool skip_ref = (vp->mode != POSSIBLE_CAPS_DECLARED) &&
-          (vp->mode != POSSIBLE_CAPS_WRITTEN) &&
-          !viewpoint_this_binding_can_be_ref(enc, vp->opt);
-        static const token_id tcaps[3] = { TK_REF, TK_VAL, TK_BOX };
-        uint8_t combined = CAP_DISPATCH_MASK_NONE;
-        bool any_valid = false;
-        bool any_empty = false;
-        bool any_cyc = false;
+        if(skip_ref && (tcaps[i] == TK_REF))
+          continue;
 
-        for(int i = 0; i < 3; i++)
-        {
-          if(skip_ref && (tcaps[i] == TK_REF))
-            continue;
+        sub_vp.this_caps.cap[b] = tcaps[i];
+        vp_dispatch_alternative(union_node, pos, active, &sub_vp, status, out);
 
-          vp_dispatch_ctx_t sub_vp = *vp;
-          sub_vp.this_caps.cap[b] = tcaps[i];
-          sub_vp.no_this_mask = next_no_this;
-          cap_dispatch_ops_t sub_ops = vp_dispatch_ops(&sub_vp);
-          uint8_t bm = CAP_DISPATCH_MASK_NONE;
-          bool bcyc = false;
-          bool bempty = false;
-
-          if(!cap_dispatch_mask_eval(union_node, kept, &sub_ops, active, &bm,
-            &bcyc, &bempty))
-          {
-            if(vp->mode == POSSIBLE_CAPS_SKIP_UNREADABLE)
-              continue;
-
-            *out_handled = true;
-            return false;
-          }
-
-          if(bcyc)
-          {
-            any_cyc = true;
-          } else if(bempty) {
-            any_empty = true;
-          } else {
-            combined |= bm;
-            any_valid = true;
-          }
-        }
-
-        *out_handled = true;
-
-        if(any_valid)
-        {
-          *out_mask = combined;
-          return combined != CAP_DISPATCH_MASK_NONE;
-        }
-
-        if(any_empty)
-        {
-          *out_empty = true;
-          return true;
-        }
-
-        if(any_cyc)
-        {
-          *out_cycle = true;
-          return true;
-        }
-
-        return false;
+        if(*status == CAP_DISPATCH_UNKNOWN)
+          break;
       }
+
+      return true;
     }
   }
 
-  if(next_no_this != vp->no_this_mask)
+  // The union has no `this` that can be split. Then neither has any union in it,
+  // so they don't need to be searched.
+  if(sub_vp.no_this_mask != vp->no_this_mask)
   {
-    vp_dispatch_ctx_t sub_vp = *vp;
-    sub_vp.no_this_mask = next_no_this;
-    cap_dispatch_ops_t sub_ops = vp_dispatch_ops(&sub_vp);
-    *out_handled = true;
-    return cap_dispatch_mask_eval(union_node, kept, &sub_ops, active, out_mask,
-      out_cycle, out_empty);
+    vp_dispatch_alternative(union_node, pos, active, &sub_vp, status, out);
+    return true;
   }
 
-  if((vp->mode != POSSIBLE_CAPS_WRITTEN) && (*vp->split_budget > 0))
+  if((vp->mode == POSSIBLE_CAPS_WRITTEN) || (*vp->split_budget <= 0))
+    return false;
+
+  ast_t* shared_ref = find_shared_constructable_ref(union_node, vp->mode);
+
+  if(shared_ref == NULL)
+    return false;
+
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int m_count = cap_members(type_start_cap(shared_ref), TK_NONE, members);
+  bool declared_only = (vp->mode == POSSIBLE_CAPS_DECLARED) ||
+    (vp->mode == POSSIBLE_CAPS_DECLARED_SIMPLIFY);
+  m_count = keep_allowed_caps(shared_ref, members, m_count, declared_only);
+
+  if((m_count <= 1) || (m_count > *vp->split_budget))
+    return false;
+
+  *vp->split_budget -= m_count;
+  bool skip_never_ref = (vp->mode != POSSIBLE_CAPS_DECLARED) &&
+    is_this_never_ref(shared_ref, vp->opt);
+
+  for(int i = 0; i < m_count; i++)
   {
-    ast_t* shared_ref = find_shared_constructable_ref(union_node, vp->mode);
+    if(skip_never_ref && (members[i].cap == TK_REF))
+      continue;
 
-    if(shared_ref != NULL)
-    {
-      cap_member_t members[CAP_MEMBERS_MAX];
-      int m_count = cap_members(type_start_cap(shared_ref), TK_NONE, members);
-      bool declared_only = (vp->mode == POSSIBLE_CAPS_DECLARED) ||
-        (vp->mode == POSSIBLE_CAPS_DECLARED_SIMPLIFY);
-      m_count = keep_allowed_caps(shared_ref, members, m_count, declared_only);
+    ast_t* sub_u = replace_typeparam(union_node, shared_ref, vp->opt,
+      members[i]);
+    vp_dispatch_alternative(sub_u, pos, active, &sub_vp, status, out);
+    ast_free_unattached(sub_u);
 
-      if((m_count > 1) && (m_count <= *vp->split_budget))
-      {
-        *vp->split_budget -= m_count;
-        uint8_t combined = CAP_DISPATCH_MASK_NONE;
-        bool any_valid = false;
-        bool any_empty = false;
-        bool any_cyc = false;
-        bool skip_never_ref = (vp->mode != POSSIBLE_CAPS_DECLARED) &&
-          is_this_never_ref(shared_ref, vp->opt);
-
-        for(int i = 0; i < m_count; i++)
-        {
-          if(skip_never_ref && (members[i].cap == TK_REF))
-            continue;
-
-          ast_t* sub_u = replace_typeparam(union_node, shared_ref, vp->opt,
-            members[i]);
-          vp_dispatch_ctx_t sub_vp = *vp;
-          sub_vp.no_this_mask = next_no_this;
-          cap_dispatch_ops_t sub_ops = vp_dispatch_ops(&sub_vp);
-          uint8_t bm = CAP_DISPATCH_MASK_NONE;
-          bool bcyc = false;
-          bool bempty = false;
-          bool ok = cap_dispatch_mask_eval(sub_u, kept, &sub_ops, active, &bm,
-            &bcyc, &bempty);
-          ast_free_unattached(sub_u);
-
-          if(!ok)
-          {
-            if(vp->mode == POSSIBLE_CAPS_SKIP_UNREADABLE)
-              continue;
-
-            *out_handled = true;
-            return false;
-          }
-
-          if(bcyc)
-          {
-            any_cyc = true;
-          } else if(bempty) {
-            any_empty = true;
-          } else {
-            combined |= bm;
-            any_valid = true;
-          }
-        }
-
-        *out_handled = true;
-
-        if(any_valid)
-        {
-          *out_mask = combined;
-          return combined != CAP_DISPATCH_MASK_NONE;
-        }
-
-        if(any_empty)
-        {
-          *out_empty = true;
-          return true;
-        }
-
-        if(any_cyc)
-        {
-          *out_cycle = true;
-          return true;
-        }
-
-        return false;
-      }
-    }
+    if(*status == CAP_DISPATCH_UNKNOWN)
+      break;
   }
 
-  return false;
+  return true;
 }
 
-static bool dispatch_this_possible_caps(ast_t* recv, bool kept,
-  this_caps_t this_caps, possible_caps_mode_t mode,
+static cap_dispatch_status_t dispatch_this_possible_caps(ast_t* recv,
+  bool kept, this_caps_t this_caps, possible_caps_mode_t mode,
   const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
   int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt)
 {
@@ -11922,40 +11888,39 @@ static bool dispatch_this_possible_caps(ast_t* recv, bool kept,
     (mode == POSSIBLE_CAPS_WRITTEN)) ? type_with_declared_refs(recv) : recv;
 
   uint8_t mask = CAP_DISPATCH_MASK_NONE;
-  bool cyc = false;
-  bool empty = false;
   vp_dispatch_ctx_t vp = {
     this_caps, mode, vcase, split_budget, cache, 0, opt
   };
   cap_dispatch_ops_t ops = vp_dispatch_ops(&vp);
-  bool ok = cap_dispatch_mask_eval(work_recv, kept, &ops, NULL, &mask, &cyc,
-    &empty) && !cyc && !empty && (mask != CAP_DISPATCH_MASK_NONE);
+  cap_dispatch_status_t status = cap_dispatch_mask_eval(work_recv, kept, &ops,
+    &mask);
 
   if(work_recv != recv)
     ast_free_unattached(work_recv);
 
-  if(!ok)
-    return false;
+  if((status == CAP_DISPATCH_UNREADABLE) || (status == CAP_DISPATCH_UNDEFINED))
+    return status;
 
-  if((mask & CAP_DISPATCH_MASK_REF) &&
-    !add_cap_pair(TK_REF, TK_NONE, caps, ephs, count))
-    return false;
+  // The caller can add the capabilities of other members to the same list. A
+  // receiver that adds none would then go unnoticed, so its result is unknown.
+  if(mask == CAP_DISPATCH_MASK_NONE)
+    return CAP_DISPATCH_UNKNOWN;
 
-  if((mask & CAP_DISPATCH_MASK_VAL) &&
-    !add_cap_pair(TK_VAL, TK_NONE, caps, ephs, count))
-    return false;
+  if((((mask & CAP_DISPATCH_MASK_REF) != 0) &&
+    !add_cap_pair(TK_REF, TK_NONE, caps, ephs, count)) ||
+    (((mask & CAP_DISPATCH_MASK_VAL) != 0) &&
+    !add_cap_pair(TK_VAL, TK_NONE, caps, ephs, count)) ||
+    (((mask & CAP_DISPATCH_MASK_BOX) != 0) &&
+    !add_cap_pair(TK_BOX, TK_NONE, caps, ephs, count)))
+    return CAP_DISPATCH_UNKNOWN;
 
-  if((mask & CAP_DISPATCH_MASK_BOX) &&
-    !add_cap_pair(TK_BOX, TK_NONE, caps, ephs, count))
-    return false;
-
-  return true;
+  return CAP_DISPATCH_OK;
 }
 
-static bool dispatch_this_possible_caps_mask_top(ast_t* recv, bool kept,
-  possible_caps_mode_t mode, uint8_t* out_mask, pass_opt_t* opt)
+static cap_dispatch_status_t dispatch_this_possible_caps_mask_top(
+  ast_t* recv, bool kept, possible_caps_mode_t mode, uint8_t* out_mask,
+  pass_opt_t* opt)
 {
-  *out_mask = CAP_DISPATCH_MASK_NONE;
   ast_t* work_recv = ((mode == POSSIBLE_CAPS_DECLARED) ||
     (mode == POSSIBLE_CAPS_DECLARED_SIMPLIFY) ||
     (mode == POSSIBLE_CAPS_WRITTEN)) ? type_with_declared_refs(recv) : recv;
@@ -11969,29 +11934,25 @@ static bool dispatch_this_possible_caps_mask_top(ast_t* recv, bool kept,
     this_caps, mode, NULL, &split_budget, &cache, 0, opt
   };
   cap_dispatch_ops_t ops = vp_dispatch_ops(&vp);
-  uint8_t mask = CAP_DISPATCH_MASK_NONE;
-  bool cyc = false;
-  bool empty = false;
-  bool ok = cap_dispatch_mask_eval(work_recv, kept, &ops, NULL, &mask, &cyc,
-    &empty) && !cyc && !empty && (mask != CAP_DISPATCH_MASK_NONE);
+  cap_dispatch_status_t status = cap_dispatch_mask_eval(work_recv, kept, &ops,
+    out_mask);
   possible_caps_cache_free(&cache);
 
   if(work_recv != recv)
     ast_free_unattached(work_recv);
 
-  if(!ok)
-    return false;
-
-  *out_mask = mask;
-  return true;
+  return status;
 }
 
-// If `start` isn't NULL, the target of `type` starts from it rather than from
-// each capability that its start can stand for.
-static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
-  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
-  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  int* split_budget, possible_caps_cache_t* cache, pass_opt_t* opt)
+// Lists the capabilities that `type` can have, or returns CAP_DISPATCH_UNKNOWN,
+// CAP_DISPATCH_UNREADABLE or CAP_DISPATCH_UNDEFINED. The list can include
+// capabilities that don't occur. If `start` isn't NULL, the target of `type`
+// starts from it rather than from each capability that its start can stand for.
+static cap_dispatch_status_t possible_caps_rec(ast_t* type,
+  this_caps_t this_caps, const cap_member_t* start, bool with_mods,
+  possible_caps_mode_t mode, const viewpoint_case_t* vcase, token_id* caps,
+  token_id* ephs, int* count, int* split_budget,
+  possible_caps_cache_t* cache, pass_opt_t* opt)
 {
   cap_member_t members[CAP_MEMBERS_MAX];
 
@@ -12004,7 +11965,7 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
     case TK_BOX:
     case TK_TAG:
       return add_cap_pair(ast_id(type), ast_bare_cap_eph(type), caps, ephs,
-        count);
+        count) ? CAP_DISPATCH_OK : CAP_DISPATCH_UNKNOWN;
 
     case TK_THISTYPE:
     {
@@ -12022,10 +11983,10 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
           continue;
 
         if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
-          return false;
+          return CAP_DISPATCH_UNKNOWN;
       }
 
-      return true;
+      return CAP_DISPATCH_OK;
     }
 
     case TK_NOMINAL:
@@ -12038,15 +11999,15 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
         int s_count = 0;
 
         if(!cap_series_replay_split(type, *start, s_caps, s_ephs, &s_count))
-          return false;
+          return CAP_DISPATCH_UNKNOWN;
 
         for(int i = 0; i < s_count; i++)
         {
           if(!add_cap_pair(s_caps[i], s_ephs[i], caps, ephs, count))
-            return false;
+            return CAP_DISPATCH_UNKNOWN;
         }
 
-        return true;
+        return CAP_DISPATCH_OK;
       }
 
       if((ast_id(type) == TK_TYPEPARAMREF) &&
@@ -12056,15 +12017,15 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
         int n = 0;
 
         if(!cap_typeparam_possible_caps(type, members, &n))
-          return false;
+          return CAP_DISPATCH_UNKNOWN;
 
         for(int i = 0; i < n; i++)
         {
           if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
-            return false;
+            return CAP_DISPATCH_UNKNOWN;
         }
 
-        return true;
+        return CAP_DISPATCH_OK;
       }
 
       if((mode != POSSIBLE_CAPS_WRITTEN) && (ast_id(type) == TK_TYPEPARAMREF))
@@ -12125,8 +12086,7 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
           start_eph = type_start_eph(ref);
         }
 
-        bool ok = true;
-
+        cap_dispatch_status_t status = CAP_DISPATCH_OK;
         bool skip_never_ref = (mode != POSSIBLE_CAPS_DECLARED) &&
           is_this_never_ref(type, opt);
 
@@ -12138,46 +12098,52 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
           if(starts[i].eph == TK_NONE)
             starts[i].eph = start_eph;
 
-          if(!possible_caps_rec(ref, this_caps, &starts[i], true, mode, vcase,
-            caps, ephs, count, split_budget, cache, opt))
-          {
-            ok = false;
+          status = possible_caps_rec(ref, this_caps, &starts[i], true, mode,
+            vcase, caps, ephs, count, split_budget, cache, opt);
+
+          if(status != CAP_DISPATCH_OK)
             break;
-          }
         }
 
         if(ref != type)
           ast_free_unattached(ref);
 
-        return ok;
+        return status;
       }
 
       if(cap_series_ends_in_view(type))
-        return cap_series_possible_caps(type, caps, ephs, count, false);
+        return cap_series_possible_caps(type, caps, ephs, count, false) ?
+          CAP_DISPATCH_OK : CAP_DISPATCH_UNKNOWN;
 
       int n = cap_members(type_cap(type), type_eph(type), members);
 
       for(int i = 0; i < n; i++)
       {
         if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
-          return false;
+          return CAP_DISPATCH_UNKNOWN;
       }
 
-      return true;
+      return CAP_DISPATCH_OK;
     }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      for(ast_t* child = ast_child(type); child != NULL;
+      cap_dispatch_status_t worst = CAP_DISPATCH_OK;
+
+      for(ast_t* child = ast_child(type);
+        (child != NULL) && (worst != CAP_DISPATCH_UNDEFINED);
         child = ast_sibling(child))
       {
-        if(!possible_caps_rec(child, this_caps, start, true, mode, vcase,
-          caps, ephs, count, split_budget, cache, opt))
-          return false;
+        cap_dispatch_status_t status = possible_caps_rec(child, this_caps,
+          start, true, mode, vcase, caps, ephs, count, split_budget, cache,
+          opt);
+
+        if(status > worst)
+          worst = status;
       }
 
-      return true;
+      return worst;
     }
 
     case TK_TYPEALIASREF:
@@ -12190,53 +12156,70 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
         const void* cached = NULL;
 
         if(alias_memo_get(*slot, type, &cached))
-          return decode_cap_pairs((uintptr_t)cached, caps, ephs, count);
+        {
+          uintptr_t bits = (uintptr_t)cached;
 
-        alias_memo_add(slot, type, (const void*)CAP_MEMO_BIT_FAIL);
+          if(bits == CAP_MEMO_ACTIVE)
+            return CAP_DISPATCH_UNKNOWN;
+
+          if((bits & CAP_MEMO_BIT_OK) == 0)
+            return (cap_dispatch_status_t)(bits >> CAP_MEMO_PAIR_SHIFT);
+
+          return decode_cap_pairs(bits, caps, ephs, count) ?
+            CAP_DISPATCH_OK : CAP_DISPATCH_UNKNOWN;
+        }
+
+        alias_memo_add(slot, type, (const void*)CAP_MEMO_ACTIVE);
         ast_t* unfolded = typealias_unfold_nested(type);
-
-        if(unfolded == NULL)
-          return false;
-
+        cap_dispatch_status_t status = CAP_DISPATCH_UNKNOWN;
         token_id local_caps[CAP_SPLIT_MAX];
         token_id local_ephs[CAP_SPLIT_MAX];
         int local_count = 0;
-        bool ok = possible_caps_rec(unfolded, this_caps, NULL, with_mods, mode,
-          vcase, local_caps, local_ephs, &local_count, split_budget, cache,
-          opt);
-        ast_free_unattached(unfolded);
 
-        if(!ok)
-          return false;
+        if(unfolded != NULL)
+        {
+          status = possible_caps_rec(unfolded, this_caps, NULL, with_mods,
+            mode, vcase, local_caps, local_ephs, &local_count, split_budget,
+            cache, opt);
+          ast_free_unattached(unfolded);
+        }
 
-        uintptr_t bits = CAP_MEMO_BIT_FAIL;
-        bool encoded = encode_cap_pairs(local_caps, local_ephs, local_count,
-          &bits);
-        pony_assert(encoded);
+        uintptr_t bits = 0;
 
-        if(!encoded)
-          return false;
+        if((status == CAP_DISPATCH_OK) &&
+          !encode_cap_pairs(local_caps, local_ephs, local_count, &bits))
+        {
+          pony_assert(false);
+          status = CAP_DISPATCH_UNKNOWN;
+        }
+
+        if(status != CAP_DISPATCH_OK)
+          bits = (uintptr_t)status << CAP_MEMO_PAIR_SHIFT;
 
         alias_memo_put(*slot, type, (const void*)bits);
+
+        if(status != CAP_DISPATCH_OK)
+          return status;
 
         for(int i = 0; i < local_count; i++)
         {
           if(!add_cap_pair(local_caps[i], local_ephs[i], caps, ephs, count))
-            return false;
+            return CAP_DISPATCH_UNKNOWN;
         }
 
-        return true;
+        return CAP_DISPATCH_OK;
       }
 
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
-        return false;
+        return CAP_DISPATCH_UNKNOWN;
 
-      bool ok = possible_caps_rec(unfolded, this_caps, start, with_mods,
-        mode, vcase, caps, ephs, count, split_budget, cache, opt);
+      cap_dispatch_status_t status = possible_caps_rec(unfolded, this_caps,
+        start, with_mods, mode, vcase, caps, ephs, count, split_budget, cache,
+        opt);
       ast_free_unattached(unfolded);
-      return ok;
+      return status;
     }
 
     case TK_ARROW:
@@ -12249,10 +12232,13 @@ static bool possible_caps_rec(ast_t* type, this_caps_t this_caps,
         ast_dispatch_this_kept(type), this_caps, mode, vcase, caps, ephs,
         count, split_budget, cache, opt);
 
+    case TK_TUPLETYPE:
+      return CAP_DISPATCH_UNDEFINED;
+
     default: {}
   }
 
-  return false;
+  return CAP_DISPATCH_UNKNOWN;
 }
 
 static bool type_has_narrowed_ref(ast_t* type);
@@ -12420,7 +12406,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
   this_caps_t this_caps = {{this_cap, this_cap}};
 
   bool ok = possible_caps_rec(work_type, this_caps, start, with_mods, mode,
-    vcase, caps, ephs, count, &split_budget, &cache, opt);
+    vcase, caps, ephs, count, &split_budget, &cache, opt) == CAP_DISPATCH_OK;
 
   if(work_type != type)
     ast_free_unattached(work_type);
@@ -12624,8 +12610,8 @@ ast_t* viewpoint_dispatch_this(ast_t* receiver, bool kept, ast_t* pos,
   uint8_t mask = CAP_DISPATCH_MASK_NONE;
 
   if(!viewpoint_origin_simplify_unsatisfiable(norm, opt) &&
-    dispatch_this_possible_caps_mask_top(norm, kept,
-    POSSIBLE_CAPS_DECLARED_SIMPLIFY, &mask, opt))
+    (dispatch_this_possible_caps_mask_top(norm, kept,
+    POSSIBLE_CAPS_DECLARED_SIMPLIFY, &mask, opt) == CAP_DISPATCH_OK))
   {
     token_id fixed = cap_dispatch_mask_single(mask);
 
