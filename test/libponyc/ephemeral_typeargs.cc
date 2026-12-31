@@ -801,64 +801,81 @@ TEST_F(EphemeralTypeargsTest, IftypeNarrowsToWhatItNames)
 // type parameter without a constraint does.
 TEST_F(EphemeralTypeargsTest, MatchOnTypeParameterWithOnlyACapabilitySet)
 {
+  const std::string aliased =
+    "  fun f[PARAMS](x: (A! | None)): U8 =>\n"
+    "    match x | let c: PATTERN => 1 else 2 end\n";
+  const std::string concrete =
+    "  fun f[PARAMS](x: (C | None)): U8 =>\n"
+    "    match x | let c: PATTERN => 1 else 2 end\n";
+  const std::string ephemeral =
+    "  fun f[PARAMS](g: {(): (A^ | None)}): U8 =>\n"
+    "    match g() | let a: PATTERN => 1 else 2 end\n";
+
+  // Each row has a match that is unsafe for some type argument, and one that is
+  // safe for all of them.
+  struct
   {
-    std::string src =
-      "class val C\n"
-      "type Id[X: #any] is X\n";
-    size_t id = 0;
+    const std::string& fun;
+    const char* unsafe_params;
+    const char* unsafe_pattern;
+    const char* safe_params;
+    const char* safe_pattern;
+  } const rows[] = {
+    {aliased, "A", "C", "A", "C tag"},
+    {aliased, "A: #any", "C", "A: #any", "C tag"},
+    {aliased, "A: Any #any", "C", "A: Any #any", "C tag"},
+    {aliased, "A: #send", "C", "A: #send", "C tag"},
+    {aliased, "A: #any*", "C", "A: #any*", "C tag"},
+    {aliased, "A: #send*", "C", "A: #send*", "C tag"},
+    {aliased, "B: #any*, A: (B & #alias)", "C", "B: #any*, A: (B & #alias)",
+      "C tag"},
 
-    for(const char* c : {"A", "A: #any", "A: #send", "A: #any*", "A: #send*",
-      "B: #any*, A: (B & #alias)"})
-    {
-      src += "primitive P" + std::to_string(id++) + "\n"
-        "  fun f[" + std::string(c) + "](x: (A! | None)): U8 =>\n"
-        "    match x\n"
-        "    | let c: C => 1\n"
-        "    else 2 end\n";
-    }
+    // A member that is only a set makes a union one that allows any type.
+    {aliased, "A: (#share | C ref)", "C", "A: (#share | C ref)", "C tag"},
+    {ephemeral, "A: (#any | C val)", "A", "A: (#share | C val)", "A"},
 
-    // A member that is only a set makes a union one that allows any type. A
-    // type parameter as the pattern works in the same way, and so does the A
-    // of an `(A^ | None)`. An alias in the constraint makes no difference.
-    for(const char* fun : {
-      "fun f[A: (#share | C ref)](x: (A! | None)): U8 =>\n"
-        "    match x | let c: C => 1 else 2 end\n",
-      "fun f[A: #read](x: (C | None)): U8 =>\n"
-        "    match x | let c: A => 1 else 2 end\n",
-      "fun f[A: #send](g: {(): (A^ | None)}): U8 =>\n"
-        "    match g() | let a: A => 1 else 2 end\n",
-      "fun f[B: #any, A: (B & #send)](g: {(): (A^ | None)}): U8 =>\n"
-        "    match g() | let a: A => 1 else 2 end\n",
-      "fun f[B: #any, A: (Id[B] & #send)](g: {(): (A^ | None)}): U8 =>\n"
-        "    match g() | let a: A => 1 else 2 end\n",
-      "fun f[B, A: Id[B]](g: {(): (A^ | None)}): U8 =>\n"
-        "    match g() | let a: A => 1 else 2 end\n",
-      "fun f[A: (#any | C val)](g: {(): (A^ | None)}): U8 =>\n"
-        "    match g() | let a: A => 1 else 2 end\n"})
-    {
-      src += "primitive P" + std::to_string(id++) + "\n  " + fun;
-    }
+    // The pattern is the type parameter.
+    {concrete, "A: #read", "A", "A: #share", "A"},
+    {ephemeral, "A: #send", "A", "A: #send", "A!"},
 
-    src += "actor Main\n  new create(env: Env) => None\n";
-    SCOPED_TRACE(src);
-    TEST_COMPILE(src.c_str());
+    // The set is in another type parameter's constraint, or behind an alias.
+    {ephemeral, "B: #any, A: (B & #send)", "A", "B: #any, A: (B & #share)",
+      "A"},
+    {ephemeral, "B: #any, A: (Id[B] & #send)", "A",
+      "B: #any, A: (Id[B] & #share)", "A"},
+    {ephemeral, "B, A: Id[B]", "A", "B: #share, A: Id[B]", "A"}
+  };
+
+  const std::string types =
+    "class val C\n"
+    "type Id[X: #any] is X\n";
+  std::string unsafe = types;
+  std::string safe = types;
+  std::map<size_t, std::string> expected_lines;
+  size_t id = 0;
+
+  for(const auto& row : rows)
+  {
+    std::string name = "primitive P" + std::to_string(id++) + "\n";
+    unsafe += name + replace_all(replace_all(row.fun, "PARAMS",
+      row.unsafe_params), "PATTERN", row.unsafe_pattern);
+    safe += name + replace_all(replace_all(row.fun, "PARAMS",
+      row.safe_params), "PATTERN", row.safe_pattern);
+    expected_lines[next_line(unsafe) - 1] = row.unsafe_params;
   }
 
+  const char* const actor = "actor Main\n  new create(env: Env) => None\n";
+  unsafe += actor;
+  safe += actor;
+
+  DO(check_errors_at_lines(unsafe, "expr", expected_lines,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone"));
+
   reset();
-
-  const char* named =
-    "class val C\n"
-    "primitive P\n"
-    "  fun f[A: Any #any](x: (A! | None)): U8 =>\n"
-    "    match x\n"
-    "    | let c: C => 1\n"
-    "    else 2 end\n"
-    "actor Main\n"
-    "  new create(env: Env) => None\n";
-
-  TEST_ERRORS(named, "this capture violates capabilities, because the match "
-    "would need to differentiate by capability at runtime instead of matching "
-    "on type alone");
+  SCOPED_TRACE(safe);
+  TEST_COMPILE(safe.c_str());
 }
 
 // `(A & #alias)` accepts what fits both.

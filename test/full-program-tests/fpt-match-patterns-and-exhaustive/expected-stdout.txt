@@ -34,7 +34,7 @@ match-intersection-beside-ephemeral-type-arg: none
 match-intersection-beside-ephemeral-type-arg: IsEph
 match-intersection-beside-ephemeral-type-arg: both
 match-intersection-beside-ephemeral-type-arg: none
-match-intersection-type-arg-denies-capture: else
+match-intersection-type-arg-capture: T1
 match-mutually-recursive-type-args: None
 match-mutually-recursive-type-args: G
 match-mutually-recursive-type-args: None
@@ -110,11 +110,11 @@ match-tuple-type-argument-in-another-layout: 1 2
 match-tuple-type-argument-in-another-layout: else
 match-tuple-type-argument-needing-layout-change: 177
 match-type-parameter-with-only-a-capability-set: C
-match-type-parameter-with-only-a-capability-set: else
-match-type-parameter-with-only-a-capability-set: else
+match-type-parameter-with-only-a-capability-set: C
+match-type-parameter-with-only-a-capability-set: C
 match-type-parameter-with-only-a-capability-set: else
 match-type-parameter-with-only-a-capability-set: A
-match-type-parameter-with-only-a-capability-set: else
+match-type-parameter-with-only-a-capability-set: A
 match-type-parameter-with-only-a-capability-set: else
 match-union-member-coverage: 31
 match-union-member-coverage: generic operand: yes no yes no
@@ -145,19 +145,12 @@ typeparam-cap-exhaustive-match: matched
 typeparam-cap-exhaustive-match: no match
 typeparam-cap-exhaustive-match: no match
 typeparam-cap-exhaustive-match: matched
-typeparam-consume-tag-unconstrained-match: 0
+typeparam-consume-tag-unconstrained-match: 5
 undecided-match-of-unboxed-tuple: yes
 undecided-match-of-unboxed-tuple-against-value: yes
 value-pattern-with-private-types: yes no yes no
 typeparam-that-can-be-tuple-out-of-any-iso: union operand, tuple: matched
 typeparam-that-can-be-tuple-out-of-any-iso: union operand, class: no match
-denied-capture-after-too-many-combinations: bool
-denied-capture-after-too-many-combinations: none
-denied-capture-after-too-many-combinations: bool
-denied-capture-after-too-many-combinations: 0
-denied-capture-after-too-many-combinations: 10
-denied-capture-after-too-many-combinations: G
-denied-capture-after-too-many-combinations: none
 capture-used-later-in-its-pattern: number: same 7
 capture-used-later-in-its-pattern: number: different
 capture-used-later-in-its-pattern: union: same 7

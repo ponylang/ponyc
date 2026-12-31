@@ -1142,7 +1142,7 @@ TEST_F(CapStarNoteTest, MatchTypeArgEphemeralExhaustive)
     "  fun ref next(): (A^ | None) =>\n"
     "    _n = _n + 1\n"
     "    if (_n % 2) == 1 then _make() else None end\n"
-    "primitive P[A: #any*]\n"
+    "primitive P[A: C #any*]\n"
     "  fun f(x: Src[A] ref): String =>\n"
     "    match \\exhaustive\\ x.next()\n"
     "    | let n: None => \"none\"\n"

@@ -2818,14 +2818,14 @@ primitive CD25G
   fun bang[X](x: X!): X! => x
   fun list[X](x: Array[X!] box): USize => x.size()
   fun opt[X](x: (X | None)): Bool => x is None
-  fun wide[X](x: (((X | U8), U8) | None)): U8 =>
+  fun wide[X: Any val](x: (((X | U8), U8) | None)): U8 =>
     match x
     | (let n: U8, let m: U8) => n + m
     | (let n: Any tag, let m: U8) => 50 + m
     else
       0
     end
-  fun pair[X](x: (((X | None), U8) | None)): U8 =>
+  fun pair[X: Any val](x: (((X | None), U8) | None)): U8 =>
     match x
     | (None, let n: U8) => n
     else
@@ -2883,7 +2883,7 @@ primitive CD25P
       false
     end
 
-  fun none[X](): Bool =>
+  fun none[X: Any val](): Bool =>
     iftype X <: String val then
       (CD25G~opt[X](None))() and ((CD25G~pair[X]((None, 5)))() == 5)
     else

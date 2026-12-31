@@ -2208,37 +2208,6 @@ primitive Q
 
 You can also add an `else`, or give the primitive an `eq` that takes it.
 
-## Give an error for a case that a generic type makes unsafe
-
-A case in a generic method can be fine for one type argument and unsafe for another. `ponyc` used to leave out the unsafe case without telling you, so a value that you expected it to take went somewhere else. Now you get an error when your program uses the method with such a type argument:
-
-```pony
-class C
-
-primitive P
-  // Before: f[C val] skipped the case for every C
-  fun f[A](x: (A | C ref | None)): String =>
-    match x
-    | let c: C ref => "C"
-    else
-      "else"
-    end
-
-  // After: C box is safe for a C val and for a C ref
-  fun g[A](x: (A | C ref | None)): String =>
-    match x
-    | let c: C box => "C"
-    else
-      "else"
-    end
-```
-
-You can also use another type argument. The same rule holds for `as`, and for a pattern type that depends on the receiver, such as `this->A`.
-
-To find out whether a value can reach the case, `ponyc` works out what the earlier cases leave. For a `match` on a large tuple where many cases each test other elements, that can be too much work. You then get the error even if no value can reach the case, and it says that the match has too many combinations of types. Split the `match` into smaller ones.
-
-You only see this error when you build a program that uses the method with such a type. `ponyc --pass=expr`, `pony-lsp` and `pony-lint` don't show it. If you write a library, compile a program that uses each generic method.
-
 ## Give an error when `ponyc` can't decide whether a case matches
 
 `ponyc` stops comparing two types when the comparison doesn't come to an end. That happens with some recursive types, and with generic types that use themselves with larger and larger type arguments. Before, `ponyc` went on as if the types were different, and a `match` could miss a value. In this program, a `Grow` has everything that `HasNext` asks for, but the `match` took the `else`:
@@ -4215,7 +4184,7 @@ primitive Example
 
 This also works when the matched value's type is a union, or a tuple with union elements: with `v: (C ref | U8)`, `v as (T1 box | T2 val)` compiles, because every `C` is a `T1`, so `T1 box` matches every `C ref` value that `T2 val` could match, and a `U8` matches neither. The same applies to unions inside tuple patterns, to a member such as `T2 iso` that can only capture a value that nothing else refers to, and to generic code. For example, a method with the type parameter `[T: Any val]` can match a `(C ref | T)` against `(T1 box | T2 val)`, and one with `[T: Foo ref]` can match an `Any val` against `(T | Foo val)`. Code that matches on such a binding later is still checked against every member of the union, so it can't get a capability that the original value didn't allow.
 
-Some valid matches are still rejected with the same error. One kind is a match on a value that can itself be a `T`, where `T` can be any type, as in `[T]`, `[T: #share]` or `[S, T: S]`. For example, matching a `(C ref | T)` against `(T1 box | T2 val | T)` compiles for `[T: Any val]` and is rejected for `[T]`. A `T` that is only a type argument, as in `(K[T] ref | U8)`, doesn't cause this. Another kind is a tuple that only several other tuples cover together, such as the last member of `((Foo val, U8) | (Bar val, U8) | ((Foo ref | Bar ref), U8))` in a match on an `Any val`. Writing that member as `(Foo ref, U8) | (Bar ref, U8)` compiles.
+Some valid matches are still rejected with the same error. One kind is a tuple that only several other tuples cover together, such as the last member of `((Foo val, U8) | (Bar val, U8) | ((Foo ref | Bar ref), U8))` in a match on an `Any val`. Writing that member as `(Foo ref, U8) | (Bar ref, U8)` compiles.
 
 ## Fix compiler crash when a matched class's type argument is a recursive type alias
 
@@ -4931,8 +4900,6 @@ primitive P
 ```
 
 An interface with at least one method, such as `Stringable #send`, works too, because a tuple has no methods. If `T` can be a tuple, use a constraint such as `Any val`, `Any ref`, `Any box`, or `Any #share`.
-
-If `T` has no constraint, or one that is only a capability such as `#send`, the method still compiles. If you then use a tuple such as `(String iso, String iso)` for `T`, a case on `let t: T` never matches such a tuple. With that type argument, a case on a union that has `T` in it, such as `(T | U8)`, can be a compile error. The compiler reports it at the case.
 
 ## Restrict what a class's `_final` can do with `this`
 
@@ -11831,7 +11798,7 @@ Previously, the compiler accepted unsound `match` captures when a capture (such 
 The compiler now rejects these unsound forms with `this capture is unsound` or `this capture violates capabilities`:
 
 - Matching a union containing an ephemeral member (or a consumed `val`, `ref`, `box`, or `tag` member) alongside a non-ephemeral `iso` or `trn` member that can match the capture.
-- Matching a `val`, `ref`, `box`, or `tag` operand (consumed or unconsumed) against a viewpoint-adapted `iso` or `trn` capture or a type-parameter capture, except for existing `(A^ | None)`-style unions with `None` or a stateless sentinel primitive alongside an ephemeral member for the same unconstrained type parameter `A`.
+- Matching a `val`, `ref`, `box`, or `tag` operand (consumed or unconsumed) against a viewpoint-adapted `iso` or `trn` capture or a type-parameter capture.
 - Matching a tuple, a union of tuples, or a tuple of unions that contains a non-ephemeral `iso` or `trn` element.
 - Using an explicit ephemeral capture (`let y: A^`), a parenthesized capture (`(let y: ...)`), a whole-tuple capture (`let t: (iso->A, U32)`), a typed don't-care capture (`let _: ...`), or a value pattern whose `eq` parameter requires an ephemeral value on a non-ephemeral operand.
 - Matching a tuple pattern containing a capture that requires an ephemeral operand against a union or non-tuple operand whose matching value is not ephemeral, other than the empty-interface `val` operands described below.
@@ -11871,7 +11838,7 @@ actor Main
 
 Valid matches where an `iso` or `trn` member in a capture union cannot match the operand now compile.
 
-A capture of a type parameter with a union constraint still compiles if the operand isn't a type parameter itself, no constraint member allows any type, as `#read` does, and each member that the operand can match accepts a non-ephemeral operand. With `A: (Foo iso | None)`, `let y: A` can capture a `None` but not a `Foo val`. For a viewpoint such as `iso->A`, apply the viewpoint to each member first. With `A: (Foo ref | None)`, `let y: iso->A` can capture a `None` but not a `Foo val`, because `iso->Foo ref` is `Foo iso`.
+A capture of a type parameter with a union constraint still compiles if the operand isn't a type parameter itself and each member that the operand can match accepts a non-ephemeral operand. With `A: (Foo iso | None)`, `let y: A` can capture a `None` but not a `Foo val`. For a viewpoint such as `iso->A`, apply the viewpoint to each member first. With `A: (Foo ref | None)`, `let y: iso->A` can capture a `None` but not a `Foo val`, because `iso->Foo ref` is `Foo iso`.
 
 When matching a union with an unconsumed `iso` or `trn` member, consume that value. When the capture does not need an ephemeral value, use a capability that does not require an ephemeral operand, such as `box`, `tag`, or an aliased (`!`) capability.
 
@@ -19087,7 +19054,7 @@ actor Main
     P.f[Foo val](a)
 ```
 
-These unsafe casts now raise `error` at runtime instead of breaking reference capabilities. When the operand is a union combining an unsafe type parameter member with a safe member (such as `(T | Foo iso)` cast to `Foo iso`), compilation fails when instantiated with an incompatible type argument.
+These unsafe casts are now a compile error where you write them.
 
 `as` casts now preserve the exact capability, `^`, and `!` of the target type:
 

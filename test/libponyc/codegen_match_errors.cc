@@ -13,14 +13,9 @@ static const char* const match_undecided_err =
   "the compiler can't decide whether this pattern can match a value that "
   "reaches it: a check of its types stopped before it decided";
 
-static const char* const unsafe_pattern_err =
-  "this pattern is unsafe in this method for some type arguments or "
-  "receivers: the match would need to differentiate by capability at run time";
-
-static const char* const unsafe_reachable_reason =
-  "the pattern is unsafe for some values of the match type, but it can safely "
-  "take a value that may reach it, so the compiler can't generate it or skip "
-  "it";
+static const char* const capture_err =
+  "this capture violates capabilities, because the match would need to "
+  "differentiate by capability at runtime instead of matching on type alone";
 
 // Cx[U8, U16, U32] is a subtype of I[U8, U16, U32, U64, String] via Z, but
 // comparing Cx3 and I5 directly hits the subtype step limit.
@@ -40,15 +35,18 @@ static const char* const cx3_i5_types =
 class CodegenMatchErrorsTest : public PassTest
 {
 protected:
-  void check_unsafe_case(size_t index, size_t line, const char* match_type,
-    const char* pattern_type, const char* in_frame,
-    const char* reason = unsafe_reachable_reason)
+  // `denied` is the Info line that says which part of the match type the
+  // pattern can't safely take.
+  void check_denied_case(size_t index, size_t line,
+    const std::string& match_type, const std::string& pattern_type,
+    const char* denied)
   {
     DO(check_error_line(index, line));
-    DO(check_frame_exact(index, match_type));
-    DO(check_frame_exact(index, pattern_type));
-    DO(check_frame_contains(index, reason));
-    DO(check_frame_exact(index, in_frame));
+    DO(check_frame_exact(index, ("the match type allows for more than one "
+      "possibility with the same type as pattern type, but different "
+      "capabilities. match type: " + match_type).c_str()));
+    DO(check_frame_exact(index, ("pattern type: " + pattern_type).c_str()));
+    DO(check_frame_exact(index, denied));
   }
 };
 
@@ -309,31 +307,31 @@ TEST_F(CodegenMatchErrorsTest, MatchUndecidedOverlapCheckThroughTypeArg)
 {
   std::string src = std::string(cx3_i5_types) +
     "primitive P\n"
-    "  fun f[A](x: (A | I5 ref)): String =>\n"
+    "  fun f[A: Any ref](x: (A | I5 ref)): String =>\n"
     "    match x\n"
     "    | let l: I5 ref => \"I5\"\n"
-    "    | let a: A! => \"A\"\n"
+    "    | let a: A => \"A\"\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let z: Z = Cx3\n"
-    "    P.f[Cx3 val](recover val Cx3 end)\n";
+    "    P.f[Cx3 ref](Cx3)\n";
 
   const char* errs[] = {match_undecided_err, match_undecided_err, NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
   DO(check_error_line(0, 15));
   DO(check_frame_exact(0, "pattern type: I5 ref"));
-  DO(check_frame_exact(0, "in P.f[Cx3 val]"));
+  DO(check_frame_exact(0, "in P.f[Cx3 ref]"));
   DO(check_error_line(1, 16));
-  DO(check_frame_exact(1, "pattern type: Cx3 val"));
-  DO(check_frame_exact(1, "in P.f[Cx3 val]"));
+  DO(check_frame_exact(1, "pattern type: Cx3 ref"));
+  DO(check_frame_exact(1, "in P.f[Cx3 ref]"));
 }
 
 TEST_F(CodegenMatchErrorsTest, UndecidedMatchOfInterfaceAgainstClass)
 {
   std::string src = std::string(cx3_i5_types) +
     "primitive P\n"
-    "  fun apply[A, B](x: B): String =>\n"
+    "  fun apply[A: Any ref, B: Any ref](x: B): String =>\n"
     "    match consume x\n"
     "    | let c: A => \"match\"\n"
     "    else\n"
@@ -361,9 +359,9 @@ TEST_F(CodegenMatchErrorsTest, UndecidedMatchOfTupleAgainstInterface)
 {
   std::string src = std::string(cx3_i5_types) +
     "primitive P\n"
-    "  fun apply[A, B](x: B): String =>\n"
+    "  fun apply[A: Any ref, B: Any ref](x: (B, U8)): String =>\n"
     "    match consume x\n"
-    "    | let t: A => \"match\"\n"
+    "    | (let i: A, let n: U8) => \"match\"\n"
     "    else\n"
     "      \"no match\"\n"
     "    end\n"
@@ -371,8 +369,7 @@ TEST_F(CodegenMatchErrorsTest, UndecidedMatchOfTupleAgainstInterface)
     "  new create(env: Env) =>\n"
     "    let c: Cx[U8, U16, U32] = Cx[U8, U16, U32]\n"
     "    let z: Z = c\n"
-    "    P[(I[U8, U16, U32, U64, String], U8),\n"
-    "      (Cx[U8, U16, U32], U8)]((c, 1))\n";
+    "    P[I[U8, U16, U32, U64, String], Cx[U8, U16, U32]]((c, 1))\n";
 
   const char* errs[] = {match_undecided_err, NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
@@ -383,8 +380,8 @@ TEST_F(CodegenMatchErrorsTest, UndecidedMatchOfTupleAgainstInterface)
     "pattern type: (I[U8 val, U16 val, U32 val, U64 val, String val] ref, "
     "U8 val)"));
   DO(check_frame_exact(0,
-    "in P.apply[(I[U8 val, U16 val, U32 val, U64 val, String val] ref, "
-    "U8 val), (Cx[U8 val, U16 val, U32 val] ref, U8 val)]"));
+    "in P.apply[I[U8 val, U16 val, U32 val, U64 val, String val] ref, "
+    "Cx[U8 val, U16 val, U32 val] ref]"));
 }
 
 TEST_F(CodegenMatchErrorsTest, PrimitiveBehindTraitDeniesValue)
@@ -441,93 +438,38 @@ TEST_F(CodegenMatchErrorsTest, PrimitiveBehindTraitDeniesValue)
     "    P.intersection[D ref]((M, recover val D end))\n";
 
   const char* errs[] = {
-    unsafe_pattern_err, unsafe_pattern_err,
-    unsafe_pattern_err, unsafe_pattern_err, NULL
+    capture_err, capture_err, capture_err, capture_err, NULL
   };
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 18, "match type: (C tag | Tv box)",
-    "pattern type: Any box", "in P.alone[C tag]"));
-  DO(check_unsafe_case(1, 24, "match type: (Tv box, (D ref | D val))",
-    "pattern type: (Any box, D val)", "in P.in_tuple[D ref]"));
-  DO(check_unsafe_case(2, 30, "match type: (Tw tag, (D ref | D val))",
-    "pattern type: ((Tv box | Tw tag), D val)",
-    "in P.two_capabilities[D ref]"));
-  DO(check_unsafe_case(3, 36, "match type: (Tv box, (D ref | D val))",
-    "pattern type: ((Tv box & Tw box), D val)", "in P.intersection[D ref]"));
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 18, "(A #any | Tv box)", "Any box",
+    "matching #any with Any box^ could violate capabilities: #any isn't a "
+    "subcap of box^"));
+  DO(check_denied_case(1, 24, "(Tv box, (A #any | D val))", "(Any box, D val)",
+    "matching #any with D val^ could violate capabilities: #any isn't a "
+    "subcap of val^"));
+  DO(check_denied_case(2, 30, "(Tw tag, (A #any | D val))",
+    "((Tv box | Tw tag), D val)",
+    "matching #any with D val^ could violate capabilities: #any isn't a "
+    "subcap of val^"));
+  DO(check_denied_case(3, 36, "(Tv box, (A #any | D val))",
+    "((Tv box & Tw box), D val)",
+    "matching #any with D val^ could violate capabilities: #any isn't a "
+    "subcap of val^"));
 }
 
-// Pr.eq accepts only Tr, which Pr does not implement, so the first case takes
-// no Pr value and Pr reaches the second case.
-TEST_F(CodegenMatchErrorsTest, PrimitiveWhoseEqDoesNotTakeItDeniesCapture)
-{
-  const char* src =
-    "trait Tr\n"
-    "primitive Pr\n"
-    "  fun eq(that: Tr val): Bool => this is that\n"
-    "  fun ne(that: Tr val): Bool => not eq(that)\n"
-    "primitive Q is Tr\n"
-    "class C\n"
-    "primitive P\n"
-    "  fun f[A](x: (A | Pr | Q)): String =>\n"
-    "    match x\n"
-    "    | Pr => \"Pr value\"\n"
-    "    | let c: (C ref | Pr) => \"C ref or Pr\"\n"
-    "    else \"else\"\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f[U8](Pr)\n"
-    "    P.f[C val](Pr)\n";
-
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 11, "match type: (C val | Pr val | Q val)",
-    "pattern type: (C ref | Pr val)", "in P.f[C val]"));
-}
-
-// P[U8].eq selects the guarded specialization that returns false, so P[U8] can
-// reach the second case.
-TEST_F(CodegenMatchErrorsTest, PrimitiveWithSpecializedEqDeniesCapture)
-{
-  const char* src =
-    "class C\n"
-    "primitive Q\n"
-    "primitive P[A: Any val]\n"
-    "  fun eq(that: P[A]): Bool iftype A <: U8 => false\n"
-    "  fun eq(that: P[A]): Bool => this is that\n"
-    "  fun ne(that: P[A]): Bool => not eq(that)\n"
-    "primitive F\n"
-    "  fun f[A](x: (A | P[U8] | Q)): String =>\n"
-    "    match x\n"
-    "    | P[U8] => \"value\"\n"
-    "    | let c: (C ref | P[U8]) => \"C ref or P\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    F.f[U8](P[U8])\n"
-    "    F.f[C val](P[U8])\n";
-
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 11, "match type: (C val | P[U8 val] val | Q val)",
-    "pattern type: (C ref | P[U8 val] val)", "in F.f[C val]"));
-}
-
-// The receiver's capability determines this->C: with a val receiver and A as
-// C ref, the operand can hold a C as a val or a ref, which runtime type checks
-// cannot distinguish, emitting the receiver-specific note.
+// The receiver's capability determines this->C. With a val receiver and A as
+// C ref, the operand can hold a C as a val or a ref, which a runtime type check
+// can't tell apart.
 TEST_F(CodegenMatchErrorsTest, ReceiverDeniesCapture)
 {
   const char* src =
     "class C\n"
-    "class D[A]\n"
+    "class D[A: C ref]\n"
     "  let _c: C = C\n"
-    "  fun f(own: Bool, a: A!): String =>\n"
-    "    let x: (this->C | A! | None) = if own then _c else a end\n"
+    "  fun f(own: Bool, a: A): String =>\n"
+    "    let x: (this->C | A | None) = if own then _c else a end\n"
     "    match x\n"
-    "    | let c: A! => \"a\"\n"
+    "    | let c: A => \"a\"\n"
     "    else\n"
     "      \"other\"\n"
     "    end\n"
@@ -537,111 +479,16 @@ TEST_F(CodegenMatchErrorsTest, ReceiverDeniesCapture)
     "    d.f(true, C)\n"
     "    d.f(false, C)\n";
 
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 7, "match type: (C box | C ref | None val)",
-    "pattern type: C ref",
-    "in D[C ref].f, with a receiver of type D[C ref] box"));
-  DO(check_frame_exact(0,
-    "the match type or the pattern type depends on the receiver, and the "
-    "compiler generates a box method for each receiver capability, called or "
-    "not"));
-  DO(check_frame_contains(0, "To compile this, change the pattern"));
-  DO(check_unsafe_case(1, 7, "match type: (C val | C ref | None val)",
-    "pattern type: C ref",
-    "in D[C ref].f, with a receiver of type D[C ref] val"));
-  DO(check_frame_exact(1,
-    "the match type or the pattern type depends on the receiver, and the "
-    "compiler generates a box method for each receiver capability, called or "
-    "not"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 7, "(this->C ref | A ref | None val)", "A ref",
+    "matching C val with C ref could violate capabilities: val isn't a "
+    "subcap of ref"));
 }
 
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureAfterBoolLiteral)
-{
-  const char* src =
-    "class C\n"
-    "primitive P\n"
-    "  fun f[A](x: (Bool, (A | C ref))): String =>\n"
-    "    match x\n"
-    "    | (true, let t: C box) => \"true\"\n"
-    "    | (let b: Bool, let r: C ref) => \"ref\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f[C box]((false, C))\n"
-    "    P.f[C box]((true, C))\n";
-
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 6, "match type: (Bool val, (C box | C ref))",
-    "pattern type: (Bool val, C ref)", "in P.f[C box]"));
-}
-
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureAfterCaseThatCanFail)
-{
-  const char* src =
-    "class C\n"
-    "  let n: U64\n"
-    "  new create(n': U64) => n = n'\n"
-    "  fun eq(that: C box): Bool => n == that.n\n"
-    "primitive P\n"
-    "  fun guarded[A](x: (A | C ref), b: Bool): String =>\n"
-    "    match x\n"
-    "    | let t: Any tag if b => \"guarded\"\n"
-    "    | let r: C ref => \"ref\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n"
-    "  fun value[A](x: (A | C ref), c: C): String =>\n"
-    "    match x\n"
-    "    | c => \"equal\"\n"
-    "    | let r: C ref => \"ref\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.guarded[C box](C(1), false)\n"
-    "    P.value[C box](C(1), C(2))\n";
-
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 9, "match type: (C box | C ref)",
-    "pattern type: C ref", "in P.guarded[C box]"));
-  DO(check_unsafe_case(1, 16, "match type: (C box | C ref)",
-    "pattern type: C ref", "in P.value[C box]"));
-}
-
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureAfterCaseThatLeavesTuples)
-{
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let u: ((C val | C ref | None), Bool) = (C, true)\n"
-    "    P.f[((C val | C ref | None), Bool)]((1, u))\n"
-    "primitive P\n"
-    "  fun f[A](x: (U32, A)): String =>\n"
-    "    match x\n"
-    "    | (let a: U32, (let p: None, let y: Bool)) => \"first\"\n"
-    "    | (let a: U32, (let q: C ref, let z: Bool)) => \"second\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n";
-
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 10,
-    "match type: (U32 val, ((C val | C ref | None val), Bool val))",
-    "pattern type: (U32 val, (C ref, Bool val))",
-    "in P.f[((C val | C ref | None val), Bool val)]"));
-}
-
-// Eleven prior cases over 23 tuple elements exceed the combination cap, so the
-// compiler reports the too-many-combinations note rather than proving
-// reachability.
+// The check of the last case doesn't depend on the eleven cases before it,
+// which take values with 2^22 combinations of types in 22 of the tuple's
+// elements.
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureAfterTooManyCombinations)
 {
   const char* src =
@@ -687,121 +534,12 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureAfterTooManyCombinations)
     "    P.f[G[X] val]((G[X], n, n, n, n, n, n, n, n, n, n, n, n, n, n, n,\n"
     "      n, n, n, n, n, n, n))\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
   DO(check_error_line(0, 32));
-  DO(check_frame_exact(0,
-    "match type: ((G[X ref] ref | G[X ref] val), N, N, N, N, N, N, N, N, N, "
-    "N, N, N, N, N, N, N, N, N, N, N, N, N)"));
   DO(check_frame_exact(0,
     "pattern type: (G[X ref] ref, _, _, _, _, _, _, _, _, _, _, _, _, _, _, "
     "_, _, _, _, _, _, _, _)"));
-  DO(check_frame_contains(0,
-    "the match has too many combinations of types to check which values may "
-    "reach the pattern, so the compiler can't skip it"));
-  DO(check_frame_exact(0, "in P.f[G[X ref] val]"));
-}
-
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureBeforeCoveringCase)
-{
-  const char* src =
-    "class C\n"
-    "primitive P\n"
-    "  fun f[A](x: (A | C ref)): String =>\n"
-    "    match x\n"
-    "    | let c: C ref => \"ref\"\n"
-    "    | let t: Any tag => \"any\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f[C box](C)\n";
-
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 5, "match type: (C box | C ref)",
-    "pattern type: C ref", "in P.f[C box]"));
-}
-
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureBeforeGuardedCase)
-{
-  const char* src =
-    "class G\n"
-    "primitive P\n"
-    "  fun f[A](x: (G ref | A), b: Bool): String =>\n"
-    "    match x\n"
-    "    | let g: G ref => \"G\"\n"
-    "    | let t: Any tag if b => \"guarded\"\n"
-    "    | let a: A! => \"A\"\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f[G val](G, false)\n";
-
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 5, "match type: (G ref | G val)",
-    "pattern type: G ref", "in P.f[G val]"));
-  DO(check_unsafe_case(1, 7, "match type: (G ref | G val)",
-    "pattern type: G val", "in P.f[G val]"));
-}
-
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureBeforeValueCase)
-{
-  const char* src =
-    "trait Unequal\n"
-    "  fun eq(that: Any tag): Bool => false\n"
-    "class G is Unequal\n"
-    "primitive P\n"
-    "  fun f[A](x: (G ref | A), other: Unequal box): String =>\n"
-    "    match x\n"
-    "    | let g: G ref => \"G\"\n"
-    "    | other => \"equal\"\n"
-    "    | let a: A! => \"A\"\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f[G val](G, G)\n";
-
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 7, "match type: (G ref | G val)",
-    "pattern type: G ref", "in P.f[G val]"));
-  DO(check_unsafe_case(1, 9, "match type: (G ref | G val)",
-    "pattern type: G val", "in P.f[G val]"));
-}
-
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInAnotherPackage)
-{
-  add_module("p",
-    "class D\n"
-    "class Inner[A]\n"
-    "  fun show(x: (A | None | D ref)): String =>\n"
-    "    match x\n"
-    "    | let d: D ref => \"D\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n");
-
-  const char* src =
-    "use \"p\"\n"
-    "class Outer[A]\n"
-    "  let inner: Inner[A] = Inner[A]\n"
-    "  fun show(x: (A | None)): String =>\n"
-    "    inner.show(consume x)\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    Outer[D box].show(D)\n";
-
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_error_source(0, 5, "| let d: D ref => \"D\""));
-  DO(check_unsafe_case(0, 5, "match type: (D box | None val | D ref)",
-    "pattern type: D ref", "in Inner[D box].show"));
-  DO(check_frame_exact(0,
-    "the program uses Inner[D box].show with these type arguments, perhaps "
-    "through another type"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInExhaustiveMatch)
@@ -818,12 +556,14 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInExhaustiveMatch)
     "  new create(env: Env) =>\n"
     "    P.f[G val](G)\n";
 
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 5, "match type: (G ref | G val)",
-    "pattern type: G ref", "in P.f[G val]"));
-  DO(check_unsafe_case(1, 6, "match type: (G ref | G val)",
-    "pattern type: G val", "in P.f[G val]"));
+  const char* errs[] = {capture_err, capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 5, "(G ref | A #any)", "G ref",
+    "matching #any with G ref^ could violate capabilities: #any isn't a "
+    "subcap of ref^"));
+  DO(check_denied_case(1, 6, "(G ref | A #any)", "A #any !",
+    "matching G ref with #any! could violate capabilities: ref isn't a "
+    "subcap of #any!"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInInheritedMethod)
@@ -854,24 +594,14 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInInheritedMethod)
     "    unsafe.z(recover val G[Y](Y) end)\n"
     "    Mine[U8].z(recover val G[X](X) end)\n";
 
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
   DO(check_error_source(0, 9, "| let g: (G[X] ref | G[Y] ref)"));
-  DO(check_unsafe_case(0, 9,
-    "match type: (G[X ref] ref | G[Y ref] ref | G[Y ref] val)",
-    "pattern type: (G[X ref] ref | G[Y ref] ref)", "in object literal.z"));
-  DO(check_frame_at_line(0, 7,
-    "this type inherits the method, and a type argument in a provides list "
-    "can decide the match type or the pattern type",
-    "let unsafe = object is Finder[G[Y] val] end"));
-  DO(check_error_source(1, 9, "| let g: (G[X] ref | G[Y] ref)"));
-  DO(check_unsafe_case(1, 9,
-    "match type: (G[X ref] ref | G[Y ref] ref | Item)",
-    "pattern type: (G[X ref] ref | G[Y ref] ref)", "in Mine[U8 val].z"));
-  DO(check_frame_at_line(1, 3,
-    "this type inherits the method, and a type argument in a provides list "
-    "can decide the match type or the pattern type",
-    "class Mine[B] is Finder[Item]"));
+  DO(check_denied_case(0, 9, "(G[X ref] ref | G[Y ref] ref | A #any)",
+    "(G[X ref] ref | G[Y ref] ref)",
+    "matching #any with G[Y ref] ref^ could violate capabilities: #any "
+    "isn't a subcap of ref^"));
+  DO(check_no_frame_contains(0, "inherit"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInNestedTupleElement)
@@ -889,11 +619,12 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInNestedTupleElement)
     "  new create(env: Env) =>\n"
     "    P.f[C val](((C, C), 1))\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 5,
-    "match type: (((C val | C ref), (C val | C ref)), U8 val)",
-    "pattern type: ((C ref, C ref), U8 val)", "in P.f[C val]"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 5, "(((A #any | C ref), (A #any | C ref)), U8 val)",
+    "((C ref, C ref), U8 val)",
+    "matching #any with C ref^ could violate capabilities: #any isn't a "
+    "subcap of ref^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInTupleElement)
@@ -912,87 +643,54 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInTupleElement)
     "  new create(env: Env) =>\n"
     "    P.f[G[X] val]((G[X], 1))\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 6,
-    "match type: ((G[X ref] ref | G[X ref] val), U8 val)",
-    "pattern type: (G[X ref] ref, U8 val)", "in P.f[G[X ref] val]"));
-}
-
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureOfSameNameInTwoPackages)
-{
-  add_module("p",
-    "primitive P\n"
-    "  fun f[A, B: Any ref](x: (A | B)): String =>\n"
-    "    match x\n"
-    "    | let c: B => \"C\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n");
-
-  add_module("a",
-    "use \"p\"\n"
-    "class C\n"
-    "primitive CallA\n"
-    "  fun apply(): String =>\n"
-    "    P.f[C box, C ref](C)\n");
-
-  add_module("b",
-    "use \"p\"\n"
-    "class C\n"
-    "primitive CallB\n"
-    "  fun apply(): String =>\n"
-    "    P.f[C box, C ref](C)\n");
-
-  const char* src =
-    "use a = \"a\"\n"
-    "use b = \"b\"\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    a.CallA()\n"
-    "    b.CallB()\n";
-
-  // Two distinct packages each define class C, so both errors are reported.
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  for(size_t i = 0; i < 2; i++)
-  {
-    DO(check_error_source(i, 4, "| let c: B => \"C\""));
-    DO(check_unsafe_case(i, 4, "match type: (C box | C ref)",
-      "pattern type: C ref", "in P.f[C box, C ref]"));
-    DO(check_frame_exact(i,
-      "the program uses P.f[C box, C ref] with these type arguments, perhaps "
-      "through another type"));
-  }
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 6, "((G[X ref] ref | A #any), U8 val)",
+    "(G[X ref] ref, U8 val)",
+    "matching #any with G[X ref] ref^ could violate capabilities: #any "
+    "isn't a subcap of ref^"));
 }
 
 // The compiler copies a field initialiser into each constructor. Each type
 // argument of the class can still have an error of its own in it.
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureInFieldInitialiser)
+TEST_F(CodegenMatchErrorsTest, UndecidedMatchInFieldInitialiser)
 {
   const char* src =
+    "primitive W[X]\n"
+    "primitive P1\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
     "class C\n"
     "primitive Pick\n"
-    "  fun of[A](c: C): (A | C ref) => c\n"
-    "class H[A]\n"
+    "  fun of[A: Any #read](): (GrowBare[P1] box | A | None) => None\n"
+    "class H[A: Any #read]\n"
     "  let s: String =\n"
-    "    match Pick.of[A](C)\n"
-    "    | let r: C ref => \"ref\"\n"
+    "    match Pick.of[A]()\n"
+    "    | let l: (LoopI box | GrowBare[P1] box) => \"l\"\n"
     "    else\n"
     "      \"else\"\n"
     "    end\n"
+    "  new create() => None\n"
+    "  new other() => None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    H[C box]\n"
-    "    H[C tag]\n";
+    "    H[C box].other()\n"
+    "    H[C val]\n";
 
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
+  const char* errs[] = {match_undecided_err, match_undecided_err, NULL};
   DO(test_expected_errors(src, "ir", errs));
-  DO(check_info_at(0, "match type: (C box | C ref)", 7, 7));
-  DO(check_info_at(1, "match type: (C tag | C ref)", 7, 7));
+  DO(check_info_at(0, "match type: (GrowBare[P1 val] box | C box | None val)",
+    13, 7));
+  DO(check_info_at(1, "match type: (GrowBare[P1 val] box | C val | None val)",
+    13, 7));
 }
 
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureReportedForEachTypeArgument)
+// The error is for the definition, so the number of type arguments and of types
+// that inherit the method makes no difference.
+TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureReportedOnce)
 {
   const char* src =
     "class C\n"
@@ -1026,26 +724,25 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureReportedForEachTypeArgument)
     "    Q.g[C box](C, C)\n";
 
   const char* errs[] = {
-    unsafe_pattern_err, unsafe_pattern_err, unsafe_pattern_err,
-    unsafe_pattern_err, unsafe_pattern_err, unsafe_pattern_err, NULL
+    capture_err, capture_err, capture_err, capture_err, NULL
   };
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 6, "match type: (C box | C ref)",
-    "pattern type: C ref", "in Copy.f[C box]"));
-  DO(check_unsafe_case(1, 6, "match type: (C tag | C ref)",
-    "pattern type: C ref", "in P.f[C tag]"));
-  DO(check_unsafe_case(2, 15,
-    "match type: (C box | C ref | G[U8 val] ref | G[U16 val] ref)",
-    "pattern type: (C ref | G[U16 val] ref)", "in Q.f[C box, U16 val]"));
-  DO(check_unsafe_case(3, 15,
-    "match type: (C box | C ref | G[U8 val] ref | G[U16 val] ref)",
-    "pattern type: (C ref | G[U8 val] ref)", "in Q.f[C box, U8 val]"));
-  DO(check_unsafe_case(4, 20, "match type: (C box | C ref)",
-    "pattern type: C ref", "in Q.g[C box]"));
-  DO(check_error_at(4, 20, 15));
-  DO(check_unsafe_case(5, 20, "match type: (C box | C ref)",
-    "pattern type: C ref", "in Q.g[C box]"));
-  DO(check_error_at(5, 20, 48));
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 6, "(A #any | C ref)", "C ref",
+    "matching #any with C ref^ could violate capabilities: #any isn't a "
+    "subcap of ref^"));
+  DO(check_denied_case(1, 15,
+    "(A #any | C ref | G[U8 val] ref | G[U16 val] ref)",
+    "(C ref | G[B #any] ref)",
+    "matching #any with C ref^ could violate capabilities: #any isn't a "
+    "subcap of ref^"));
+  DO(check_denied_case(2, 20, "(A #any | C ref)", "C ref",
+    "matching #any with C ref^ could violate capabilities: #any isn't a "
+    "subcap of ref^"));
+  DO(check_error_at(2, 20, 15));
+  DO(check_denied_case(3, 20, "(A #any | C ref)", "C ref",
+    "matching #any with C ref^ could violate capabilities: #any isn't a "
+    "subcap of ref^"));
+  DO(check_error_at(3, 20, 48));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgThatIsTupleDeniesCaptureOutOfAnyIso)
@@ -1053,7 +750,7 @@ TEST_F(CodegenMatchErrorsTest, TypeArgThatIsTupleDeniesCaptureOutOfAnyIso)
   const char* src =
     "class C\n"
     "primitive P\n"
-    "  fun f[A, T: #send](x: A): String =>\n"
+    "  fun f[A: Any iso, T: #send](x: A): String =>\n"
     "    match consume x\n"
     "    | let y: (T | U8) => \"matched\"\n"
     "    else\n"
@@ -1063,11 +760,10 @@ TEST_F(CodegenMatchErrorsTest, TypeArgThatIsTupleDeniesCaptureOutOfAnyIso)
     "  new create(env: Env) =>\n"
     "    P.f[Any iso, (C iso, C iso)](recover C end)\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 5, "match type: Any iso^",
-    "pattern type: ((C iso, C iso) | U8 val)",
-    "in P.f[Any iso, (C iso, C iso)]"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 5, "A iso ^", "(T #send | U8 val)",
+    "T #send ^ can be a tuple of two elements that each fit #send^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureWithElse)
@@ -1086,38 +782,11 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureWithElse)
     "  new create(env: Env) =>\n"
     "    P.f[G[X] val](G[X])\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 6, "match type: (G[X ref] ref | G[X ref] val)",
-    "pattern type: G[X ref] ref", "in P.f[G[X ref] val]"));
-}
-
-// Big has 512 tuple alternatives (above the match split cap), but the compiler
-// must still prove G[X] ref reaches the pattern rather than bailing out with
-// the too-many-combinations note.
-TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureWithLargeUnion)
-{
-  const char* src =
-    "class X\n"
-    "class G[A]\n"
-    "type N is (U8 | U16)\n"
-    "type Big is (N, N, N, N, N, N, N, N, N)\n"
-    "primitive P\n"
-    "  fun f[A](x: (A | G[X] ref)): String =>\n"
-    "    match x\n"
-    "    | let g: G[X] ref => \"G\"\n"
-    "    else\n"
-    "      \"else\"\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f[(Big | G[X] val)](G[X])\n";
-
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 8,
-    "match type: (Big | G[X ref] val | G[X ref] ref)",
-    "pattern type: G[X ref] ref", "in P.f[(Big | G[X ref] val)]"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 6, "(G[X ref] ref | A #any)", "G[X ref] ref",
+    "matching #any with G[X ref] ref^ could violate capabilities: #any "
+    "isn't a subcap of ref^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesStructCapture)
@@ -1136,11 +805,11 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesStructCapture)
     "  new create(env: Env) =>\n"
     "    P.f[(S tag, U8)]((S, 1))\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 6,
-    "match type: ((S ref, U8 val) | (S tag, U8 val))",
-    "pattern type: (S ref, U8 val)", "in P.f[(S tag, U8 val)]"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 6, "((S ref, U8 val) | A #any)", "(S ref, U8 val)",
+    "matching #any with S ref^ could violate capabilities: #any isn't a "
+    "subcap of ref^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionInTuple)
@@ -1149,7 +818,7 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionInTuple)
     "class C\n"
     "class D\n"
     "primitive P\n"
-    "  fun f[A](x: A): String =>\n"
+    "  fun f[A: Any iso](x: A): String =>\n"
     "    match consume x\n"
     "    | (let a: C ref, let b: (C val | D ref)) => \"taken\"\n"
     "    else\n"
@@ -1160,10 +829,12 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionInTuple)
     "    let t: Any iso = (recover C end, recover D end)\n"
     "    P.f[Any iso](consume t)\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 6, "match type: Any iso^",
-    "pattern type: (C ref, (C val | D ref))", "in P.f[Any iso]"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 6, "A iso ^", "(C ref, (C val | D ref))",
+    "Any iso^ can't be matched against (C ref^, (C val^ | D ref^)): two "
+    "elements of a tuple held as Any iso^ can be the same object, so every "
+    "C ref^ must be able to refer to the same object as every C val^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionInTupleOutOfAnyTag)
@@ -1173,7 +844,7 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionInTupleOutOfAnyTag)
   const char* src =
     "class C\n"
     "primitive P\n"
-    "  fun f[A](x: A): String =>\n"
+    "  fun f[A: Any tag](x: A): String =>\n"
     "    match x\n"
     "    | (let a: (C tag | U8), let b: C tag) => \"pair\"\n"
     "    else\n"
@@ -1183,10 +854,11 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionInTupleOutOfAnyTag)
     "  new create(env: Env) =>\n"
     "    P.f[Any tag]((C, C))\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 5, "match type: Any tag",
-    "pattern type: ((C tag | U8 val), C tag)", "in P.f[Any tag]"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 5, "A tag", "((C tag | U8 val), C tag)",
+    "matching Any tag with U8 val^ could violate capabilities: tag isn't a "
+    "subcap of val^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionOfOneMachineWord)
@@ -1194,7 +866,7 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionOfOneMachineWord)
   const char* src =
     "type OrBox[A] is (A | U8 box)\n"
     "primitive P\n"
-    "  fun f[A](x: (A | String)): Bool =>\n"
+    "  fun f[A: OrBox[U8 tag]](x: (A | String)): Bool =>\n"
     "    match x\n"
     "    | let n: U8 box => true\n"
     "    else\n"
@@ -1204,10 +876,11 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesUnionOfOneMachineWord)
     "  new create(env: Env) =>\n"
     "    P.f[OrBox[U8 tag]](U8(5))\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 5, "match type: (OrBox[U8 tag] | String val)",
-    "pattern type: U8 box", "in P.f[OrBox[U8 tag]]"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 5, "(A #alias | String val)", "U8 box",
+    "matching U8 tag with U8 box^ could violate capabilities: tag isn't a "
+    "subcap of box^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesValuePatternAfterCoveredClass)
@@ -1217,14 +890,16 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesValuePatternAfterCoveredClass)
     "class K\n"
     "  fun eq(that: C ref): Bool => true\n"
     "primitive P\n"
-    "  fun f[A](x: (A | C ref | K box), k: K): String =>\n"
+    "  fun f[A: Any #read](x: (A | C ref | K box), k: K): String =>\n"
     "    match x\n"
     "    | let t: K box => \"K\"\n"
     "    | k => \"equal\"\n"
     "    else\n"
     "      \"else\"\n"
     "    end\n"
-    "  fun in_tuple[A](x: ((A | C ref | K box), U64), k: K): String =>\n"
+    "  fun in_tuple[A: Any #read](x: ((A | C ref | K box), U64), k: K)\n"
+    "    : String\n"
+    "  =>\n"
     "    match x\n"
     "    | (let t: K box, let n: U64) => \"K\"\n"
     "    | (k, 1) => \"equal\"\n"
@@ -1238,12 +913,15 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesValuePatternAfterCoveredClass)
     "    P.f[C box](C, K)\n"
     "    P.in_tuple[C box]((C, 1), K)\n";
 
-  const char* errs[] = {unsafe_pattern_err, unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 8, "match type: (C box | C ref | K box)",
-    "pattern type: C ref", "in P.f[C box]"));
-  DO(check_unsafe_case(1, 15, "match type: ((C box | C ref | K box), U64 val)",
-    "pattern type: (C ref, U64 val)", "in P.in_tuple[C box]"));
+  const char* errs[] = {capture_err, capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 8, "(A #read | C ref | K box)", "C ref",
+    "matching Any #read with C ref^ could violate capabilities: #read "
+    "isn't a subcap of ref^"));
+  DO(check_denied_case(1, 17, "((A #read | C ref | K box), U64 val)",
+    "(C ref, U64 val)",
+    "matching Any #read with C ref^ could violate capabilities: #read "
+    "isn't a subcap of ref^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, ValuePatternWithWiderEqTypeArgDeniesCapture)
@@ -1265,15 +943,18 @@ TEST_F(CodegenMatchErrorsTest, ValuePatternWithWiderEqTypeArgDeniesCapture)
     "    P.f[D tag]((U8(1), true))\n"
     "class D\n";
 
-  const char* errs[] = {unsafe_pattern_err, NULL};
-  DO(test_expected_errors(src, "ir", errs));
-  DO(check_unsafe_case(0, 8, "match type: ((D tag | U8 val), Bool val)",
-    "pattern type: ((Any box | U8 val), Bool val)", "in P.f[D tag]"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 8, "((A #any | U8 val), Bool val)",
+    "((Any box | U8 val), Bool val)",
+    "matching #any with Any box^ could violate capabilities: #any isn't a "
+    "subcap of box^"));
 }
 
 TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureBesideEqOfTypeArg)
 {
-  // For U8, Q's eq doesn't take Q, so Q's case matches no value.
+  // For B = U8, Q's eq doesn't take Q, so the case matches no value. For
+  // B = Any val it does, and the case can then take a G[X] val as a ref.
   const char* src =
     "class X\n"
     "class G[A]\n"
@@ -1291,135 +972,152 @@ TEST_F(CodegenMatchErrorsTest, TypeArgDeniesCaptureBesideEqOfTypeArg)
     "  new create(env: Env) =>\n"
     "    P.f[G[X] val, U8]((G[X], Q[U8]))\n";
 
-  DO(test_compile(src, "ir"));
+  const char* errs[] = {capture_err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_denied_case(0, 9, "((A #any | None val), Q[B val] val)",
+    "(G[X ref] ref, B val)",
+    "matching #any with G[X ref] ref^ could violate capabilities: #any "
+    "isn't a subcap of ref^"));
 }
 
-TEST_F(CodegenMatchErrorsTest, EqOfConstraintTakesFewerValuesThanEqOfPrimitive)
+// The definition shows that the first tuple in the pattern covers the second
+// one without opening T. For the type argument U, the same check opens an
+// alias for each element and reaches its limit. So each case is safe, and code
+// generation can't show it.
+TEST_F(CodegenMatchErrorsTest, CaseThatReachesLimitForTypeArgumentIsError)
 {
-  // The type of b is B, so its case takes only what the eq of the constraint
-  // takes. That can leave out Q, although Q's own eq takes it.
-  struct { const char* constraint; const char* cases; bool ok; } tests[] = {
-    // The match never calls eq for a Q, so the second case has to run for it.
-    {"(Q | R)",
-      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2 else 0",
-      false},
-    {"HasEq[W]",
-      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2 else 0",
-      false},
-    {"HasEq[W]",
-      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2"
-      " | (_, let q: Q) => 3 | (_, W) => 4", false},
-    // With this constraint, the match calls eq for a Q too.
-    {"HasEq[(W | Q)]",
-      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2 else 0",
-      true},
-    {"HasEq[Any val]",
-      "| (_, b) => 1 | (let g: (G[X] ref | None), let q: Q) => 2 else 0",
-      true},
-    // The match calls eq only for a W, and a W is never Q.
-    {"HasEq[W]",
-      "| (let g: (G[X] ref | None), b) => 1 | (_, Q) => 2 else 0", true}};
-
-  for(auto& t : tests)
+  auto pattern = [](const char* element, const char* first = "")
   {
-    std::string src = std::string(
-      "class X\n"
-      "class G[A]\n"
-      "primitive W\n"
-      "interface val HasEq[T]\n"
-      "  fun eq(that: T): Bool\n"
-      "  fun ne(that: T): Bool\n"
-      "primitive Q\n"
-      "  fun eq(that: ") + ((strcmp(t.constraint, "HasEq[Any val]") == 0) ?
-        "Any val" : "(W | Q)") + "): Bool => this is that\n"
-      "  fun ne(that: " + ((strcmp(t.constraint, "HasEq[Any val]") == 0) ?
-        "Any val" : "(W | Q)") + "): Bool => true\n"
-      "primitive R\n"
-      "  fun eq(that: (W | R)): Bool => this is that\n"
-      "  fun ne(that: (W | R)): Bool => true\n"
-      "primitive P\n"
-      "  fun f[A, B: " + t.constraint + "](x: ((A | None), (Q | W)), b: B)"
-      ": U8 =>\n"
+    std::string elements = first;
+
+    for(int i = 0; i < 300; i++)
+      elements += std::string(", ") + element;
+
+    return "((C val, Any val" + elements + ") | (C ref, AN" + elements + "))";
+  };
+
+  struct
+  {
+    std::string src;
+    size_t line;
+    std::vector<const char*> frames;
+  } const cases[] =
+  {
+    {"primitive P\n"
+      "  fun f[T: Any val](x: Any val): String =>\n"
       "    match x\n"
-      "    " + t.cases + " end\n"
+      "    | let y: " + pattern("T") + " => \"A\"\n"
+      "    else\n"
+      "      \"else\"\n"
+      "    end\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
-      "    P.f[G[X] val, Q]((None, Q), Q)\n";
-    SCOPED_TRACE(src);
+      "    P.f[U](U8(1))\n", 8,
+      {"in P.f[U]"}},
+
+    {"primitive P\n"
+      "  fun f[T: Any val](x: Any val): Bool =>\n"
+      "    try x as " + pattern("T") + "; true else false end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[U](U8(1))\n", 7,
+      {"in P.f[U]"}},
+
+    {"class Q[T: Any val]\n"
+      "  fun f(x: Any val): String =>\n"
+      "    match x\n"
+      "    | let y: " + pattern("T", ", this->C box") + " => \"A\"\n"
+      "    else\n"
+      "      \"else\"\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Q[U].f(U8(1))\n", 8,
+      {"the match type or the pattern type depends on the receiver, and the "
+        "compiler generates a box method for each receiver capability, called "
+        "or not", "in Q[U].f, with a receiver of type Q[U]"}},
+
+    {"trait T1[T: Any val]\n"
+      "  fun f(x: Any val): String =>\n"
+      "    match x\n"
+      "    | let y: " + pattern("T") + " => \"A\"\n"
+      "    else\n"
+      "      \"else\"\n"
+      "    end\n"
+      "primitive Q is T1[U]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Q.f(U8(1))\n", 8,
+      {"in Q.f", "this type inherits the method, and a type argument in a "
+        "provides list can decide the match type or the pattern type"}},
+  };
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class \\nosupertype\\ N\n"
+      "type AN is (N | U8)\n"
+      "type U is U8\n") + c.src;
+    SCOPED_TRACE(c.frames[0]);
+
+    DO(test_compile(src.c_str(), "expr"));
     TearDown();
     SetUp();
 
-    if(t.ok)
-    {
-      DO(test_compile(src.c_str(), "ir"));
-    } else {
-      const char* errs[] = {unsafe_pattern_err, NULL};
-      DO(test_expected_errors(src.c_str(), "ir", errs));
-    }
+    DO(test_error(src.c_str(), "ir"));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE(nullptr, strstr(e->msg, "this pattern is unsafe in this method "
+      "for some type arguments or receivers: the match would need to "
+      "differentiate by capability at run time"));
+    DO(check_error_line(0, c.line));
+    DO(check_frame_exact(0, "match type: Any val"));
+    DO(check_frame_exact(0, "to compile this, change the pattern, or use other "
+      "type arguments"));
+
+    for(auto frame : c.frames)
+      DO(check_frame_contains(0, frame));
+
+    TearDown();
+    SetUp();
   }
 }
 
-TEST_F(CodegenMatchErrorsTest, EqTakesPrimitiveForTheTypeArgument)
+// The error names the type arguments and the receiver, which the source of the
+// case doesn't show. It is reported for each capability of the receiver.
+TEST_F(CodegenMatchErrorsTest, UndecidedMatchNamesReceiverAndTypeArguments)
 {
-  // Q's eq takes Q for B = Any val, but not for every B. The type argument for
-  // A denies each capture of g, and no value that is left can match it.
-  struct { const char* type; const char* cases; const char* type_arg;
-    const char* value; bool ok; } tests[] = {
-    // The second element of the pattern can only be a Q, never a W.
-    {"((A, Q[B]) | (G[X] ref, W))",
-      "| (let g: G[X] ref, Q[B]) => 1", "Any val",
-      "(recover val G[X] end, Q[Any val])", true},
-    // An earlier case takes each Q.
-    {"((A | None), (Q[B] | None))",
-      "| (_, Q[B]) => 1 | (let g: (G[X] ref | None), let q: Q[B]) => 2",
-      "Any val", "(None, Q[Any val])", true},
-    {"((A | None), (U8, (Q[B] | None)))",
-      "| (_, (_, Q[B])) => 1"
-      " | (let g: (G[X] ref | None), (_, let q: Q[B])) => 2",
-      "Any val", "(None, (1, Q[Any val]))", true},
-    // Q[W]'s eq takes a W and not Q[W], and a W is never Q.
-    {"((A, Q[B]) | (G[X] ref, W))",
-      "| (let g: G[X] ref, Q[B]) => 1", "W",
-      "(recover val G[X] end, Q[W])", true},
-    {"((A | None), (Q[B] | None))",
-      "| (let g: (G[X] ref | None), Q[B]) => 1", "None",
-      "(None, Q[None])", true},
-    // A capture doesn't use eq, so it takes each Q.
-    {"((A | None), (Q[B] | None))",
-      "| (let g: (G[X] ref | None), let q: Q[B]) => 1", "None",
-      "(None, Q[None])", false},
-    // For U8 the earlier case takes no Q.
-    {"((A | None), (Q[B] | None))",
-      "| (_, Q[B]) => 1 | (let g: (G[X] ref | None), let q: Q[B]) => 2", "U8",
-      "(None, Q[U8])", false}};
+  const char* p_src =
+    "primitive W[X]\n"
+    "primitive P1\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "class D[A: Any #read]\n"
+    "  fun f(x: (GrowBare[P1] box | this->A | None)): U32 =>\n"
+    "    match x\n"
+    "    | let l: (LoopI box | GrowBare[P1] box) => 1\n"
+    "    else\n"
+    "      2\n"
+    "    end\n";
+  const char* src =
+    "use \"p\"\n"
+    "class C\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    D[C ref].f(GrowBare[P1])\n";
 
-  for(auto& t : tests)
+  add_module("p", p_src);
+  const char* errs[] = {match_undecided_err, match_undecided_err,
+    match_undecided_err, NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  for(size_t i = 0; i < 3; i++)
   {
-    std::string src = std::string(
-      "class X\n"
-      "class G[A]\n"
-      "primitive W\n"
-      "primitive Q[A: Any val]\n"
-      "  fun eq(that: A): Bool => this is that\n"
-      "  fun ne(that: A): Bool => true\n"
-      "primitive P\n"
-      "  fun f[A, B: Any val](x: ") + t.type + "): U8 =>\n"
-      "    match x\n"
-      "    " + t.cases + "\n"
-      "    else 0 end\n"
-      "actor Main\n"
-      "  new create(env: Env) =>\n"
-      "    P.f[G[X] val, " + t.type_arg + "](" + t.value + ")\n";
-    SCOPED_TRACE(src);
-    TearDown();
-    SetUp();
-
-    if(t.ok)
-    {
-      DO(test_compile(src.c_str(), "ir"));
-    } else {
-      const char* errs[] = {unsafe_pattern_err, NULL};
-      DO(test_expected_errors(src.c_str(), "ir", errs));
-    }
+    DO(check_frame_contains(i,
+      "in D[C ref].f, with a receiver of type D[C ref] "));
+    DO(check_frame_contains(i,
+      "the program uses D[C ref].f with these type arguments"));
   }
 }

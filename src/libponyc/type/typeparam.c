@@ -3817,6 +3817,13 @@ ast_t* typeparam_constraint(ast_t* typeparamref)
     NULL);
 }
 
+ast_t* typeparam_chain_end(ast_t* typeparamref)
+{
+  ast_t* last = NULL;
+  typeparam_constraint_with_eph((ast_t*)ast_data(typeparamref), NULL, &last);
+  return typeparam_root(last);
+}
+
 // As typeparam_bound_allows_any_type, with the type parameters around `bound`
 // that this has been to in `seen`, and the results for the aliases in `memo`.
 static bool bound_allows_any_type(ast_t* bound, astlist_t* seen,

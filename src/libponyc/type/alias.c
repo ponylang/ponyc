@@ -574,6 +574,12 @@ static ast_t* make_bare_cap_constraint(ast_t* anchor, ast_t* cap_def,
   return node;
 }
 
+ast_t* type_bare_cap_set(ast_t* from, token_id cap, pass_opt_t* opt)
+{
+  return make_bare_cap_constraint(from, lookup_bare_cap_def(from, NULL, opt),
+    cap, TK_NONE, opt);
+}
+
 static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
   const never_ref_assign_t* nr, bool narrowed_only,
   tp_clone_restrict_t* cap_restrict, ast_t* pos, pass_opt_t* opt,

@@ -23,6 +23,7 @@ actor \nodoc\ Main is TestList
     test(_TestListNode)
     test(_TestListNodeEmpty)
     test(_TestListNodeNoneItem)
+    test(_TestListNodeNotAnyItem)
     test(_TestListsContains)
     test(_TestListsDrop)
     test(_TestListsEvery)
@@ -724,6 +725,52 @@ class \nodoc\ iso _TestListNodeNoneItem is UnitTest
       node.pop()?
       h.fail("pop gave an item twice")
     end
+
+class \nodoc, nosupertype\ _NotAny
+  """
+  A type that isn't an `Any`.
+  """
+
+class \nodoc\ iso _TestListNodeNotAnyItem is UnitTest
+  """
+  The type of the item doesn't have to be an `Any`. It can also be the type
+  that `_Slot` uses to keep such an item.
+  """
+  fun name(): String => "collections/ListNode (item that isn't an Any)"
+
+  fun apply(h: TestHelper) ? =>
+    let a: _NotAny ref = _NotAny
+    let b: _NotAny ref = _NotAny
+    let node = ListNode[_NotAny](a)
+    h.assert_true(node()? is a)
+    h.assert_true((node()? = b) is a)
+    let readable: ListNode[_NotAny] box = node
+    h.assert_true(readable()? is b)
+    h.assert_true(node.pop()? is b)
+    h.assert_error({()? => node()? })
+    try
+      node()? = a
+      h.fail("update gave an item that the node didn't have")
+    end
+    h.assert_true(node.pop()? is a)
+
+    let mixed = ListNode[(_NotAny | None)](None)
+    h.assert_true(mixed()? is None)
+    h.assert_true(mixed.pop()? is None)
+    h.assert_error({()? => mixed()? })
+
+    let kept = ListNode[((_NotAny, None) | None)](None)
+    h.assert_true(kept()? is None)
+    h.assert_true((kept()? = (a, None)) is None)
+    h.assert_true((kept.pop()? as (_NotAny, None))._1 is a)
+    h.assert_error({()? => kept()? })
+
+    let unique: _NotAny iso =
+      ListNode[_NotAny iso](recover _NotAny end).pop()?
+
+    let list = List[_NotAny] .> push(a) .> push(b)
+    h.assert_true(list.shift()? is a)
+    h.assert_true(list.pop()? is b)
 
 class \nodoc\ iso _TestListsEvery is UnitTest
   fun name(): String => "collections/Lists/every()"

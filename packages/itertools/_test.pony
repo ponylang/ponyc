@@ -54,11 +54,14 @@ actor \nodoc\ Main is TestList
     test(_TestIterMaybeNoneElement)
     test(_TestIterMap)
     test(_TestIterNextOr)
+    test(_TestIterNotAnyElement)
     test(_TestIterNth)
     test(_TestIterOnce)
     test(_TestIterRepeatValue)
     test(_TestIterRun)
     test(_TestIterRunDeepPath)
+    test(_TestIterSourceNeverRaises)
+    test(_TestIterSourceRaisesDeepPath)
     test(_TestIterSkip)
     test(_TestIterSkipWhile)
     test(_TestIterStepBy)
@@ -254,6 +257,10 @@ class \nodoc\ iso _TestIterCycleEmpty is UnitTest
       Iter[U64].chain(
         [as Iterator[U64]: empty_cycle; after].values())
     h.assert_eq[USize](2, chained.count())
+
+primitive \nodoc\ _SameHash is HashFunction[USize]
+  fun hash(x: USize): USize => 0
+  fun eq(x: USize, y: USize): Bool => x == y
 
 class \nodoc\ iso _TestIterDedup is UnitTest
   fun name(): String => "itertools/Iter.dedup"
@@ -841,6 +848,17 @@ class \nodoc\ iso _TestIterTakeWhile is UnitTest
     h.assert_eq[U64](1, tw2.next()?)
     h.assert_false(tw2.has_next())
     h.assert_false(tw2.has_next())
+
+    // an error from the predicate or from the source is permanent too
+    let tw3 = Iter[U64]([as U64: 5; 1].values())
+      .take_while({(x) ? => if x == 5 then error else true end })
+    h.assert_false(tw3.has_next())
+    h.assert_false(tw3.has_next())
+    let tw4 = Iter[U64]([as U64: 5; 1].values())
+      .map[U64]({(x: U64): U64 ? => if x == 5 then error else x end })
+      .take_while({(x) => true })
+    h.assert_false(tw4.has_next())
+    h.assert_false(tw4.has_next())
 
     // next() must error when predicate rejects first element
     h.assert_error(
@@ -1445,6 +1463,135 @@ class \nodoc\ iso _TestIterMaybe is UnitTest
 
   fun _optional[A: Any #share](value: (A | None)): Iter[A] =>
     Iter[A].maybe(value)
+
+class \nodoc, nosupertype\ _NotAny
+  """
+  A type that isn't an `Any`.
+  """
+
+class \nodoc\ iso _TestIterNotAnyElement is UnitTest
+  """
+  The iterators that keep an element work if its type isn't an `Any`.
+  """
+  fun name(): String => "itertools/Iter (elements that aren't an Any)"
+
+  fun apply(h: TestHelper) ? =>
+    let a: _NotAny ref = _NotAny
+    let b: _NotAny ref = _NotAny
+    let make =
+      {ref(): Iter[_NotAny] =>
+        Iter[_NotAny]([as _NotAny ref: a; b; b].values())
+      }
+
+    let one = Iter[_NotAny].once(a)
+    h.assert_true(one.has_next())
+    h.assert_true(one.next()? is a)
+    h.assert_false(one.has_next())
+
+    let filtered = make().filter({(x) => true })
+    h.assert_true(filtered.has_next())
+    h.assert_true(filtered.next()? is a)
+    h.assert_true(filtered.next()? is b)
+    h.assert_eq[USize](1, filtered.count())
+
+    h.assert_eq[USize](
+      3, make().filter_map[_NotAny]({(x: _NotAny): _NotAny => x }).count())
+    h.assert_eq[USize](2, make().dedup().count())
+    h.assert_eq[USize](3, make().skip_while({(x) => false }).count())
+    h.assert_eq[USize](2, make().step_by(2).count())
+    h.assert_eq[USize](3, make().take_while({(x) => true }).count())
+    h.assert_eq[USize](2, make().unique().count())
+
+class \nodoc\ _Numbers is Iterator[USize]
+  """
+  The numbers from 0 up to `size`, without `size`. `next` never raises an error,
+  and goes on after the end.
+  """
+  let _size: USize
+  var _n: USize = 0
+
+  new create(size: USize) => _size = size
+
+  fun ref has_next(): Bool => _n < _size
+
+  fun ref next(): USize => _n = _n + 1
+
+class \nodoc\ iso _TestIterSourceNeverRaises is UnitTest
+  """
+  The iterators end where `has_next` of their source says so, and not where its
+  `next` raises an error.
+  """
+  fun name(): String => "itertools/Iter (source never raises)"
+
+  fun apply(h: TestHelper) =>
+    let make = {(): Iter[USize] => Iter[USize](_Numbers(4)) }
+    _check(h, "filter", make().filter({(x) => true }), [0; 1; 2; 3])
+    _check(
+      h, "filter_map", make().filter_map[USize]({(x) => x }), [0; 1; 2; 3])
+    _check(h, "dedup", make().dedup(), [0; 1; 2; 3])
+    _check(h, "dedup, same hash", make().dedup[_SameHash](), [0; 1; 2; 3])
+    _check(h, "skip_while", make().skip_while({(x) => x < 2 }), [2; 3])
+    _check(h, "step_by", make().step_by(3), [0; 3])
+    _check(h, "take_while", make().take_while({(x) => true }), [0; 1; 2; 3])
+    _check(h, "take_while, false", make().take_while({(x) => x < 2 }), [0; 1])
+    _check(h, "unique", make().unique(), [0; 1; 2; 3])
+    // `step_by` doesn't read past the end.
+    let numbers = _Numbers(4)
+    Iter[USize](numbers).step_by(3).count()
+    h.assert_eq[USize](4, numbers.next())
+
+    // `intersperse` goes on after the end too.
+    _check(
+      h,
+      "intersperse, take_while",
+      Iter[USize]([as USize: 1; 2].values())
+        .intersperse(8)
+        .take_while({(x) => true }),
+      [1; 8; 2])
+
+  fun _check(
+    h: TestHelper,
+    case: String,
+    iter: Iter[USize],
+    expected: Array[USize])
+  =>
+    let actual = Array[USize]
+    // One more than the elements, in case the iterator doesn't end.
+    while iter.has_next() and (actual.size() <= expected.size()) do
+      try actual.push(iter.next()?) end
+    end
+    h.assert_array_eq[USize](expected, actual, case)
+
+class \nodoc\ iso _TestIterSourceRaisesDeepPath is UnitTest
+  """
+  `has_next` goes past any number of errors from the iterator that it reads
+  from.
+  """
+  fun name(): String => "itertools/Iter (deep path, source raises)"
+
+  fun apply(h: TestHelper) =>
+    let last: USize = 1_000_000
+    let make =
+      {(): Iter[USize] =>
+        Iter[USize](Range[USize].till(0, last + 1))
+          .map[USize]({(x: USize): USize ? =>
+            if x == last then x else error end
+          })
+      }
+
+    h.assert_eq[USize](1, make().filter({(x) => true }).count())
+    h.assert_eq[USize](1, make().filter_map[USize]({(x) => x }).count())
+    h.assert_eq[USize](1, make().dedup().count())
+    h.assert_eq[USize](1, make().step_by(1).count())
+    h.assert_eq[USize](1, make().unique().count())
+
+    // An error while `step_by` skips elements doesn't end it.
+    h.assert_array_eq[USize](
+      [0; 2; 5],
+      Iter[USize](Range[USize].till(0, 6))
+        .map[USize]({(x: USize): USize ? => if x == 1 then error else x end })
+        .step_by(3)
+        .collect(Array[USize]))
 
 class \nodoc\ iso _TestIterMaybeNoneElement is UnitTest
   fun name(): String => "itertools/Iter.maybe (None element)"

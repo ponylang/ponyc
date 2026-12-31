@@ -1668,7 +1668,7 @@ primitive IR20M
   fun specialized[T: Any ref](): String =>
     "n"
 
-  fun matched[T](t: T): String =>
+  fun matched[T: Any ref](t: T): String =>
     match t
     | let i: IR20I => "y"
     else

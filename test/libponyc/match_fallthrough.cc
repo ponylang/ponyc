@@ -1029,7 +1029,7 @@ TEST_F(MatchFallthroughTest, ConstrainedTypeParamConflictsWithCompatibleTuple)
   TEST_ERRORS_1(src.c_str(), conflict);
 }
 
-TEST_F(MatchFallthroughTest, UnconstrainedTypeParamConflictsWithNosupTuple)
+TEST_F(MatchFallthroughTest, CapSetTypeParamConflictsWithNosupTuple)
 {
   std::string src = with_prelude(
     "class \\nosupertype\\ NoSup\n"
@@ -1037,7 +1037,7 @@ TEST_F(MatchFallthroughTest, UnconstrainedTypeParamConflictsWithNosupTuple)
     "primitive Hold\n"
     "  fun apply[T](x: T!): Bool => false\n"
     "primitive P\n"
-    "  fun f[A](x: (U32 | (C iso, NoSup val))) =>\n"
+    "  fun f[A: #share](x: (U32 | (C iso, NoSup val))) =>\n"
     "    match consume x\n"
     "    | let a: A! if Hold[A](a) => None\n"
     "    | (let c: C iso, let n: NoSup val) => None\n"

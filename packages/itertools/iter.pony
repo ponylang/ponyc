@@ -4,6 +4,10 @@ use "collections"
 // an `A!`, which has no other notation. For an `iso^`, that is a `tag`.
 type _Alias[A: #any*] is A!
 
+// The type of a consumed `A`. As `_Given[A!]`, it's the type of a consumed
+// `A!`, which has no other notation.
+type _Given[A] is A^
+
 class Iter[A: #any*] is Iterator[A]
   """
   Wrapper class containing methods to modify iterators.
@@ -196,43 +200,16 @@ class Iter[A: #any*] is Iterator[A]
     `filter`. `f` gets an `iso^` item as a `tag`, as with `filter`.
     """
     Iter[A!](
-      object
-        var _next: (A! | _None) = _None
-
-        fun ref _find_next() =>
-          match _next
-          | _None =>
+      _Ahead[A!](
+        {ref()(_iter, f): _Given[A!] ? =>
+          while _iter.has_next() do
             try
-              while _iter.has_next() do
-                let a = _iter.next()?
-                if try f(a)? else false end then
-                  _next = consume a
-                  return
-                end
-              end
+              let a: A! = _iter.next()?
+              if f(a)? then return consume a end
             end
           end
-
-        fun ref has_next(): Bool =>
-          match _next
-          | _None =>
-            if _iter.has_next() then
-              _find_next()
-              has_next()
-            else
-              false
-            end
-          else
-            true
-          end
-
-        fun ref next(): A! ? =>
-          if not has_next() then error end
-          match _next = _None
-          | let a: A! => consume a
-          else error
-          end
-      end)
+          error
+        }))
 
   fun ref filter_map_stateful[B: #any*](f: {ref(A!): B^ ?}): Iter[B]^ =>
     """
@@ -241,43 +218,13 @@ class Iter[A: #any*] is Iterator[A]
     skips that element.
     """
     Iter[B](
-      object is Iterator[B]
-        var _next: (_Alias[B^] | _None) = _None
-
-        fun ref _find_next() =>
-          match _next
-          | _None =>
-            try
-              while _iter.has_next() do
-                let a: A! = _iter.next()?
-                try
-                  _next = f(consume a)?
-                  return
-                end
-              end
-            end
+      _Ahead[_Alias[B^]](
+        {ref()(_iter, f): B^ ? =>
+          while _iter.has_next() do
+            try return f(_iter.next()?)? end
           end
-
-        fun ref has_next(): Bool =>
-          match _next
-          | _None =>
-            if _iter.has_next() then
-              _find_next()
-              has_next()
-            else
-              false
-            end
-          else
-            true
-          end
-
-        fun ref next(): B ? =>
-          if not has_next() then error end
-          match _next = _None
-          | let b: _Alias[B^] => consume b
-          else error
-          end
-      end)
+          error
+        }))
 
   fun ref all(f: {(A!): Bool ?} box): Bool =>
     """
@@ -424,60 +371,33 @@ class Iter[A: #any*] is Iterator[A]
     `1 2 3 2`
     """
     Iter[A!](
-      object is Iterator[A!]
-        var _prev_value: (_Alias[A!] | _None) = _None
-        var _prev_hash: USize = 0
-        var _next: (A! | _None) = _None
+      _Ahead[A!](
+        object ref
+          let _prev: _Slot[_Alias[A!]] = _Slot[_Alias[A!]]
+          var _prev_hash: USize = 0
 
-        fun ref _find_next() =>
-          match _next
-          | _None =>
-            try
-              while _iter.has_next() do
-                let cur_value: A! = _iter.next()?
-                let cur_hash: USize = H.hash(cur_value)
-                match \exhaustive\ _prev_value
-                | _None =>
-                  _prev_value = cur_value
-                  _prev_hash = cur_hash
-                  _next = consume cur_value
-                  return
-                | let prev_value: _Alias[A!] =>
-                  if (_prev_hash == cur_hash) and
-                    H.eq(prev_value, cur_value)
-                  then
-                    None
-                  else
-                    _prev_value = cur_value
-                    _prev_hash = cur_hash
-                    _next = consume cur_value
-                    return
-                  end
+          fun ref apply(): _Given[A!] ? =>
+            while _iter.has_next() do
+              try
+                let a: A! = _iter.next()?
+                let hash = H.hash(a)
+                if not (_is_prev(a, hash)) then
+                  _prev.put(a)
+                  _prev_hash = hash
+                  return consume a
                 end
               end
             end
-          end
+            error
 
-        fun ref has_next(): Bool =>
-          match _next
-          | _None =>
-            if _iter.has_next() then
-              _find_next()
-              has_next()
+          fun ref _is_prev(a: _Alias[A!], hash: USize): Bool =>
+            try
+              let prev = _prev()?
+              (_prev_hash == hash) and H.eq(prev, a)
             else
               false
             end
-          else
-            true
-          end
-
-        fun ref next(): A! ? =>
-          if not has_next() then error end
-          match _next = _None
-          | let a: A! => consume a
-          else error
-          end
-      end)
+        end))
 
   fun ref enum[B: (Real[B] val & Number) = USize](): Iter[(B, A)]^ =>
     """
@@ -913,46 +833,23 @@ class Iter[A: #any*] is Iterator[A]
     `0 2 4 6 8`
     """
     Iter[A!](
-      object is Iterator[A!]
-        let _step: USize = if n == 0 then 1 else n end
-        var _next: (A! | _None) = _None
-
-        fun ref _find_next() =>
-          match _next
-          | _None =>
+      _Ahead[A!](
+        {ref()(_iter, burn = n.max(1) - 1): _Given[A!] ? =>
+          while _iter.has_next() do
             try
-              if _iter.has_next() then
-                _next = _iter.next()?
+              let a: A! = _iter.next()?
+              try
+                var left = burn
+                while (left > 0) and _iter.has_next() do
+                  _iter.next()?
+                  left = left - 1
+                end
               end
-              var steps_to_burn: USize = _step - 1
-              while steps_to_burn != 0 do
-                if not _iter.has_next() then return end
-                _iter.next()?
-                steps_to_burn = steps_to_burn - 1
-              end
+              return consume a
             end
           end
-
-        fun ref has_next(): Bool =>
-          match _next
-          | _None =>
-            if _iter.has_next() then
-              _find_next()
-              has_next()
-            else
-              false
-            end
-          else
-            true
-          end
-
-        fun ref next(): A! ? =>
-          if not has_next() then error end
-          match _next = _None
-          | let a: A! => consume a
-          else error
-          end
-      end)
+          error
+        }))
 
   fun ref take(n: USize): Iter[A]^ =>
     """
@@ -997,43 +894,20 @@ class Iter[A: #any*] is Iterator[A]
     `1 2 3`
     """
     Iter[A!](
-      object
-        var _done: Bool = false
-        var _next: (A! | _None) = _None
+      _Ahead[A!](
+        object ref
+          var _done: Bool = false
 
-        fun ref has_next(): Bool =>
-          match _next
-          | _None => _try_next()
-          else true
-          end
-
-        fun ref next(): A! ? =>
-          if not has_next() then error end
-          match _next = _None
-          | let a: A! => consume a
-          else error
-          end
-
-        fun ref _try_next(): Bool =>
-          if _done then false
-          elseif not _iter.has_next() then
-            _done = true
-            false
-          else
-            _next =
-              try _iter.next()?
-              else
-                _done = true
-                return false
+          fun ref apply(): _Given[A!] ? =>
+            if (not _done) and _iter.has_next() then
+              try
+                let a: A! = _iter.next()?
+                if f(a)? then return consume a end
               end
-            match _next
-            | let a: _Alias[A!] =>
-              _done = try not f(a)? else true end
             end
-            if _done then _next = _None end
-            not _done
-          end
-      end)
+            _done = true
+            error
+        end))
 
   fun ref unique[H: HashFunction[A!] val = HashIs[A!]](): Iter[A!]^ =>
     """
@@ -1049,45 +923,22 @@ class Iter[A: #any*] is Iterator[A]
     `1 2 3 4`
     """
     Iter[A!](
-      object
-        let _set: HashSet[_Alias[A!], H] = HashSet[_Alias[A!], H]()
-        var _next: (A! | _None) = _None
+      _Ahead[A!](
+        object ref
+          let _set: HashSet[_Alias[A!], H] = HashSet[_Alias[A!], H]()
 
-        fun ref _find_next() =>
-          match _next
-          | _None =>
-            try
-              while _iter.has_next() do
-                let v = _iter.next()?
-                if not _set.contains(v) then
-                  _set.set(v)
-                  _next = consume v
-                  return
+          fun ref apply(): _Given[A!] ? =>
+            while _iter.has_next() do
+              try
+                let a: A! = _iter.next()?
+                if not _set.contains(a) then
+                  _set.set(a)
+                  return consume a
                 end
               end
             end
-          end
-
-        fun ref has_next(): Bool =>
-          match _next
-          | _None =>
-            if _iter.has_next() then
-              _find_next()
-              has_next()
-            else
-              false
-            end
-          else
-            true
-          end
-
-        fun ref next(): A! ? =>
-          if not has_next() then error end
-          match _next = _None
-          | let a: A! => consume a
-          else error
-          end
-      end)
+            error
+        end))
 
   fun ref zip[B: #any*](i2: Iterator[B]): Iter[(A!, B)]^ =>
     """
@@ -1216,26 +1067,102 @@ class Iter[A: #any*] is Iterator[A]
           (_i1.next()?, _i2.next()?, _i3.next()?, _i4.next()?, _i5.next()?)
       end)
 
-primitive \nosupertype\ _None
+class _Ahead[A] is Iterator[A^]
   """
-  Marks a field that holds no element. `_None` has no supertypes, so it is never
-  an element, whatever the element type is. A match on the element type fails
-  only if the field holds no element.
+  An iterator over the elements that `find` returns. If `find` raises an error,
+  there is no element now, and the next call of `has_next` or `next` calls
+  `find` again. `has_next` keeps the element that it finds, and `next` returns
+  it.
   """
+  let _find: {ref(): A^ ?} ref
+  // The kept element, as in `_Slot`. A `_Slot` here would make each iterator
+  // twice as large.
+  var _any: (A | _None) = _None
+  var _other: ((A, None) | None) = None
+
+  new create(find: {ref(): A^ ?} ref) => _find = find
+
+  fun ref has_next(): Bool =>
+    if not _has() then
+      try _put(_find()?) else return false end
+    end
+    true
+
+  fun ref next(): A^ ? =>
+    if _has() then _take()? else _find()? end
+
+  fun _has(): Bool =>
+    (_any isnt _None) or (_other isnt None)
+
+  fun ref _put(value: A) =>
+    iftype A <: Any #any then
+      _any = consume value
+    else
+      _other = (consume value, None)
+    end
+
+  fun ref _take(): A^ ? =>
+    iftype A <: Any #any then
+      (_any = _None) as A^
+    else
+      match _other = None
+      | (let a: A, _) => consume a
+      else error
+      end
+    end
 
 class _EmptyIter[A: #any*]
   fun ref has_next(): Bool => false
   fun ref next(): A ? => error
 
 class _OnceIter[A: #any*]
-  var _value: (_Alias[A^] | _None)
+  embed _value: _Slot[_Alias[A^]] = _Slot[_Alias[A^]]
 
-  new create(value: _Alias[A^]) => _value = consume value
+  new create(value: _Alias[A^]) => _value.put(consume value)
 
-  fun ref has_next(): Bool => _value isnt _None
+  fun ref has_next(): Bool => _value.has()
 
-  fun ref next(): A ? =>
-    match _value = _None
-    | let a: _Alias[A^] => consume a
+  fun ref next(): A ? => _value.take()?
+
+class _Slot[A]
+  """
+  A place for one element, or none.
+  """
+  // A match can take an `A` out of an `(A | _None)` only if no `A` can be a
+  // `_None`. That holds for each `A` that is an `Any`, because `_None` has no
+  // supertypes. Any other `A` is in a tuple, which no primitive can be. The
+  // tuple costs an allocation.
+  var _any: (A | _None) = _None
+  var _other: ((A, None) | None) = None
+
+  fun has(): Bool =>
+    (_any isnt _None) or (_other isnt None)
+
+  fun apply(): this->A ? =>
+    iftype A <: Any #any then
+      _any as this->A
+    else
+      (_other as (this->A, None))._1
+    end
+
+  fun ref put(value: A) =>
+    iftype A <: Any #any then
+      _any = consume value
+    else
+      _other = (consume value, None)
+    end
+
+  fun ref take(): A^ ? =>
+    iftype A <: Any #any then
+      (_any = _None) as A^
+    else
+      _from((_other = None))?
+    end
+
+  fun tag _from(other: ((A, None) | None)): A^ ? =>
+    match consume other
+    | (let a: A, _) => consume a
     else error
     end
+
+primitive \nosupertype\ _None

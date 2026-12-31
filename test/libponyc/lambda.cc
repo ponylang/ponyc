@@ -3749,7 +3749,7 @@ TEST_F(LambdaTest, ObjectLiteralInitMatchCaptureGeneric)
     "  fun size(): USize => 0\n"
     "\n"
     "primitive _N\n"
-    "class W[A]\n"
+    "class W[A: C #any]\n"
     "  let _it: Any\n"
     "  new create(value: (A | None)) =>\n"
     "    _it =\n"

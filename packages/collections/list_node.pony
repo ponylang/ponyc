@@ -58,7 +58,7 @@ class ListNode[A]
         end
   ```
   """
-  var _item: (A | _None)
+  embed _item: _Slot[A] = _Slot[A]
   var _list: (List[A] | None) = None
   var _prev: (ListNode[A] | None) = None
   var _next: (ListNode[A] | None) = None
@@ -67,7 +67,7 @@ class ListNode[A]
     """
     Create a node that contains `item`. Initially, the node is not in any list.
     """
-    _item = consume item
+    _item.put(consume item)
 
   new empty() =>
     """
@@ -79,26 +79,26 @@ class ListNode[A]
     node.apply()? // "a"
     ```
     """
-    _item = _None
+    None
 
   fun apply(): this->A ? =>
     """
     Return the item, if we have one, otherwise raise an error.
     """
-    _item as this->A
+    _item()?
 
   fun ref update(value: A): A^ ? =>
     """
     Replace the item and return the previous one. If the node has no item,
     `update` stores `value` and raises an error.
     """
-    (_item = consume value) as A^
+    _item()? = consume value
 
   fun ref pop(): A^ ? =>
     """
     Remove the item from the node, if we have one, otherwise raise an error.
     """
-    (_item = _None) as A^
+    _item.take()?
 
   fun ref prepend(that: ListNode[A]): Bool =>
     """
@@ -234,8 +234,49 @@ class ListNode[A]
     _list = list
     this
 
+class _Slot[A]
+  """
+  A place for one item, or none.
+  """
+  // A match can take an `A` out of an `(A | _None)` only if no `A` can be a
+  // `_None`. That holds for each `A` that is an `Any`, because `_None` has no
+  // supertypes. Any other `A` is in a tuple, which no primitive can be. The
+  // tuple costs an allocation.
+  var _any: (A | _None) = _None
+  var _other: ((A, None) | None) = None
+
+  fun apply(): this->A ? =>
+    iftype A <: Any #any then
+      _any as this->A
+    else
+      (_other as (this->A, None))._1
+    end
+
+  fun ref put(value: A) =>
+    iftype A <: Any #any then
+      _any = consume value
+    else
+      _other = (consume value, None)
+    end
+
+  fun ref update(value: A): A^ ? =>
+    iftype A <: Any #any then
+      (_any = consume value) as A^
+    else
+      _from((_other = (consume value, None)))?
+    end
+
+  fun ref take(): A^ ? =>
+    iftype A <: Any #any then
+      (_any = _None) as A^
+    else
+      _from((_other = None))?
+    end
+
+  fun tag _from(other: ((A, None) | None)): A^ ? =>
+    match consume other
+    | (let a: A, _) => consume a
+    else error
+    end
+
 primitive \nosupertype\ _None
-  """
-  Marks a node that has no item. It has no supertypes, so it is never an `A`. A
-  cast of `_item` to `A` fails only if the node has no item.
-  """

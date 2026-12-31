@@ -336,6 +336,13 @@ guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
   ast_t* pos, const guard_rel_t* comp_unsat, token_id* out_cap,
   token_id* out_eph, pass_opt_t* opt);
 
+/**
+ * Returns a new type for the capability set `cap` without a type, such as the
+ * `#send` in `[A: #send]`. Returns NULL if the program has no builtin package.
+ * `from` is a node in the program.
+ */
+ast_t* type_bare_cap_set(ast_t* from, token_id cap, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif

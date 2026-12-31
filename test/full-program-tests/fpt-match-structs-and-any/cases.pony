@@ -342,32 +342,35 @@ class MS06Loose
   fun eq(that: (Any box | U8)): Bool => true
 
 primitive MS06P
-  fun capture[A](x: ((A | MS06C ref), Bool)): String =>
+  fun capture[A: Any #read](x: ((A | MS06C ref), Bool)): String =>
     match x
     | (let b: MS06C box, true) => "box true"
-    | (let r: (MS06C ref | MS06D ref), true) => "ref true"
+    | (let r: (MS06C box | MS06D box), true) => "C or D true"
     else
       "else"
     end
 
-  fun two_cases[A](x: ((A | MS06C ref), Bool, (MS06D | MS06K))): String =>
+  fun two_cases[A: Any #read](
+    x: ((A | MS06C ref), Bool, (MS06D | MS06K)))
+    : String
+  =>
     match x
     | (let c: MS06C tag, true, let d: MS06D) => "D"
     | (let c: MS06C tag, true, let k: MS06K) => "K"
-    | (let c: MS06C ref, true, _) => "dead"
+    | (let c: MS06C tag, true, _) => "dead"
     else
       "else"
     end
 
-  fun wider[A](x: ((A | MS06C ref), Bool, U8)): String =>
+  fun wider[A: Any #read](x: ((A | MS06C ref), Bool, U8)): String =>
     match x
     | (let c: MS06C tag, false, let n: U8) => "false"
-    | (let c: MS06C ref, false, let n: (U8 | U16)) => "dead"
+    | (let c: MS06C tag, false, let n: (U8 | U16)) => "dead"
     else
       "else"
     end
 
-  fun value[A](x: ((A | U8), Bool)): String =>
+  fun value[A: Any val](x: ((A | U8), Bool)): String =>
     match x
     | (let u: U8, true) => "u8 true"
     | (let a: MS06C tag, true) => "tag true"
@@ -376,15 +379,15 @@ primitive MS06P
       "else"
     end
 
-  fun nested[A](x: (((A | MS06C ref), Bool), U8)): String =>
+  fun nested[A: Any #read](x: (((A | MS06C ref), Bool), U8)): String =>
     match x
     | ((let b: MS06C box, true), let n: U8) => "nested box"
-    | ((let r: (MS06C ref | MS06D ref), true), let n: U8) => "nested ref"
+    | ((let r: (MS06C box | MS06D box), true), let n: U8) => "nested C or D"
     else
       "else"
     end
 
-  fun nested_value[A](x: (((A | U8), Bool), U8)): String =>
+  fun nested_value[A: Any val](x: (((A | U8), Bool), U8)): String =>
     match x
     | ((let u: U8, true), let n: U8) => "nested u8"
     | ((let a: MS06C tag, true), let n: U8) => "nested tag"
@@ -393,27 +396,31 @@ primitive MS06P
       "else"
     end
 
-  fun other_size[A](x: (((A | MS06C ref), Bool) | (MS06C ref, Bool, U8)))
-    : String =>
+  fun other_size[A: Any #read](
+    x: (((A | MS06C ref), Bool) | (MS06C ref, Bool, U8)))
+    : String
+  =>
     match x
     | (let b: MS06C box, true) => "pair box"
-    | (let r: (MS06C ref | MS06D ref), true) => "pair ref"
+    | (let r: (MS06C box | MS06D box), true) => "pair C or D"
     else
       "else"
     end
 
-  fun beside_trait[A](x: ((A | MS06C ref), (Bool | U8 | Stringable val)))
-    : String =>
+  fun beside_trait[A: Any #read](
+    x: ((A | MS06C ref), (Bool | U8 | Stringable val)))
+    : String
+  =>
     match x
     | (let b: MS06C box, true) => "beside box"
-    | (let r: (MS06C ref | MS06D ref), true) => "beside ref"
+    | (let r: (MS06C box | MS06D box), true) => "beside C or D"
     else
       "else"
     end
 
 primitive MS06Run
   fun apply(out: _SyncOut) =>
-    let case_label = "match-bool-literal-type-arg-denies-capture"
+    let case_label = "match-bool-literal-type-arg-capture"
     out.push(case_label, MS06P.capture[MS06D box]((MS06C, true)))
     out.push(case_label, MS06P.capture[MS06D box]((MS06D, true)))
     out.push(case_label, MS06P.capture[MS06D box]((MS06C, false)))
@@ -422,15 +429,17 @@ primitive MS06Run
     out.push(case_label, MS06P.two_cases[MS06C val]((MS06C, false, MS06K)))
     out.push(case_label, MS06P.wider[MS06C val]((MS06C, false, 1)))
     out.push(case_label, MS06P.wider[MS06C val]((MS06C, true, 1)))
-    out.push(case_label, MS06P.value[MS06C tag]((U8(1), true)))
-    out.push(case_label, MS06P.value[MS06C tag]((MS06C, true)))
-    out.push(case_label, MS06P.value[MS06C tag]((MS06C, false)))
+    out.push(case_label, MS06P.value[MS06C val]((U8(1), true)))
+    out.push(case_label, MS06P.value[MS06C val]((recover val MS06C end, true)))
+    out.push(case_label, MS06P.value[MS06C val]((recover val MS06C end, false)))
     out.push(case_label, MS06P.nested[MS06D box](((MS06C, true), 1)))
     out.push(case_label, MS06P.nested[MS06D box](((MS06D, true), 1)))
     out.push(case_label, MS06P.nested[MS06D box](((MS06C, false), 1)))
-    out.push(case_label, MS06P.nested_value[MS06C tag](((U8(1), true), 1)))
-    out.push(case_label, MS06P.nested_value[MS06C tag](((MS06C, true), 1)))
-    out.push(case_label, MS06P.nested_value[MS06C tag](((MS06C, false), 1)))
+    out.push(case_label, MS06P.nested_value[MS06C val](((U8(1), true), 1)))
+    out.push(case_label,
+      MS06P.nested_value[MS06C val](((recover val MS06C end, true), 1)))
+    out.push(case_label,
+      MS06P.nested_value[MS06C val](((recover val MS06C end, false), 1)))
     out.push(case_label, MS06P.other_size[MS06D box]((MS06C, true)))
     out.push(case_label, MS06P.other_size[MS06D box]((MS06D, true)))
     out.push(case_label, MS06P.other_size[MS06D box]((MS06C, true, 1)))
@@ -770,10 +779,10 @@ class MS10W[T]
     | let n: MS10Named box => n.name
     end
 
-  fun dead[A, B](x: (A | B)): String =>
+  fun dead[A: Any #read, B: Any #read](x: (A | B)): String =>
     match x
     | let g: MS10G[Array[Array[T]]] box => "box"
-    | let g: MS10G[Array[Array[T]]] val => "val"
+    | let g: MS10G[Array[Array[T]]] tag => "tag"
     else
       "else"
     end
@@ -818,39 +827,48 @@ primitive MS11N is MS11Tv
   fun ne(that: (MS11N val | MS11D tag)): Bool => not eq(that)
 
 primitive MS11P
-  fun f[A](x: ((A | MS11C ref), (MS11K | MS11L))): String =>
+  fun f[A: Any #read](x: ((A | MS11C ref), (MS11K | MS11L))): String =>
     match x
     | (let b: MS11C box, MS11K) => "box K"
-    | (let r: (MS11C ref | MS11D ref), MS11K) => "ref K"
+    | (let r: (MS11C box | MS11D box), MS11K) => "C or D K"
     else
       "else"
     end
 
-  fun beside_value[A](x: ((A | MS11C ref), (MS11K | MS11L), U8)): String =>
+  fun beside_value[A: Any #read](
+    x: ((A | MS11C ref), (MS11K | MS11L), U8))
+    : String
+  =>
     match x
     | (let b: MS11C box, MS11K, _) => "box K"
-    | (let r: (MS11C ref | MS11D ref), MS11K, 1) => "ref K"
+    | (let r: (MS11C box | MS11D box), MS11K, 1) => "C or D K"
     else
       "else"
     end
 
-  fun nested[A](x: (((A | MS11C ref), (MS11K | MS11L), U8), U8)): String =>
+  fun nested[A: Any #read](
+    x: (((A | MS11C ref), (MS11K | MS11L), U8), U8))
+    : String
+  =>
     match x
     | ((let b: MS11C box, MS11K, _), _) => "box K"
-    | ((let r: (MS11C ref | MS11D ref), MS11K, 1), _) => "ref K"
+    | ((let r: (MS11C box | MS11D box), MS11K, 1), _) => "C or D K"
     else
       "else"
     end
 
-  fun intersection[A](x: ((A | MS11C ref), (MS11M | MS11E ref))): String =>
+  fun intersection[A: Any #read](
+    x: ((A | MS11C ref), (MS11M | MS11E ref)))
+    : String
+  =>
     match x
     | (let b: MS11C box, MS11M) => "box M"
-    | (let r: (MS11C ref | MS11D ref), MS11M) => "ref M"
+    | (let r: (MS11C box | MS11D box), MS11M) => "C or D M"
     else
       "else"
     end
 
-  fun one_member[A](x: (A | None)): String =>
+  fun one_member[A: Any val](x: (A | None)): String =>
     match x
     | MS11N => "N"
     else
@@ -859,7 +877,7 @@ primitive MS11P
 
 primitive MS11Run
   fun apply(out: _SyncOut) =>
-    let case_label = "match-primitive-with-wider-eq-type-arg-denies-capture"
+    let case_label = "match-primitive-with-wider-eq-type-arg-capture"
     out.push(case_label, MS11P.f[MS11D box]((MS11C, MS11K)))
     out.push(case_label, MS11P.f[MS11D box]((MS11D, MS11K)))
     out.push(case_label, MS11P.f[MS11D box]((MS11C, MS11L)))
@@ -873,7 +891,7 @@ primitive MS11Run
     out.push(case_label, MS11P.intersection[MS11D box]((MS11D, MS11M)))
     out.push(case_label, MS11P.intersection[MS11D box]((MS11C, MS11E)))
     out.push(case_label, MS11P.one_member[MS11N](MS11N))
-    out.push(case_label, MS11P.one_member[MS11Tv box](MS11N))
+    out.push(case_label, MS11P.one_member[MS11Tv val](MS11N))
 
 class MS12W[A]
 
@@ -1262,14 +1280,14 @@ primitive MS23Run
       out.push(case_label, "any: no match")
     end
 
-class MS24Opt[A]
+class MS24Opt[A: Any val]
   fun show(v: (A | None)): String =>
     match \exhaustive\ consume v
     | let a: A => "some"
     | None => "none"
     end
 
-class MS24Either[A, B]
+class MS24Either[A: Any val, B: Any val]
   fun show(v: (A | B | None)): String =>
     match \exhaustive\ consume v
     | let a: A => "left"
@@ -1281,23 +1299,27 @@ class MS24Cat
 
 primitive MS24Run
   fun apply(out: _SyncOut) =>
-    let case_label = "match-type-arg-denies-capture-in-dead-case"
-    out.push(case_label, MS24Opt[Stringable].show(U8(3)))
-    out.push(case_label, MS24Opt[Stringable].show(None))
-    out.push(case_label, MS24Opt[Any box].show("x"))
+    let case_label = "match-type-arg-takes-values-of-later-case"
+    out.push(case_label, MS24Opt[Stringable val].show(U8(3)))
+    out.push(case_label, MS24Opt[Stringable val].show(None))
+    out.push(case_label, MS24Opt[Any val].show("x"))
     out.push(case_label, MS24Opt[U8].show(None))
-    out.push(case_label, MS24Either[MS24Cat box, Stringable].show(MS24Cat))
-    out.push(case_label, MS24Either[MS24Cat box, Stringable].show(None))
+    out.push(case_label,
+      MS24Either[MS24Cat val, Stringable val].show(recover MS24Cat end))
+    out.push(case_label, MS24Either[MS24Cat val, Stringable val].show(None))
 
-class MS25Failure
+class val MS25Failure
 class MS25C
 class MS25E is MS25I
 trait MS25I
 
-type MS25Opt[A] is (A | None | MS25Failure)
+type MS25Opt[A: Any val] is (A | None | MS25Failure)
 
 primitive MS25P
-  fun two_unions[A](x: ((A | None | MS25Failure), (U8 | None))): String =>
+  fun two_unions[A: Any val](
+    x: ((A | None | MS25Failure), (U8 | None)))
+    : String
+  =>
     match x
     | (let a: A!, let u: U8) => "value u8"
     | (let a: A!, None) => "value none"
@@ -1305,7 +1327,7 @@ primitive MS25P
     | (let e: MS25Failure, _) => "failure"
     end
 
-  fun bools[A](x: ((A | None | MS25Failure), Bool)): String =>
+  fun bools[A: Any val](x: ((A | None | MS25Failure), Bool)): String =>
     match x
     | (let a: A!, true) => "value true"
     | (let a: A!, false) => "value false"
@@ -1313,7 +1335,7 @@ primitive MS25P
     | (let e: MS25Failure, _) => "failure"
     end
 
-  fun with_else[A](x: ((A | None | MS25Failure), U8)): String =>
+  fun with_else[A: Any val](x: ((A | None | MS25Failure), U8)): String =>
     match x
     | (let a: A!, let n: U8) => "value"
     | (None, _) => "none"
@@ -1321,7 +1343,7 @@ primitive MS25P
       "failure"
     end
 
-  fun wide_second[A](x: ((A | None | MS25Failure), Any val)): String =>
+  fun wide_second[A: Any val](x: ((A | None | MS25Failure), Any val)): String =>
     match x
     | (let a: A!, let n: Any val) => "value"
     | (None, let u: U8) => "none"
@@ -1329,37 +1351,37 @@ primitive MS25P
     | (let e: MS25Failure, _) => "failure"
     end
 
-  fun other_second[A](x: ((A | None | MS25Failure), U8)): String =>
+  fun other_second[A: Any val](x: ((A | None | MS25Failure), U8)): String =>
     match x
     | (let a: A!, let n: U8) => "value"
     | (None, let s: Stringable) => "none"
     | (let e: MS25Failure, _) => "failure"
     end
 
-  fun alias[A](x: (MS25Opt[A], U8)): String =>
+  fun alias[A: Any val](x: (MS25Opt[A], U8)): String =>
     match x
     | (let a: A!, let n: U8) => "value"
     | (let o: None, _) => "none"
     | (let e: MS25Failure, _) => "failure"
     end
 
-  fun first_takes_c[A](x: ((A | MS25C ref), U8)): String =>
+  fun first_takes_c[A: Any #read](x: ((A | MS25C ref), U8)): String =>
     match x
     | (let c: MS25C box, let n: U8) => "C"
-    | (let i: MS25I ref, let n: U8) => "I"
+    | (let i: MS25I box, let n: U8) => "I"
     else
       "else"
     end
 
-  fun one_bool[A](x: (Bool, (A | MS25C ref))): String =>
+  fun one_bool[A: Any #read](x: (Bool, (A | MS25C ref))): String =>
     match x
     | (true, let c: MS25C box) => "true"
-    | (true, let c: MS25C ref) => "true again"
+    | (true, let c: MS25C tag) => "true again"
     else
       "else"
     end
 
-trait MS25Tr[A]
+trait MS25Tr[A: Any val]
   fun g(x: ((A | None | MS25Failure), U8)): String =>
     match x
     | (let a: A!, let n: U8) => "value"
@@ -1367,26 +1389,27 @@ trait MS25Tr[A]
     | (let e: MS25Failure, _) => "failure"
     end
 
-class MS25K is MS25Tr[Stringable]
+class MS25K is MS25Tr[Stringable val]
 
 primitive MS25Run
   fun apply(out: _SyncOut) =>
-    let case_label = "match-type-arg-denies-capture-in-dead-tuple-case"
-    out.push(case_label, MS25P.two_unions[Stringable]((U8(1), U8(1))))
-    out.push(case_label, MS25P.two_unions[Stringable]((None, None)))
-    out.push(case_label, MS25P.two_unions[Stringable]((MS25Failure, U8(1))))
-    out.push(case_label, MS25P.two_unions[Stringable]((MS25Failure, None)))
-    out.push(case_label, MS25P.bools[Stringable]((U8(1), true)))
-    out.push(case_label, MS25P.bools[Stringable]((None, false)))
-    out.push(case_label, MS25P.bools[Stringable]((MS25Failure, true)))
-    out.push(case_label, MS25P.with_else[Stringable]((None, 1)))
-    out.push(case_label, MS25P.with_else[Stringable]((MS25Failure, 1)))
-    out.push(case_label, MS25P.wide_second[Stringable]((None, U8(1))))
-    out.push(case_label, MS25P.wide_second[Stringable]((MS25Failure, U8(1))))
-    out.push(case_label, MS25P.other_second[Stringable]((None, 1)))
-    out.push(case_label, MS25P.other_second[Stringable]((MS25Failure, 1)))
-    out.push(case_label, MS25P.alias[Stringable]((None, 1)))
-    out.push(case_label, MS25P.alias[Stringable]((MS25Failure, 1)))
+    let case_label = "match-type-arg-takes-values-of-later-tuple-case"
+    out.push(case_label, MS25P.two_unions[Stringable val]((U8(1), U8(1))))
+    out.push(case_label, MS25P.two_unions[Stringable val]((None, None)))
+    out.push(case_label, MS25P.two_unions[Stringable val]((MS25Failure, U8(1))))
+    out.push(case_label, MS25P.two_unions[Stringable val]((MS25Failure, None)))
+    out.push(case_label, MS25P.bools[Stringable val]((U8(1), true)))
+    out.push(case_label, MS25P.bools[Stringable val]((None, false)))
+    out.push(case_label, MS25P.bools[Stringable val]((MS25Failure, true)))
+    out.push(case_label, MS25P.with_else[Stringable val]((None, 1)))
+    out.push(case_label, MS25P.with_else[Stringable val]((MS25Failure, 1)))
+    out.push(case_label, MS25P.wide_second[Stringable val]((None, U8(1))))
+    out.push(case_label,
+      MS25P.wide_second[Stringable val]((MS25Failure, U8(1))))
+    out.push(case_label, MS25P.other_second[Stringable val]((None, 1)))
+    out.push(case_label, MS25P.other_second[Stringable val]((MS25Failure, 1)))
+    out.push(case_label, MS25P.alias[Stringable val]((None, 1)))
+    out.push(case_label, MS25P.alias[Stringable val]((MS25Failure, 1)))
     out.push(case_label,
       MS25P.first_takes_c[MS25E val]((recover val MS25E end, 1)))
     out.push(case_label, MS25P.first_takes_c[MS25E val]((MS25C, 1)))
@@ -1403,14 +1426,14 @@ type MS26Rest is (MS26Inner | None)
 type MS26Inner is (MS26C ref | U8)
 
 primitive MS26P
-  fun show[A](x: (A | None | MS26Failure)): String =>
+  fun show[A: Any val](x: (A | None | MS26Failure)): String =>
     match \exhaustive\ x
     | let a: A! => "value"
     | None => "none"
     | let f: MS26Failure => "failure"
     end
 
-  fun show_else[A](x: (A | None | MS26Failure)): String =>
+  fun show_else[A: Any val](x: (A | None | MS26Failure)): String =>
     match x
     | let a: A! => "value"
     | None => "none"
@@ -1418,63 +1441,63 @@ primitive MS26P
       "failure"
     end
 
-  fun box_first[A](x: (A | MS26C ref | None)): String =>
+  fun box_first[A: Any #read](x: (A | MS26C ref | None)): String =>
     match x
     | let b: MS26C box => "box"
-    | let r: MS26C ref => "ref"
+    | let r: MS26C tag => "tag"
     else
       "else"
     end
 
-  fun any_first[A](x: (A | Any ref)): String =>
+  fun any_first[A: Any #read](x: (A | Any ref)): String =>
     match x
     | let b: MS26C box => "box"
-    | let r: MS26C ref => "ref"
+    | let r: MS26C tag => "tag"
     else
       "else"
     end
 
-  fun left_denied[A](x: (A | MS26C ref)): String =>
+  fun left_d[A: Any #read](x: (A | MS26C ref)): String =>
     match x
     | let b: MS26C box => "box"
-    | let r: (MS26C ref | MS26D ref) => "ref"
+    | let r: (MS26C box | MS26D box) => "C or D"
     else
       "else"
     end
 
-  fun left_none[A](x: (A | MS26C ref | None)): String =>
+  fun left_none[A: Any #read](x: (A | MS26C ref | None)): String =>
     match x
     | let b: MS26C box => "box"
-    | let r: (MS26C ref | MS26D ref) => "ref"
+    | let r: (MS26C box | MS26D box) => "C or D"
     else
       "else"
     end
 
-  fun left_in_aliases[A](x: (A | MS26Rest)): String =>
+  fun left_in_aliases[A: Any #read](x: (A | MS26Rest)): String =>
     match x
     | let b: MS26C box => "box"
-    | let r: (MS26C ref | MS26D ref) => "ref"
+    | let r: (MS26C box | MS26D box) => "C or D"
     else
       "else"
     end
 
 primitive MS26Run
   fun apply(out: _SyncOut) =>
-    let case_label = "match-type-arg-denies-capture-in-partly-covered-match"
+    let case_label = "match-type-arg-capture-in-partly-covered-match"
     out.push(case_label, MS26P.show[String]("s"))
     out.push(case_label, MS26P.show[String](None))
     out.push(case_label, MS26P.show[String](MS26Failure))
-    out.push(case_label, MS26P.show[Stringable]("s"))
-    out.push(case_label, MS26P.show[Stringable](None))
-    out.push(case_label, MS26P.show[Stringable](MS26Failure))
-    out.push(case_label, MS26P.show_else[Stringable](None))
-    out.push(case_label, MS26P.show_else[Stringable](MS26Failure))
+    out.push(case_label, MS26P.show[Stringable val]("s"))
+    out.push(case_label, MS26P.show[Stringable val](None))
+    out.push(case_label, MS26P.show[Stringable val](MS26Failure))
+    out.push(case_label, MS26P.show_else[Stringable val](None))
+    out.push(case_label, MS26P.show_else[Stringable val](MS26Failure))
     out.push(case_label, MS26P.box_first[MS26C box](MS26C))
     out.push(case_label, MS26P.box_first[MS26C box](None))
     out.push(case_label, MS26P.any_first[Any box](MS26C))
     out.push(case_label, MS26P.any_first[Any box](MS26D))
-    out.push(case_label, MS26P.left_denied[MS26D box](MS26C))
-    out.push(case_label, MS26P.left_denied[MS26D box](MS26D))
+    out.push(case_label, MS26P.left_d[MS26D box](MS26C))
+    out.push(case_label, MS26P.left_d[MS26D box](MS26D))
     out.push(case_label, MS26P.left_none[MS26C box](MS26C))
     out.push(case_label, MS26P.left_none[MS26C box](None))
     out.push(case_label, MS26P.left_in_aliases[MS26C box](MS26C))
@@ -1504,10 +1527,10 @@ primitive MS27P
       "else"
     end
 
-  fun beside_trait[A: #any*, B](make: {(): (A^ | B^)} val): String =>
+  fun beside_trait[A: Any #any*, B](make: {(): (A^ | B^)} val): String =>
     match make()
     | let c: MS27C tag => "C"
-    | let r: A! => "A"
+    | let r: A tag => "A"
     else
       "else"
     end

@@ -11901,80 +11901,71 @@ TEST_F(CodegenTest, HeldReportsWithOneTextKeepTheFirstPlace)
   }
 }
 
-TEST_F(CodegenTest, AsCastUnconstrainedTypeParamMixedUnionDeniedAtCodegen)
+TEST_F(CodegenTest, AsCastUnconstrainedTypeParamMixedUnionDenied)
 {
-  const char* src =
-    "class A\n"
-    "  var n: U64 = 0\n"
-    "primitive P\n"
-    "  fun unconsumed[T](x: (T | A iso)): Bool =>\n"
-    "    try\n"
-    "      (x as A iso).n = 5\n"
-    "      true\n"
-    "    else\n"
-    "      false\n"
-    "    end\n"
-    "  fun consumed_eph[T](x: (T | A iso)): Bool =>\n"
-    "    try\n"
-    "      let a: A iso = (consume x) as A iso^\n"
-    "      a.n = 5\n"
-    "      true\n"
-    "    else\n"
-    "      false\n"
-    "    end\n"
-    "  fun consumed_tuple[T](x: (T | (A iso, U32))): Bool =>\n"
-    "    try\n"
-    "      (let a: A iso, let _: U32) = (consume x) as (A iso^, U32)\n"
-    "      a.n = 5\n"
-    "      true\n"
-    "    else\n"
-    "      false\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let a: A val = A\n"
-    "    P.unconsumed[A val](a)\n"
-    "    P.consumed_eph[A val](a)\n"
-    "    P.consumed_tuple[(A val, U32)]((a, 1))\n";
-
-  const char* errs[] = {
-    "this pattern is unsafe in this method for some type arguments or "
-    "receivers",
-    "this pattern is unsafe in this method for some type arguments or "
-    "receivers",
-    "this pattern is unsafe in this method for some type arguments or "
-    "receivers",
-    NULL
-  };
-  DO(test_expected_errors(src, "ir", errs));
-
-  const char* reason =
-    "the pattern is unsafe for some values of the match type, but it can "
-    "safely take a value that may reach it";
-
-  struct ExpectedAsError
+  struct
   {
-    size_t line;
+    const char* param;
+    const char* body;
+    const char* type_arg;
+    const char* arg;
     const char* match_type;
     const char* pattern_type;
-    const char* method_frame;
-  } const expected[] = {
-    {6, "match type: (A val | A iso)", "pattern type: A iso",
-      "in P.unconsumed[A val]"},
-    {13, "match type: (A val^ | A iso^)", "pattern type: A iso^",
-      "in P.consumed_eph[A val]"},
-    {21, "match type: ((A val^, U32 val^) | (A iso^, U32 val^))",
-      "pattern type: (A iso^, U32 val)",
-      "in P.consumed_tuple[(A val, U32 val)]"}
+    const char* denied;
+  } const casts[] = {
+    {"(T | A iso)",
+      "      (x as A iso).n = 5\n",
+      "A val", "a",
+      "(T #any | A iso)", "A iso",
+      "matching #any with A iso could violate capabilities: #any isn't a "
+      "subcap of iso"},
+    {"(T | A iso)",
+      "      let a: A iso = (consume x) as A iso^\n"
+      "      a.n = 5\n",
+      "A val", "a",
+      "(T #any ^ | A iso^)", "A iso^",
+      "matching #any^ with A iso^ could violate capabilities: #any^ isn't a "
+      "subcap of iso^"},
+    {"(T | (A iso, U32))",
+      "      (let a: A iso, let _: U32) = (consume x) as (A iso^, U32)\n"
+      "      a.n = 5\n",
+      "(A val, U32)", "(a, 1)",
+      "(T #any ^ | (A iso^, U32 val^))", "(A iso^, U32 val)",
+      "matching #any^ with A iso^ could violate capabilities: #any^ isn't a "
+      "subcap of iso^"}
   };
 
-  for(size_t idx = 0; idx < 3u; idx++)
+  for(auto& c : casts)
   {
-    DO(check_error_line(idx, expected[idx].line));
-    DO(check_frame_exact(idx, expected[idx].match_type));
-    DO(check_frame_exact(idx, expected[idx].pattern_type));
-    DO(check_frame_contains(idx, reason));
-    DO(check_frame_exact(idx, expected[idx].method_frame));
+    std::string src = std::string(
+      "class A\n"
+      "  var n: U64 = 0\n"
+      "primitive P\n"
+      "  fun f[T](x: ") + c.param + "): Bool =>\n"
+      "    try\n" + c.body +
+      "      true\n"
+      "    else\n"
+      "      false\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a: A val = A\n"
+      "    P.f[" + c.type_arg + "](" + c.arg + ")\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    const char* errs[] = {
+      "this capture violates capabilities, because the match would need to "
+      "differentiate by capability at runtime instead of matching on type "
+      "alone", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    DO(check_error_line(0, 6));
+    DO(check_frame_contains(0,
+      (std::string("match type: ") + c.match_type).c_str()));
+    DO(check_frame_exact(0,
+      (std::string("pattern type: ") + c.pattern_type).c_str()));
+    DO(check_frame_exact(0, c.denied));
   }
 }
 

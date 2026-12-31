@@ -1,8 +1,17 @@
 primitive _Stringify
   fun apply[T](t: T): (T^, String) =>
     let digest = (digestof t)
-    let s =
-      match t
+    let s = _text[T!](t, digest)
+    (consume t, consume s)
+
+  fun _text[A](value: A, digest: USize): String =>
+    """
+    `value` as a string if it's a `Stringable`, a `ReadSeq` of them, or a small
+    tuple of these. Otherwise, or if some value of type `A` can't be read, the
+    identity of `value`.
+    """
+    iftype A <: #read then
+      match value
       | let str: Stringable =>
         str.string()
       | let rs: ReadSeq[Stringable] =>
@@ -26,6 +35,11 @@ primitive _Stringify
         "(" + s1.string() + ", " + s2.string() + ", " + s3.string() +
           ", " + s4.string() + ")"
       else
-        "<identity:" + digest.string() + ">"
+        _identity(digest)
       end
-    (consume t, consume s)
+    else
+      _identity(digest)
+    end
+
+  fun _identity(digest: USize): String =>
+    "<identity:" + digest.string() + ">"
