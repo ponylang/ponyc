@@ -2777,3 +2777,54 @@ TEST_F(WrittenTypeTest, NullablePointerThatNeedsManyEntries)
   DO(test_expected_errors((decls + "type Y[" + params + "] is (Z[" + params +
     "], OrU8[S])\n" + use).c_str(), "flatten", other_error));
 }
+
+TEST_F(WrittenTypeTest, CapabilityAndConstraintInAnUnusedAliasArgument)
+{
+  // The first two aliases don't use Y.
+  const char* aliases[] = {
+    "type Two[X, Y] is X\n",
+    "type Two[X, Y] is Array[X]\n",
+    "type Two[X, Y] is Array[Y]\n"};
+  const char* constraint = "type argument is outside its constraint";
+
+  struct
+  {
+    const char* decl;
+    const char* error;
+  } cases[] = {
+    {"type W is Two[U8, BoxOf[(U8, U8)]]\n", cap_on_tuple},
+    {"type W[A: Any #any] is Array[Two[A, BoxOf[A]]]\n"
+      "class D\n  fun f(x: W[(U8, U8)]) => None\n", cap_on_tuple},
+    {"type W[A: Any #any, B: Any #any = Two[A, BoxOf[A]]] is Array[A]\n"
+      "class D\n  fun f(x: W[(U8, U8)]) => None\n", cap_on_tuple},
+    {"type W is Two[U8, Num[String]]\n", constraint},
+    {"type W[A] is Array[Two[A, Num[A]]]\n", constraint},
+    {"class W[A, B = Two[A, Num[A]]]\n", constraint},
+    {"class D\n  fun f[A, B = Two[A, Num[A]]]() => None\n", constraint},
+
+    // The default of a class can apply a capability to a type parameter that is
+    // a tuple.
+    {"class W[A: Any #any, B: Any #any = Two[A, BoxOf[A]]]\n"
+      "class D\n  fun f(x: W[(U8, U8)]) => None\n", NULL}};
+
+  for(auto& c : cases)
+  {
+    for(const char* alias : aliases)
+    {
+      std::string src = std::string(alias) +
+        "type BoxOf[X: Any #any] is X box\n"
+        "class Num[T: (U8 | None)]\n" + c.decl;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        const char* errors[] = {c.error, NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errors));
+      }
+    }
+  }
+}
