@@ -25,11 +25,8 @@ primitive InfoBackend is Backend
     """
     let file_name: String val = program.name + ".info"
 
-    let links: LinkFormat =
-      match program._project()
-      | let lib: _Library => _LibraryLinks(InfoLinkFormat, lib)
-      else InfoLinkFormat
-      end
+    // All extracted private types have nodes even when absent from menus.
+    let links = _PageLinks(_Targets(program, true), InfoLinkFormat)
     let nodes = Array[(String val, String val)]
 
     // Top node
@@ -54,7 +51,7 @@ primitive InfoBackend is Backend
       let pkg_body = recover iso String(2048) end
       match mod.doc_string
       | let ds: String =>
-        pkg_body.append(ds)
+        pkg_body.append(_DocLinks(ds, links.pages, links))
       else
         pkg_body.append("No module doc string provided for ")
         pkg_body.append(mod.qualified_name)
@@ -285,7 +282,7 @@ primitive InfoBackend is Backend
   fun _render_entity(
     entity: DocEntity box,
     include_private: Bool,
-    links: LinkFormat)
+    links: _PageLinks)
     : String val
   =>
     let result = recover iso String(4096) end
@@ -299,7 +296,7 @@ primitive InfoBackend is Backend
     // Docstring
     match entity.doc_string
     | let ds: String =>
-      result.append(ds)
+      result.append(_DocLinks(ds, links.pages, links))
       result.append("\n\n")
     end
 
@@ -379,7 +376,7 @@ primitive InfoBackend is Backend
     methods: Array[DocMethod] val,
     title: String,
     include_private: Bool,
-    links: LinkFormat)
+    links: _PageLinks)
     : String val
   =>
     if methods.size() == 0 then return "" end
@@ -398,7 +395,7 @@ primitive InfoBackend is Backend
   fun _render_method(
     method: DocMethod box,
     include_private: Bool,
-    links: LinkFormat)
+    links: _PageLinks)
     : String val
   =>
     let result = recover iso String(1024) end
@@ -464,7 +461,7 @@ primitive InfoBackend is Backend
     match method.doc_string
     | let ds: String =>
       result.append("     ")
-      result.append(ds)
+      result.append(_DocLinks(ds, links.pages, links))
       result.append("\n")
     end
     result.append("\n")
@@ -474,7 +471,7 @@ primitive InfoBackend is Backend
     fields: Array[DocField] val,
     title: String,
     include_private: Bool,
-    links: LinkFormat)
+    links: _PageLinks)
     : String val
   =>
     if fields.size() == 0 then return "" end
@@ -502,7 +499,7 @@ primitive InfoBackend is Backend
       match field.doc_string
       | let ds: String =>
         result.append("     ")
-        result.append(ds)
+        result.append(_DocLinks(ds, links.pages, links))
         result.append("\n")
       end
       result.append("\n")

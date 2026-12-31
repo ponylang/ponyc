@@ -7,19 +7,13 @@ class _Markdown
   the page title and resolves the links when Astro builds the site.
   """
   let _starlight: Bool
-  let _library: (_Library | None)
-  let _links: LinkFormat
+  let _links: _PageLinks
   let _sources: Map[String, String] = Map[String, String]
 
-  new create(program: DocProgram box, starlight: Bool) =>
+  new create(program: DocProgram box, private': Bool, starlight: Bool) =>
     _starlight = starlight
-    _library = program._project()
     let format = if starlight then _StarlightLinks else MkDocsLinkFormat end
-    _links =
-      match _library
-      | let lib: _Library => _LibraryLinks(format, lib)
-      else format
-      end
+    _links = _PageLinks(_Targets(program, private'), format)
     for mod in program.modules.values() do
       let sanitized_mod = PathSanitize.replace_path_separator(mod.page_name)
       for sf in mod.source_files.values() do
@@ -45,7 +39,7 @@ class _Markdown
 
     match mod.doc_string
     | let ds: String =>
-      content.append(_DocLinks(ds, _library))
+      content.append(_DocLinks(ds, _links.pages, _links))
     else
       content.append("No module doc string provided for ")
       content.append(mod.qualified_name)
@@ -87,7 +81,7 @@ class _Markdown
     match entity.doc_string
     | let ds: String =>
       content.append("\n")
-      content.append(_DocLinks(ds, _library))
+      content.append(_DocLinks(ds, _links.pages, _links))
       content.append("\n\n")
     end
 
@@ -215,7 +209,7 @@ class _Markdown
 
     match method.doc_string
     | let ds: String =>
-      result.append(_DocLinks(ds, _library))
+      result.append(_DocLinks(ds, _links.pages, _links))
       result.append("\n\n")
     end
 
@@ -361,7 +355,7 @@ class _Markdown
 
       match field.doc_string
       | let ds: String =>
-        result.append(_DocLinks(ds, _library))
+        result.append(_DocLinks(ds, _links.pages, _links))
         result.append("\n\n")
       end
 

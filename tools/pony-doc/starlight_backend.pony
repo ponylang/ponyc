@@ -25,7 +25,7 @@ primitive StarlightBackend is Backend
     let pages = src.join("content")?.join("docs")?
     if not pages.mkdir() then error end
 
-    let markdown = _Markdown(program, true)
+    let markdown = _Markdown(program, include_private, true)
     let home = recover iso String end
     var sidebar = json.JSONArray
     var sources = json.JSONArray
