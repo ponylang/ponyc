@@ -892,6 +892,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix errors and crashes when a provides list names an alias with a viewpoint ([PR #9735](https://github.com/ponylang/ponyc/pull/9735))
 - Show commands when a stateful PonyTest assertion fails ([PR #9738](https://github.com/ponylang/ponyc/pull/9738))
 - Use fresh random draws to mutate PonyTest samples ([PR #9739](https://github.com/ponylang/ponyc/pull/9739))
+- Keep failures when PonyTest cannot replay a saved input ([PR #9736](https://github.com/ponylang/ponyc/pull/9736))
 
 ### Added
 
