@@ -879,6 +879,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash when a variable without a type gets no value ([PR #9685](https://github.com/ponylang/ponyc/pull/9685))
 - Fix a crash and slow compiles with deeply nested type aliases ([PR #9700](https://github.com/ponylang/ponyc/pull/9700))
 - Include license texts in ponyc archives ([PR #9701](https://github.com/ponylang/ponyc/pull/9701))
+- Fix crashes when a `match` or `as` binds a whole tuple as another type ([PR #9705](https://github.com/ponylang/ponyc/pull/9705))
 
 ### Added
 
