@@ -16187,6 +16187,10 @@ bool viewpoint_report_undecided(pass_opt_t* opt, ast_t* pos, ast_t* type)
 
   if(undecided)
   {
+    // An arrow can have the position of its `->`.
+    while(ast_id(pos) == TK_ARROW)
+      pos = ast_child(pos);
+
     ast_error(opt->check.errors, pos,
       "can't determine whether 'this->' can be removed from the type %s",
       ast_print_type(type, opt->strtab));

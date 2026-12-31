@@ -923,6 +923,90 @@ bool verify_param(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Check that a parameter can have the type `p_type`. Errors are at `at`.
+static bool check_param_type(pass_opt_t* opt, ast_t* p_type, ast_t* at)
+{
+  ast_t* consumed = consume_binding_type(p_type, opt);
+
+  if(consumed != NULL)
+  {
+    ast_free_unattached(consumed);
+    return true;
+  }
+
+  // The type of an `addressof` can have an ephemeral parameter type, from a
+  // method's type argument.
+  if(is_addressof_type(opt->check.frame->type, opt))
+    return true;
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, at, "illegal type for parameter");
+
+  if(is_binding_type_maybe_unique_only(p_type, opt))
+    ast_error_frame(&frame, at,
+      "the type, or an element of it, is iso^ or trn^ for some type "
+      "arguments or receiver, and a parameter can't have such a type. If "
+      "it has a ^, remove that. A consume of the parameter still gives an "
+      "ephemeral value");
+
+  note_star_typeparam(&frame, p_type, p_type);
+  viewpoint_binding_note(&frame, p_type, p_type, opt);
+  errorframe_report(&frame, opt->check.errors);
+  return false;
+}
+
+// Whether a parameter in an alias can't have the type `type` at any use of the
+// alias, because of a part that doesn't depend on the alias's type parameters.
+static bool never_param_type(ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TUPLETYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(never_param_type(child, opt))
+        return true;
+    }
+
+    return false;
+  }
+
+  // In a union, one member can cover another one that isn't valid alone.
+  if(typealias_param_decides(type, ast_id(type) != TK_UNIONTYPE))
+    return false;
+
+  ast_t* consumed = consume_binding_type(type, opt);
+  bool ok = consumed != NULL;
+  ast_free_unattached(consumed);
+  return !ok;
+}
+
+// An alias_descendant_fn. Checks a parameter of a lambda type in the type
+// `ctx`.
+static bool check_lambda_param(ast_t* node, alias_part_t part,
+  pass_opt_t* opt, void* ctx)
+{
+  if(part != ALIAS_PART_PARAM)
+    return true;
+
+  ast_t* type = ast_childidx(node, 1);
+
+  // Each use of the alias checks what depends on its type parameters.
+  if(typealias_param_decides(type, false) && !never_param_type(type, opt))
+    return true;
+
+  // The pass can come to a copy of the type too.
+  ast_t* at = (ast_t*)ctx;
+  ast_mark_copied(at, COPY_SAME);
+  return check_param_type(opt, type, at);
+}
+
+bool verify_lambda_type_params(pass_opt_t* opt, ast_t* type)
+{
+  return !lambda_types_checked_here(type, opt) ||
+    walk_alias_descendants(type, type, opt, check_lambda_param, type);
+}
+
 bool verify_fun(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_BE) || (ast_id(ast) == TK_FUN) ||
@@ -934,37 +1018,19 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
   if(!verify_special_methods(opt, ast))
     return false;
 
-  // Check parameter types.
-  for(ast_t* param = ast_child(params); param != NULL; param = ast_sibling(param))
+  // Check parameter types. Those of a lambda type are checked at each lambda
+  // type that the program wrote.
+  if(!is_generic_lambda_type_def(opt->check.frame->type))
   {
-    ast_t* p_type = ast_type(param);
-    ast_t* consumed = consume_binding_type(p_type, opt);
-    // The type of an `addressof` can have an ephemeral parameter type, from a
-    // method's type argument.
-    if((consumed == NULL) && is_addressof_type(opt->check.frame->type, opt))
-      continue;
-
-    if(consumed == NULL)
+    for(ast_t* param = ast_child(params); param != NULL;
+      param = ast_sibling(param))
     {
-      errorframe_t frame = NULL;
-      ast_error_frame(&frame, p_type, "illegal type for parameter");
+      ast_t* p_type = ast_type(param);
 
-      if(is_binding_type_maybe_unique_only(p_type, opt))
-        ast_error_frame(&frame, p_type,
-          "the type, or an element of it, is iso^ or trn^ for some type "
-          "arguments or receiver, and a parameter can't have such a type. If "
-          "it has a ^, remove that. A consume of the parameter still gives an "
-          "ephemeral value");
-
-      note_star_typeparam(&frame, p_type, p_type);
-      viewpoint_binding_note(&frame, p_type, p_type, opt);
-      errorframe_report(&frame, opt->check.errors);
-      return false;
+      if(!check_param_type(opt, p_type, p_type))
+        return false;
     }
-
-    ast_free_unattached(consumed);
   }
-
 
   // Check partial functions.
   if(ast_id(can_error) == TK_QUESTION)

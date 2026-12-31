@@ -2833,9 +2833,9 @@ bool expr_nominal(pass_opt_t* opt, ast_t** astp)
       // Constraint checking is handled by names_typealias(expr=true) for
       // the direct-call paths (expr_typeref, expr_this), and by pass_expr
       // for nodes created during the names pass. Keep the alias in place. The
-      // flatten pass ran before this reference existed, so check its viewpoints
-      // here.
-      return check_alias_viewpoints(opt, ast) && check_isect_types(opt, ast);
+      // flatten and traits passes ran before this reference existed, so check
+      // here what it stands for.
+      return flatten_check_alias_use(opt, ast) && check_isect_types(opt, ast);
 
     case TK_NOMINAL:
       break;

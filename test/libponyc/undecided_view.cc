@@ -531,7 +531,7 @@ TEST_F(UndecidedViewTest, LambdasWithSomeWrittenTypes)
     "class C[T: " BOTH "]\n"
     "  fun ap(f: ({({(T): None} val, U8): U8} val |\n"
     "    {(U8, U16): U16} val)): None => None\n"
-    "  fun g() => ap({(x: {(" E "this->T): None} val, y) => y })\n"));
+    "  fun g() => ap({(x: " E "{(this->T): None} val, y) => y })\n"));
 }
 
 

@@ -11,12 +11,13 @@ PONY_EXTERN_C_BEGIN
 ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast);
 
 /**
- * Check that the type arguments of `ref`, a TK_TYPEALIASREF, can be viewpoints
- * wherever the alias has them on the left side of one: in its body, in its
- * constraints, and in the defaults that `ref` uses. Report an error and return
- * false if one can't.
+ * Check `ref`, a TK_TYPEALIASREF that the expr pass made. This does what the
+ * flatten and traits passes do for one in a written type: the type arguments
+ * can be viewpoints wherever the alias has them on the left side of one, a type
+ * parameter can take each capability in the alias, and the lambda types in the
+ * alias are valid. Reports an error and returns false if one isn't.
  */
-bool check_alias_viewpoints(pass_opt_t* opt, ast_t* ref);
+bool flatten_check_alias_use(pass_opt_t* opt, ast_t* ref);
 
 ast_result_t pre_pass_flatten(ast_t** astp, pass_opt_t* options);
 
@@ -28,6 +29,16 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options);
  * expr pass. Returns false if any check reports an error.
  */
 bool flatten_check_deferred_types(pass_opt_t* opt);
+
+/**
+ * Checks what flatten checks in other types, with the type arguments of `type`:
+ * the left sides of viewpoints, and the constraints of type parameters. `type`
+ * is a nominal type or a reference to an alias. This only checks lambda types,
+ * and only if they are checked at `at` (see lambda_types_checked_here). A part
+ * that depends on a type parameter of an alias is accepted, because each use of
+ * the alias checks it. Reports errors at `at`.
+ */
+bool flatten_check_lambda_parts(pass_opt_t* opt, ast_t* type, ast_t* at);
 
 /**
  * Take the types waiting for flatten_check_deferred_types, leaving none. The

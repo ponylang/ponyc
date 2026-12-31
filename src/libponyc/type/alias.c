@@ -164,7 +164,7 @@ static ast_t* finalize_converted_typeparamref(ast_t* type, token_id cap,
 
   refused_cap_t why;
 
-  if(check_refused && typeparam_cap_refused(type, &why, opt))
+  if(check_refused && typeparam_cap_refused(type, type, &why, opt))
   {
     if(refused != NULL)
       *refused = why;

@@ -15,6 +15,7 @@
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
 #include "../type/written_type.h"
+#include "../verify/fun.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdlib.h>
@@ -939,10 +940,6 @@ static bool check_alias_viewpoints_in(pass_opt_t* opt, ast_t* ref,
   return ok;
 }
 
-bool check_alias_viewpoints(pass_opt_t* opt, ast_t* ref)
-{
-  return check_alias_viewpoints_in(opt, ref, false);
-}
 
 // Report a capability set that reaches a type parameter. `at` is the place of
 // the error.
@@ -1091,20 +1088,6 @@ static bool has_unresolved_name(ast_t* type)
   return false;
 }
 
-// Whether `type` is in a type that the compiler built, or is one.
-static bool in_built_type(ast_t* type)
-{
-  for(ast_t* p = type; (p != NULL) &&
-    (typealias_is_type_node(p) || (ast_id(p) == TK_TYPEARGS));
-    p = ast_parent(p))
-  {
-    if(ast_checkflag(p, AST_FLAG_SYNTHESIZED | AST_FLAG_BUILT_TYPE))
-      return true;
-  }
-
-  return false;
-}
-
 // Whether the program wrote `constraint` as the constraint of the type
 // parameter `typeparam`. The constraint of a narrowed type parameter is a copy
 // of the condition. A type parameter without a constraint has itself as its
@@ -1112,7 +1095,8 @@ static bool in_built_type(ast_t* type)
 static bool is_written_constraint(ast_t* constraint, ast_t* typeparam)
 {
   return (typeparam_origin(typeparam) == NULL) &&
-    !is_own_constraint(constraint, typeparam) && !in_built_type(constraint);
+    !is_own_constraint(constraint, typeparam) &&
+    !typeexpr_in_built_type(constraint);
 }
 
 // Check `ast` against the rules for written types if it's a whole type that the
@@ -1120,7 +1104,7 @@ static bool is_written_constraint(ast_t* constraint, ast_t* typeparam)
 // `ast` is flattened yet.
 static bool check_if_written_type(pass_opt_t* opt, ast_t* ast)
 {
-  if(!typealias_is_type_node(ast) || in_built_type(ast) ||
+  if(!typealias_is_type_node(ast) || typeexpr_in_built_type(ast) ||
     is_addressof_type(opt->check.frame->type, opt))
     return true;
 
@@ -1199,12 +1183,81 @@ static bool check_alias_in_expr(pass_opt_t* opt, ast_t* ref, ast_t* typeargs)
   return false;
 }
 
+// Whether `type` contains a reference to a type parameter of `iface`, the
+// interface of a lambda type, or of its method.
+static bool interface_param_in(ast_t* type, ast_t* iface)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    for(ast_t* p = typeparam_root((ast_t*)ast_data(type)); p != NULL;
+      p = ast_parent(p))
+    {
+      if(p == iface)
+        return true;
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(interface_param_in(child, iface))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` is in the interface of a lambda type, and is checked at the
+// lambda type because it uses one of the type parameters.
+static bool checked_at_lambda_type(pass_opt_t* opt, ast_t* type)
+{
+  ast_t* iface = opt->check.frame->type;
+
+  return is_generic_lambda_type_def(iface) && !is_addressof_type(iface, opt) &&
+    interface_param_in(type, iface);
+}
+
+// An alias_descendant_fn. Checks the left side of a viewpoint in a lambda type,
+// or the constraint of a type parameter of one. Errors are at `ctx`.
+static bool check_lambda_part(ast_t* node, alias_part_t part, pass_opt_t* opt,
+  void* ctx)
+{
+  ast_t* at = (ast_t*)ctx;
+
+  if(part == ALIAS_PART_CONSTRAINT)
+  {
+    if(typealias_param_decides(node, true) ||
+      typeparam_constraint_has_cap(node))
+      return true;
+
+    ast_error(opt->check.errors, at,
+      "type parameter constraint has no valid capability");
+    ast_error_continue(opt->check.errors, node, "the constraint is here");
+    return false;
+  }
+
+  if(part != ALIAS_PART_VIEWPOINT)
+    return true;
+
+  // A constraint without a capability is an error by itself.
+  ast_t* origin = ast_child(node);
+  return typealias_param_decides(origin, false) ||
+    !viewpoint_typeparams_have_caps(origin) || check_origin(opt, origin, at);
+}
+
+bool flatten_check_lambda_parts(pass_opt_t* opt, ast_t* type, ast_t* at)
+{
+  return !lambda_types_checked_here(at, opt) ||
+    walk_alias_descendants(type, at, opt, check_lambda_part, at);
+}
+
 // Check what the type alias reference `ast` gives when it is expanded.
 // `in_constraint` is whether it is in a constraint or a condition.
 static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
   bool in_constraint)
 {
   return (ast_checkflag(ast, AST_FLAG_SYNTHESIZED) ||
+    checked_at_lambda_type(opt, ast) ||
     check_alias_viewpoints_in(opt, ast, in_constraint)) ? AST_OK : AST_ERROR;
 }
 
@@ -2844,6 +2897,22 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type,
   }
 }
 
+// Check the capabilities and the lambda types in what `ref`, a reference to an
+// alias, stands for.
+static bool check_ref_parts(pass_opt_t* opt, ast_t* ref)
+{
+  return (!typealias_ref_needs_cap_unfold(ref) ||
+    !type_report_refused_cap(opt, ref, ref)) &&
+    flatten_check_lambda_parts(opt, ref, ref) &&
+    verify_lambda_type_params(opt, ref);
+}
+
+bool flatten_check_alias_use(pass_opt_t* opt, ast_t* ref)
+{
+  return check_alias_viewpoints_in(opt, ref, false) &&
+    check_ref_parts(opt, ref);
+}
+
 static bool check_whole(pass_opt_t* opt, ast_t* type, bool check_isects)
 {
   bool ok = true;
@@ -2854,8 +2923,7 @@ static bool check_whole(pass_opt_t* opt, ast_t* type, bool check_isects)
       ok = check_alias_ref_constraints(opt, type) &&
         (!check_isects || check_isect_types(opt, type));
 
-      if(ok && typealias_ref_needs_cap_unfold(type) &&
-        type_report_refused_cap(opt, type, type))
+      if(ok && !check_ref_parts(opt, type))
         return false;
       break;
 
@@ -2865,10 +2933,13 @@ static bool check_whole(pass_opt_t* opt, ast_t* type, bool check_isects)
       break;
 
     case TK_NOMINAL:
-      ok = check_nominal_constraints(opt, type);
+      ok = check_nominal_constraints(opt, type) &&
+        (!check_isects || check_lambda_type_isects(opt, type));
 
-      if(ok && typealias_has_alias_typeparam((ast_t*)ast_data(type)) &&
-        type_report_refused_cap(opt, type, type))
+      if(ok && lambda_type_checked_here(type, opt) &&
+        (!flatten_check_lambda_parts(opt, type, type) ||
+          type_report_refused_cap(opt, type, type) ||
+          !verify_lambda_type_params(opt, type)))
         return false;
       break;
 
@@ -2923,11 +2994,12 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
     bool entry_ok = true;
 
     // Isolate each deferred check from any enclosing pass frame, then restore
-    // the entity frame where the type was written (skipping alias-lambda
-    // interfaces, whose checks must not be suppressed by check_isect_types).
+    // the entity frame where the type was written. The checks do nothing in the
+    // interface of a lambda type, so they run without its frame.
     frame_push(&opt->check, NULL);
     bool pushed_entity = (entry->entity != NULL) &&
       !is_alias_lambda_type(entry->entity, opt) &&
+      !is_generic_lambda_type_def(entry->entity) &&
       frame_push(&opt->check, entry->entity);
 
     // The checks accept some types in code that never runs. They look for that
@@ -2940,10 +3012,8 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
     switch(entry->kind)
     {
       case DEFER_REF_ONLY:
-        entry_ok = check_alias_ref_constraints(opt, entry->type);
-
-        if(entry_ok && typealias_ref_needs_cap_unfold(entry->type))
-          entry_ok = !type_report_refused_cap(opt, entry->type, entry->type);
+        entry_ok = check_alias_ref_constraints(opt, entry->type) &&
+          check_ref_parts(opt, entry->type);
         break;
 
       case DEFER_VIEWED_ARROW:
@@ -3086,7 +3156,7 @@ static bool defer_after_nominal_args(ast_t* arrow)
 }
 
 // Whether this arrow must stay unreduced until an enclosing arrow, type alias,
-// or alias-owned lambda interface is processed. Keeping it unreduced preserves
+// or interface of a lambda type is processed. Keeping it unreduced preserves
 // four invariants:
 // 1. Deferral covers every position typealias.c's apply_cap_to_type descends
 //    into. A capability set on an alias reference applies under the viewpoint,
@@ -3194,7 +3264,7 @@ static bool in_enclosing_arrow_or_alias(ast_t* arrow)
         continue;
 
       case TK_INTERFACE:
-        return typealias_has_alias_typeparam(parent) &&
+        return is_generic_lambda_type_def(parent) &&
           (!crossed_nominal_args || defer_after_nominal_args(arrow));
 
       default:
@@ -3239,47 +3309,11 @@ static bool in_constraint_viewpoint(ast_t* arrow)
     (ast_childidx(parent, 1) == child);
 }
 
-// Whether `type` contains a reference to a type parameter of `iface`, an
-// alias-owned lambda interface.
-static bool interface_param_in(ast_t* type, ast_t* iface)
-{
-  if(ast_id(type) == TK_TYPEPARAMREF)
-  {
-    ast_t* params = ast_parent(typeparam_root((ast_t*)ast_data(type)));
-
-    if((params != NULL) && (ast_parent(params) == iface))
-      return true;
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(interface_param_in(child, iface))
-      return true;
-  }
-
-  return false;
-}
-
-// Whether `arrow` sits inside a lifted alias-owned lambda interface and uses
-// one of that interface's alias type parameters.
-static bool arrow_in_alias_lambda_interface(ast_t* arrow)
-{
-  for(ast_t* p = ast_parent(arrow); p != NULL; p = ast_parent(p))
-  {
-    if(ast_id(p) == TK_INTERFACE)
-      return typealias_has_alias_typeparam(p) && interface_param_in(arrow, p);
-  }
-
-  return false;
-}
-
-// Record `arrow`, which is in the definition of an alias (or an alias-owned
-// lambda interface). Each use of the alias checks the viewpoints in the
-// definition, and reducing `arrow` can remove one: `val->A` is an `A val`, and
-// `T iso^->A` can erase `T iso^`. A use can come before the definition or
-// after it.
-static void keep_alias_viewpoint(ast_t* arrow)
+// Record `arrow`, which is in the definition of an alias or in the interface of
+// a lambda type. Each use checks the viewpoints in the definition, and reducing
+// `arrow` can remove one: `val->A` is an `A val`, and `T iso^->A` can erase
+// `T iso^`. A use can come before the definition or after it.
+static void keep_written_viewpoint(ast_t* arrow)
 {
   bool in_params = false;
   size_t default_of = SIZE_MAX;
@@ -3295,7 +3329,7 @@ static void keep_alias_viewpoint(ast_t* arrow)
       if(method == NULL)
         method = def;
     } else if((ast_id(def) == TK_INTERFACE) &&
-      typealias_has_alias_typeparam(def)) {
+      is_generic_lambda_type_def(def)) {
       program_add_alias_viewpoint((method != NULL) ? method : def,
         ast_dup(arrow), false, SIZE_MAX);
       return;
@@ -3901,8 +3935,9 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   }
 
   bool in_constraint = in_constraint_viewpoint(*astp);
+  bool at_uses = checked_at_lambda_type(opt, *astp);
 
-  if(!in_constraint && ast_arrow_has_unbuilt_left(*astp) &&
+  if(!in_constraint && !at_uses && ast_arrow_has_unbuilt_left(*astp) &&
     !check_written_origin(opt, left))
     return AST_ERROR;
 
@@ -3918,8 +3953,8 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   if(!viewpoint_typeparams_have_caps(*astp))
     return AST_ERROR;
 
-  if(typealias_param_in(*astp) || arrow_in_alias_lambda_interface(*astp))
-    keep_alias_viewpoint(*astp);
+  if(typealias_param_in(*astp) || at_uses)
+    keep_written_viewpoint(*astp);
 
   bool has_this = viewpoint_spine_contains_any_this(*astp);
   bool in_isect = has_this && type_in_value_isect(*astp);
@@ -3929,6 +3964,13 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 
   if(r_ast == NULL)
     return AST_ERROR;
+
+  // The check of each lambda type uses the record of the viewpoint.
+  if(at_uses && !is_alias_lambda_type(opt->check.frame->type, opt))
+  {
+    ast_replace(astp, r_ast);
+    return AST_OK;
+  }
 
   if(!((ast_id(r_ast) == TK_ARROW) && type_same_tree(ast_child(r_ast), left)))
     defer_arrow_left(opt, left, false);

@@ -3682,6 +3682,12 @@ bool typealias_has_alias_typeparam(ast_t* def)
   return false;
 }
 
+bool is_generic_lambda_type_def(ast_t* def)
+{
+  return is_lambda_type_def(def) &&
+    (ast_id(ast_childidx(def, 1)) == TK_TYPEPARAMS);
+}
+
 bool typealias_ref_needs_cap_unfold(ast_t* ref)
 {
   if((ref == NULL) || (ast_id(ref) != TK_TYPEALIASREF))
@@ -3872,7 +3878,85 @@ static void push_alias_lambda_members(ast_t* inner_def, size_t owner_idx,
   }
 }
 
-static bool typealias_graph_has(ast_t* def, alias_question_t question)
+// Whether there's a reference to a type parameter in `type`.
+static bool names_typeparam(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(names_typeparam(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` or a type in it is a viewpoint.
+static bool has_viewpoint(ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(has_viewpoint(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `def` is the interface of a lambda type that some type arguments make
+// invalid, even if they fit the constraints: it has a viewpoint, a parameter
+// that can be ephemeral, or a constraint that can have no capability. This
+// doesn't look into the aliases and the other lambda types in it. It can be
+// true for one that no type arguments make invalid.
+static bool lambda_type_is_open(ast_t* def, pass_opt_t* opt)
+{
+  if(!is_generic_lambda_type_def(def))
+    return false;
+
+  for(ast_t* m = ast_child(ast_childidx(def, 4)); m != NULL;
+    m = ast_sibling(m))
+  {
+    AST_GET_CHILDREN(m, cap, id, typeparams, params, result);
+
+    for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+    {
+      ast_t* constraint = ast_childidx(tp, 1);
+
+      if(!typeparam_constraint_has_cap(constraint) ||
+        (((ast_id(constraint) == TK_ISECTTYPE) ||
+          (ast_id(constraint) == TK_TYPEALIASREF)) &&
+          names_typeparam(constraint)))
+        return true;
+    }
+
+    for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+    {
+      ast_t* type = consume_binding_type(ast_childidx(p, 1), opt);
+
+      if(type == NULL)
+        return true;
+
+      ast_free_unattached(type);
+    }
+
+    if(has_viewpoint(typeparams) || has_viewpoint(params) ||
+      has_viewpoint(result))
+      return true;
+  }
+
+  return false;
+}
+
+// `opt` can be NULL, except for ALIAS_HAS_OPEN_LAMBDA.
+static bool typealias_graph_has(ast_t* def, alias_question_t question,
+  pass_opt_t* opt)
 {
   if((def == NULL) || (ast_id(def) != TK_TYPE))
     return false;
@@ -3887,9 +3971,10 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
     (question == ALIAS_HAS_CAP_REACHABLE_ARROW);
   bool check_isect = (question == ALIAS_HAS_ISECT);
   bool check_lambda = (question == ALIAS_HAS_LAMBDA);
+  bool check_open = (question == ALIAS_HAS_OPEN_LAMBDA);
   bool walk_nested = (question == ALIAS_HAS_BODY_CAP) ||
     (question == ALIAS_HAS_ARROW) || (question == ALIAS_HAS_ISECT) ||
-    check_lambda;
+    check_lambda || check_open;
 
   cap_walk_def_map_t visited;
   cap_walk_def_map_init(&visited, 16);
@@ -3905,7 +3990,8 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
   cap_walk_mark_visited(&visited, def);
   size_t root_idx = cap_walk_push_alias(&visited_aliases, &va_count, &va_cap,
     def, SIZE_MAX);
-  push_alias_def_parts(def, root_idx, check_cap, &work, &work_count, &work_cap);
+  push_alias_def_parts(def, root_idx, check_cap || check_open, &work,
+    &work_count, &work_cap);
 
   size_t found_owner = SIZE_MAX;
 
@@ -3978,8 +4064,8 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
           } else if(cap_walk_mark_visited(&visited, inner_def)) {
             size_t child_idx = cap_walk_push_alias(&visited_aliases, &va_count,
               &va_cap, inner_def, owner);
-            push_alias_def_parts(inner_def, child_idx, check_cap, &work,
-              &work_count, &work_cap);
+            push_alias_def_parts(inner_def, child_idx,
+              check_cap || check_open, &work, &work_count, &work_cap);
           }
         }
         break;
@@ -3991,7 +4077,8 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
         {
           ast_t* inner_def = (ast_t*)ast_data(type);
 
-          if(check_lambda && is_lambda_type_def(inner_def))
+          if((check_lambda && is_lambda_type_def(inner_def)) ||
+            (check_open && lambda_type_is_open(inner_def, opt)))
           {
             found_owner = owner;
             break;
@@ -4003,7 +4090,7 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
             arg = ast_sibling(arg))
             cap_walk_push_item(&work, &work_count, &work_cap, arg, owner);
 
-          if((typealias_has_alias_typeparam(inner_def) ||
+          if((is_generic_lambda_type_def(inner_def) ||
             (check_arrow && is_lambda_type_def(inner_def))) &&
             cap_walk_mark_visited(&visited, inner_def))
             push_alias_lambda_members(inner_def, owner, check_cap, &work,
@@ -4060,22 +4147,47 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question)
 
 bool typealias_has_body_cap(ast_t* def)
 {
-  return typealias_graph_has(def, ALIAS_HAS_BODY_CAP);
+  return typealias_graph_has(def, ALIAS_HAS_BODY_CAP, NULL);
 }
 
 bool typealias_body_has_arrow(ast_t* def)
 {
-  return typealias_graph_has(def, ALIAS_HAS_ARROW);
+  return typealias_graph_has(def, ALIAS_HAS_ARROW, NULL);
 }
 
 bool typealias_body_has_cap_reachable_arrow(ast_t* def)
 {
-  return typealias_graph_has(def, ALIAS_HAS_CAP_REACHABLE_ARROW);
+  return typealias_graph_has(def, ALIAS_HAS_CAP_REACHABLE_ARROW, NULL);
 }
 
 bool typealias_body_has_lambda(ast_t* def)
 {
-  return typealias_graph_has(def, ALIAS_HAS_LAMBDA);
+  return typealias_graph_has(def, ALIAS_HAS_LAMBDA, NULL);
+}
+
+bool typealias_has_open_lambda(ast_t* def, pass_opt_t* opt)
+{
+  return typealias_graph_has(def, ALIAS_HAS_OPEN_LAMBDA, opt);
+}
+
+// Whether `type`, the constraint of an alias's type parameter, has a lambda
+// type that lambda_type_is_open accepts, or an alias with one.
+static bool has_open_lambda(ast_t* type, pass_opt_t* opt)
+{
+  if(((ast_id(type) == TK_NOMINAL) &&
+    lambda_type_is_open((ast_t*)ast_data(type), opt)) ||
+    ((ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_has_open_lambda((ast_t*)ast_data(type), opt)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(has_open_lambda(child, opt))
+      return true;
+  }
+
+  return false;
 }
 
 bool typealias_contains_isect(ast_t* ref)
@@ -4083,7 +4195,8 @@ bool typealias_contains_isect(ast_t* ref)
   if((ref == NULL) || (ast_id(ref) != TK_TYPEALIASREF))
     return false;
 
-  return typealias_graph_has((ast_t*)ast_data(ref), ALIAS_HAS_ISECT);
+  return typealias_graph_has((ast_t*)ast_data(ref), ALIAS_HAS_ISECT,
+    NULL);
 }
 
 static bool type_has_direct_typealiasref(ast_t* node)
@@ -4146,18 +4259,49 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
   void* ctx, astlist_t* seen_defs, walk_refs_t* seen_alias_refs,
   size_t* steps, bool* over_limit);
 
-// Walk arrows in an alias's body or lifted alias-lambda method signature
-// (including inside TK_NOMINAL type arguments), reifying each arrow's left and
-// right sides before reduction so invalid capabilities on dropped arrow lefts
-// or adapted rights are checked at use sites.
+// Walk arrows in an alias's body or in the signature of a lambda type's
+// interface (including inside TK_NOMINAL type arguments), reifying each arrow's
+// left and right sides before reduction, and the type arguments that an alias
+// drops, so that what's dropped or changed is checked at use sites.
 static bool walk_body_alias_typeargs(ast_t* alias_ref, ast_t* def_tps,
   ast_t* typeargs, ast_t* m_tps, ast_t* r_tps, pass_opt_t* opt,
   alias_descendant_fn fn, void* ctx, astlist_t* seen_defs,
   walk_refs_t* seen_alias_refs, size_t* steps, bool* over_limit)
 {
+  // Reifying a reference to a renaming alias gives one of its type arguments,
+  // and unfolding an alias gives only the ones that it uses. The others are
+  // gone, and still have to be valid.
+  ast_t* alias_def = (ast_t*)ast_data(alias_ref);
+  size_t kept = typealias_ref_renames(alias_ref);
+  size_t index = 0;
+
   for(ast_t* arg = ast_child(ast_childidx(alias_ref, 1)); arg != NULL;
-    arg = ast_sibling(arg))
+    arg = ast_sibling(arg), index++)
   {
+    if((kept != SIZE_MAX) ? (index != kept) :
+      (typealias_param_paths(alias_def, index) == 0))
+    {
+      ast_t* r_arg = (ast_id(def_tps) == TK_TYPEPARAMS) ?
+        reify_keep_unused(arg, def_tps, typeargs, opt, true) : ast_dup(arg);
+
+      if(r_arg != NULL)
+      {
+        if((m_tps != NULL) && (r_tps != NULL))
+          guard_rebind_method_typeparams(r_arg, m_tps, r_tps);
+
+        // Keep it a type argument. Some checks are only for a whole type.
+        ast_t* ref = ast_dup(alias_ref);
+        ast_t* ref_arg = ast_childidx(ast_childidx(ref, 1), index);
+        ast_replace(&ref_arg, r_arg);
+        bool ok = walk_alias_descendants_rec(ref_arg, opt, fn, ctx, seen_defs,
+          seen_alias_refs, steps, over_limit);
+        ast_free_unattached(ref);
+
+        if(!ok)
+          return false;
+      }
+    }
+
     if(!walk_body_arrows(arg, def_tps, typeargs, m_tps, r_tps, opt, fn, ctx,
       seen_defs, seen_alias_refs, steps, over_limit))
       return false;
@@ -4262,6 +4406,26 @@ static bool walk_body_arrows(ast_t* body, ast_t* def_tps, ast_t* typeargs,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(body, left, right);
+
+      if(ast_arrow_has_unbuilt_left(body))
+      {
+        ast_t* r_arrow = (ast_id(def_tps) == TK_TYPEPARAMS) ?
+          reify_defer_arrows(body, def_tps, typeargs, opt, true) :
+          ast_dup(body);
+
+        if(r_arrow == NULL)
+          return true;
+
+        if((m_tps != NULL) && (r_tps != NULL))
+          guard_rebind_method_typeparams(r_arrow, m_tps, r_tps);
+
+        bool ok = (ast_id(r_arrow) != TK_ARROW) ||
+          fn(r_arrow, ALIAS_PART_VIEWPOINT, opt, ctx);
+        ast_free_unattached(r_arrow);
+
+        if(!ok)
+          return false;
+      }
 
       if(!walk_body_arrow_operand(left, def_tps, typeargs, m_tps, r_tps, opt,
         fn, ctx, seen_defs, seen_alias_refs, steps, over_limit))
@@ -4376,7 +4540,7 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
     alias_memo_add(&seen_alias_refs->memo, type, NULL);
   }
 
-  if(!fn(type, opt, ctx))
+  if(!fn(type, ALIAS_PART_TYPE, opt, ctx))
     return false;
 
   switch(ast_id(type))
@@ -4422,21 +4586,30 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
 
       ast_t* def = (ast_t*)ast_data(type);
 
-      if(typealias_has_alias_typeparam(def))
+      if(is_generic_lambda_type_def(def))
       {
         ast_t* def_tps = ast_childidx(def, 1);
-        size_t max_reentries = (ast_id(def_tps) == TK_TYPEPARAMS) ?
-          ast_childcount(def_tps) : 0;
 
-        if(seen_defs_count(seen_defs, def) > max_reentries)
+        if(seen_defs_count(seen_defs, def) > ast_childcount(def_tps))
           return true;
 
+        // The capability of a lambda type doesn't change the types in it.
+        // Without this, each viewpoint around a lambda type doubles the work.
+        ast_t* key = ast_dup(type);
+        ast_t* cap = ast_childidx(key, 3);
+        ast_replace(&cap, ast_from(cap, TK_NONE));
+        ast_t* eph = ast_childidx(key, 4);
+        ast_replace(&eph, ast_from(eph, TK_NONE));
         const void* ignored;
+        bool seen = alias_memo_get(seen_alias_refs->memo, key, &ignored);
 
-        if(alias_memo_get(seen_alias_refs->memo, type, &ignored))
+        if(!seen)
+          alias_memo_add(&seen_alias_refs->memo, key, NULL);
+
+        ast_free_unattached(key);
+
+        if(seen)
           return true;
-
-        alias_memo_add(&seen_alias_refs->memo, type, NULL);
 
         astlist_t* next_defs = astlist_push(seen_defs, def);
         ast_t* members = ast_childidx(def, 4);
@@ -4470,8 +4643,10 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
               for(ast_t* rtp = ast_child(r_tps); ok && (rtp != NULL);
                 rtp = ast_sibling(rtp))
               {
-                ok = walk_alias_descendants_rec(ast_childidx(rtp, 1), opt, fn,
-                  ctx, next_defs, seen_alias_refs, steps, over_limit) &&
+                ast_t* constraint = ast_childidx(rtp, 1);
+                ok = fn(constraint, ALIAS_PART_CONSTRAINT, opt, ctx) &&
+                  walk_alias_descendants_rec(constraint, opt, fn, ctx,
+                    next_defs, seen_alias_refs, steps, over_limit) &&
                   walk_alias_descendants_rec(ast_childidx(rtp, 2), opt, fn, ctx,
                     next_defs, seen_alias_refs, steps, over_limit);
               }
@@ -4502,8 +4677,9 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
 
               for(ast_t* p = ast_child(r_params); ok && (p != NULL);
                 p = ast_sibling(p))
-                ok = walk_alias_descendants_rec(ast_childidx(p, 1), opt, fn,
-                  ctx, next_defs, seen_alias_refs, steps, over_limit);
+                ok = fn(p, ALIAS_PART_PARAM, opt, ctx) &&
+                  walk_alias_descendants_rec(ast_childidx(p, 1), opt, fn, ctx,
+                    next_defs, seen_alias_refs, steps, over_limit);
 
               ast_free_unattached(r_params);
             }
@@ -4534,6 +4710,30 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
             if(ok)
               ok = walk_body_arrows(m_ret, def_tps, typeargs, m_tps, r_tps, opt,
                 fn, ctx, next_defs, seen_alias_refs, steps, over_limit);
+          }
+
+          for(covered_member_t* c = program_covered_members(m);
+            ok && (c != NULL); c = c->next)
+          {
+            if(c->method != m)
+              continue;
+
+            ast_t* r_member = reify_keep_unused(c->type, def_tps, typeargs, opt,
+              true);
+
+            if(r_member != NULL)
+            {
+              if(r_tps != NULL)
+                guard_rebind_method_typeparams(r_member, m_tps, r_tps);
+
+              ok = walk_alias_descendants_rec(r_member, opt, fn, ctx, next_defs,
+                seen_alias_refs, steps, over_limit);
+              ast_free_unattached(r_member);
+            }
+
+            ok = ok && walk_body_arrows(c->type, def_tps, typeargs, m_tps,
+              r_tps, opt, fn, ctx, next_defs, seen_alias_refs, steps,
+              over_limit);
           }
 
           if(ok)
@@ -4576,7 +4776,8 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
       bool body_has_cap = typealias_has_body_cap(def);
       bool body_has_arrow = typealias_body_has_arrow(def);
 
-      if(!has_outer_cap && !body_has_cap && !body_has_arrow)
+      if(!has_outer_cap && !body_has_cap && !body_has_arrow &&
+        !typealias_has_open_lambda(def, opt))
         return true;
 
       ast_t* def_tps = ((def != NULL) && (ast_id(def) == TK_TYPE)) ?
@@ -4680,13 +4881,13 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
           }
         }
 
-        if(ok && body_has_arrow && (body != NULL))
+        if(ok && (body != NULL))
         {
           ok = walk_body_arrows(body, def_tps, typeargs, NULL, NULL, opt, fn,
             ctx, next_defs, seen_alias_refs, steps, over_limit);
         }
 
-        if(ok && body_has_cap)
+        if(ok)
         {
           for(alias_viewpoint_t* v = program_alias_viewpoints(def);
             ok && (v != NULL); v = v->next)
@@ -4705,6 +4906,29 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
         if(grows)
           ast_free_unattached(body);
 
+        // The lambda types in the constraints of the alias's type parameters.
+        for(ast_t* tp = ast_child(def_tps); ok && (tp != NULL);
+          tp = ast_sibling(tp))
+        {
+          ast_t* constraint = ast_childidx(tp, 1);
+
+          if(!has_open_lambda(constraint, opt))
+            continue;
+
+          ast_t* r_constraint = reify_keep_unused(constraint, def_tps, typeargs,
+            opt, true);
+
+          if(r_constraint != NULL)
+          {
+            ok = walk_alias_descendants_rec(r_constraint, opt, fn, ctx,
+              next_defs, seen_alias_refs, steps, over_limit);
+            ast_free_unattached(r_constraint);
+          }
+
+          ok = ok && walk_body_arrows(constraint, def_tps, typeargs, NULL, NULL,
+            opt, fn, ctx, next_defs, seen_alias_refs, steps, over_limit);
+        }
+
         ast_t* popped = NULL;
         astlist_pop(next_defs, &popped);
       }
@@ -4717,8 +4941,8 @@ static bool walk_alias_descendants_rec(ast_t* type, pass_opt_t* opt,
   }
 }
 
-bool walk_alias_descendants(ast_t* type, ast_t* outer_alias_ref,
-  pass_opt_t* opt, alias_descendant_fn fn, void* ctx)
+bool walk_alias_descendants(ast_t* type, ast_t* pos, pass_opt_t* opt,
+  alias_descendant_fn fn, void* ctx)
 {
   walk_refs_t seen_aliases = {NULL, NULL};
   size_t steps = 0;
@@ -4738,11 +4962,68 @@ bool walk_alias_descendants(ast_t* type, ast_t* outer_alias_ref,
     ast_free_unattached(copy);
   }
 
-  if(over_limit && (opt != NULL) && (outer_alias_ref != NULL))
+  if(over_limit && (opt != NULL) && (pos != NULL))
   {
-    ast_error(opt->check.errors, outer_alias_ref,
-      "type alias expansion is too complex to check capabilities");
+    ast_error(opt->check.errors, pos, "this type is too complex to check");
   }
 
   return ok;
+}
+
+bool typeexpr_in_built_type(ast_t* type)
+{
+  for(ast_t* p = type; (p != NULL) &&
+    (typealias_is_type_node(p) || (ast_id(p) == TK_TYPEARGS));
+    p = ast_parent(p))
+  {
+    if(ast_checkflag(p, AST_FLAG_SYNTHESIZED | AST_FLAG_BUILT_TYPE))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` names a type parameter of an alias, or one with a constraint
+// that does. With `cap_only`, one with an explicit capability doesn't count.
+// `seen` has the type parameters that the search has been to.
+static bool param_decides(ast_t* type, bool cap_only, astlist_t** seen)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(cap_only && (type_starts_with_pending_capset(type) ||
+      cap_series_has_conversion(type)))
+      return false;
+
+    if(is_alias_typeparam(typeparam_root(def)))
+      return true;
+
+    if(astlist_find(*seen, def) != NULL)
+      return false;
+
+    *seen = astlist_push(*seen, def);
+    return param_decides(ast_childidx(def, 1), cap_only, seen);
+  }
+
+  // The type arguments of a nominal type don't change its capability.
+  if(cap_only && (ast_id(type) == TK_NOMINAL))
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(param_decides(child, cap_only, seen))
+      return true;
+  }
+
+  return false;
+}
+
+bool typealias_param_decides(ast_t* type, bool cap_only)
+{
+  astlist_t* seen = NULL;
+  bool r = param_decides(type, cap_only, &seen);
+  astlist_free(seen);
+  return r;
 }

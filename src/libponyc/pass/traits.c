@@ -6577,6 +6577,50 @@ static void install_guard_method_narrowings(ast_t* method, ast_t* guard,
   }
 }
 
+// Whether `type` is in the interface of a lambda type, where the lambda type
+// checks it.
+static bool in_lambda_interface(ast_t* type)
+{
+  return is_generic_lambda_type_def(ast_nearest(type, TK_INTERFACE));
+}
+
+// Check the viewpoints, the constraints and the capabilities in `type`, if it's
+// a lambda type that is checked here.
+static bool check_lambda_type_caps(ast_t* type, pass_opt_t* opt)
+{
+  return !lambda_type_checked_here(type, opt) ||
+    (flatten_check_lambda_parts(opt, type, type) &&
+      !type_report_refused_cap(opt, type, type));
+}
+
+// Check the lambda types in `type`, the body of an alias. What depends on a
+// type parameter of the alias is checked at each use of the alias.
+static bool check_alias_body_lambda_caps(ast_t* type, pass_opt_t* opt)
+{
+  bool ok = true;
+
+  if((ast_id(type) == TK_NOMINAL) && lambda_type_checked_here(type, opt))
+  {
+    // The type parameters of the interface stand for those of the alias, and
+    // have AST_FLAG_ALIAS_TYPEPARAM.
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* open = type_for_class(opt, def, type, TK_NONE, TK_NONE, false);
+    ast_setdata(open, def);
+    ok = flatten_check_lambda_parts(opt, open, type) &&
+      !type_report_refused_cap(opt, type, open);
+    ast_free_unattached(open);
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!check_alias_body_lambda_caps(child, opt))
+      ok = false;
+  }
+
+  return ok;
+}
+
 static bool canonicalize_and_check_caps_ex(ast_t* ast,
   bool do_canonicalize, bool* changed, pass_opt_t* opt)
 {
@@ -6623,15 +6667,14 @@ static bool canonicalize_and_check_caps_ex(ast_t* ast,
   }
   else if(ok && (ast_id(ast) == TK_TYPEALIASREF))
   {
-    if(typealias_ref_needs_cap_unfold(ast) &&
-      type_report_refused_cap(opt, ast, ast))
+    if((!in_lambda_interface(ast) && typealias_ref_needs_cap_unfold(ast) &&
+      type_report_refused_cap(opt, ast, ast)) ||
+      !flatten_check_lambda_parts(opt, ast, ast))
       ok = false;
   }
-  else if(ok && (ast_id(ast) == TK_NOMINAL) &&
-    typealias_has_alias_typeparam((ast_t*)ast_data(ast)))
+  else if(ok && (ast_id(ast) == TK_NOMINAL))
   {
-    if(type_report_refused_cap(opt, ast, ast))
-      ok = false;
+    ok = check_lambda_type_caps(ast, opt);
   }
 
   return ok;
@@ -7002,6 +7045,9 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
           ok = false;
       }
     }
+
+    if(!check_alias_body_lambda_caps(typealias_body(entity), opt))
+      ok = false;
 
     return ok;
   }

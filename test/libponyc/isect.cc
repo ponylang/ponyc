@@ -3235,9 +3235,11 @@ TEST_F(IsectTest, ChecksInOneUnfoldScopeDontShareLambdaTypeParameters)
 
 // Adds the viewpoints that a walk visits to a map. The key is the constraint of
 // the type parameter on the left side.
-static bool collect_viewpoints(ast_t* node, pass_opt_t* opt, void* ctx)
+static bool collect_viewpoints(ast_t* node, alias_part_t part,
+  pass_opt_t* opt, void* ctx)
 {
-  if((ast_id(node) == TK_ARROW) && (ast_id(ast_child(node)) == TK_TYPEPARAMREF))
+  if((part == ALIAS_PART_TYPE) && (ast_id(node) == TK_ARROW) &&
+    (ast_id(ast_child(node)) == TK_TYPEPARAMREF))
   {
     ast_t* def = (ast_t*)ast_data(ast_child(node));
     std::string constraint = ast_print_type(ast_childidx(def, 1), opt->strtab);

@@ -1010,3 +1010,47 @@ primitive IS34Run
     : (U8 | String)
   =>
     s.get()
+
+trait val IS35Foo
+  fun n(): U8
+
+primitive IS35Bar is IS35Foo
+  fun n(): U8 => 7
+
+class val IS35Holder[T: IS35Foo]
+  let _t: T
+
+  new val create(t: T) => _t = t
+
+  fun get(): U8 => _t.n()
+
+trait IS35Trait
+  fun guarded[A: Any val](a: A): U8 => 0
+
+  fun guarded[A: Any val](a: A): U8 iftype A <: IS35Foo =>
+    let l: {(IS35Holder[A]): U8} val = {(h: IS35Holder[A]): U8 => h.get()}
+    l(IS35Holder[A](a))
+
+primitive IS35Inherits is IS35Trait
+
+class IS35Label
+
+class IS35Person
+  let label: IS35Label = IS35Label
+
+// The types in a lambda type need the guard or the iftype around it.
+primitive IS35Run
+  fun apply(out: _SyncOut) =>
+    out.push("iftype-specialization-lambda-type-uses-the-guard",
+      IS35Inherits.guarded[IS35Bar](IS35Bar).string() + ", " +
+      IS35Inherits.guarded[U8](3).string() + ", " +
+      viewed[IS35Person ref](IS35Person).string() + ", " +
+      viewed[IS35Person tag](IS35Person).string())
+
+  fun viewed[T: IS35Person #any](t: T): U8 =>
+    iftype T <: IS35Person #read then
+      let l: {(T->IS35Label): U8} val = {(x) => 5}
+      l(t.label)
+    else
+      0
+    end

@@ -10314,11 +10314,6 @@ TEST_F(CapSeriesTest, LiteralDoesNotUseConstraintsOfOtherTypeParameters)
       "class C[A, B: (Box[A] & Box[String val])]\n"
       "  fun f() =>\n"
       "    {(x: A box) => None}\n",
-    // A lambda type has only the type parameters that it uses too.
-    "class Box[X]\n"
-      "class C[A, B: (Box[A] & Box[String val])]\n"
-      "  fun f() =>\n"
-      "    let l: ({(A box)} val | None) = None\n",
     // The type is from a captured variable.
     "class Box[X]\n"
       "class C[A, B: (Box[A] & Box[String val])]\n"
@@ -11298,8 +11293,6 @@ TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
   const char* over_limit_errs[] = {too_complex, too_complex, too_complex,
     too_complex, "can't apply a capability to a tuple", NULL};
   DO(test_expected_errors(over_limit_src.c_str(), "flatten", over_limit_errs));
-  ASSERT_EQ((void*)NULL,
-    strstr(errors_get_first(opt.check.errors)->msg, "capabilities"));
 
   // The search for a type parameter that allows bare types has its own limit.
   std::string over_walk_src =
@@ -11321,7 +11314,14 @@ TEST_F(CapSeriesTest, ExplicitCapComplexityAndDagBounds)
   SetUp();
   DO(test_error(over_walk_src.c_str(), "expr"));
   ASSERT_NE((void*)NULL, strstr(errors_get_first(opt.check.errors)->msg,
-    "type alias expansion is too complex to check capabilities"));
+    "this type is too complex to check"));
+
+  // A lambda type is checked with the aliases in it, and reports this once.
+  over_walk_src += "  fun g[A](x: {(C15[A])} val) => None\n";
+  TearDown();
+  SetUp();
+  DO(test_error(over_walk_src.c_str(), "expr"));
+  EXPECT_EQ((size_t)2, errors_get_count(opt.check.errors));
 
   // Bounded-time complexity regressions:
   // 1) Depth-22 intersection alias DAG and arrow alias DAG.

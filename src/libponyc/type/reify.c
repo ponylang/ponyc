@@ -11116,7 +11116,8 @@ static bool is_literal_class(ast_t* def)
   }
 }
 
-static bool check_constraints_impl(ast_t* orig, ast_t* typeparams,
+// The errors are at `orig`. `pos` is where to look for code that never runs.
+static bool check_constraints_impl(ast_t* orig, ast_t* pos, ast_t* typeparams,
   ast_t* typeargs, bool report_errors, pass_opt_t* opt)
 {
   ast_t* typeparam = ast_child(typeparams);
@@ -11163,7 +11164,7 @@ static bool check_constraints_impl(ast_t* orig, ast_t* typeparams,
     //
     // The interface of a lambda type isn't safe in the same way. A program can
     // write a lambda type in all of those places, and they can give the
-    // interface other type arguments. Nothing else checks some of those.
+    // interface other type arguments.
     //
     // The type parameter that stands for an enclosing `this` isn't a copy. Its
     // type argument is a viewpoint, so it is still checked.
@@ -11191,7 +11192,7 @@ static bool check_constraints_impl(ast_t* orig, ast_t* typeparams,
       bool bad_isect = guard_type_has_unsatisfiable_isect(typearg,
         r_constraint, opt) && guard_owner_involves_iftype_spec(owner, orig) &&
         !(report_errors &&
-        guard_never_runs(orig, typearg, r_constraint, opt));
+        guard_never_runs(pos, typearg, r_constraint, opt));
       ast_free_unattached(r_constraint);
 
       if(bad_isect)
@@ -11216,7 +11217,7 @@ static bool check_constraints_impl(ast_t* orig, ast_t* typeparams,
 
       ast_t* constraint = ast_childidx(typeparam, 1);
       ast_t* r_constraint = reify(constraint, typeparams, typeargs, opt, true);
-      bool ok = guard_never_runs(orig, typearg, r_constraint, opt);
+      bool ok = guard_never_runs(pos, typearg, r_constraint, opt);
 
       if(ok)
       {
@@ -11225,7 +11226,8 @@ static bool check_constraints_impl(ast_t* orig, ast_t* typeparams,
         errorframe_t frame = NULL;
         ast_error_frame(&frame, orig,
           "type argument is outside its constraint");
-        ast_error_frame(&frame, typearg,
+        // In a lambda type, the type argument is a copy with another position.
+        ast_error_frame(&frame, (pos == orig) ? typearg : orig,
           "argument: %s", ast_print_type(typearg, opt->strtab));
 
         // The constraint of a type parameter with no constraint, or with only
@@ -11255,7 +11257,7 @@ static bool check_constraints_impl(ast_t* orig, ast_t* typeparams,
     // type. Each still has to be concrete.
     if((fault == TYPEARG_NOT_CONCRETE) && !(report_errors &&
       members_concrete_if_required(typeparam, typearg, opt) &&
-      guard_never_runs(orig, typearg, NULL, opt)))
+      guard_never_runs(pos, typearg, NULL, opt)))
     {
       if(report_errors)
         report_typearg_not_concrete(orig, typeparam, typearg, opt);
@@ -11272,8 +11274,8 @@ static bool check_constraints_impl(ast_t* orig, ast_t* typeparams,
   return true;
 }
 
-bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
-  bool report_errors, pass_opt_t* opt)
+static bool check_constraints_at(ast_t* orig, ast_t* pos, ast_t* typeparams,
+  ast_t* typeargs, bool report_errors, pass_opt_t* opt)
 {
   ast_t* args = typeargs;
   unfold_scope_begin();
@@ -11285,7 +11287,8 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
     fold_unions(&args, opt);
   }
 
-  bool ok = check_constraints_impl(orig, typeparams, args, report_errors, opt);
+  bool ok = check_constraints_impl(orig, pos, typeparams, args, report_errors,
+    opt);
   unfold_scope_end();
 
   if(args != typeargs)
@@ -11294,16 +11297,23 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   return ok;
 }
 
+bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
+  bool report_errors, pass_opt_t* opt)
+{
+  return check_constraints_at(orig, orig, typeparams, typeargs, report_errors,
+    opt);
+}
+
 // Reports an error if the type argument of `ast`, a type with one plain type
-// parameter, can be an iso^ or a trn^ and `ast` isn't in code that never runs.
-static bool check_no_ephemeral_typearg(ast_t* ast, pass_opt_t* opt)
+// parameter, can be an iso^ or a trn^ and `pos` isn't in code that never runs.
+static bool check_no_ephemeral_typearg(ast_t* ast, ast_t* pos, pass_opt_t* opt)
 {
   ast_t* typearg = ast_child(ast_childidx(ast, 2));
   capset_t which = 0;
   ast_t* ephemeral = (typearg != NULL) ?
     disallowed_ephemeral(typearg, CAPSET_ANY, &which, opt) : NULL;
 
-  if((ephemeral == NULL) || guard_never_runs(ast, typearg, NULL, opt))
+  if((ephemeral == NULL) || guard_never_runs(pos, typearg, NULL, opt))
     return true;
 
   errorframe_t frame = NULL;
@@ -11413,7 +11423,134 @@ static bool names_alias_typeparam(ast_t* type)
   }
 }
 
+static bool check_nominal_constraints_at(pass_opt_t* opt, ast_t* ast,
+  ast_t* pos);
+static bool check_alias_ref_constraints_at(pass_opt_t* opt, ast_t* ast,
+  ast_t* pos);
+
+typedef struct part_constraints_t
+{
+  ast_t* written;
+  bool ok;
+} part_constraints_t;
+
+// An alias_descendant_fn that checks the constraints of the types in the lambda
+// type that `ctx` names.
+static bool check_part_constraints(ast_t* node, alias_part_t part,
+  pass_opt_t* opt, void* ctx)
+{
+  part_constraints_t* parts = (part_constraints_t*)ctx;
+
+  if((part != ALIAS_PART_TYPE) || (node == parts->written) ||
+    ((ast_id(node) != TK_NOMINAL) && (ast_id(node) != TK_TYPEALIASREF)))
+    return true;
+
+  for(ast_t* p = node; p != NULL; p = ast_parent(p))
+  {
+    // The expr pass checks the type arguments that the program wrote.
+    if(p == parts->written)
+      return true;
+  }
+
+  // `node` is in a copy of a type in the interface. The walk can come to more
+  // than one copy of it.
+  ast_mark_copied(node, COPY_SAME);
+
+  if(!((ast_id(node) == TK_NOMINAL) ?
+    check_nominal_constraints_at(opt, node, parts->written) :
+    check_alias_ref_constraints_at(opt, node, parts->written)))
+    parts->ok = false;
+
+  return true;
+}
+
+static bool type_checked_here(ast_t* type, pass_opt_t* opt)
+{
+  // The class of a literal has copies of the types of its captures, and it's
+  // the only place that has the scope of the literal.
+  bool built = typeexpr_in_built_type(type);
+
+  for(ast_t* p = ast_parent(type); p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+      {
+        ast_t* entity = method_entity(p);
+
+        if((entity != NULL) && method_written_in_trait(entity, p))
+          return false;
+
+        break;
+      }
+
+      case TK_INTERFACE:
+        return !built && !is_generic_lambda_type_def(p);
+
+      case TK_CLASS:
+      case TK_ACTOR:
+      case TK_PRIMITIVE:
+      case TK_STRUCT:
+      case TK_TRAIT:
+      case TK_TYPE:
+        return !built || is_literal_class(p);
+
+      default: {}
+    }
+  }
+
+  // `type` is in a copy that isn't in the tree.
+  return !built && !is_generic_lambda_type_def(opt->check.frame->type);
+}
+
+bool lambda_type_checked_here(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if(!is_generic_lambda_type_def(def) || is_addressof_type(def, opt))
+    return false;
+
+  // Outside the alias, this is what a reference to the alias stands for. The
+  // reference is checked. A provides list has no such reference. The interface
+  // of another lambda type in the alias isn't in the alias any more.
+  if(is_alias_lambda_type(def, opt) && (ast_nearest(type, TK_TYPE) == NULL) &&
+    (ast_nearest(type, TK_PROVIDES) == NULL) &&
+    !is_lambda_type_def(ast_nearest(type, TK_INTERFACE)))
+    return false;
+
+  return type_checked_here(type, opt);
+}
+
+bool lambda_types_checked_here(ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+    return typealias_has_open_lambda((ast_t*)ast_data(type), opt) &&
+      type_checked_here(type, opt);
+
+  return lambda_type_checked_here(type, opt);
+}
+
 bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
+{
+  if(is_generic_lambda_type_def(opt->check.frame->type))
+    return true;
+
+  if(!check_nominal_constraints_at(opt, ast, ast))
+    return false;
+
+  if(!lambda_type_checked_here(ast, opt))
+    return true;
+
+  part_constraints_t parts = {ast, true};
+  return walk_alias_descendants(ast, ast, opt, check_part_constraints,
+    &parts) && parts.ok;
+}
+
+// `pos` is where the program wrote `ast`, or the lambda type that `ast` is in.
+static bool check_nominal_constraints_at(pass_opt_t* opt, ast_t* ast,
+  ast_t* pos)
 {
   pony_assert(ast_id(ast) == TK_NOMINAL);
   ast_t* def = (ast_t*)ast_data(ast);
@@ -11434,7 +11571,7 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
   // intersection a second time, because Array has an iftype specialization and
   // isect.c reports it too.
   if(is_pointer(ast) || is_literal(ast, "Array"))
-    return check_no_ephemeral_typearg(ast, opt);
+    return check_no_ephemeral_typearg(ast, pos, opt);
 
   ast_t* typeparams = ast_childidx(def, 1);
   ast_t* typeargs = ast_childidx(ast, 2);
@@ -11466,13 +11603,23 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
       return false;
     }
 
-    return check_no_ephemeral_typearg(ast, opt);
+    return check_no_ephemeral_typearg(ast, pos, opt);
   }
 
-  return check_constraints(typeargs, typeparams, typeargs, true, opt);
+  return check_constraints_at(typeargs, (pos == ast) ? typeargs : pos,
+    typeparams, typeargs, true, opt);
 }
 
 bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast)
+{
+  if(is_generic_lambda_type_def(opt->check.frame->type))
+    return true;
+
+  return check_alias_ref_constraints_at(opt, ast, ast);
+}
+
+static bool check_alias_ref_constraints_at(pass_opt_t* opt, ast_t* ast,
+  ast_t* pos)
 {
   pony_assert(ast_id(ast) == TK_TYPEALIASREF);
   ast_t* def = (ast_t*)ast_data(ast);
@@ -11490,5 +11637,6 @@ bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast)
   if(in_viewpoint_origin(ast))
     return true;
 
-  return check_constraints(typeargs, typeparams, typeargs, true, opt);
+  return check_constraints_at(typeargs, (pos == ast) ? typeargs : pos,
+    typeparams, typeargs, true, opt);
 }

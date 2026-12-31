@@ -741,12 +741,32 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
  * Pointer and Array accept any type argument that can't be an iso^ or a trn^.
  * NullablePointer's type argument must be a struct, or a type parameter of an
  * alias.
+ *
+ * This also checks the types in a lambda type. It does nothing in the interface
+ * of one (see is_generic_lambda_type_def).
  */
 bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast);
 
 /**
+ * Whether the types in the nominal type `type` are checked at `type`, because
+ * it's a lambda type with type parameters. False for what the compiler wrote or
+ * copied, except in the class of a literal: a capture can only use what the
+ * literal's own type parameters say. A type in a lambda type is checked with
+ * the lambda type, one in an inherited method is checked in the trait, and what
+ * an alias stands for is checked at the reference to the alias.
+ */
+bool lambda_type_checked_here(ast_t* type, pass_opt_t* opt);
+
+/**
+ * The same for the lambda types in `type`, which is a nominal type or a
+ * reference to an alias.
+ */
+bool lambda_types_checked_here(ast_t* type, pass_opt_t* opt);
+
+/**
  * Check a type alias reference's type arguments against the alias's
- * constraints, after filling in default type arguments. Reports errors.
+ * constraints, after filling in default type arguments. Reports errors. Does
+ * nothing in the interface of a lambda type (see is_generic_lambda_type_def).
  */
 bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast);
 

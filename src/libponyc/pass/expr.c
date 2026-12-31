@@ -1000,6 +1000,14 @@ static void fold_constraint(pass_opt_t* opt, ast_t* ast, bool preserve_isects)
       else
         continue;
 
+      // The types in this interface are checked at the lambda type that the
+      // program wrote. Keep the member, so that an error in it is still
+      // reported there.
+      if(is_generic_lambda_type_def(opt->check.frame->type) &&
+        (opt->check.frame->method != NULL))
+        program_add_covered_member(opt->check.frame->method,
+          ast_dup(members[redundant]));
+
       ast_remove(members[redundant]);
       members[redundant] = NULL;
     }
@@ -1383,6 +1391,32 @@ static bool is_checked_written_type(ast_t* ast)
   }
 }
 
+// An alias_descendant_fn. Checks a whole type in the lambda type `ctx` for
+// undecided viewpoints.
+static bool check_lambda_part_views(ast_t* node, alias_part_t part,
+  pass_opt_t* opt, void* ctx)
+{
+  ast_t* at = (ast_t*)ctx;
+  return (part != ALIAS_PART_TYPE) || (node == at) ||
+    !is_checked_written_type(node) ||
+    !viewpoint_report_undecided(opt, at, node);
+}
+
+// Checks `ast`, or the types in it if it's a lambda type, for undecided
+// viewpoints. The types in the interface of a lambda type are checked at the
+// lambda type.
+static bool check_written_views(pass_opt_t* opt, ast_t* ast)
+{
+  if(is_generic_lambda_type_def(opt->check.frame->type))
+    return true;
+
+  if(is_checked_written_type(ast) && viewpoint_report_undecided(opt, ast, ast))
+    return false;
+
+  return (ast_id(ast) != TK_NOMINAL) || !lambda_type_checked_here(ast, opt) ||
+    walk_alias_descendants(ast, ast, opt, check_lambda_part_views, ast);
+}
+
 // Checks the parameter types of the eq methods that a case calls on the values
 // in `pattern`. `type` is the type of the case, which has those types. Reports
 // an error and returns false if the compiler can't decide whether a viewpoint
@@ -1480,6 +1514,9 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
 
     case TK_NOMINAL:
       r = expr_nominal(options, astp);
+
+      if(r && (ast_id(*astp) == TK_NOMINAL))
+        r = check_lambda_type_isects(options, *astp);
 
       if(r && (ast_id(ast_parent(*astp)) == TK_PROVIDES))
         r = check_provided_lambda_isects(options, *astp);
@@ -1613,8 +1650,7 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     return AST_ERROR;
   }
 
-  if(is_checked_written_type(*astp) &&
-    viewpoint_report_undecided(options, *astp, *astp))
+  if(!check_written_views(options, *astp))
     return AST_ERROR;
 
   if(!check_control_value(options, *astp))

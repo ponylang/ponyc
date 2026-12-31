@@ -185,6 +185,13 @@ static isect_check_t new_check(pass_opt_t* opt, ast_t* at)
   return check;
 }
 
+// Whether `def` is the interface of a lambda type whose intersection types are
+// checked at each use of the lambda type.
+static bool isects_checked_at_uses(ast_t* def, pass_opt_t* opt)
+{
+  return is_alias_lambda_type(def, opt) || is_generic_lambda_type_def(def);
+}
+
 static bool is_owned_temp_typeparam(const isect_check_t* check, ast_t* tp)
 {
   if((check->owned_temp_lists == NULL) || (tp == NULL))
@@ -900,6 +907,27 @@ static void collect_members(isect_check_t* check, ast_t* isect, ast_t* members,
   }
 }
 
+// Writes each view through `this->String ref` in `type` as `this->`. A lambda
+// type gets that type argument to stand for the `this` around it (see the sugar
+// pass), and it means the same.
+static void restore_this_views(ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+  {
+    ast_t* left = ast_child(type);
+
+    if((ast_id(left) == TK_ARROW) &&
+      (ast_id(ast_child(left)) == TK_THISTYPE) &&
+      is_literal(ast_childidx(left, 1), "String") &&
+      (cap_single(ast_childidx(left, 1)) == TK_REF))
+      ast_replace(&left, ast_dup(ast_child(left)));
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    restore_this_views(child);
+}
+
 // `advice` can be NULL.
 static bool isect_error(isect_check_t* check, ast_t* isect, const char* fmt,
   ast_t* a, const char* text, const char* advice)
@@ -907,9 +935,12 @@ static bool isect_error(isect_check_t* check, ast_t* isect, const char* fmt,
   if(check->at == NULL)
     return false;
 
+  ast_t* shown = ast_dup(a);
+  restore_this_views(shown);
   errorframe_t frame = NULL;
   ast_error_frame(&frame, check->at, fmt,
-    ast_print_type(a, check->opt->strtab), text);
+    ast_print_type(shown, check->opt->strtab), text);
+  ast_free_unattached(shown);
 
   if(check->at != isect)
     ast_error_frame(&frame, isect, "the intersection type is here");
@@ -1199,7 +1230,7 @@ static void rel_discover_ast(isect_check_t* check, ast_t* node,
     {
       ast_t* target = (ast_t*)ast_data(node);
 
-      if((target != NULL) && is_alias_lambda_type(target, check->opt))
+      if((target != NULL) && isects_checked_at_uses(target, check->opt))
         rel_ensure(check, target, list, count, cap);
       break;
     }
@@ -1291,7 +1322,7 @@ static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
 {
   ast_t* target = (ast_t*)ast_data(node);
   bool match = (target != NULL) && (is_alias ? (ast_id(target) == TK_TYPE) :
-    is_alias_lambda_type(target, ctx->check->opt));
+    isects_checked_at_uses(target, ctx->check->opt));
   rel_def_t* t = match ? rel_map_lookup(ctx->check, target) : NULL;
   rel_def_t* d = ctx->def;
   rel_mode_t* dm = &d->modes[ctx->mode];
@@ -1811,7 +1842,7 @@ static bool typeargs_can_have_isect(isect_check_t* check, ast_t* node)
     {
       ast_t* target = (ast_t*)ast_data(node);
 
-      if((target != NULL) && is_alias_lambda_type(target, check->opt) &&
+      if((target != NULL) && isects_checked_at_uses(target, check->opt) &&
         relevance_for(check, target)->modes[REL_TYPE].has_isect)
         return true;
       break;
@@ -3026,7 +3057,7 @@ static bool walk_alias_lambda(isect_check_t* check, ast_t* type)
 {
   ast_t* def = (ast_t*)ast_data(type);
 
-  if((def == NULL) || !is_alias_lambda_type(def, check->opt))
+  if((def == NULL) || !isects_checked_at_uses(def, check->opt))
     return true;
 
   rel_def_t* rel = relevance_for(check, def);
@@ -3554,7 +3585,7 @@ bool isect_default_precheck_context(pass_opt_t* opt, ast_t* arg,
     if(is_addressof_type(entity, opt))
       return false;
 
-    if(is_alias_lambda_type(entity, opt) &&
+    if(isects_checked_at_uses(entity, opt) &&
       isect_precheck_mentions_enclosing_alias_param(pre_reduce, owned_temps))
       return false;
   }
@@ -3612,7 +3643,7 @@ bool check_provided_lambda_isects(pass_opt_t* opt, ast_t* type)
 
   // The body of an alias is in a TK_PROVIDES too.
   if((ast_id(provider) == TK_TYPE) ||
-    !is_alias_lambda_type((ast_t*)ast_data(type), opt))
+    !isects_checked_at_uses((ast_t*)ast_data(type), opt))
     return true;
 
   isect_check_t check = new_check(opt, provider);
@@ -3625,7 +3656,7 @@ static bool isect_deferral_at(pass_opt_t* opt, ast_t* ast, isect_amp_t* amp_out,
   if((opt != NULL) && (opt->check.frame != NULL) &&
     (opt->check.frame->type != NULL) &&
     (is_addressof_type(opt->check.frame->type, opt) ||
-      is_alias_lambda_type(opt->check.frame->type, opt)))
+      isects_checked_at_uses(opt->check.frame->type, opt)))
     return true;
 
   isect_amp_t amp;
@@ -3657,6 +3688,21 @@ static bool isect_deferral_at(pass_opt_t* opt, ast_t* ast, isect_amp_t* amp_out,
   }
 
   return false;
+}
+
+bool check_lambda_type_isects(pass_opt_t* opt, ast_t* type)
+{
+  isect_amp_t amp;
+
+  // The check of an alias covers the lambda types in it, and
+  // check_provided_lambda_isects checks one in a provides list.
+  if(!lambda_type_checked_here(type, opt) ||
+    is_alias_lambda_type((ast_t*)ast_data(type), opt) || !amp_at(type, &amp) ||
+    ((ast_parent(type) != NULL) &&
+      (ast_id(ast_parent(type)) == TK_PROVIDES)))
+    return true;
+
+  return walk_all(opt, type, type, ISECT_AMP_TYPE);
 }
 
 static bool is_in_typealias_body(ast_t* ast)
@@ -3732,7 +3778,7 @@ static bool member_has_deferred_isect_impl(ast_t* type, pass_opt_t* opt,
     {
       ast_t* def = (ast_t*)ast_data(type);
 
-      if((def != NULL) && is_alias_lambda_type(def, opt))
+      if((def != NULL) && isects_checked_at_uses(def, opt))
         return true;
 
       break;

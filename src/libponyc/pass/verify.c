@@ -515,6 +515,8 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
                           r = verify_shift_count(options, ast);
                           break;
     case TK_PARAM:        r = verify_param(options, ast); break;
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF: r = verify_lambda_type_params(options, ast); break;
     case TK_TRY:
     case TK_TRY_NO_CHECK: r = verify_try(options, ast); break;
     case TK_DISPOSING_BLOCK:
