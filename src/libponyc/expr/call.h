@@ -286,12 +286,26 @@ bool check_bare_receiver(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
 bool receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
   ast_t* positional);
 
-// Return the receiver type used for method lookup and dispatch on `method_ref`.
-// Aliases `receiver_type` with `alias_keep_ephemeral` when `method_ref` carries
-// `INFIX_ALIASED_RECEIVER_ANNOTATION`. Returns `receiver_type` unchanged when
-// no aliasing applies, a newly allocated tree (owned by caller) when it does,
-// or NULL only during PASS_EXPR on an invalid type alias (non-NULL after
-// PASS_EXPR succeeds).
+// The type that the method of `lhs` is looked up in if its receiver has type
+// `type`: what the receiver is where the method runs (an alias, for a partial
+// application and some infix operators), without the members of a union that a
+// value doesn't need. Use it for each lookup of the method that a call runs.
+// Returns `type`, a new type that the caller owns, or NULL if an alias of the
+// receiver has no type. Pass the type of the receiver, not an earlier result:
+// an alias of an alias can be another type.
+ast_t* called_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type);
+
+// called_receiver_type for a partial application of `method`, a method
+// definition, before there is a method reference.
+ast_t* partial_receiver_type(pass_opt_t* opt, ast_t* method, ast_t* type);
+
+// The type of the receiver of `method_ref`, with the alias that some infix
+// operators take. It can still have redundant members. To look up the method,
+// use called_receiver_type. Aliases `receiver_type` with `alias_keep_ephemeral`
+// when `method_ref` carries `INFIX_ALIASED_RECEIVER_ANNOTATION`. Returns
+// `receiver_type` unchanged when no aliasing applies, a newly allocated tree
+// (owned by caller) when it does, or NULL only during PASS_EXPR on an invalid
+// type alias (non-NULL after PASS_EXPR succeeds).
 ast_t* method_ref_effective_receiver_type(ast_t* method_ref,
   ast_t* receiver_type, pass_opt_t* opt);
 

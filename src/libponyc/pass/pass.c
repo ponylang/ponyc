@@ -24,6 +24,7 @@
 #include "../pkg/program.h"
 #include "../pkg/buildflagset.h"
 #include "../plugin/plugin.h"
+#include "../type/alias.h"
 #include "../type/reify.h"
 #include "../type/cap.h"
 #include "../type/typealias.h"
@@ -491,9 +492,39 @@ static void fold_provided_signature(ast_t* method, pass_opt_t* options)
     frame_pop(&options->check);
 }
 
+// Whether the arguments of `method` have to be sendable. A behaviour and the
+// constructor of an actor can get them from another actor. A constructor of an
+// iso, a trn or a val could keep an alias of an argument in it.
+static bool needs_sendable_params(ast_t* method, pass_opt_t* options)
+{
+  if(ast_id(method) == TK_BE)
+    return true;
+
+  if(ast_id(method) != TK_NEW)
+    return false;
+
+  switch(ast_id(options->check.frame->type))
+  {
+    case TK_ACTOR:
+      return true;
+
+    case TK_CLASS:
+    case TK_STRUCT:
+    {
+      token_id cap = ast_id(ast_child(method));
+      return (cap == TK_ISO) || (cap == TK_TRN) || (cap == TK_VAL);
+    }
+
+    default:
+      return false;
+  }
+}
+
 // Check the types in the signatures, provides clauses, and fields under `ast`.
-// This re-reduces deferred arrows and folds the unions in them.
-static bool check_signature_types(ast_t* ast, pass_opt_t* options)
+// This re-reduces deferred arrows and folds the unions in them. Also reports
+// each parameter that has to be sendable and isn't, and sets `unsendable` then.
+static bool check_signature_types(ast_t* ast, pass_opt_t* options,
+  bool* unsendable)
 {
   ast_t* last = NULL;
   bool ok = true;
@@ -557,8 +588,18 @@ static bool check_signature_types(ast_t* ast, pass_opt_t* options)
   {
     next = ast_sibling(child);
 
-    if(!check_signature_types(child, options))
+    if(!check_signature_types(child, options, unsendable))
       ok = false;
+  }
+
+  if(ok && (ast_id(ast) == TK_PARAM) &&
+    needs_sendable_params(options->check.frame->method, options) &&
+    !sendable(ast_childidx(ast, 1), options))
+  {
+    ast_error(options->check.errors, ast,
+      "this parameter must be sendable (iso, val or tag)");
+    *unsendable = true;
+    ok = false;
   }
 
   if(pop)
@@ -568,22 +609,15 @@ static bool check_signature_types(ast_t* ast, pass_opt_t* options)
 }
 
 
-// Whether `ast` is an entity that the expr pass hasn't visited.
-static bool is_unchecked_entity(ast_t* ast)
+// Whether `ast` is the class of a lambda or an object literal, and the expr pass
+// hasn't visited it. The pass can come to a named trait early, for a literal
+// that provides it.
+static bool is_unchecked_literal(ast_t* ast)
 {
-  switch(ast_id(ast))
-  {
-    case TK_PRIMITIVE:
-    case TK_STRUCT:
-    case TK_CLASS:
-    case TK_ACTOR:
-    case TK_TRAIT:
-    case TK_INTERFACE:
-      return (pass_id)ast_checkflag(ast, AST_FLAG_PASS_MASK) < PASS_EXPR;
-
-    default:
-      return false;
-  }
+  return ((ast_id(ast) == TK_CLASS) || (ast_id(ast) == TK_ACTOR) ||
+    (ast_id(ast) == TK_PRIMITIVE)) &&
+    ast_checkflag(ast, AST_FLAG_OBJECT_LITERAL) &&
+    ((pass_id)ast_checkflag(ast, AST_FLAG_PASS_MASK) < PASS_EXPR);
 }
 
 
@@ -809,6 +843,7 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
 
   bool aliases_ok = true;
   bool signatures_ok = true;
+  bool unsendable = false;
 
   if(is_program && (last >= PASS_EXPR) && (options->limit >= PASS_EXPR))
   {
@@ -820,7 +855,7 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
       return false;
 
     pass_timers_start(options->timers, PASS_TIMERS_PROGRAM_MOD, "signatures");
-    signatures_ok = check_signature_types(*astp, options);
+    signatures_ok = check_signature_types(*astp, options, &unsendable);
 
     pass_timers_stop(options->timers, PASS_TIMERS_PROGRAM_MOD, "signatures");
 
@@ -830,9 +865,16 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
 
   // The expr pass of the program makes the class of an object literal, so the
   // step above didn't see it.
-  if(is_unchecked_entity(*astp) && (last >= PASS_EXPR) &&
+  if(is_unchecked_literal(*astp) && (last >= PASS_EXPR) &&
     (options->limit >= PASS_EXPR))
-    signatures_ok = check_signature_types(*astp, options);
+  {
+    signatures_ok = check_signature_types(*astp, options, &unsendable);
+
+    // A capture can give a lambda or an object literal a parameter that isn't
+    // sendable. An error in a body that uses it would only repeat this one.
+    if(unsendable)
+      return false;
+  }
 
   bool deferred_ok = (last < PASS_EXPR) || (options->limit < PASS_EXPR) ||
     flatten_check_deferred_types(options);
@@ -1059,7 +1101,8 @@ bool ast_check_signatures(ast_t* entity, pass_opt_t* options)
 {
   pass_opt_t* prev_active_opt = pass_active_opt_push(options);
   push_entity_frames(entity, options);
-  bool ok = check_signature_types(entity, options);
+  bool unsendable = false;
+  bool ok = check_signature_types(entity, options, &unsendable);
   pop_entity_frames(options);
   pass_active_opt_pop(prev_active_opt);
   return ok;

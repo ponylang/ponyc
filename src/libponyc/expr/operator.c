@@ -984,8 +984,7 @@ static bool viewpoint_changed_type(pass_opt_t* opt, ast_t* expr,
         return true;
 
       const char* method_name = ast_name(method_name_node);
-      ast_t* effective_recv = method_ref_effective_receiver_type(lhs,
-        receiver_type, opt);
+      ast_t* effective_recv = called_receiver_type(opt, lhs, receiver_type);
       deferred_reification_t* find = lookup_call(opt, expr, effective_recv,
         method_name, method_ref_typeargs(lhs), false, true);
 
@@ -1958,7 +1957,8 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
   ast_t* extracted = NULL;
   ast_t* c_type = NULL;
 
-  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL };
+  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL,
+    false };
 
   if(ast_id(term) == TK_FVARREF)
   {

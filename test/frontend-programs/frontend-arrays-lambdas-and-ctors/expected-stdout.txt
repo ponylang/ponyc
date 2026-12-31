@@ -84,6 +84,11 @@ invariant-this-viewpoint: val_iso=false
 invariant-this-viewpoint: smi=hi,lo,true
 lambda-typeparam-in-written-lambda-type: 70000,2,1
 lambda-typeparam-in-written-lambda-type: text,3,2
+method-of-union-with-redundant-member: 3/5 3/5
+method-of-union-with-redundant-member: true
+method-of-union-with-redundant-member: 3/6
+recover-union-with-redundant-member: 14
 array-infer-from-values-interface-type-alias-element: foobarfoobarbaz
 lambda-type-this-viewpoint: 1
 partial-application-constructor-cap: 42
+union-that-can-be-sent: true

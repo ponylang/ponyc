@@ -1,3 +1,80 @@
+## Recover a union by the types that its values can have
+
+A `recover` without a capability looked at each member of a union, also at members that another member makes redundant. Now it first leaves those out, so this compiles:
+
+```pony
+class C
+primitive P
+  fun f(): (C val, C val) =>
+    recover
+      let u: (C ref | C box) = C
+      let b: C box = C
+      (u, b)
+    end
+```
+
+`ponyc` also counted each member of a union as a separate element of a recovered tuple, so this was an error. It compiles now:
+
+```pony
+class C
+class D
+primitive P
+  fun f(): ((C iso | D iso), U8) =>
+    recover
+      let u: (C ref | D ref) = C
+      (u, U8(1))
+    end
+```
+
+`recover iso` and `recover trn` count a union as one element too. For example, `recover iso (u, consume d) end` compiles now for this `u` and a `d` with the type `D iso`.
+
+The type of the result can be different. If every value of the union can be sent to another actor, the union stays as it is: `(C ref | C tag)` used to become `C tag`. Any other union loses its redundant members: with `class Sub is Super`, `(Sub box | Super box)` becomes `Super val`, and not `(Sub val | Super val)`. You can see that if a call infers a type argument from the result, or an array literal infers its element type. Write the type then:
+
+```pony
+class C
+primitive P
+  // Before
+  fun before(): Array[C tag] =>
+    let a = [recover let u: (C ref | C tag) = C; u end]
+    a
+
+  // After
+  fun after(): Array[C tag] =>
+    let a = [as C tag: recover let u: (C ref | C tag) = C; u end]
+    a
+```
+
+A `recover` with a capability, such as `recover val`, still gives each member that capability.
+
+If `ponyc` can't tell whether a member is redundant, a `recover` without a capability is an error now. This can happen with generic interfaces whose methods return the same interface with a larger type argument. Write the capability that you need: `recover iso` for a union of `ref` types, or `recover val` for a union of `box` types. If a member is a `tag`, only `recover tag` works.
+
+## Accept a union that can be sent as a parameter of a behaviour
+
+Every `C ref` is also a `C tag`, so a value of type `(C ref | C tag)` can be sent to another actor. A behaviour or an actor's constructor couldn't have a parameter of that type, and neither could a `new iso`, `new trn` or `new val` constructor of a class or a struct. Now they can:
+
+```pony
+class C
+actor A
+  be take(x: (C ref | C tag)) => None
+```
+
+Some other errors, such as an undefined name, now hide the error for a parameter that can't be sent until you fix them. `pony-doc` no longer reports that error.
+
+## Fix method lookup on a union for `.>` and partial application
+
+If every value of one member of a union also has the type of another member, `ponyc` checks a call with `.` against the method of that other member only. The method of the object still runs. For a call with `.>`, `ponyc` checked both methods. A partial application with `~` holds an alias of the receiver, and an alias of a `(Sub ref | Super trn)` is a `(Sub ref | Super box)`, where `Super box` includes `Sub ref`. `ponyc` didn't take that into account. If the two methods had different names for a parameter, you couldn't pass it by name. A partial application was also an error if one method had more parameters. These compile now:
+
+```pony
+trait Super
+  fun box m(x: U8 = 1): U8
+class Sub is Super
+  fun box m(y: U8 = 1): U8 => y
+
+primitive P
+  fun chain(c: (Sub ref | Super box)) => c.>m(where x = 2)
+  fun partial(c: (Sub ref | Super trn)) => c~m(where x = 2)
+```
+
 ## Fix a stack overflow in `Iter` when the source raises many errors
 
 In a debug build, a program could crash when an `Iter` read from an iterator that raised a very large number of errors in a row, such as a `map` with a partial function:

@@ -472,6 +472,9 @@ typedef struct refused_cap_t
   /// The type that the compiler made for a lambda or an object literal, if the
   /// type parameter is one of that type, or NULL.
   ast_t* literal;
+  /// True if no type parameter refused the capability, but the compiler can't
+  /// tell which members of a union are redundant. `name` is NULL then.
+  bool undecided_union;
 } refused_cap_t;
 
 /**

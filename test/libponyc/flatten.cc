@@ -3764,9 +3764,8 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Behaviour)
     "actor X\n"
     "  be f[T: (String val & String ref)](x: T->T1 ref) => None";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
-    "this parameter must be sendable");
+  // The flatten pass fails, so the check of the parameter doesn't run.
+  TEST_ERRORS_1(src, "type parameter constraint has no valid capability");
 }
 
 TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_LambdaBody)

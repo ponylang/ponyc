@@ -197,8 +197,7 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
     }
 
     ast_t* recv_type = ast_type(receiver);
-    ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
-      recv_type, opt);
+    ast_t* effective_recv_type = called_receiver_type(opt, ast, recv_type);
     bool ok = verify_runtime_override_receiver(opt, ast, effective_recv_type,
       ast_name(method), typeargs, visited);
 
@@ -770,8 +769,8 @@ static bool is_call_to_method(pass_opt_t* opt, ast_t* ast, ast_t* method)
   if(!is_receiver_enclosing_type(opt, receiver_type))
     return false;
 
-  ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
-    receiver_type, opt);
+  ast_t* effective_recv_type = called_receiver_type(opt, ast,
+    receiver_type);
   deferred_reification_t* method_def = lookup_try(opt, ast,
     effective_recv_type, ast_name(method_name), true);
 

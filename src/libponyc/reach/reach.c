@@ -7335,8 +7335,7 @@ reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
     }
   }
 
-  ref.receiver_type = method_ref_effective_receiver_type(method_ref, type,
-    opt);
+  ref.receiver_type = called_receiver_type(opt, method_ref, type);
 
   if(ref.receiver_type != type)
     ast_free_unattached(type);

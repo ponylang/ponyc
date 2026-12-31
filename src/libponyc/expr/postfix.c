@@ -763,24 +763,54 @@ static bool tag_can_access(ast_t* member)
   }
 }
 
-static bool member_access(pass_opt_t* opt, ast_t* ast)
+// Whether `type` is a union, or an alias for one.
+static bool stands_for_union(ast_t* type)
+{
+  if(ast_id(type) != TK_TYPEALIASREF)
+    return ast_id(type) == TK_UNIONTYPE;
+
+  ast_t* unfolded = typealias_unfold(type);
+  bool is_union = (unfolded != NULL) && (ast_id(unfolded) == TK_UNIONTYPE);
+  ast_free_unattached(unfolded);
+  return is_union;
+}
+
+// `looked_up` is the type that the member is looked up in if that isn't the
+// type of the receiver, and otherwise NULL. This frees it.
+static bool member_access(pass_opt_t* opt, ast_t* ast, ast_t* looked_up)
 {
   // Left is a postfix expression, right is an id.
   AST_GET_CHILDREN(ast, left, right);
   pony_assert(ast_id(right) == TK_ID);
   ast_t* type = ast_type(left);
 
-  if(is_typecheck_error(type))
-    return false;
+  if(looked_up == NULL)
+    looked_up = type;
 
-  deferred_reification_t* find = lookup_member(opt, ast, type);
+  if(is_typecheck_error(type))
+  {
+    if(looked_up != type)
+      ast_free_unattached(looked_up);
+
+    return false;
+  }
+
+  deferred_reification_t* find = lookup_member(opt, ast, looked_up);
 
   if(find == NULL)
+  {
+    if(looked_up != type)
+      ast_free_unattached(looked_up);
+
     return false;
+  }
 
   if(!tag_can_access(find->ast) && assume_complete_this(opt, left))
   {
+    // The type of `this` isn't a union, so it is the type of a value already.
+    pony_assert(looked_up == type);
     type = ast_type(left);
+    looked_up = type;
     deferred_reify_free(find);
     find = lookup_member(opt, ast, type);
 
@@ -814,16 +844,36 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
         ast_add_internal_annotation(ast, INFIX_ALIASED_RECEIVER_ANNOTATION,
           opt->strtab);
         deferred_reify_free(find);
-        find = lookup_member(opt, ast, aliased_type);
-        ast_free_unattached(aliased_type);
+        looked_up = called_receiver_type(opt, ast, type);
+        find = lookup_member(opt, ast, looked_up);
+      }
 
-        if(find == NULL)
-          return false;
-      }
-      else
+      ast_free_unattached(aliased_type);
+
+      if(find == NULL)
       {
-        ast_free_unattached(aliased_type);
+        if(looked_up != type)
+          ast_free_unattached(looked_up);
+
+        return false;
       }
+    }
+  }
+
+  // A partial application calls the method on an alias of the receiver. In a
+  // union, that can make another member redundant.
+  if((ast_id(ast) == TK_TILDE) && stands_for_union(type))
+  {
+    looked_up = partial_receiver_type(opt, find->ast, type);
+    deferred_reify_free(find);
+    find = (looked_up != NULL) ? lookup_member(opt, ast, looked_up) : NULL;
+
+    if(find == NULL)
+    {
+      if(looked_up != type)
+        ast_free_unattached(looked_up);
+
+      return false;
     }
   }
 
@@ -858,24 +908,21 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
       break;
 
     case TK_FVAR:
-      if(!expr_fieldref(opt, ast, r_find, TK_FVARREF))
-        return false;
+      ret = expr_fieldref(opt, ast, r_find, TK_FVARREF);
       break;
 
     case TK_FLET:
-      if(!expr_fieldref(opt, ast, r_find, TK_FLETREF))
-        return false;
+      ret = expr_fieldref(opt, ast, r_find, TK_FLETREF);
       break;
 
     case TK_EMBED:
-      if(!expr_fieldref(opt, ast, r_find, TK_EMBEDREF))
-        return false;
+      ret = expr_fieldref(opt, ast, r_find, TK_EMBEDREF);
       break;
 
     case TK_NEW:
     case TK_BE:
     case TK_FUN:
-      ret = check_joined_types(opt, ast, type, find, false) &&
+      ret = check_joined_types(opt, ast, looked_up, find, false) &&
         method_access(opt, ast, r_find, find->ast);
       break;
 
@@ -889,6 +936,9 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
     ast_free_unattached(r_find);
 
   deferred_reify_free(find);
+
+  if(looked_up != type)
+    ast_free_unattached(looked_up);
 
   return ret;
 }
@@ -1036,7 +1086,7 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   ast_t* folded = fold_as_value(type, NULL, opt);
 
   if(folded == type)
-    return member_access(opt, ast);
+    return member_access(opt, ast, NULL);
 
   // The member that is left can be an alias for a tuple.
   tuple = unfold_tuple_alias(folded);
@@ -1056,18 +1106,17 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   if(ast_id(ast) != TK_CHAIN)
   {
     ast_settype(left, folded);
-    return member_access(opt, ast);
+    return member_access(opt, ast, NULL);
   }
 
   // The receiver of a chain is also its result, so it keeps the members of the
-  // type that is stated for it.
-  ast_free_unattached(folded);
+  // type that is stated for it. The method is one of the value's.
   ast_t* held = fold_as_held_step(type, opt);
 
   if(held != type)
     ast_settype(left, held);
 
-  return member_access(opt, ast);
+  return member_access(opt, ast, folded);
 }
 
 bool expr_dot(pass_opt_t* opt, ast_t** astp)
