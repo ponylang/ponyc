@@ -111,7 +111,8 @@ actor _TestRunner
   fun ref _accept_sample_result(
     sample_id: U64,
     event: String = "",
-    action: (String | None) = None)
+    action: (String | None) = None,
+    failure: Bool = false)
     : Bool
   =>
     if sample_id != _prop_sample_id then
@@ -129,10 +130,10 @@ actor _TestRunner
       end
       return false
     end
-    // StepReject discards results already queued by the sample.
+    // A rejected attempt can report a failure before its ID retires.
     // The ID stays current until the runner processes long_test.
     match _property_exec
-    | let exec: _PropertyExecution => not exec.sample_rejected()
+    | let exec: _PropertyExecution => failure or not exec.sample_rejected()
     else
       // Cancellation clears the property before queued results arrive.
       not _completed
@@ -143,7 +144,7 @@ actor _TestRunner
     Flag a property sample as having failed, guarded by sample_id.
     Stale failures from earlier samples are discarded.
     """
-    if not _accept_sample_result(sample_id, "fail") then
+    if not _accept_sample_result(sample_id, "fail" where failure = true) then
       return
     end
     _pass = false
@@ -156,7 +157,9 @@ actor _TestRunner
     Unit test success waits for registered properties. Failure stops them.
     """
     if sample_id != U64.max_value() then
-      if not _accept_sample_result(sample_id, "sample complete") then
+      if not _accept_sample_result(
+        sample_id, "sample complete" where failure = not success)
+      then
         return
       end
       _property_phase.sample_complete(success, this)
@@ -214,7 +217,7 @@ actor _TestRunner
     action, check whether the test or sample can finish.
     """
     if sample_id != U64.max_value() then
-      if not _accept_sample_result(sample_id, "action", name) then
+      if not _accept_sample_result(sample_id, "action", name, not success) then
         return
       end
       _property_phase.action_complete(name, success, this)
@@ -498,13 +501,31 @@ actor _TestRunner
         return
       end
       _prop_sample_id = _prop_sample_id + 1
-      if exec.has_error() then
+      if exec.sample_rejected() then
+        _finish_rejected_sample(exec)
+      elseif exec.has_error() then
         _abort_property(exec.error_message())
-      elseif exec.sample_rejected() then
-        _next_property_sample()
       else
         _property_phase.decide(exec, this)
       end
+    end
+
+  fun ref _finish_rejected_sample(exec: _PropertyExecution) =>
+    if _prop_sample_pass and not exec.has_error() then
+      _next_property_sample()
+      return
+    end
+
+    // The rejected command cannot supply a regression input. Keep
+    // any failures that earlier samples already recorded.
+    if exec.recorded_failure_count() > 0 then
+      exec.report_all_failures()
+      exec.save_all_regressions()
+    end
+    if not _prop_sample_pass then
+      _abort_property("Property failed before StepReject" + exec.sample_repr())
+    else
+      _abort_property(exec.error_message())
     end
 
   fun ref _finish_sync_sample(exec: _PropertyExecution) =>
