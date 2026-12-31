@@ -5,6 +5,7 @@ Run: python3 .ci-scripts/pr_changed_suites_test.py
 Exits 0 if every check passes, 1 otherwise.
 """
 import io
+import subprocess
 import sys
 
 import pr_changed_suites as c
@@ -187,9 +188,38 @@ ALL_TRUE = ("ponyc=true\npony_compiler=true\ntools=true\nssl_backends=true\n")
 
 
 def test_main_integration():
-    out, _ = run_main("src/libponyc/README.md\n")
+    out, _ = run_main('{"filename":"src/libponyc/README.md",'
+                      '"previous_filename":null}\n')
     check("main gotcha", out,
           "ponyc=false\npony_compiler=true\ntools=false\nssl_backends=false\n")
+
+
+def test_main_rename():
+    move = ('{"filename":"tools/guide.pony",'
+            '"previous_filename":"src/libponyc/README.md"}\n')
+    out, _ = run_main(move)
+    check("rename triggers both suites", out,
+          "ponyc=false\npony_compiler=true\ntools=true\nssl_backends=false\n")
+
+    out, err = run_main(move + '{"filename":"packages/net/ssl.pony"}\n')
+    check("rename and ordinary change", out, ALL_TRUE)
+    check("multiple files emit no warning", err, "")
+
+
+def test_main_invalid_input():
+    for count in (1, 2999):
+        valid = '{"filename":"doc.md"}\n' * count
+        for record in ('{', '{}', '{"filename":null}', '{"filename":""}',
+                       '{"filename":42}',
+                       '{"filename":"doc.md","previous_filename":""}',
+                       '{"filename":"doc.md","previous_filename":false}',
+                       '{"filename":".github/workflows/pr.yml","previous_filename":42}'):
+            result = subprocess.run([sys.executable, c.__file__],
+                                    input=valid + record + '\n',
+                                    text=True, capture_output=True)
+            label = f"{record!r} after {count} files"
+            check(f"{label} fails", result.returncode != 0, True)
+            check(f"{label} emits no decisions", result.stdout, "")
 
 
 def test_main_empty_runs_all():
@@ -201,6 +231,15 @@ def test_main_empty_runs_all():
         check(f"empty-{label} warns", "no changed files" in err, True)
 
 
+def test_main_rename_counts_once():
+    stdin = '{"filename":"doc.md"}\n' * 2998
+    stdin += '{"filename":"new.md","previous_filename":"old.md"}\n'
+    out, err = run_main(stdin)
+    check("2999 files with 3000 paths", out,
+          "ponyc=false\npony_compiler=false\ntools=false\nssl_backends=false\n")
+    check("below cap emits no warning", err, "")
+
+
 def test_main_truncation_runs_all():
     # A listing AT the cap is treated as truncated: run every suite, even though
     # these files (all excluded docs) would otherwise classify to nothing. The
@@ -208,7 +247,7 @@ def test_main_truncation_runs_all():
     # off a mutable constant means a cap bump (or a counterfactual that mutates
     # the cap) balloons input generation into an OOM. test_truncation_constant
     # pins the constant to this same literal, so the two cannot silently drift.
-    stdin = "doc.md\n" * 3000
+    stdin = '{"filename":"doc.md"}\n' * 3000
     out, err = run_main(stdin)
     check("truncation runs all", out, ALL_TRUE)
     check("truncation warns", "API cap" in err, True)
@@ -217,7 +256,8 @@ def test_main_truncation_runs_all():
 TESTS = [test_single_path_table, test_or_aggregation, test_empty_changeset,
          test_ponyc_subset_of_tools, test_ssl_backends_subset_of_ponyc,
          test_render_format, test_truncation_constant, test_main_integration,
-         test_main_empty_runs_all, test_main_truncation_runs_all]
+         test_main_rename, test_main_invalid_input, test_main_empty_runs_all,
+         test_main_rename_counts_once, test_main_truncation_runs_all]
 
 
 def main():

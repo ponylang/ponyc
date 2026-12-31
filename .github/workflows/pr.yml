@@ -70,7 +70,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[].filename' | python3 .ci-scripts/pr_changed_suites.py >> "$GITHUB_OUTPUT"
+        run: gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | {filename, previous_filename}' | python3 .ci-scripts/pr_changed_suites.py >> "$GITHUB_OUTPUT"
 
   # Prepare LLVM once per platform. With --ensure, a failed cache push
   # stops the build before each consumer builds LLVM again. Forks lack
