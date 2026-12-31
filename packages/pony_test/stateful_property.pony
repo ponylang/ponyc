@@ -19,13 +19,20 @@ primitive StepReject
   fail the property, even on the last attempt. Otherwise PonyTest starts
   a fresh sample if any attempts remain.
 
+  When a step rejects a saved input, PonyTest skips the input only
+  if no check failed. If the replay failed, PonyTest reports the
+  failure and keeps the file. It drops pending actions and keeps
+  the log and the property timeout. If a step rejects a shrink
+  candidate, PonyTest keeps the previous failure.
+
   Return `StepFail` to report a failed step.
   """
 
 primitive StepFail
   """
-  Returned from `step()` when the system under test fails. The runner
-  records the failing step and activates the shrinker.
+  Returned from `step()` when the system under test fails. PonyTest
+  can shrink a failing generated sample. During replay, it reports
+  the failure even if the saved input was incomplete.
   """
 
 class ref StatefulContext[S, M]
@@ -62,6 +69,14 @@ trait StatefulProperty[S, M, Cmd: Stringable val]
   execute a command, followed by `invariant` to check model-SUT
   agreement. After all steps, `final_check` runs once. PonyTest can
   shrink a failing sample unless a step rejects it.
+
+  If a saved input or shrink candidate lacks a choice of the
+  required kind, `Randomness` can draw a fresh value. PonyTest stops
+  replay when the step returns. It skips the invariant for that
+  step and skips `final_check`. It handles the incomplete replay
+  as it does a `StepReject`. It cannot undo a draw or other effects
+  of the step. If the step count itself is missing or has the wrong
+  type, no step runs.
 
   `step()` returns `StepResult[Cmd]`. Return the command
   on success, `StepReject` when the command is invalid for the current
@@ -119,14 +134,16 @@ trait StatefulProperty[S, M, Cmd: Stringable val]
     invalid for the current state, or `StepFail` when the system under
     test breaks. Check the command before you make assertions about
     its result. See `StepReject` for the retry rules.
-    `StepFail` records the step and triggers shrinking.
+    `StepFail` ends the sequence and reports the failing step.
     """
 
   fun invariant(ctx: StatefulContext[S, M] box, h: PropertyHelper): Bool =>
     """
-    Checked after each step. Return `false` to fail the property.
-    A later `StepReject` in a generated sample preserves a failed
-    invariant and any failed assertions.
+    PonyTest checks each command until an invariant returns `false`.
+    It skips this check if the step rejects the input, fails or
+    needs a choice missing from the replay. A later `StepReject`
+    cannot cancel a failed invariant or assertion on a generated
+    sample or saved input.
 
     The context is `box` (read-only). Use `h.assert_*` methods and
     chain with `and`:
@@ -141,8 +158,9 @@ trait StatefulProperty[S, M, Cmd: Stringable val]
 
   fun final_check(ctx: StatefulContext[S, M] box, h: PropertyHelper): Bool =>
     """
-    End-of-sequence check after all steps complete. Not called when
-    `step()` returns `StepFail`. The context is `box` (read-only).
+    End-of-sequence check after all steps complete. PonyTest skips
+    this check after `StepFail`, `StepReject` or an incomplete replay.
+    The context is `box` (read-only).
     Default returns `true` (no failure).
     """
     true

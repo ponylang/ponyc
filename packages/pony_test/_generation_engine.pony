@@ -37,7 +37,6 @@ class ref _GenerationEngine
   embed _target_labels: Array[String] = Array[String]
   var _target_label_idx: USize = 0
   var _targeting_active: Bool = false
-  var _targeted_candidate: (Array[_Choice val] val | None) = None
 
   new ref create(
     params: PropertyParams,
@@ -60,7 +59,6 @@ class ref _GenerationEngine
 
   fun ref begin_sample() =>
     _sample_start_nanos = Time.nanos()
-    _targeted_candidate = None
 
     if _targeting_active and (_target_pool.size() > 0) then
       // Coin flip before switching to recording mode so the draw
@@ -73,8 +71,7 @@ class ref _GenerationEngine
           _target_label_idx = _target_label_idx + 1
           (let best_choices, _) = _target_pool(label)?
           let mutated = _ChoiceMutator(best_choices, _rnd)
-          _targeted_candidate = mutated
-          _rnd._replay(mutated)
+          _rnd._replay(mutated where record_target = true)
           return
         end
       end
@@ -87,14 +84,7 @@ class ref _GenerationEngine
     if elapsed > _peak_sample_nanos then
       _peak_sample_nanos = elapsed
     end
-    let choices_size =
-      match _targeted_candidate
-      | let candidate: Array[_Choice val] val =>
-        let consumed = _rnd._consumed()
-        consumed.min(candidate.size()) + _rnd._choices_size()
-      else
-        _rnd._choices_size()
-      end
+    let choices_size = _rnd._choices_size()
     if choices_size > _max_choices then
       _max_choices = choices_size
     end
@@ -104,7 +94,7 @@ class ref _GenerationEngine
 
   fun _has_targets(): Bool => _targeting_active
 
-  fun _is_targeted(): Bool => _targeted_candidate isnt None
+  fun _is_targeted(): Bool => _rnd._recording_target()
 
   fun _target_score(label: String): (F64 | None) =>
     try
@@ -115,7 +105,7 @@ class ref _GenerationEngine
   fun ref observe_target(score: F64, label: String): Bool =>
     if score.nan() then return false end
 
-    let current_choices = _get_effective_choices()
+    let current_choices = _rnd._snapshot_choices()
 
     let dominated =
       try
@@ -143,40 +133,8 @@ class ref _GenerationEngine
     end
     true
 
-  fun ref _get_effective_choices(): Array[_Choice val] val =>
-    """
-    For a targeted sample, reconstructs the full sequence from the
-    replayed prefix plus any fresh choices generated after exhaustion.
-    For a normal sample, snapshots the recorded choices.
-    """
-    match _targeted_candidate
-    | let candidate: Array[_Choice val] val =>
-      let consumed = _rnd._consumed()
-      let fresh = _rnd._snapshot_choices()
-      let prefix_len = consumed.min(candidate.size())
-      let total = prefix_len + fresh.size()
-      recover val
-        let result = Array[_Choice val](total)
-        try
-          var i: USize = 0
-          while i < prefix_len do
-            result.push(candidate(i)?)
-            i = i + 1
-          end
-          i = 0
-          while i < fresh.size() do
-            result.push(fresh(i)?)
-            i = i + 1
-          end
-        end
-        result
-      end
-    else
-      _rnd._snapshot_choices()
-    end
-
   fun ref capture_failure() =>
-    _failing_choices = _get_effective_choices()
+    _failing_choices = _rnd._snapshot_choices()
     _failing_spans = _rnd._get_spans()
 
   fun ref get_spans(): Array[_Span val] val =>

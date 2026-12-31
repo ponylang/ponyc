@@ -135,7 +135,13 @@ actor _TestRunner
     // A rejected attempt can report a failure before its ID retires.
     // The ID stays current until the runner processes long_test.
     match _property_exec
-    | let exec: _PropertyExecution => failure or not exec.sample_rejected()
+    | let exec: _PropertyExecution =>
+      if exec.stale_replay() then
+        // Keep failures from saved inputs. An invalid shrink candidate
+        // must never replace the original failure.
+        return failure and _property_phase.in_replay()
+      end
+      failure or not exec.sample_rejected()
     else
       // Cancellation clears the property before queued results arrive.
       not _completed
@@ -592,7 +598,14 @@ actor _TestRunner
         return
       end
     else
-      if not _prop_sample_pass then
+      if exec.stale_replay() then
+        if (not _prop_sample_pass) or (not exec.last_sample_passed()) then
+          _abort_property(
+            "Property failed during incomplete replay for \"" + _test.name() +
+              "\": " + exec.regression_repr())
+          return
+        end
+      elseif not _prop_sample_pass then
         _abort_property(
           "Stored regression still fails for \"" + _test.name() +
             "\": " + exec.regression_repr())

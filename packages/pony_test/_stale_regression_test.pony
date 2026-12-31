@@ -70,18 +70,30 @@ class \nodoc\ iso _StaleRegressionTest is UnitTest
 
 primitive \nodoc\ _StaleInputs is TestList
   fun names(): Array[String] val =>
-    ["mismatch"; "error"; "steps"; "rejected"]
+    [ "mismatch"; "error"; "steps"; "rejected"; "missing"; "kind"
+      "forced"; "forced_kind" ]
 
   fun tag tests(test: PonyTest) =>
     test.property(_StaleNumber("mismatch"))
     test.property(_StaleNumber("error"))
     test.stateful_property(_StaleStep("steps"))
     test.stateful_property(_StaleStep("rejected"))
+    test.stateful_property(_StaleStep("missing"))
+    test.stateful_property(_StaleStep("kind"))
+    test.stateful_property(_StaleStep("forced"))
+    test.stateful_property(_StaleStep("forced_kind"))
 
   fun first(prop: String): Array[_Choice val] val =>
     match prop
     | "error" => [_IntChoice(10, 1, 100, 1)]
-    | "rejected" => [_IntChoice(1, 1, 1, 1); _IntChoice(10, 1, 100, 1)]
+    | "rejected" | "missing" | "forced" =>
+      [_IntChoice(1, 1, 1, 1); _IntChoice(10, 1, 100, 1)]
+    | "forced_kind" =>
+      [ _IntChoice(1, 1, 1, 1)
+        _IntChoice(10, 1, 100, 1)
+        _IntChoice(11, 1, 100, 1) ]
+    | "kind" =>
+      [_IntChoice(1, 1, 1, 1); _IntChoice(10, 1, 100, 1); _BoolChoice(true)]
     else
       // The generator and the step count both expect an integer.
       [_BoolChoice(true)]
@@ -89,10 +101,10 @@ primitive \nodoc\ _StaleInputs is TestList
 
   fun second(prop: String, fails: Bool): Array[_Choice val] val =>
     let x = _IntChoice(if fails then 20 else 25 end, 1, 100, 1)
-    if (prop == "steps") or (prop == "rejected") then
-      [_IntChoice(1, 1, 1, 1); x]
-    else
+    if (prop == "mismatch") or (prop == "error") then
       [x]
+    else
+      [_IntChoice(1, 1, 1, 1); x]
     end
 
 class \nodoc\ iso _StaleNumber is Property[U8]
@@ -133,10 +145,42 @@ class \nodoc\ iso _StaleStep is StatefulProperty[USize, USize, _NoOp]
     : StepResult[_NoOp]
   =>
     let x = rnd.u8(1, 100)
-    if x == 10 then return StepReject end
+    if x == 10 then
+      h.log("stale step")
+      ctx.model = 10
+      match _name
+      | "missing" => rnd.u8()
+      | "kind" =>
+        // The Boolean is still available after the mismatched draw.
+        rnd.u8()
+        rnd.bool()
+      | "forced" => rnd.forced_bool(true)
+      | "forced_kind" =>
+        rnd.forced_bool(true)
+        rnd.u8(1, 100)
+      else
+        return StepReject
+      end
+      return _NoOp
+    end
     h.log("visit " + x.string())
-    if x == 20 then return StepFail end
+    if x == 20 then
+      if _name != "kind" then return StepFail end
+      h.fail("second input")
+    end
     _NoOp
+
+  fun invariant(
+    ctx: StatefulContext[USize, USize] box, h: PropertyHelper): Bool
+  =>
+    if ctx.model == 10 then h.log("discarded invariant") end
+    true
+
+  fun final_check(
+    ctx: StatefulContext[USize, USize] box, h: PropertyHelper): Bool
+  =>
+    if ctx.model == 10 then h.log("discarded final check") end
+    true
 
 actor \nodoc\ _StaleReporter is TestReporter
   let _h: TestHelper
@@ -158,6 +202,11 @@ actor \nodoc\ _StaleReporter is TestReporter
       try _h.assert_eq[String](names(i)?, result.name) end
       _h.assert_eq[Bool](passes, result.passed, log)
       _h.assert_eq[USize](1, log.count("Skipping stale regression"), log)
+      _h.assert_false(log.contains("discarded"), log)
+      match result.name
+      | "missing" | "kind" | "rejected" | "forced" | "forced_kind" =>
+        _h.assert_eq[USize](1, log.count("stale step"), log)
+      end
       _h.assert_eq[Bool](
         passes, log.contains("clearing stored regressions"), log)
       if _case is _StaleOnly then
@@ -169,6 +218,9 @@ actor \nodoc\ _StaleReporter is TestReporter
       _h.assert_true(log.contains(visit), log)
       if _case is _StaleThenFail then
         _h.assert_true(log.contains("Stored regression still fails"), log)
+        if result.name == "kind" then
+          _h.assert_true(log.contains("second input"), log)
+        end
       end
     end
     _h.complete(true)

@@ -107,6 +107,7 @@ actor \nodoc\ Main is TestList
     // Shrinker unit tests
     test(_ShrinkerDeleteSpanTest)
     test(_ShrinkerLowerChoicesTest)
+    test(_AdjacentFloatTest)
     test(_ShrinkerConvergenceLoopTest)
     test(_ShrinkerRedistributeTest)
     test(_ShrinkerRedistributeU128Test)
@@ -298,6 +299,8 @@ actor \nodoc\ Main is TestList
     test(_StaleRegressionTest(_StaleOnly))
     test(_StaleRegressionTest(_StaleThenFail))
     test(_StaleRegressionTest(_StaleThenPass))
+    test(_StaleReplayTest)
+    test(_FailedReplayTest)
 
     // Multi-failure tests
     test(_MultiFailureTest)
@@ -320,6 +323,8 @@ actor \nodoc\ Main is TestList
     test(_TargetPoolUpdateTest)
     test(_TargetPoolNaNTest)
     test(_EffectiveChoicesTest)
+    test(_TargetDrawOrderTest)
+    test(_TargetMetadataTest)
 
     // Targeted property test
     test.property(_TargetedMaxU8Property)

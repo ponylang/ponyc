@@ -5416,7 +5416,7 @@ class \nodoc\ iso _TargetPoolNaNTest is UnitTest
 class \nodoc\ iso _EffectiveChoicesTest is UnitTest
   """
   After a targeted replay, capture_failure preserves the full choice
-  sequence (replayed prefix + any fresh choices).
+  sequence in draw order.
   """
   fun name(): String => "target_pool/effective_choices"
 
@@ -5474,3 +5474,115 @@ class \nodoc\ iso _TargetedMaxU8Property is Property[U8]
   fun ref property(arg1: U8, h: PropertyHelper) =>
     h.target(arg1.f64())
     h.assert_true(arg1 <= U8.max_value())
+
+class \nodoc\ iso _AdjacentFloatTest is UnitTest
+  fun name(): String => "shrinker/adjacent_float"
+
+  fun apply(h: TestHelper) ? =>
+    // The midpoint of these adjacent values rounds up to hi.
+    let lo: F64 = 1.0000000000000002
+    let hi: F64 = 1.0000000000000004
+    let spans: Array[_Span val] val = recover val Array[_Span val] end
+    let choices: Array[_Choice val] val = [_FloatChoice(hi, lo, hi)]
+    let shrinker = _Shrinker(choices, spans, 1)
+    let iter = _LowerChoicesIter(shrinker)
+    let first = iter.next()?
+    h.assert_eq[F64](lo, (first(0)? as _FloatChoice).value)
+    var attempts: USize = 1
+    while (attempts < 5) and iter.has_next() do
+      let candidate = iter.next()?
+      if (candidate(0)? as _FloatChoice).value == hi then
+        shrinker.accept(candidate, spans)
+      end
+      attempts = attempts + 1
+    end
+    h.assert_false(iter.has_next())
+    h.assert_eq[USize](0, shrinker.reductions())
+    h.assert_true(_ChoiceSeqEq(choices, shrinker.current_choices()))
+
+class \nodoc\ iso _TargetDrawOrderTest is UnitTest
+  fun name(): String => "target_pool/draw_order"
+
+  fun apply(h: TestHelper) ? =>
+    let engine = _GenerationEngine(PropertyParams(2, 23, 0), "order", h.env)
+    let rnd = engine.rnd()
+    engine.begin_sample()
+    rnd.usize(1, 1)
+    h.assert_false(rnd.bool())
+    h.assert_false(rnd.bool())
+    engine.observe_target(1.0, "")
+    engine.collect_health_metrics()
+    engine.inc_samples_run()
+
+    // Seed 23 changes the first Boolean. The new branch draws an
+    // integer before consuming the second Boolean from the target.
+    engine.begin_sample()
+    h.assert_true(engine._is_targeted())
+    rnd.usize(1, 1)
+    h.assert_true(rnd.bool())
+    rnd.start_span(SpanElement)
+    h.assert_eq[U8](7, rnd.u8(7, 7))
+    rnd.end_span()?
+    rnd.start_span(SpanElement)
+    h.assert_true(rnd.bool())
+    rnd.end_span()?
+    h.assert_eq[USize](3, rnd._consumed())
+    engine.capture_failure()
+    let choices = engine.failing_choices()
+    let expected: Array[_Choice val] val =
+      [ _IntChoice(1, 1, 1, 1)
+        _BoolChoice(true)
+        _IntChoice(7, 7, 7, 7)
+        _BoolChoice(true) ]
+    h.assert_true(_ChoiceSeqEq(expected, choices))
+    h.assert_array_eq[_Span](
+      [_Span(2, 3, SpanElement); _Span(3, 4, SpanElement)],
+      engine.failing_spans())
+    engine.replay(choices)
+    rnd.usize(1, 1)
+    h.assert_true(rnd.bool())
+    h.assert_eq[U8](7, rnd.u8(7, 7))
+    h.assert_true(rnd.bool())
+    h.assert_false(rnd._replay_exhausted())
+    h.assert_eq[USize](4, rnd._consumed())
+
+class \nodoc\ iso _TargetMetadataTest is UnitTest
+  fun name(): String => "target_pool/draw_metadata"
+
+  fun apply(h: TestHelper) =>
+    let rnd = Randomness(23)
+    let choices: Array[_Choice val] val =
+      [ _IntChoice(20, 0, 20)
+        _U128Choice(2, 0, 20)
+        _FloatChoice(20, 0, 20)
+        _FloatChoice(F64(0) / F64(0), 0, 20)
+        _BoolChoice(true, true)
+        _BoolChoice(false, true)
+        _BoolChoice(false) ]
+    rnd._replay(choices, true)
+    h.assert_eq[U8](9, rnd.u8(3, 9))
+    h.assert_eq[U128](3, rnd.u128(3, 9))
+    h.assert_eq[F64](9, rnd.f64(3, 9))
+    h.assert_eq[F64](3, rnd.f64(3, 9))
+    h.assert_true(rnd.bool())
+    h.assert_false(rnd.biased_bool(1, 1))
+    h.assert_true(rnd.forced_bool(true))
+    let expected: Array[_Choice val] val =
+      [ _IntChoice(9, 3, 9, 3)
+        _U128Choice(3, 3, 9, 3)
+        _FloatChoice(9, 3, 9)
+        _FloatChoice(3, 3, 9)
+        _BoolChoice(true)
+        _BoolChoice(false)
+        _BoolChoice(true, true) ]
+    h.assert_true(_ChoiceSeqEq(expected, rnd._snapshot_choices()))
+    h.assert_false(rnd._replay_exhausted())
+    rnd._replay(choices)
+    rnd.u8(3, 9)
+    h.assert_eq[USize](0, rnd._choices_size())
+    rnd._replay(choices, true)
+    rnd._start_recording()
+    h.assert_false(rnd._recording_target())
+    rnd._replay(choices, true)
+    rnd._reset()
+    h.assert_false(rnd._recording_target())

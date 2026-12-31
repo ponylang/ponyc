@@ -24,6 +24,9 @@ class ref Randomness
   var _replay_seq: Array[_Choice val] val = recover val Array[_Choice val] end
   var _replay_idx: USize = 0
   var _replay_exhausted_flag: Bool = false
+  // A targeted draw can miss a choice that a later draw consumes.
+  // Record matches and fresh draws together to preserve their order.
+  var _record_target: Bool = false
   var _span_stack: Array[USize] ref = Array[USize]
   var _span_labels: Array[SpanLabel] ref = Array[SpanLabel]
   var _filter_discards: USize = 0
@@ -181,6 +184,7 @@ class ref Randomness
           match _replay_seq(_replay_idx)?
           | let bc: _BoolChoice =>
             _replay_idx = _replay_idx + 1
+            if _record_target then _choices.push(_BoolChoice(bc.value)) end
             return bc.value
           end
         else
@@ -217,6 +221,7 @@ class ref Randomness
           match _replay_seq(_replay_idx)?
           | let bc: _BoolChoice =>
             _replay_idx = _replay_idx + 1
+            if _record_target then _choices.push(_BoolChoice(bc.value)) end
             return bc.value
           end
         else
@@ -247,6 +252,7 @@ class ref Randomness
           match _replay_seq(_replay_idx)?
           | let bc: _BoolChoice =>
             _replay_idx = _replay_idx + 1
+            if _record_target then _choices.push(_BoolChoice(value, true)) end
             return value
           end
         else
@@ -286,12 +292,7 @@ class ref Randomness
     Spans let the shrinker understand generator structure — for example,
     which choices belong to a single collection element.
     """
-    let pos =
-      match \exhaustive\ _mode
-      | _ModePlain => _choices.size()
-      | _ModeRecording => _choices.size()
-      | _ModeReplaying => _replay_idx
-      end
+    let pos = _span_position()
     _span_stack.push(pos)
     _span_labels.push(label)
 
@@ -304,12 +305,7 @@ class ref Randomness
     """
     let start = _span_stack.pop()?
     let label = _span_labels.pop()?
-    let end_pos =
-      match \exhaustive\ _mode
-      | _ModePlain => _choices.size()
-      | _ModeRecording => _choices.size()
-      | _ModeReplaying => _replay_idx
-      end
+    let end_pos = _span_position()
     if label is SpanFilter then
       if discard then
         _filter_discards = _filter_discards + 1
@@ -320,7 +316,17 @@ class ref Randomness
     _spans.push(_Span(start, end_pos, label, discard))
 
   // --- Module-private mode control ---
+  fun ref _span_position(): USize =>
+    if (_mode is _ModeReplaying) and not _record_target then
+      _replay_idx
+    else
+      _choices.size()
+    end
+
+  fun _recording_target(): Bool => _record_target
+
   fun ref _start_recording() =>
+    _record_target = false
     _mode = _ModeRecording
     _choices = recover iso Array[_Choice val] end
     _spans = recover iso Array[_Span val] end
@@ -329,7 +335,11 @@ class ref Randomness
     _filter_discards = 0
     _filter_accepts = 0
 
-  fun ref _replay(choices: Array[_Choice val] val) =>
+  fun ref _replay(
+    choices: Array[_Choice val] val,
+    record_target: Bool = false)
+  =>
+    _record_target = record_target
     _mode = _ModeReplaying
     _replay_seq = choices
     _replay_idx = 0
@@ -342,6 +352,7 @@ class ref Randomness
     _filter_accepts = 0
 
   fun ref _reset() =>
+    _record_target = false
     _mode = _ModePlain
     _choices = recover iso Array[_Choice val] end
     _spans = recover iso Array[_Span val] end
@@ -405,7 +416,12 @@ class ref Randomness
           match _replay_seq(_replay_idx)?
           | let ic: _IntChoice =>
             _replay_idx = _replay_idx + 1
-            return ic.value.max(min).min(max)
+            let v = ic.value.max(min).min(max)
+            if _record_target then
+              let towards = shrink_towards.max(min).min(max)
+              _choices.push(_IntChoice(v, min, max, towards))
+            end
+            return v
           end
         else
           _Unreachable()
@@ -448,8 +464,11 @@ class ref Randomness
           | let fc: _FloatChoice =>
             _replay_idx = _replay_idx + 1
             let raw = fc.value
-            if raw.nan() then return cmin end
-            return raw.max(cmin).min(cmax)
+            let v = if raw.nan() then cmin else raw.max(cmin).min(cmax) end
+            if _record_target then
+              _choices.push(_FloatChoice(v, cmin, cmax))
+            end
+            return v
           end
         else
           _Unreachable()
@@ -476,7 +495,12 @@ class ref Randomness
           match _replay_seq(_replay_idx)?
           | let uc: _U128Choice =>
             _replay_idx = _replay_idx + 1
-            return uc.value.max(min).min(max)
+            let v = uc.value.max(min).min(max)
+            if _record_target then
+              let towards = shrink_towards.max(min).min(max)
+              _choices.push(_U128Choice(v, min, max, towards))
+            end
+            return v
           end
         else
           _Unreachable()
