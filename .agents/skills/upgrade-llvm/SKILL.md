@@ -47,7 +47,7 @@ Set `url`, `sha256` (64 hexadecimal digits), and `revision` in
 `lib/llvm/source.json`. Both builds verify the downloaded archive bytes.
 The Nix libraries package also exposes the upstream commit as `llvmRevision`.
 
-### 4. Check the patches
+### 4. Check the patches and license texts
 
 Configure the libraries against the new archive. Use the appropriate Windows
 libraries preset on Windows.
@@ -67,10 +67,21 @@ baseline. Edit the affected files, test with the local checkout override in
 [BUILD.md](../../../BUILD.md#working-on-llvm), and save the unstaged diff for
 the patch. Preserve the explanation at the top of an existing patch.
 
+Compare the notices in `licenses/` with the new LLVM source. Update each
+notice that changed. Keep the copyright lines for each project.
+
+| File in `licenses/` | Source in llvm-project |
+| --- | --- |
+| `llvm.txt`, `clang.txt`, `lld.txt`, `compiler-rt.txt` | `LICENSE.TXT` in each project directory |
+| `regex.txt` | Notices in `llvm/lib/Support/regcomp.c`, `regex_impl.h` and `regstrlcpy.c` |
+| `xxhash.txt` | Notice in `llvm/lib/Support/xxhash.cpp` |
+| `unicode.txt` | Both notices in `llvm/lib/Support/ConvertUTF.cpp` and `llvm/lib/Support/UnicodeNameToCodepointGenerated.cpp` |
+| `msvc-setup.txt` | MIT license in `llvm/include/llvm/WindowsDriver/MSVCSetupApi.h` |
+
 ### 5. Commit the upgrade
 
-Commit `lib/llvm/source.json`, any patch changes, and the corresponding ponyc
-changes for this version together.
+Commit `lib/llvm/source.json`, any patch and notice changes, and the
+corresponding ponyc changes for this version together.
 
 ### 6. Build, and fix what breaks
 

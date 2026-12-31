@@ -1759,6 +1759,21 @@ else()
         ${PONY_OUTPUT_DIR}/libponyrt.bc
         DESTINATION ${PONY_INSTALL_LIBDIR} OPTIONAL)
 
+    install(FILES LICENSE DESTINATION ${PONY_VERSIONED_DIR} COMPONENT licenses)
+    install(FILES
+        licenses/clang.txt
+        licenses/compiler-rt.txt
+        licenses/listsort.txt
+        licenses/lld.txt
+        licenses/llvm.txt
+        licenses/msvc-setup.txt
+        licenses/regex.txt
+        licenses/unicode.txt
+        licenses/xxhash.txt
+        DESTINATION ${PONY_VERSIONED_DIR}/licenses COMPONENT licenses)
+    install(FILES lib/libressl/darwin-arm64/COPYING
+        DESTINATION ${PONY_VERSIONED_DIR}/licenses RENAME libressl.txt COMPONENT licenses)
+
     # The stdlib packages.
     install(DIRECTORY packages/ DESTINATION ${PONY_VERSIONED_DIR}/packages)
 

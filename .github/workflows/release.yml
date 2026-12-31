@@ -262,7 +262,7 @@ jobs:
         run: |
           $version = (Get-Content .\VERSION)
           $root = "build\install\release\lib\pony\$version"
-          Compress-Archive -Path "$root\bin", "$root\include", "$root\lib", "$root\packages" -DestinationPath "build\ponyc-x86-64-pc-windows-msvc.zip" -Force
+          .\.ci-scripts\windows-package.ps1 -Root "$root" -DestinationPath "build\ponyc-x86-64-pc-windows-msvc.zip"
       - name: Upload
         run: |
           $version = (Get-Content .\VERSION)
@@ -308,7 +308,7 @@ jobs:
         run: |
           $version = (Get-Content .\VERSION)
           $root = "build\install\release\lib\pony\$version"
-          Compress-Archive -Path "$root\bin", "$root\include", "$root\lib", "$root\packages" -DestinationPath "build\ponyc-arm64-pc-windows-msvc.zip" -Force
+          .\.ci-scripts\windows-package.ps1 -Root "$root" -DestinationPath "build\ponyc-arm64-pc-windows-msvc.zip"
       - name: Upload
         run: |
           $version = (Get-Content .\VERSION)

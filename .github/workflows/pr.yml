@@ -145,6 +145,29 @@ jobs:
         run: |
           cmake --preset x86-64-debug -DPONY_TOOLS_IN_DEFAULT_BUILD=OFF
           cmake --build --preset x86-64-debug --parallel 4
+      - name: Check installed license texts
+        run: |
+          prefix=$(mktemp -d)
+          cmake --install build/build_x86-64-debug --component licenses --prefix "$prefix"
+          set -- "$prefix"/lib/pony/*
+          if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+            echo "Expected one installation directory under $prefix/lib/pony" >&2
+            exit 1
+          fi
+          root=$1
+          check_notice() {
+            if [ ! -s "$2" ]; then
+              echo "Missing or empty license text: $2" >&2
+              exit 1
+            fi
+            cmp "$1" "$2"
+          }
+          for notice in LICENSE licenses/*.txt; do
+            check_notice "$notice" "$root/$notice"
+          done
+          for arch in arm64 x86-64; do
+            check_notice "lib/libressl/darwin-$arch/COPYING" "$root/licenses/libressl.txt"
+          done
       - name: Test with Debug Runtime
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
