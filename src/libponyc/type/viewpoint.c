@@ -4966,15 +4966,20 @@ static ast_t* arrow_leaf(ast_t* arrow)
   return view_ctx_leaf(ast_arrow_view_ctx(arrow), ast_childidx(arrow, 1));
 }
 
-ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
-  pass_opt_t* opt)
+// viewpoint_rebuild_arrow with `new_right` in place of the right side of
+// `orig`. `new_right` is that side with another type in place of the type
+// parameter at its right end, adapted through any inner arrows. If
+// `sendable_end` isn't NULL, it's that other type, and it's sendable. If it's
+// NULL, the downgrade depends on the type parameter.
+static ast_t* rebuild_with_end(ast_t* orig, ast_t* new_right,
+  ast_t* sendable_end, pass_opt_t* opt)
 {
   pony_assert(ast_id(orig) == TK_ARROW);
   AST_GET_CHILDREN(orig, left, right);
 
   if((ast_id(viewpoint_right_end(orig)) != TK_TYPEPARAMREF) ||
     !viewpoint_left_is_ephemeral_isolated(left, NULL, opt))
-    return viewpoint_rebuild_arrow(orig, left, bound, opt);
+    return viewpoint_rebuild_arrow(orig, left, new_right, opt);
 
   // Store the leaf, which is otherwise the right side.
   ast_t* counted = ast_dup(orig);
@@ -4985,16 +4990,47 @@ ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
     ctx = view_ctx_create(right);
 
   ast_t* slot = ast_child(ctx);
+  ast_t* leaf = (ast_id(slot) == TK_NONE) ? right : slot;
 
-  if(ast_id(slot) == TK_NONE)
-    ast_replace(&slot, ast_dup(right));
+  // A value that fits an iso is an iso, which never downgrades, and a downgrade
+  // doesn't change the view of a val or a tag. So nothing is left to count in a
+  // value that fits a sendable type. The exception is a leaf that is an
+  // intersection: a type parameter in it downgrades when another member does.
+  if((sendable_end != NULL) &&
+    (ast_id(viewpoint_right_end(leaf)) == TK_TYPEPARAMREF))
+    leaf = sendable_end;
+
+  if(leaf != slot)
+    ast_replace(&slot, ast_dup(leaf));
 
   if(create)
     ast_arrow_set_view_ctx(counted, ctx);
 
-  ast_t* result = viewpoint_rebuild_arrow(counted, left, bound, opt);
+  ast_t* result = viewpoint_rebuild_arrow(counted, left, new_right, opt);
   ast_free_unattached(counted);
   return result;
+}
+
+ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
+  pass_opt_t* opt)
+{
+  return rebuild_with_end(orig, bound, NULL, opt);
+}
+
+static ast_t* view_as(ast_t* type, ast_t* right_end, ast_t* sendable_end,
+  pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_ARROW)
+    return ast_dup(right_end);
+
+  ast_t* right = view_as(ast_childidx(type, 1), right_end, sendable_end, opt);
+
+  if(right == NULL)
+    return NULL;
+
+  ast_t* view = rebuild_with_end(type, right, sendable_end, opt);
+  ast_free_unattached(right);
+  return view;
 }
 
 ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt)
@@ -5002,14 +5038,25 @@ ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt)
   if(ast_id(type) != TK_ARROW)
     return ast_dup(right_end);
 
-  ast_t* right = viewpoint_view_as(ast_childidx(type, 1), right_end, opt);
+  // Whether a value downgrades depends on the member that it fits, so view each
+  // member on its own.
+  if(ast_id(right_end) == TK_UNIONTYPE)
+  {
+    ast_t* result = ast_from(right_end, TK_UNIONTYPE);
 
-  if(right == NULL)
-    return NULL;
+    for(ast_t* child = ast_child(right_end); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(!append_adapted(result, viewpoint_view_as(type, child, opt)))
+        return NULL;
+    }
 
-  ast_t* view = viewpoint_rebuild_with_bound(type, right, opt);
-  ast_free_unattached(right);
-  return view;
+    ast_set_scope(result, ast_scope_parent(type));
+    return result;
+  }
+
+  bool sendable = count_non_sendable_leaves(right_end, opt) == 0;
+  return view_as(type, right_end, sendable ? right_end : NULL, opt);
 }
 
 static ast_t* consume_type_owned(ast_t* r_type, pass_opt_t* opt)
