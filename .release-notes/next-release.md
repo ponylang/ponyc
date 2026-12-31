@@ -25251,3 +25251,9 @@ Now `ponyc` reports it once.
 
 These tools now handle much deeper nesting. To do that, they reserve up to 256 MB of address space for the stack of each of their threads. Except on Windows, they reserve less if that would take too much of the memory that a tool can use, for example under a low `ulimit -v`. If a tool runs out of memory under such a limit, raise the limit or run the tool with `--ponymaxthreads 1`.
 
+## Fix crashes on macOS with some stack size limits
+
+On macOS, a Pony program could crash with a bus error if the stack size limit wasn't a multiple of 4 KB. For example, a program that recursed deeply could run with `ulimit -s 8176` and crash with `ulimit -s 8190`. With such a limit, the threads that run actors had stacks of about 512 KB, whatever the limit was.
+
+Those threads now have stacks of the size that you set, rounded up to a whole number of memory pages. If your limit is below 512 KB and isn't a multiple of 4 KB, that means smaller stacks than before.
+
