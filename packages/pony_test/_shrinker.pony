@@ -264,7 +264,7 @@ class ref _LowerChoicesIter is Iterator[Array[_Choice val] val]
           _replace_choice(
             _idx,
             _FloatChoice(mid, fc.min, fc.max))?
-        if (mid == _lo_f) or (not mid.finite()) then
+        if (mid == _lo_f) or (mid == _hi_f) or (not mid.finite()) then
           _active = false
           _idx = _idx + 1
           _pending_mid_f = None

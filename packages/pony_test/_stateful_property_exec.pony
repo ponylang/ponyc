@@ -28,6 +28,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
   var _regressions: Array[Array[_Choice val] val] val =
     recover val Array[Array[_Choice val] val] end
   var _regression_idx: USize = 0
+  var _stale_replay: Bool = false
   var _consecutive_rejections: USize = 0
   var _step_errored: Bool = false
   var _failed_at_step: (USize | None) = None
@@ -47,6 +48,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
   fun ref run_fixed_input(h: PropertyHelper): (USize | None) => None
 
   fun ref check_regression(h: PropertyHelper): Bool =>
+    _stale_replay = false
     if not _engine.regression_checked() then
       _engine.mark_regression_checked()
       _regressions = _engine.load_regressions(_logger)
@@ -67,66 +69,14 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     h: PropertyHelper,
     choices: Array[_Choice val] val)
   =>
-    _engine.replay(choices)
-
-    _step_errored = false
-
-    let num_steps: USize =
-      if _max_steps == 0 then
-        0
-      else
-        _engine.rnd().usize(1, _max_steps)
-      end
-
-    if _engine.rnd()._replay_exhausted() then
-      _logger.log("Skipping stale regression for \"" + _prop.name() + "\"")
+    _stale_replay = not _replay_steps(h, choices)
+    if _stale_replay then
+      // The runner also checks for assertions queued by the steps.
+      _pass = _failed_at_step is None
       return
     end
 
-    let ctx =
-      StatefulContext[S, M](
-        _prop.initial_sut(),
-        _prop.initial_model())
-    _cmd_trace = Array[Cmd](num_steps)
-
-    _logger.log(
-      "Replaying stored regression for \"" + _prop.name() + "\"")
-
-    var failed_at_step: (USize | None) = None
-    var i: USize = 0
-    while i < num_steps do
-      match \exhaustive\ _prop.step(ctx, _engine.rnd(), h)
-      | let cmd: Cmd =>
-        _cmd_trace.push(cmd)
-
-        if (failed_at_step is None) and
-          (not _prop.invariant(ctx, h))
-        then
-          failed_at_step = i
-        end
-      | StepReject =>
-        _logger.log("Skipping stale regression for \"" + _prop.name() + "\"")
-        return
-      | StepFail =>
-        _step_errored = true
-        failed_at_step = i
-        break
-      end
-
-      i = i + 1
-    end
-
-    if failed_at_step is None then
-      if not _prop.final_check(ctx, h) then
-        failed_at_step = num_steps
-      end
-    else
-      if not _step_errored then
-        _prop.final_check(ctx, h)
-      end
-    end
-
-    match \exhaustive\ failed_at_step
+    match \exhaustive\ _failed_at_step
     | let step: USize =>
       _pass = false
       _has_error = true
@@ -142,7 +92,88 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     // The runner defers and calls `clear_regression` if no failure
     // arrived.
 
+  fun ref _replay_steps(
+    h: PropertyHelper,
+    choices: Array[_Choice val] val)
+    : Bool
+  =>
+    """
+    Return false if a draw cannot use the recorded choices or a step
+    rejects the input. Keep any failure separate from this result.
+    """
+    _engine.replay(choices)
+    _pass = true
+    _cmd_trace.clear()
+    _failed_at_step = None
+    _step_errored = false
+
+    let num_steps: USize =
+      if _max_steps == 0 then
+        0
+      else
+        _engine.rnd().usize(1, _max_steps)
+      end
+
+    if _engine.rnd()._replay_exhausted() then return false end
+
+    let ctx =
+      StatefulContext[S, M](
+        _prop.initial_sut(),
+        _prop.initial_model())
+
+    if not _shrinking then
+      _logger.log(
+        "Replaying stored regression for \"" + _prop.name() + "\"")
+    end
+
+    var i: USize = 0
+    while i < num_steps do
+      let result = _prop.step(ctx, _engine.rnd(), h)
+      // The step can draw a fresh value before we detect a mismatch.
+      // Keep a failure, but do not check the resulting state.
+      if _engine.rnd()._replay_exhausted() then
+        match \exhaustive\ result
+        | let cmd: Cmd => _cmd_trace.push(cmd)
+        | StepFail =>
+          _step_errored = true
+          if _failed_at_step is None then _failed_at_step = i end
+        | StepReject => None
+        end
+        return false
+      end
+      match \exhaustive\ result
+      | let cmd: Cmd =>
+        _cmd_trace.push(cmd)
+
+        if (_failed_at_step is None) and
+          (not _prop.invariant(ctx, h))
+        then
+          _failed_at_step = i
+        end
+      | StepReject => return false
+      | StepFail =>
+        _step_errored = true
+        _failed_at_step = i
+        break
+      end
+
+      i = i + 1
+    end
+
+    if _failed_at_step is None then
+      if not _prop.final_check(ctx, h) then
+        _failed_at_step = num_steps
+      end
+    else
+      if not _step_errored then
+        _prop.final_check(ctx, h)
+      end
+    end
+
+    true
+
   fun ref run_sample(h: PropertyHelper) =>
+    _stale_replay = false
     _has_error = false
     _error_msg = ""
     _step_errored = false
@@ -227,6 +258,8 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
 
   fun sample_rejected(): Bool => _consecutive_rejections > 0
 
+  fun stale_replay(): Bool => _stale_replay
+
   fun ref last_sample_passed(): Bool => _pass
 
   fun timeout(): U64 => _params.timeout
@@ -256,6 +289,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     _engine.begin_shrink()
 
   fun ref run_shrink_candidate(h: PropertyHelper) =>
+    _stale_replay = false
     _shrink_last_choices = None
     _shrink_last_spans = None
 
@@ -267,60 +301,8 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
         return
       end
 
-    _engine.replay(candidate)
-    _step_errored = false
-
-    let num_steps: USize =
-      if _max_steps == 0 then
-        0
-      else
-        _engine.rnd().usize(1, _max_steps)
-      end
-
-    if _engine.rnd()._replay_exhausted() then
-      return
-    end
-
-    let ctx =
-      StatefulContext[S, M](
-        _prop.initial_sut(),
-        _prop.initial_model())
-    _cmd_trace = Array[Cmd](num_steps)
-
-    _pass = true
-
-    var failed_at_step: (USize | None) = None
-    var i: USize = 0
-    while i < num_steps do
-      match \exhaustive\ _prop.step(ctx, _engine.rnd(), h)
-      | let cmd: Cmd =>
-        _cmd_trace.push(cmd)
-
-        if (failed_at_step is None) and
-          (not _prop.invariant(ctx, h))
-        then
-          failed_at_step = i
-        end
-      | StepReject =>
-        return
-      | StepFail =>
-        _step_errored = true
-        failed_at_step = i
-        break
-      end
-
-      i = i + 1
-    end
-
-    if failed_at_step is None then
-      if not _prop.final_check(ctx, h) then
-        failed_at_step = num_steps
-      end
-    else
-      if not _step_errored then
-        _prop.final_check(ctx, h)
-      end
-    end
+    _stale_replay = not _replay_steps(h, candidate)
+    if _stale_replay then return end
 
     let new_choices = _engine.trim_to_consumed(candidate)
     let new_spans = _engine.get_spans()
@@ -328,7 +310,7 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     _shrink_last_choices = new_choices
     _shrink_last_spans = new_spans
 
-    match \exhaustive\ failed_at_step
+    match \exhaustive\ _failed_at_step
     | let step: USize =>
       let current_repr = _format_sample_repr(step)
       _engine.accept_shrink(new_choices, new_spans)
@@ -389,9 +371,20 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     _engine.shrink_reductions()
 
   fun ref clear_regression() =>
+    if _stale_replay then
+      _logger.log("Skipping stale regression for \"" + _prop.name() + "\"")
+    end
     _engine.finish_replay(_regression_idx, _regressions.size(), _logger)
 
-  fun ref regression_repr(): String => _sample_repr_str
+  fun ref regression_repr(): String =>
+    if not _stale_replay then return _sample_repr_str end
+    let reason =
+      if _engine.rnd()._replay_exhausted() then
+        "missing or mismatched choice"
+      else
+        "StepReject"
+      end
+    reason + _format_sample_repr(_failed_at_step)
 
   fun ref save_regression() =>
     _engine.save_regression(_logger)
@@ -465,13 +458,15 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
     end
     match failed_step
     | let step: USize =>
-      if _step_errored then
-        s.append("  Step failure at step ")
-        s.append((step + 1).string())
-      elseif step < _cmd_trace.size() then
+      if step < _cmd_trace.size() then
         s.append("  Invariant failure at step ")
         s.append((step + 1).string())
-      else
+        if _step_errored then s.append("\n") end
+      end
+      if _step_errored then
+        s.append("  Step failure at step ")
+        s.append((_cmd_trace.size() + 1).string())
+      elseif step == _cmd_trace.size() then
         s.append("  Failure in final_check")
       end
     end

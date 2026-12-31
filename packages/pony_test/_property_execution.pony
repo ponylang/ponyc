@@ -7,6 +7,7 @@ interface ref _PropertyExecution
   fun ref run_fixed_input(h: PropertyHelper): (USize | None)
   fun ref run_sample(h: PropertyHelper)
   fun sample_rejected(): Bool
+  fun stale_replay(): Bool
   fun ref last_sample_passed(): Bool
   fun timeout(): U64
   fun ref has_error(): Bool
@@ -219,6 +220,7 @@ class ref _PropertyExec[T] is _PropertyExecution
     end
 
   fun sample_rejected(): Bool => false
+  fun stale_replay(): Bool => false
 
   fun ref last_sample_passed(): Bool => _pass
 

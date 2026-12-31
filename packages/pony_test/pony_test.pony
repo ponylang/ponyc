@@ -320,10 +320,11 @@ For a named property, PonyTest saves the choices that produced a
 failing input in `.ponytest/` by default. It needs at least one
 recorded choice. Inline properties have no name and skip persistence.
 
-On the next run, PonyTest replays saved inputs first. It skips any
-replay it identifies as stale. If a replay fails, PonyTest stops
-testing that property and keeps all its saved inputs. Otherwise it
-clears them after the last replay.
+On the next run, PonyTest replays saved inputs first. If a replay
+fails, PonyTest stops testing that property and keeps all its saved
+inputs. This includes failures during an incomplete stateful replay.
+PonyTest skips a stale input only if no check failed. It clears the
+files after the last replay if none failed.
 
 Set `PONYTEST_NO_DB=1` to disable persistence entirely, or
 `PONYTEST_DB_DIR=path` to change the storage directory.
