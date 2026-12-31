@@ -162,33 +162,51 @@ ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a,
   ast_t* b);
 
 /**
- * Whether each argument for a parameter of type `sub` fits one of type `super`,
- * but not the other way around. A parameter gets a consumed argument, so a
- * `C iso` parameter takes fewer arguments than a `C ref` one.
+ * Adds `type`, or what it names if it's an alias, to `members`. `t` is
+ * TK_UNIONTYPE or TK_ISECTTYPE. If the type is a `t`, adds its members instead,
+ * also nested ones. `owned` gets the unfolded aliases, which the caller frees
+ * when it's done with `members`. This ends for a recursive alias, because that
+ * has itself only in type arguments.
  */
-bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt);
-
-typedef enum isect_use_t
-{
-  // The types that methods return.
-  ISECT_OF_RESULTS,
-  // The types that methods take, for an argument that gets its type from them.
-  ISECT_OF_PARAMS,
-  // The types that eq methods take, for the operand of a match. A match only
-  // checks a value against the intersection, so one of several equivalent types
-  // is enough for a branch.
-  ISECT_OF_EQ_PARAMS
-} isect_use_t;
+void type_unfold_members(token_id t, ast_t* type, astlist_t** members,
+  astlist_t** owned);
 
 /**
- * The intersection of the `count` types in `types`, or NULL if it isn't valid.
- * This is not the same as type_join for each two of them: two types can have no
- * intersection while a third one leaves no value for the branch that they
- * conflict in. It's NULL too if the types have too many branches, which doesn't
- * depend on their order. The caller frees the intersection.
+ * Adds the types of the union `type`, or `type` itself, to `members`, which can
+ * be NULL at the start. Opens aliases, so that a tuple counts as one member.
+ * `owned` gets the unfolded aliases, which the caller frees when it's done with
+ * `members`.
  */
-ast_t* type_intersect_all(pass_opt_t* opt, isect_use_t use, ast_t** types,
-  size_t count);
+void type_split_members(ast_t* type, astlist_t** members, astlist_t** owned);
+
+/**
+ * What type_append_members needs to know, and reports, when it joins types that
+ * have to become one valid type.
+ */
+typedef struct join_t
+{
+  // The types are those of parameters.
+  bool is_param;
+
+  // No type joins two parts of the types, or they are too large to find out
+  // whether one is more specific.
+  bool conflict;
+} join_t;
+
+/**
+ * Adds `append` to `ast`, a union if `is_union` and an intersection if not. If
+ * `append` is of the same kind, or an alias for a type with a tuple, adds each
+ * of its members. A member goes if another one makes it redundant, and
+ * equivalent tuples are joined into one if they can be. `append` doesn't
+ * change.
+ *
+ * With a `join`, a member also goes if another one is more specific
+ * (guard_type_is_more_specific). This sets `join->conflict` if it can't decide
+ * whether a member goes, or if two equivalent tuples in an intersection can't
+ * be joined. The caller has to check it. `join` can be NULL.
+ */
+void type_append_members(pass_opt_t* opt, ast_t* ast, ast_t* append,
+  bool is_union, join_t* join);
 
 /**
  * Build a type that is the union of these two types.

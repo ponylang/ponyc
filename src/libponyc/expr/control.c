@@ -16,6 +16,7 @@
 #include "../pass/sugar.h"
 #include "../pkg/ifdef.h"
 #include "../type/assemble.h"
+#include "../type/intersect.h"
 #include "../type/isect.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
