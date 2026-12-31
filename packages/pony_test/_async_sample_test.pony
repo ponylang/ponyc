@@ -491,6 +491,7 @@ primitive \nodoc\ _OuterSuccess is TestList
           h.for_all[U8](recover val Generators.unit[U8](42) end, params)(
             {(x, ph) => ph.log("visit") })?
           h.complete(true)
+          h.expect_action("late")
       end)
 
 primitive \nodoc\ _EmptyThenLong is TestList

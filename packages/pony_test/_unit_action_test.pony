@@ -18,6 +18,7 @@ primitive \nodoc\ _UnitActionTests is TestList
           "timer fired"]))
     let hold: Array[String] val =
       [ "Test timed out without completing"
+        "Complete(true) called"
         "never completed:"
         "Property action never completed: hold"
         "timer fired"]

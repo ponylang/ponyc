@@ -144,9 +144,10 @@ actor _TestRunner
       return
     end
 
-    // Explicit success ends the unit work. Registered properties
-    // still have to pass before the test can finish.
+    // Explicit success ends the unit work. The test can pass only
+    // after all registered properties pass.
     if success then
+      _log("Complete(true) called", true)
       _unit_actions_done = true
       _expect_actions.clear()
     end
@@ -172,8 +173,6 @@ actor _TestRunner
     elseif _property_exec isnt None then
       // A registered property still has to report its own result.
       return
-    else
-      _log("Complete(true) called", true)
     end
 
     _cancel_property_timer()
@@ -228,6 +227,7 @@ actor _TestRunner
 
     if success then
       _log("Action completed: " + name, true)
+      if _unit_actions_done then return end
     else
       _log("Action failed: " + name, false)
       _complete_test(false)
