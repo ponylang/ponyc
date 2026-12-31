@@ -1834,7 +1834,11 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     arg_type = a_folded;
   }
 
-  // The part of the parameter's type is a type parameter itself.
+  // The part of the parameter's type is a type parameter itself. A viewpoint
+  // of one that is still here, such as val->Z, gives no evidence, even if it
+  // changes nothing. TODO(#9649): when it does, see the exception in
+  // guard_reduce_arrow_for_agree_rec in type/guard.c. It keeps lambda types
+  // apart because of this.
   if(ast_id(param_type) == TK_TYPEPARAMREF)
   {
     ast_t* def = (ast_t*)ast_data(param_type);

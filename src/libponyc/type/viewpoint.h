@@ -531,6 +531,25 @@ bool viewpoint_can_reduce_arrow_in(ast_t* arrow, bool in_typeargs);
 bool viewpoint_in_typeargs(ast_t* type);
 
 /**
+ * The right side of `arrow`, with the whole-type steps of `arrow` applied, if
+ * the viewpoint changes nothing: every capability of the left side is readable,
+ * and leaves each capability of the right side as it is. For `Q: Any val`,
+ * `box->Q` is `Q`. The caller owns the result.
+ *
+ * NULL if the viewpoint can change something, or if the constraints leave that
+ * undecided. Also NULL if the right side is neither a type parameter nor a
+ * viewpoint.
+ *
+ * A `trn^` left side makes the elements of a tuple of two or more `trn`
+ * elements `val`. So this gives NULL for `T^->Q^` with `T: Boxed trn` and
+ * `Q: Any trn`, which can be such a tuple.
+ *
+ * Use the result only to compare two types. The type of a value has to keep its
+ * viewpoint.
+ */
+ast_t* viewpoint_drop_identity_origin(ast_t* arrow, pass_opt_t* opt);
+
+/**
  * Returns the type that the viewpoint `arrow` gives with `left` as its left
  * side, or NULL if there is none. The caller attaches or frees the result.
  * Callers must already have reduced any inner viewpoints in `left`.

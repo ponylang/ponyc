@@ -14549,6 +14549,20 @@ static bool guard_refresh_scoped_tp_caps(ast_t* ast, ast_t* tps,
   return changed;
 }
 
+// Whether `type` names a type parameter from the `a_tps` of `binders` if
+// `use_a` is set, or else from the `b_tps`.
+static bool guard_names_lambda_typeparam(ast_t* type,
+  const guard_binders_t* binders, bool use_a)
+{
+  for(; binders != NULL; binders = binders->outer)
+  {
+    if(guard_names_typeparam(type, use_a ? binders->a_tps : binders->b_tps))
+      return true;
+  }
+
+  return false;
+}
+
 static ast_t* guard_reduce_arrow_for_agree_rec(ast_t* arrow, ast_t* tps,
   const guard_binders_t* binders, bool use_a, bool in_typeargs, size_t* work,
   bool* exhausted, pass_opt_t* opt)
@@ -14636,6 +14650,27 @@ static ast_t* guard_reduce_arrow_for_agree_rec(ast_t* arrow, ast_t* tps,
   {
     ast_free_unattached(reduced);
     reduced = NULL;
+  }
+
+  // A viewpoint that names a type parameter Z of a lambda type stays, because
+  // it can change which calls are valid. A call can infer Z from an argument
+  // for Array[Z], but not for Array[val->Z] (extract_nested in expr/infer.c).
+  // And an argument `[]` gets its type from (Array[Q] | None), but not from
+  // (Array[Z->Q] | None). In the lambda's result, it stays because the
+  // comparison of two aliases or unions is stored without its position.
+  // TODO(#9649): remove this when neither changes which calls are valid.
+  ast_t* viewed = (reduced != NULL) ? reduced : copy;
+
+  if((ast_id(viewed) == TK_ARROW) &&
+    !guard_names_lambda_typeparam(viewed, binders, use_a))
+  {
+    ast_t* dropped = viewpoint_drop_identity_origin(viewed, opt);
+
+    if(dropped != NULL)
+    {
+      ast_free_unattached(reduced);
+      reduced = dropped;
+    }
   }
 
   if(reduced != NULL)
