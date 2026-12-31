@@ -882,6 +882,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix crashes when a `match` or `as` binds a whole tuple as another type ([PR #9705](https://github.com/ponylang/ponyc/pull/9705))
 - Count each async property sample once in PonyTest ([PR #9707](https://github.com/ponylang/ponyc/pull/9707))
 - Accept structs and bare lambdas as type arguments in more places ([PR #9712](https://github.com/ponylang/ponyc/pull/9712))
+- Accept a value that fits because of another type parameter ([PR #9706](https://github.com/ponylang/ponyc/pull/9706))
 
 ### Added
 
