@@ -244,10 +244,20 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
- * As guard_equivalent_types_merge, but GUARD_REL_INDETERMINATE if ponyc can't
- * tell whether the two agree, or whether they have the same viewpoint origins.
+ * Whether the generic lambda types in an alias or in a lambda type have the
+ * same constructable type parameters in `a` and `b`, two uses of it. A type
+ * argument can be the constraint of one. In an `iftype A <: C` with an
+ * A: Any val, the type argument C makes it constructable, and A doesn't.
  */
-guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
+bool guard_same_constructable(ast_t* a, ast_t* b);
+
+/**
+ * As guard_equivalent_types_merge, but GUARD_REL_INDETERMINATE if ponyc can't
+ * tell, and this doesn't check whether merging the two would erase a viewpoint
+ * origin (see viewpoint_same_declared_unsat_origins). A GUARD_REL_NO also holds
+ * for two types that aren't known to be subtypes of each other.
+ */
+guard_rel_t guard_equivalent_types_agree_3val(ast_t* a, ast_t* b,
   pass_opt_t* opt);
 
 /**

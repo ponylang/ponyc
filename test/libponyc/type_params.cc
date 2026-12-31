@@ -9625,7 +9625,10 @@ TEST_F(TypeParamsTest, FieldOfTypeParameterWithSeveralClassesInTheConstraint)
     // G and GZ each put a generic lambda type inside a copy of itself. Only GZ
     // uses its Z.
     {"K[G[U8, U16], U8] ref", "K[G[U8, String], U8] ref", true},
-    {"K[GZ[U8, W], U8] ref", "K[GZ[U8, H], U8] ref", false}
+    {"K[GZ[U8, W], U8] ref", "K[GZ[U8, H], U8] ref", false},
+    // ponyc can't tell whether the two types for G's Z are the same, but G
+    // doesn't use it.
+    {"K[G[U8, GC[U8, U16]], U8] ref", "K[G[U8, GC[U8, String]], U8] ref", true}
   };
 
   for(const auto& c : cases)
@@ -9637,6 +9640,7 @@ TEST_F(TypeParamsTest, FieldOfTypeParameterWithSeveralClassesInTheConstraint)
       std::string src =
         "type G[X, Z] is (None | {[Y](Y): Array[G[Y, Z]]} val)\n"
         "type GZ[X, Z] is (None | {[Y](Y, Z): Array[GZ[Y, Z]]} val)\n"
+        "type GC[X: Any val, Z] is (None | {[Y: X](Y): Array[GC[Y, Z]]} val)\n"
         "interface val W\n"
         "  fun area(w: U8, h: U8): U8\n"
         "interface val H\n"

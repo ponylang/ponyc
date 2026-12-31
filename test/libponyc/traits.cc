@@ -19947,6 +19947,22 @@ TEST_F(TraitsTest, InheritedIftypeGuardsWithGenericLambdaInsideItself)
     {"type R[X, Z] is (None | {[Y](Y, Z): Array[R[Y, Z]]})\n",
       "R[U8, U16]", "R[U8, String]", different},
 
+    // ponyc can't compare the two type arguments that have an S in them, but
+    // doesn't need to: the first three aliases don't use them, and the last one
+    // has another difference.
+    {"type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type R[X] is Array[U8]\n",
+      "R[S[U8, U16]]", "R[S[U8, String]]", NULL},
+    {"type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type R[X] is (None | Array[R[X]])\n",
+      "R[S[U8, U16]]", "R[S[U8, String]]", NULL},
+    {"type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type R[X, Z] is (None | {[Y](Y): Array[R[Y, Z]]})\n",
+      "R[U8, S[U8, U16]]", "R[U8, S[U8, String]]", NULL},
+    {"type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type R[X, W] is (None | Array[(W, R[X, W])])\n",
+      "R[S[U8, U16], U8]", "R[S[U8, String], U16]", different},
+
     // One of the two is opened by hand.
     {"type R[X, Z] is (None | {[Y](Y): Array[R[Y, Z]]})\n", "R[U8, U16]",
       "(None | {[Y](Y): Array[(None | {[W](W): Array[R[W, U16]]})]})", NULL},
@@ -20099,6 +20115,13 @@ TEST_F(TraitsTest, InheritedIftypeGuardsWithGenericLambdaInsideItself)
       "type L3[V: Any val] is {[W: (V | V)](W): U8}\n"
       "type L[X: Any val] is {[Y: X](L2[Y]): U8}\n",
       "L[C]", "{[Y: C](L3[Y]): U8}", different},
+
+    // A Twice[C] is a C, but a type parameter with the constraint Twice[C]
+    // isn't constructable, because that's a union.
+    {"primitive C\n"
+      "type Twice[X] is (X | X)\n"
+      "type R[X: Any val] is (None | {[W: X](W): Array[R[X]]})\n",
+      "R[Twice[C]]", "R[C]", different},
 
     // Each Y has the one before it as its constraint, so no two are the same,
     // and the comparison doesn't end by itself.

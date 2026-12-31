@@ -4518,6 +4518,32 @@ TEST_F(JoinedSignatureTest, TypeArgumentsWithAliasesForEquivalentTuples)
   }
 }
 
+// ponyc can't tell whether the two S types are the same, but R doesn't use its
+// Z. So `x` and `y` have the same type.
+TEST_F(JoinedSignatureTest, UnusedTypeArgumentsThatCantBeCompared)
+{
+  static const char* const uses[] =
+  {
+    "(c: Bool, $PARAMS) =>\n    (if c then x else y end).v",
+    "($PARAMS) ? =>\n    [x; y](0)?.v"
+  };
+
+  for(const char* use : uses)
+  {
+    std::string src = std::string(
+      "type R[X, Z] is (None | {[Y](Y): Array[R[Y, Z]]})\n"
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "class val Cell[X: Any #any]\n"
+      "  let v: U8 = 1\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive Use\n"
+      "  fun f") + use + "\n";
+    DO(check(with(src, "$PARAMS",
+      "x: Cell[R[U8, S[U8, U16]]], y: Cell[R[U8, S[U8, String]]]"), NULL));
+  }
+}
+
 // The aliases P, Q, R, M, N, S and T name 2^n types, and A has the members of
 // all the aliases below it. Joining or comparing all of them would take very
 // long.
