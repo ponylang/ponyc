@@ -1011,27 +1011,27 @@ typedef enum dispatch_this_t
 uint8_t cap_box_this_mask(token_id cap, token_id eph, bool kept);
 
 /**
- * Pairwise union-merge join of two CAP_DISPATCH_MASK_* sets:
- * `{d1 ⊔ d2 | d1 in m1, d2 in m2}` where `ref ⊔ ref = ref`, `val ⊔ val = val`,
- * and every other pair joins to `box`.
- */
-uint8_t cap_merge_this_masks(uint8_t m1, uint8_t m2);
-
-/**
  * Evaluate the dispatched `this` capability for calling a `fun box` method on
- * `type` (`kept` is true for `.>` and `~`). Returns DISPATCH_THIS_UNDEFINED
- * for tuples, cyclic-only type aliases, or empty concrete intersections.
- * Returns DISPATCH_THIS_OPEN for `NULL`, arrows with open/non-concrete sides
- * or a view context, or types with an open receiver component. Returns
- * DISPATCH_THIS_REF, DISPATCH_THIS_VAL, or DISPATCH_THIS_BOX otherwise
- * (mapping `tag` to `box`, matching `cap_box_this`).
+ * `type` (`kept` is true for `.>` and `~`). The evaluation doesn't use type
+ * arguments or the capability of `this`. `tag` gives DISPATCH_THIS_BOX, as in
+ * cap_box_this.
+ *
+ * Returns DISPATCH_THIS_UNDEFINED if the receiver or a member of it is a tuple,
+ * or if no member has a capability: an intersection with no capability that
+ * satisfies all its members, or an alias that only unfolds to itself. A tuple,
+ * or an intersection member with no capability, gives this result even if
+ * another member is open.
+ *
+ * Otherwise, returns DISPATCH_THIS_OPEN for NULL, for a type that depends on a
+ * type argument or on `this`, for an arrow with a view context and for a view
+ * through `tag`.
  */
 dispatch_this_t cap_dispatch_this(ast_t* type, bool kept);
 
 /**
  * Whether `type` is a concrete receiver whose capabilities are all `tag`
- * (including `TK_TAG`, `C tag`, all-`tag` unions/intersections, and aliases
- * unfolding to them).
+ * (including `TK_TAG`, `C tag`, all-`tag` unions/intersections, arrows between
+ * concrete types that give `tag`, and aliases unfolding to them).
  */
 bool cap_dispatch_is_all_tag(ast_t* type);
 
@@ -1047,36 +1047,128 @@ typedef bool (*cap_tp_union_fn)(ast_t* tp_ref, void* ctx);
 typedef bool (*cap_step_fn)(void* ctx);
 
 /**
- * Callback enumerating possible `(cap, eph)` pairs for a leaf receiver node.
+ * The result of evaluating the dispatched `this` capability of a receiver. If
+ * the parts of a type have different statuses, the greatest one is the result,
+ * with these exceptions. A union with an OK member ignores members that are
+ * CYCLE or EMPTY. An intersection with an OK member ignores members that are
+ * CYCLE, and one with an EMPTY member is EMPTY unless another member is
+ * UNDEFINED.
  */
-typedef bool (*cap_leaf_caps_fn)(ast_t* node, token_id* caps, token_id* ephs,
-  int* count, void* ctx);
+typedef enum cap_dispatch_status_t
+{
+  CAP_DISPATCH_OK,
+
+  // Every path leads back to an alias that is being unfolded.
+  CAP_DISPATCH_CYCLE,
+
+  // An intersection has no capability that satisfies all its members.
+  CAP_DISPATCH_EMPTY,
+
+  // The capabilities can't be listed: the type is open for this caller, it can
+  // be a tuple, a work limit was reached, or some of the listed capabilities
+  // can't be seen through. The receiver can still have a capability.
+  CAP_DISPATCH_UNKNOWN,
+
+  // The receiver, or a member of it, is seen through `tag` whatever its type
+  // arguments are.
+  CAP_DISPATCH_UNREADABLE,
+
+  // A member of the receiver is a tuple.
+  CAP_DISPATCH_UNDEFINED
+} cap_dispatch_status_t;
+
+/**
+ * The combinations of capabilities that a receiver can have. A union has one
+ * capability for each member, so what it has at one instantiation is a set of
+ * capabilities. Each bit stands for one such set.
+ *
+ * With CAP_DISPATCH_OK, no bits set means that the receiver has no
+ * instantiation. With any other status, the bits have no meaning.
+ *
+ * An intersection in a value type has a capability at every instantiation, so
+ * the bits don't show one at which it has none. The members of
+ * `T->A trn & T->B trn` are evaluated separately, so `T` can be a ref in one
+ * and a val in the other. They have no capability in common then, but that
+ * isn't an instantiation, and it is left out.
+ */
+typedef struct cap_combos_t
+{
+  uint64_t bits[4];
+} cap_combos_t;
+
+/**
+ * Add the combinations in `other` to `set`.
+ */
+void cap_combos_merge(cap_combos_t* set, const cap_combos_t* other);
+
+/**
+ * Where a type is in a receiver. This helps to decide whether an arrow is
+ * evaluated from its two sides or as a whole. A union member has the position
+ * of its union.
+ */
+typedef enum cap_dispatch_pos_t
+{
+  // The receiver itself, or the receiver of a dispatched `this` inside it.
+  CAP_DISPATCH_POS_TOP,
+
+  // The right side of an arrow that is evaluated from its two sides, unless the
+  // arrow is at CAP_DISPATCH_POS_PART.
+  CAP_DISPATCH_POS_RIGHT,
+
+  // An intersection member, the left side of an arrow that is evaluated from
+  // its two sides, or the right side of such an arrow that is itself at this
+  // position.
+  CAP_DISPATCH_POS_PART,
+
+  CAP_DISPATCH_POS_COUNT
+} cap_dispatch_pos_t;
+
+typedef struct alias_memo_t alias_memo_t;
+typedef struct cap_dispatch_result_t cap_dispatch_result_t;
+
+/**
+ * The results for aliases at one cap_dispatch_pos_t. Zero-initialize it, and
+ * free it with cap_dispatch_memo_free.
+ */
+typedef struct cap_dispatch_memo_t
+{
+  alias_memo_t* aliases;
+  cap_dispatch_result_t* results;
+} cap_dispatch_memo_t;
+
+void cap_dispatch_memo_free(cap_dispatch_memo_t* memo);
+
+/**
+ * Lists the `(cap, eph)` pairs that `node` can have, for a node that isn't a
+ * union, an intersection or an alias. Must not return CAP_DISPATCH_CYCLE or
+ * CAP_DISPATCH_EMPTY.
+ */
+typedef cap_dispatch_status_t (*cap_leaf_caps_fn)(ast_t* node, token_id* caps,
+  token_id* ephs, int* count, void* ctx);
 
 typedef struct cap_dispatch_frame_t cap_dispatch_frame_t;
 
 /**
- * Optional callback to handle a `TK_UNIONTYPE` via correlated splitting before
- * falling back to pairwise union merging. Sets `*out_handled` to true when it
- * handles `union_node`.
+ * Evaluates a union once for each capability of a type parameter or `this` in
+ * it, so that all its members use the same one. It can call cap_dispatch_combos
+ * on each alternative, with the same `pos` and `active`. Returns true if it
+ * wrote the result to `status` and `out`. Returns false if there is nothing to
+ * split or a work limit was reached. The members are then evaluated separately.
+ * Not called for a union at CAP_DISPATCH_POS_PART.
  */
-typedef bool (*cap_union_split_fn)(ast_t* union_node, bool kept,
-  cap_dispatch_frame_t* active, uint8_t* out_mask, bool* out_cycle,
-  bool* out_empty, bool* out_handled, void* ctx);
-
-typedef struct alias_memo_t alias_memo_t;
+typedef bool (*cap_union_split_fn)(ast_t* union_node, cap_dispatch_pos_t pos,
+  cap_dispatch_frame_t* active, cap_dispatch_status_t* status,
+  cap_combos_t* out, void* ctx);
 
 /**
- * Optional callback returning an `alias_memo_t**` slot for memoizing
- * `TK_TYPEALIASREF` results in `cap_dispatch_mask_eval` (`is_isect == false`)
- * or its intersection member walker (`is_isect == true`).
+ * Returns the memo for aliases at `pos`, or NULL to not use one.
  */
-typedef alias_memo_t** (*cap_memo_slot_fn)(bool kept, bool is_isect,
+typedef cap_dispatch_memo_t* (*cap_memo_slot_fn)(cap_dispatch_pos_t pos,
   void* ctx);
 
 /**
- * Optional callback returning whether `recv` can be instantiated with a tuple
- * type. Checked at `cap_dispatch_mask_eval` entry and on nested
- * `TK_DISPATCHTHIS*` unwraps so tuple-admitting receivers fail closed.
+ * Returns whether `recv` can be instantiated with a tuple type. If so, a result
+ * of CAP_DISPATCH_OK becomes CAP_DISPATCH_UNKNOWN.
  */
 typedef bool (*cap_can_be_tuple_fn)(ast_t* recv, void* ctx);
 
@@ -1087,12 +1179,17 @@ typedef bool (*cap_can_be_tuple_fn)(ast_t* recv, void* ctx);
 #define CAP_CYCLE_EPOCH_NO_MEMO SIZE_MAX
 
 /**
- * Optional callback returning a monotonically increasing epoch counter for
- * caller-side cycle detection. Memoization is skipped when the epoch equals
- * `CAP_CYCLE_EPOCH_NO_MEMO` or changes across an alias unfold.
+ * Returns a count that increases each time the caller finds a cycle. A result
+ * isn't memoized if the count changes while it is computed, because it can
+ * depend on where the evaluation started.
  */
 typedef size_t (*cap_cycle_epoch_fn)(void* ctx);
 
+/**
+ * Every callback can be NULL. With no `leaf_caps`, a type parameter, `this` and
+ * an arrow with a view context are CAP_DISPATCH_UNKNOWN. With no
+ * `tp_can_be_union`, every type parameter can be a union.
+ */
 typedef struct cap_dispatch_ops_t
 {
   cap_leaf_caps_fn leaf_caps;
@@ -1102,26 +1199,34 @@ typedef struct cap_dispatch_ops_t
   cap_memo_slot_fn memo_slot;
   cap_step_fn step_ok;
   cap_cycle_epoch_fn cycle_epoch;
+
+  // Leave out capabilities seen through `tag`. The status is
+  // CAP_DISPATCH_UNREADABLE only if that leaves none for a member.
   bool skip_unreadable;
+
+  // Whether `leaf_caps` lists every pair that a node can have. If not, an
+  // intersection with a union in it counts as having any of its pairs together,
+  // and so does the left side of an arrow.
+  bool leaf_lists_all;
   void* ctx;
 } cap_dispatch_ops_t;
 
-struct cap_dispatch_frame_t
-{
-  ast_t* ref;
-  bool hit_cycle;
-  struct cap_dispatch_frame_t* prev;
-};
+/**
+ * Evaluate the capability combinations of `type` at `pos`, inside an evaluation
+ * that is unfolding the aliases in `active`.
+ */
+cap_dispatch_status_t cap_dispatch_combos(ast_t* type, cap_dispatch_pos_t pos,
+  const cap_dispatch_ops_t* ops, cap_dispatch_frame_t* active,
+  cap_combos_t* out);
 
 /**
  * Evaluate the CAP_DISPATCH_MASK_* bitmask of possible `this` capabilities for
- * calling a `fun box` method on `recv` (`kept` is true for `.>` and `~`).
- * Sets `*out_cycle` when all paths hit an active alias cycle and `*out_empty`
- * when an intersection has no compatible capability pair.
+ * calling a `fun box` method on `recv` (`kept` is true for `.>` and `~`). The
+ * mask is CAP_DISPATCH_MASK_NONE if the status isn't CAP_DISPATCH_OK or if
+ * `recv` has no instantiation.
  */
-bool cap_dispatch_mask_eval(ast_t* recv, bool kept,
-  const cap_dispatch_ops_t* ops, cap_dispatch_frame_t* active,
-  uint8_t* out_mask, bool* out_cycle, bool* out_empty);
+cap_dispatch_status_t cap_dispatch_mask_eval(ast_t* recv, bool kept,
+  const cap_dispatch_ops_t* ops, uint8_t* out_mask);
 
 /**
  * The receiver capability that chooses which version of a method a call on

@@ -1297,8 +1297,7 @@ static bool gcap_decode_into(const void* encoded, token_id* caps,
 typedef struct guard_caps_memo_t
 {
   alias_memo_t* seen;
-  alias_memo_t* dispatch_memo[2];
-  alias_memo_t* isect_memo;
+  cap_dispatch_memo_t dispatch_memo[CAP_DISPATCH_POS_COUNT];
   astlist_t* active_aliases;
   size_t* steps;
   size_t local_steps;
@@ -1378,15 +1377,11 @@ static bool guard_dispatch_step_ok(void* ctx)
   return conj_step(g->memo->steps);
 }
 
-static alias_memo_t** guard_dispatch_memo_slot(bool kept, bool is_isect,
+static cap_dispatch_memo_t* guard_dispatch_memo_slot(cap_dispatch_pos_t pos,
   void* ctx)
 {
   guard_dispatch_ctx_t* g = (guard_dispatch_ctx_t*)ctx;
-
-  if(is_isect)
-    return &g->memo->isect_memo;
-
-  return &g->memo->dispatch_memo[kept ? 1 : 0];
+  return &g->memo->dispatch_memo[pos];
 }
 
 static size_t guard_dispatch_cycle_epoch(void* ctx)
@@ -1396,8 +1391,8 @@ static size_t guard_dispatch_cycle_epoch(void* ctx)
     CAP_CYCLE_EPOCH_NO_MEMO : g->cycle_epoch;
 }
 
-static bool guard_dispatch_leaf_caps(ast_t* node, token_id* caps,
-  token_id* ephs, int* count, void* ctx)
+static cap_dispatch_status_t guard_dispatch_leaf_caps(ast_t* node,
+  token_id* caps, token_id* ephs, int* count, void* ctx)
 {
   guard_dispatch_ctx_t* g = (guard_dispatch_ctx_t*)ctx;
   bool sub_cyc = false;
@@ -1421,7 +1416,7 @@ static bool guard_dispatch_leaf_caps(ast_t* node, token_id* caps,
       *g->min_cycle_depth = sub_tp;
   }
 
-  return ok && (*count > 0);
+  return (ok && (*count > 0)) ? CAP_DISPATCH_OK : CAP_DISPATCH_UNKNOWN;
 }
 
 // Enumerate possible (cap, eph) pairs for `type` into `caps`/`ephs`/`count`,
@@ -1481,19 +1476,16 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
         guard_dispatch_step_ok,
         guard_dispatch_cycle_epoch,
         false,
+        false,
         &dctx
       };
       uint8_t mask = CAP_DISPATCH_MASK_NONE;
-      bool cyc = false;
-      bool empty = false;
 
-      bool ok = cap_dispatch_mask_eval(recv, ast_dispatch_this_kept(type),
-        &dops, NULL, &mask, &cyc, &empty);
-
-      if(cyc)
+      if(cap_dispatch_mask_eval(recv, ast_dispatch_this_kept(type), &dops,
+        &mask) == CAP_DISPATCH_CYCLE)
         *hit_cycle = true;
 
-      if(!ok || cyc || empty || (mask == CAP_DISPATCH_MASK_NONE))
+      if(mask == CAP_DISPATCH_MASK_NONE)
         return false;
 
       if((mask & CAP_DISPATCH_MASK_REF) &&
@@ -1829,9 +1821,7 @@ static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
 {
   guard_caps_memo_t memo;
   memo.seen = NULL;
-  memo.dispatch_memo[0] = NULL;
-  memo.dispatch_memo[1] = NULL;
-  memo.isect_memo = NULL;
+  memset(memo.dispatch_memo, 0, sizeof(memo.dispatch_memo));
   memo.active_aliases = NULL;
   memo.local_steps = 0;
   memo.steps = (ctx != NULL) ? exact_capset_ctx_steps(ctx) : &memo.local_steps;
@@ -1840,9 +1830,10 @@ static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
     declared_only, min_cycle_depth, ctx, opt);
   pony_assert(memo.active_aliases == NULL);
   alias_memo_free(memo.seen);
-  alias_memo_free(memo.dispatch_memo[0]);
-  alias_memo_free(memo.dispatch_memo[1]);
-  alias_memo_free(memo.isect_memo);
+
+  for(int i = 0; i < CAP_DISPATCH_POS_COUNT; i++)
+    cap_dispatch_memo_free(&memo.dispatch_memo[i]);
+
   return ok;
 }
 

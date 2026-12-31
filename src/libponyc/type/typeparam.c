@@ -1802,8 +1802,7 @@ typedef struct tp_dispatch_ctx_t
   visited_node_t* visited;
   size_t* min_cycle_depth;
   size_t cycle_epoch;
-  alias_memo_t* dispatch_cache[2];
-  alias_memo_t* isect_cache;
+  cap_dispatch_memo_t dispatch_cache[CAP_DISPATCH_POS_COUNT];
 } tp_dispatch_ctx_t;
 
 static bool tp_dispatch_can_be_union(ast_t* tp_ref, void* raw_ctx)
@@ -1813,8 +1812,8 @@ static bool tp_dispatch_can_be_union(ast_t* tp_ref, void* raw_ctx)
   return viewpoint_typeparam_can_be_union(tp_ref, declared_only);
 }
 
-static bool tp_dispatch_leaf_caps(ast_t* node, token_id* caps, token_id* ephs,
-  int* count, void* raw_ctx)
+static cap_dispatch_status_t tp_dispatch_leaf_caps(ast_t* node, token_id* caps,
+  token_id* ephs, int* count, void* raw_ctx)
 {
   tp_dispatch_ctx_t* tctx = (tp_dispatch_ctx_t*)raw_ctx;
   capset_t cs = CAPSET_NONE;
@@ -1836,7 +1835,7 @@ static bool tp_dispatch_leaf_caps(ast_t* node, token_id* caps, token_id* ephs,
   }
 
   if(cs == CAPSET_NONE)
-    return false;
+    return CAP_DISPATCH_UNKNOWN;
 
   cap_member_t members[CAP_MEMBERS_MAX];
   int n = capset_members(cs, members);
@@ -1849,14 +1848,14 @@ static bool tp_dispatch_leaf_caps(ast_t* node, token_id* caps, token_id* ephs,
     (*count)++;
   }
 
-  return *count > 0;
+  return (*count > 0) ? CAP_DISPATCH_OK : CAP_DISPATCH_UNKNOWN;
 }
 
-static alias_memo_t** tp_dispatch_memo_slot(bool kept, bool is_isect,
+static cap_dispatch_memo_t* tp_dispatch_memo_slot(cap_dispatch_pos_t pos,
   void* raw_ctx)
 {
   tp_dispatch_ctx_t* tctx = (tp_dispatch_ctx_t*)raw_ctx;
-  return is_isect ? &tctx->isect_cache : &tctx->dispatch_cache[kept ? 1 : 0];
+  return &tctx->dispatch_cache[pos];
 }
 
 static bool tp_dispatch_can_be_tuple(ast_t* recv, void* raw_ctx)
@@ -1882,7 +1881,7 @@ static uint8_t dispatch_recv_mask_top(ast_t* dispatch_node, bool named_caps,
   ast_t* recv = ast_child(dispatch_node);
   size_t sub_cycle = SIZE_MAX;
   tp_dispatch_ctx_t tctx = {
-    named_caps, memo, visited, &sub_cycle, 0, { NULL, NULL }, NULL
+    named_caps, memo, visited, &sub_cycle, 0, {{ NULL, NULL }}
   };
   cap_dispatch_ops_t ops = {
     tp_dispatch_leaf_caps,
@@ -1893,21 +1892,18 @@ static uint8_t dispatch_recv_mask_top(ast_t* dispatch_node, bool named_caps,
     NULL,
     tp_dispatch_cycle_epoch,
     false,
+    false,
     &tctx
   };
   uint8_t dm = CAP_DISPATCH_MASK_NONE;
-  bool cyc = false;
-  bool empty = false;
-
-  bool ok = cap_dispatch_mask_eval(recv, ast_dispatch_this_kept(dispatch_node),
-    &ops, NULL, &dm, &cyc, &empty);
+  cap_dispatch_mask_eval(recv, ast_dispatch_this_kept(dispatch_node), &ops,
+    &dm);
   lower_cycle_depth(min_cycle_depth, sub_cycle);
 
-  alias_memo_free(tctx.dispatch_cache[0]);
-  alias_memo_free(tctx.dispatch_cache[1]);
-  alias_memo_free(tctx.isect_cache);
+  for(int i = 0; i < CAP_DISPATCH_POS_COUNT; i++)
+    cap_dispatch_memo_free(&tctx.dispatch_cache[i]);
 
-  return (ok && !cyc && !empty) ? dm : CAP_DISPATCH_MASK_NONE;
+  return dm;
 }
 
 static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,

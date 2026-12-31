@@ -953,8 +953,9 @@ void mark_enclosing_this(ast_t* type);
  * Returns a tuple of `type` reified with each capability that `typeparamref`
  * can have, given its constraint and each enclosing iftype. If those rule out
  * every capability, uses each one in the set. The tuple can have one element.
- * Returns NULL if `typeparamref` doesn't start from a capability set. Free
- * the returned tuple with `viewpoint_reify_free(tuple, NULL)`.
+ * Returns NULL if `typeparamref` doesn't start from a capability set, or if the
+ * instantiations can't all be found. Free the returned tuple with
+ * `viewpoint_reify_free(tuple, NULL)`.
  */
 ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt);
@@ -972,8 +973,9 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
  * a value of type X then says nothing about Y. So the two are set together only
  * if `sub` ends in Y and the other type ends in X.
  *
- * `b` and `r_b` can be NULL. Returns false if there is nothing to split. Free
- * `*r_a` and `*r_b` with `viewpoint_reify_free(*r_a, *r_b)`.
+ * `b` and `r_b` can be NULL. Returns false if there is nothing to split, or if
+ * the instantiations can't all be found. Free `*r_a` and `*r_b` with
+ * `viewpoint_reify_free(*r_a, *r_b)`.
  */
 bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
   ast_t* sub, ast_t** r_a, ast_t** r_b, pass_opt_t* opt);

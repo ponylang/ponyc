@@ -5,12 +5,15 @@
 #include <expr/call.h>
 #include <type/alias.h>
 #include <type/cap.h>
+#include <type/guard.h>
 #include <type/lookup.h>
+#include <type/typeparam.h>
 #include <type/viewpoint.h>
 
 #include <llvm-c/Core.h>
 
 #include <string>
+#include <vector>
 
 #include "util.h"
 
@@ -3791,23 +3794,6 @@ TEST_F(UnionReceiverTest, OpenArrowOverUnionAliasAndNestedArrow)
 TEST_F(UnionReceiverTest, OpenDispatchedThisCapUnits)
 {
   {
-    EXPECT_EQ(CAP_DISPATCH_MASK_REF,
-      cap_merge_this_masks(CAP_DISPATCH_MASK_REF, CAP_DISPATCH_MASK_REF));
-    EXPECT_EQ(CAP_DISPATCH_MASK_VAL,
-      cap_merge_this_masks(CAP_DISPATCH_MASK_VAL, CAP_DISPATCH_MASK_VAL));
-    EXPECT_EQ(CAP_DISPATCH_MASK_BOX,
-      cap_merge_this_masks(CAP_DISPATCH_MASK_REF, CAP_DISPATCH_MASK_VAL));
-    EXPECT_EQ(CAP_DISPATCH_MASK_BOX,
-      cap_merge_this_masks(CAP_DISPATCH_MASK_VAL, CAP_DISPATCH_MASK_REF));
-    EXPECT_EQ(CAP_DISPATCH_MASK_BOX,
-      cap_merge_this_masks(CAP_DISPATCH_MASK_REF, CAP_DISPATCH_MASK_BOX));
-    EXPECT_EQ(
-      (uint8_t)(CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_VAL |
-        CAP_DISPATCH_MASK_BOX),
-      cap_merge_this_masks(
-        (uint8_t)(CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_VAL),
-        (uint8_t)(CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_VAL)));
-
     TearDown();
     SetUp();
     const char* cap_unit =
@@ -3942,9 +3928,8 @@ TEST_F(UnionReceiverTest, OpenDispatchedThisCapUnits)
     EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(kept_trne, false));
     ast_free_unattached(kept_trne);
 
-    // Concrete intersection distributing a nested union (`isect_concrete_caps`)
-    // and order-independent `UNDEFINED` vs `OPEN` across `(open | tup)` and
-    // `(tup | open)`.
+    // Concrete intersection distributing a nested union, and order-independent
+    // `UNDEFINED` vs `OPEN` across `(open | tup)` and `(tup | open)`.
     ast_t* u_i1 = ast_from(i1_ref, TK_UNIONTYPE);
     ast_append(u_i1, ast_dup(i1_ref));
     ast_append(u_i1, ast_dup(i1_val));
@@ -4108,4 +4093,930 @@ TEST_F(UnionReceiverTest, OpenDispatchedThisCapUnits)
     ast_free_unattached(same_dt);
     ast_free_unattached(u_same);
   }
+}
+
+
+// Builds a union, an intersection or an arrow from copies of `members`.
+static ast_t* build_type(token_id id, std::initializer_list<ast_t*> members)
+{
+  ast_t* type = ast_from(*members.begin(), id);
+
+  for(ast_t* member : members)
+    ast_append(type, ast_dup(member));
+
+  return type;
+}
+
+// Builds types and frees them at the end of the test.
+class TypeBuilder
+{
+public:
+  ~TypeBuilder()
+  {
+    for(ast_t* type : types)
+      ast_free_unattached(type);
+  }
+
+  ast_t* operator()(token_id id, std::initializer_list<ast_t*> members)
+  {
+    types.push_back(build_type(id, members));
+    return types.back();
+  }
+
+private:
+  std::vector<ast_t*> types;
+};
+
+// The CAP_DISPATCH_MASK_* bits that `this` can have in a call on `recv`, or
+// CAP_DISPATCH_MASK_NONE if they can't be listed.
+static uint8_t listed_this_caps(ast_t* recv, bool kept, pass_opt_t* opt)
+{
+  ast_t* d = ast_from(recv, kept ? TK_DISPATCHTHIS_KEPT : TK_DISPATCHTHIS);
+  ast_append(d, ast_dup(recv));
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  uint8_t mask = CAP_DISPATCH_MASK_NONE;
+
+  if(viewpoint_possible_caps(d, caps, ephs, &count, opt))
+  {
+    for(int i = 0; i < count; i++)
+      mask |= cap_box_this_mask(caps[i], ephs[i], false);
+  }
+
+  ast_free_unattached(d);
+  return mask;
+}
+
+// The number of instantiations of `this(recv)->target` when `ref` is split, or
+// -1 if they can't all be found.
+static int split_count(ast_t* recv, ast_t* target, ast_t* ref, pass_opt_t* opt)
+{
+  ast_t* arrow = ast_from(recv, TK_ARROW);
+  ast_t* d = ast_from(recv, TK_DISPATCHTHIS);
+  ast_append(d, ast_dup(recv));
+  ast_append(arrow, d);
+  ast_append(arrow, ast_dup(target));
+  ast_t* r = NULL;
+  int count = -1;
+
+  if(viewpoint_reifytypeparam_pair(arrow, NULL, ref, NULL, &r, NULL, opt))
+  {
+    count = (int)ast_childcount(r);
+    viewpoint_reify_free(r, NULL);
+  }
+
+  ast_free_unattached(arrow);
+  return count;
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisProbeThatGivesUp)
+{
+  // `A` has three capabilities, and four sets of two or more of them, which
+  // makes seven instantiations. Each `(T->T)->C ref` uses up part of the limit
+  // on splitting. After the limit, tag is listed for `T->T`, although it never
+  // occurs, so the instantiations can't all be found.
+  const char* src =
+    "trait HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "class C is HasStr\n"
+    "  let _s: String ref = String\n"
+    "  new create() => None\n"
+    "  fun box str(): this->String ref => _s\n"
+    "class O\n"
+    "primitive P\n"
+    "  fun f[A: HasStr #read, T: (O iso | O box)](\n"
+    "    a: A,\n"
+    "    t: T,\n"
+    "    c: C ref,\n"
+    "    s: String ref)\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* a = type_of("a");
+  ast_t* t = type_of("t");
+  ast_t* t_t = build_type(TK_ARROW, {t, t});
+  ast_t* arm = build_type(TK_ARROW, {t_t, type_of("c")});
+
+  for(int arms = 1; arms <= 201; arms += 100)
+  {
+    ast_t* u = build_type(TK_UNIONTYPE, {a});
+
+    for(int i = 0; i < arms; i++)
+      ast_append(u, ast_dup(arm));
+
+    EXPECT_EQ((arms <= 101) ? 7 : -1, split_count(u, type_of("s"), a, &opt)) <<
+      arms;
+    ast_free_unattached(u);
+  }
+
+  ast_free_unattached(t_t);
+  ast_free_unattached(arm);
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisProbeListsTag)
+{
+  // `U` can only be a `T` that is an `O #read`, so `T` is never a tag here. But
+  // tag is listed for `T` when `T->C ref` is evaluated without `U`, so the
+  // instantiations can't all be found.
+  const char* src =
+    "trait HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "class C is HasStr\n"
+    "  let _s: String ref = String\n"
+    "  new create() => None\n"
+    "  fun box str(): this->String ref => _s\n"
+    "class O\n"
+    "primitive P\n"
+    "  fun f[A: HasStr #read, T: O #any, U: (T & O #read)](\n"
+    "    a: A,\n"
+    "    t: T,\n"
+    "    u: U,\n"
+    "    c: C ref,\n"
+    "    s: String ref)\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* a = type_of("a");
+  ast_t* t = type_of("t");
+  ast_t* u = type_of("u");
+  ast_t* t_c = build_type(TK_ARROW, {t, type_of("c")});
+  ast_t* recv = build_type(TK_UNIONTYPE, {a, t_c, u});
+  EXPECT_EQ(-1, split_count(recv, type_of("s"), a, &opt));
+  ast_free_unattached(recv);
+
+  // Without `U`, `T` can be a tag, but it can also be readable. So the
+  // instantiations can't all be found here either: with a union on the right
+  // side of the arrow, and with an arrow that is split for each capability of
+  // `T`.
+  ast_t* c_or_s = build_type(TK_UNIONTYPE, {type_of("c"), type_of("s")});
+  ast_t* t_union = build_type(TK_ARROW, {t, c_or_s});
+  recv = build_type(TK_UNIONTYPE, {a, t_union});
+  EXPECT_EQ(-1, split_count(recv, type_of("s"), a, &opt));
+  ast_free_unattached(recv);
+  ast_t* t_t = build_type(TK_ARROW, {t, t});
+  ast_t* t_t_c = build_type(TK_ARROW, {t_t, type_of("c")});
+  recv = build_type(TK_UNIONTYPE, {a, t_t_c});
+  EXPECT_EQ(-1, split_count(recv, type_of("s"), a, &opt));
+  ast_free_unattached(recv);
+
+  // A receiver that is always unreadable has no instantiation to miss.
+  ast_t* tag = ast_from(a, TK_TAG);
+  ast_t* tag_c = build_type(TK_ARROW, {tag, type_of("c")});
+  recv = build_type(TK_UNIONTYPE, {a, tag_c});
+  EXPECT_EQ(3, split_count(recv, type_of("s"), a, &opt));
+  ast_free_unattached(recv);
+
+  for(ast_t* type : {c_or_s, t_union, t_t, t_t_c, tag, tag_c, t_c})
+    ast_free_unattached(type);
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisProbeUnknownMember)
+{
+  // `A` has seven instantiations. They can only be found if the capability of
+  // `this` is known for each of them, or if it is known that there is none.
+  const char* src =
+    "trait HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "trait I\n"
+    "class C\n"
+    "class D\n"
+    "class O is I\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f[A: HasStr #read, T: (O #any & (I iso | I ref)),\n"
+    "    Y: (O #any & (I box | I tag)), Z: O #any, N: Any #read,\n"
+    "    R: O #read](\n"
+    "    a: A,\n"
+    "    t: T,\n"
+    "    y: Y,\n"
+    "    z: Z,\n"
+    "    n: N,\n"
+    "    r: R,\n"
+    "    c: C ref,\n"
+    "    c_val: C val,\n"
+    "    c_tag: C tag,\n"
+    "    c_isoe: C iso^,\n"
+    "    d_iso: D iso,\n"
+    "    tup: (C ref, D val))\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* a = type_of("a");
+  ast_t* t = type_of("t");
+  ast_t* z = type_of("z");
+  ast_t* c = type_of("c");
+  ast_t* tag = ast_from(a, TK_TAG);
+  TypeBuilder build;
+  auto count = [&](ast_t* recv) { return split_count(recv, c, a, &opt); };
+
+  // `T->Y` is always a tag if `T` is an iso, and a box or a tag if `T` is a
+  // ref. So `(T->Y)->C ref` is unreadable for iso, and unknown for ref.
+  ast_t* t_y = build(TK_ARROW, {t, type_of("y")});
+  ast_t* t_y_c = build(TK_ARROW, {t_y, c});
+  EXPECT_EQ(7, count(build(TK_UNIONTYPE, {a, t})));
+  EXPECT_EQ(-1, count(build(TK_UNIONTYPE, {a, t, t_y_c})));
+
+  // `A & D iso` is empty, but with an `iso^` member there can be a capability
+  // that satisfies all three.
+  ast_t* z_c = build(TK_ARROW, {z, type_of("c_isoe")});
+  ast_t* d_iso = type_of("d_iso");
+  EXPECT_EQ(-1, count(build(TK_ISECTTYPE, {a, z_c, d_iso})));
+  EXPECT_EQ(-1, count(build(TK_ISECTTYPE, {a, d_iso, z_c})));
+
+  // A receiver that can be a tuple.
+  EXPECT_EQ(-1, count(build(TK_UNIONTYPE, {a, type_of("n")})));
+  EXPECT_EQ(7, count(build(TK_UNIONTYPE, {a, type_of("r")})));
+
+  // These receivers have no capability for `this`, whatever `A` is. That leaves
+  // the three instantiations where `A` isn't a union.
+  ast_t* empty = build(TK_ISECTTYPE, {c, type_of("c_val")});
+  ast_t* c_tag = type_of("c_tag");
+  ast_t* c_iso = ast_dup(type_of("c_isoe"));
+  ast_setid(ast_childidx(c_iso, 4), TK_ALIASED);
+  EXPECT_EQ(3, count(build(TK_UNIONTYPE, {a, type_of("tup")})));
+  ast_t* r_tup = build(TK_ARROW, {type_of("r"), type_of("tup")});
+  EXPECT_EQ(3, count(build(TK_UNIONTYPE, {a, r_tup})));
+  EXPECT_EQ(3, count(build(TK_ISECTTYPE, {a, empty})));
+  EXPECT_EQ(3, count(build(TK_UNIONTYPE, {a, build(TK_ARROW, {c_tag, c})})));
+  EXPECT_EQ(3, count(build(TK_UNIONTYPE, {a, build(TK_ARROW, {c_iso, c})})));
+
+  // One member is always unreadable, and the other one can't be listed, because
+  // its receiver can be a tuple. The order of the two makes no difference.
+  ast_t* this_n = build(TK_DISPATCHTHIS, {type_of("n")});
+  ast_t* unknown = build(TK_ARROW, {this_n, c});
+  ast_t* always = build(TK_ARROW, {tag, c});
+  EXPECT_EQ(-1, count(build(TK_UNIONTYPE, {a, unknown})));
+  EXPECT_EQ(3, count(build(TK_UNIONTYPE, {a, always})));
+
+  for(ast_t* left : {build(TK_ISECTTYPE, {unknown, always}),
+    build(TK_ISECTTYPE, {always, unknown})})
+  {
+    ast_t* view = build(TK_ARROW, {left, c});
+    EXPECT_EQ(3, count(build(TK_UNIONTYPE, {a, view})));
+  }
+
+  ast_free_unattached(c_iso);
+  ast_free_unattached(tag);
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisSharedParameterRightOfArrow)
+{
+  // `A` is one class, so the members of `A | A->O iso` have the same capability
+  // for `this` at each capability of `A`. `N` can be a union of `I ref` and
+  // `I val`, which gives box.
+  const char* src =
+    "trait I\n"
+    "class C is I\n"
+    "  new create() => None\n"
+    "class O\n"
+    "primitive P\n"
+    "  fun f[A: (C #any & (I ref | I val)), N: (I ref | I val)](\n"
+    "    a: A,\n"
+    "    n: N,\n"
+    "    o: O iso)\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* a = type_of("a");
+  ast_t* n = type_of("n");
+  ast_t* ref = ast_from(a, TK_REF);
+
+  for(ast_t* param : {a, n})
+  {
+    ast_t* view = build_type(TK_ARROW, {param, type_of("o")});
+    ast_t* right = build_type(TK_UNIONTYPE, {param, view});
+    ast_t* recv = build_type(TK_ARROW, {ref, right});
+    uint8_t expected = CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_VAL;
+
+    if(param == n)
+      expected |= CAP_DISPATCH_MASK_BOX;
+
+    EXPECT_EQ(expected, listed_this_caps(recv, false, &opt));
+
+    for(ast_t* type : {view, right, recv})
+      ast_free_unattached(type);
+  }
+
+  ast_free_unattached(ref);
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisInConstraint)
+{
+  // The capability sets of `W` and `V` have only val in common, so only val is
+  // listed for `ref->(W & V)`. But `W` can be tag and `V` can be ref, which
+  // gives ref. Then `C ref | ref->(W & V)` is all ref, although the listed
+  // capabilities give box. So any of the listed capabilities can occur
+  // together, which gives ref, val and box.
+  const char* src =
+    "trait I\n"
+    "trait J\n"
+    "class C is (I & J)\n"
+    "  new create() => None\n"
+    "class D is (I & J)\n"
+    "primitive P\n"
+    "  fun f[W: I #share, V: I #read, X: I #any,\n"
+    "    S: (C #any & (I ref | I val | I tag)),\n"
+    "    T: (C #any & (J ref | J val | J box))](\n"
+    "    w: W,\n"
+    "    v: V,\n"
+    "    x: X,\n"
+    "    s: S,\n"
+    "    t: T,\n"
+    "    c: C ref,\n"
+    "    cv: C val,\n"
+    "    cb: C box,\n"
+    "    db: D box,\n"
+    "    dr: D ref,\n"
+    "    j: J box)\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* c = type_of("c");
+  ast_t* ref = ast_from(c, TK_REF);
+  ast_t* w_v = build_type(TK_ISECTTYPE, {type_of("w"), type_of("v")});
+  ast_t* view = build_type(TK_ARROW, {ref, w_v});
+  ast_t* c_or_view = build_type(TK_UNIONTYPE, {c, view});
+  ast_t* recv = build_type(TK_ISECTTYPE, {c_or_view, type_of("j")});
+  ast_t* def = ast_dup((ast_t*)ast_data(type_of("x")));
+  ast_t* constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, build_type(TK_DISPATCHTHIS, {recv}));
+  EXPECT_EQ(CAPSET_READ, typeparam_capset(def));
+
+  ast_t* this_recv = build_type(TK_DISPATCHTHIS, {recv});
+  ast_t* this_c = build_type(TK_ARROW, {this_recv, c});
+  constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, ast_dup(this_c));
+  capset_status_t status;
+  EXPECT_EQ(CAPSET_READ, guard_constraint_exact_capset(def, &opt, false,
+    &status));
+  EXPECT_EQ(CAPSET_DECIDED, status);
+
+  // `S` and `T` have ref and val in common, so only those are listed for
+  // `ref->(S & T)`. But if `S` is tag and `T` is box, it is box. The union next
+  // to it has to make up for that, although all its members are box.
+  ast_t* s_t = build_type(TK_ISECTTYPE, {type_of("s"), type_of("t")});
+  ast_t* view_s_t = build_type(TK_ARROW, {ref, s_t});
+  ast_t* boxes = build_type(TK_UNIONTYPE, {type_of("cb"), type_of("db")});
+  ast_t* recv_box = build_type(TK_ISECTTYPE, {boxes, view_s_t});
+  ast_t* this_box = build_type(TK_DISPATCHTHIS, {recv_box});
+  ast_t* this_box_c = build_type(TK_ARROW, {this_box, c});
+  constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, ast_dup(this_box));
+  EXPECT_EQ(CAPSET_READ, typeparam_capset(def));
+  constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, ast_dup(this_box_c));
+  EXPECT_EQ(CAPSET_READ, guard_constraint_exact_capset(def, &opt, false,
+    &status));
+
+  // The same on the right side of an arrow that has the union on its left side.
+  ast_t* refs = build_type(TK_UNIONTYPE, {c, type_of("dr")});
+  ast_t* right = build_type(TK_UNIONTYPE, {view_s_t});
+  ast_t* recv_refs = build_type(TK_ARROW, {refs, right});
+  constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, build_type(TK_DISPATCHTHIS, {recv_refs}));
+  EXPECT_EQ(CAPSET_READ, typeparam_capset(def));
+
+  // A failed evaluation also gives ref, val and box. This receiver gives only
+  // val and box, which shows that the evaluation succeeds.
+  ast_t* val_or_box = build_type(TK_UNIONTYPE, {type_of("cv"), type_of("cb")});
+  ast_t* recv_vb = build_type(TK_ISECTTYPE, {val_or_box, type_of("j")});
+  constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, build_type(TK_DISPATCHTHIS, {recv_vb}));
+  EXPECT_EQ(CAPSET_VAL | CAPSET_BOX, typeparam_capset(def));
+
+  for(ast_t* type : {ref, w_v, view, c_or_view, recv, this_recv, this_c,
+    s_t, view_s_t, boxes, recv_box, this_box, this_box_c, refs, right,
+    recv_refs, val_or_box, recv_vb, def})
+    ast_free_unattached(type);
+}
+
+// Lists the capabilities in the array of token_id that `ctx` points to, which
+// ends with TK_NONE.
+static cap_dispatch_status_t listed_leaf_caps(ast_t* node, token_id* caps,
+  token_id* ephs, int* count, void* ctx)
+{
+  (void)node;
+
+  for(const token_id* cap = (const token_id*)ctx; *cap != TK_NONE; cap++)
+  {
+    caps[*count] = *cap;
+    ephs[*count] = TK_NONE;
+    (*count)++;
+  }
+
+  return CAP_DISPATCH_OK;
+}
+
+static bool never_union(ast_t* tp_ref, void* ctx)
+{
+  (void)tp_ref;
+  (void)ctx;
+  return false;
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisViewThroughTag)
+{
+  const char* src =
+    "trait I\n"
+    "class C is I\n"
+    "  new create() => None\n"
+    "class D\n"
+    "primitive P\n"
+    "  fun f[T: (C #any & I #any), S: (C #any & (I ref | I val))](\n"
+    "    t: T,\n"
+    "    s: S,\n"
+    "    c: C ref,\n"
+    "    c_box: C box,\n"
+    "    i: I val,\n"
+    "    i_ref: I ref,\n"
+    "    d: D ref)\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* t = type_of("t");
+  ast_t* c = type_of("c");
+  ast_t* c_or_d = build_type(TK_UNIONTYPE, {c, type_of("d")});
+  ast_t* recv = build_type(TK_ARROW, {t, c_or_d});
+
+  // `T->(C ref | D ref)` is only unreadable if `T` is always a tag.
+  token_id ref_or_tag[] = {TK_REF, TK_TAG, TK_NONE};
+  token_id only_tag[] = {TK_TAG, TK_NONE};
+  cap_dispatch_ops_t ops;
+  memset(&ops, 0, sizeof(ops));
+  ops.leaf_caps = listed_leaf_caps;
+  ops.tp_can_be_union = never_union;
+  ops.leaf_lists_all = true;
+  uint8_t mask;
+
+  ops.ctx = ref_or_tag;
+  EXPECT_EQ(CAP_DISPATCH_UNKNOWN,
+    cap_dispatch_mask_eval(recv, false, &ops, &mask));
+  EXPECT_EQ(CAP_DISPATCH_MASK_NONE, mask);
+  ops.ctx = only_tag;
+  EXPECT_EQ(CAP_DISPATCH_UNREADABLE,
+    cap_dispatch_mask_eval(recv, false, &ops, &mask));
+  EXPECT_EQ(CAP_DISPATCH_MASK_NONE, mask);
+
+  ops.skip_unreadable = true;
+  EXPECT_EQ(CAP_DISPATCH_UNREADABLE,
+    cap_dispatch_mask_eval(recv, false, &ops, &mask));
+  ops.ctx = ref_or_tag;
+  EXPECT_EQ(CAP_DISPATCH_OK, cap_dispatch_mask_eval(recv, false, &ops, &mask));
+  EXPECT_EQ(CAP_DISPATCH_MASK_REF, mask);
+
+  // `T` is a tag in only one of its instantiations, so the others are listed.
+  ast_t* t_c = build_type(TK_ARROW, {t, c});
+  ast_t* this_t_c = build_type(TK_DISPATCHTHIS, {t_c});
+  ast_t* view = build_type(TK_ARROW, {this_t_c, type_of("d")});
+  ast_t* t_or_view = build_type(TK_UNIONTYPE, {t, view});
+  ast_t* this_both = build_type(TK_DISPATCHTHIS, {t_or_view});
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  EXPECT_TRUE(viewpoint_readable_caps(this_both, caps, ephs, &count, &opt));
+  EXPECT_EQ(3, count);
+
+  // `(T->C box)->D ref` is unreadable if `T` is an iso or a tag, which are the
+  // first and the last that are listed.
+  TypeBuilder build;
+  ast_t* t_box = build(TK_ARROW, {t, type_of("c_box")});
+  ast_t* view_box = build(TK_ARROW, {t_box, type_of("d")});
+  count = 0;
+  EXPECT_TRUE(viewpoint_readable_caps(build(TK_DISPATCHTHIS,
+    {build(TK_UNIONTYPE, {t, view_box})}), caps, ephs, &count, &opt));
+  EXPECT_EQ(2, count);
+
+  // `this(T->C ref)->(T->D ref)` is split as an arrow and not as a union.
+  ast_t* t_d = build(TK_ARROW, {t, type_of("d")});
+  count = 0;
+  EXPECT_TRUE(viewpoint_readable_caps(build(TK_ARROW, {this_t_c, t_d}), caps,
+    ephs, &count, &opt));
+  EXPECT_LT(0, count);
+
+  // If the capabilities of one instantiation can't be listed, none are: `S` is
+  // a ref or a val, and as a val it can't be an `I ref`.
+  ast_t* s = type_of("s");
+  ast_t* s_ref = build_type(TK_ISECTTYPE, {s, type_of("i_ref")});
+  ast_t* this_s_ref = build_type(TK_DISPATCHTHIS, {s_ref});
+  ast_t* view_ref = build_type(TK_ARROW, {this_s_ref, type_of("d")});
+  ast_t* s_or_view = build_type(TK_UNIONTYPE, {s, view_ref});
+  ast_t* this_s = build_type(TK_DISPATCHTHIS, {s_or_view});
+  count = 0;
+  EXPECT_FALSE(viewpoint_readable_caps(this_s, caps, ephs, &count, &opt));
+
+  // A type parameter without a capability has no instantiation, and neither has
+  // a type that it is part of.
+  token_id no_cap[] = {TK_NONE};
+  ops.skip_unreadable = false;
+  ops.ctx = no_cap;
+  ast_t* t_and_val = build_type(TK_ISECTTYPE, {t, type_of("i")});
+  ast_t* c_or_none = build_type(TK_UNIONTYPE, {c, t_and_val});
+
+  for(ast_t* type : {recv, t_and_val, c_or_none})
+  {
+    EXPECT_EQ(CAP_DISPATCH_OK,
+      cap_dispatch_mask_eval(type, false, &ops, &mask));
+    EXPECT_EQ(CAP_DISPATCH_MASK_NONE, mask);
+  }
+
+  for(ast_t* type : {s_ref, this_s_ref, view_ref, s_or_view, this_s, t_and_val,
+    c_or_none})
+    ast_free_unattached(type);
+
+  for(ast_t* type : {c_or_d, recv, t_c, this_t_c, view, t_or_view, this_both})
+    ast_free_unattached(type);
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisLinkedSides)
+{
+  const char* src =
+    "trait HasStr\n"
+    "  fun box str(): this->String ref\n"
+    "trait I\n"
+    "trait J\n"
+    "class C is (HasStr & I & J)\n"
+    "  new create() => None\n"
+    "  fun box str(): this->String ref => recover String end\n"
+    "class D is I\n"
+    "class O\n"
+    "type Tup is (C ref, D val)\n"
+    "primitive P\n"
+    "  fun f[A: HasStr #read, B: (A & C #read), N: Any #read,\n"
+    "    T: (O iso | O box), S: (C #any & (I ref | I val))](\n"
+    "    a: A,\n"
+    "    b: B,\n"
+    "    n: N,\n"
+    "    t: T,\n"
+    "    s: S,\n"
+    "    tup: Tup,\n"
+    "    c: C ref,\n"
+    "    c_val: C val,\n"
+    "    c_trn: C trn,\n"
+    "    d: D ref,\n"
+    "    d_trn: D trn,\n"
+    "    i_ref: I ref,\n"
+    "    i_val: I val,\n"
+    "    o: O ref,\n"
+    "    o_iso: O iso)\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* a = type_of("a");
+  ast_t* t = type_of("t");
+  ast_t* s = type_of("s");
+  ast_t* c = type_of("c");
+  ast_t* ref = ast_from(a, TK_REF);
+  TypeBuilder build;
+  auto count = [&](ast_t* recv) { return split_count(recv, c, a, &opt); };
+  auto caps = [&](ast_t* recv) { return listed_this_caps(recv, false, &opt); };
+
+  // `B` has the capability of `A`, so it is replaced together with `A`. `N` can
+  // be a tuple, so the instantiations can't all be found.
+  EXPECT_LT(0, count(build(TK_UNIONTYPE, {a, type_of("b")})));
+  EXPECT_EQ(-1, count(build(TK_UNIONTYPE, {a, type_of("b"), type_of("n")})));
+
+  // `T` has the same capability on both sides of `T->(T | O ref)`. So a box is
+  // never seen through an iso, which would give a tag.
+  ast_t* t_or_o = build(TK_UNIONTYPE, {t, type_of("o")});
+  ast_t* t_view = build(TK_ARROW, {t, t_or_o});
+  ast_t* c_or_d = build(TK_UNIONTYPE, {c, type_of("d")});
+  EXPECT_EQ(CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_BOX,
+    caps(build(TK_ARROW, {t_view, c_or_d})));
+
+  // An alternative with no capability, before and after one that has one.
+  ast_t* s_val = build(TK_ISECTTYPE, {s, type_of("i_val")});
+  ast_t* s_ref = build(TK_ISECTTYPE, {s, type_of("i_ref")});
+  ast_t* s_c = build(TK_ISECTTYPE, {s, c});
+  ast_t* s_cval = build(TK_ISECTTYPE, {s, type_of("c_val")});
+  EXPECT_EQ(CAP_DISPATCH_MASK_VAL, caps(build(TK_UNIONTYPE, {s_cval, s_val})));
+  EXPECT_EQ(CAP_DISPATCH_MASK_REF, caps(build(TK_UNIONTYPE, {s_c, s_ref})));
+
+  // Each capability of `this` is an alternative. The view is only unreadable
+  // when `this` is box.
+  ast_t* this_ = ast_from(a, TK_THISTYPE);
+  ast_t* this_iso = build(TK_ARROW, {this_, type_of("o_iso")});
+  ast_t* this_c = build(TK_ARROW, {this_, c});
+  ast_t* views = build(TK_ARROW, {this_iso, this_c});
+  EXPECT_EQ(-1, count(build(TK_ISECTTYPE, {a, views})));
+
+  // The result for `Tup` is the same each time it is used.
+  ast_t* t_tup = build(TK_ARROW, {t, type_of("tup")});
+  ast_t* t_t_tup = build(TK_ARROW, {t, t_tup});
+  EXPECT_EQ(3, count(build(TK_ISECTTYPE, {a, t_t_tup})));
+
+  // `ref->(C trn | D trn)` is trn, and consumed it is trn^.
+  ast_t* trns = build(TK_UNIONTYPE, {type_of("c_trn"), type_of("d_trn")});
+  ast_t* ref_trns = build(TK_ARROW, {ref, trns});
+  EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(ref_trns, false));
+  ASSERT_TRUE(arrow_mods_append(ref_trns, CAP_EPH_CONSUME, ref_trns));
+  EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(ref_trns, false));
+
+  ast_free_unattached(this_);
+  ast_free_unattached(ref);
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisUnionLeft)
+{
+  const char* src =
+    "trait I\n"
+    "class C is I\n"
+    "class D is I\n"
+    "class E is I\n"
+    "primitive P\n"
+    "  fun f[X: I #any, T: I #read, S: (C #any & (I val | I tag)),\n"
+    "    R: (C #any & (I ref | I val))](\n"
+    "    x: X,\n"
+    "    t: T,\n"
+    "    s: S,\n"
+    "    c: C ref,\n"
+    "    c_iso: C iso^,\n"
+    "    d: D ref,\n"
+    "    d_iso: D iso^,\n"
+    "    d_val: D val,\n"
+    "    e_val: E val,\n"
+    "    i: I box,\n"
+    "    r: R)\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* c = type_of("c");
+  ast_t* s = type_of("s");
+  TypeBuilder build;
+  ast_t* ref_val = build(TK_UNIONTYPE, {c, type_of("d_val")});
+
+  // `(C ref | D val)->C iso^` is `C val`, because a `C iso^` is one. A `D iso^`
+  // and an `E val` stay apart.
+  ast_t* iso_view = build(TK_ARROW, {ref_val, type_of("c_iso")});
+  EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(iso_view, false));
+  ast_t* iso_val = build(TK_UNIONTYPE, {type_of("d_iso"), type_of("e_val")});
+  ast_t* two_types = build(TK_ARROW, {c, iso_val});
+  EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(two_types, false));
+  ast_t* in_isect = build(TK_ISECTTYPE, {iso_val, type_of("i")});
+  EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(in_isect, false));
+
+  // In a constraint, a view of a mix is never all ref. A view through a mix
+  // counts as one through each of its members too.
+  ast_t* def = ast_dup((ast_t*)ast_data(type_of("x")));
+  ast_t* mix_view = build(TK_ARROW, {type_of("t"), ref_val});
+  ast_t* view_mix = build(TK_ARROW, {ref_val, build(TK_UNIONTYPE, {c,
+    type_of("d")})});
+  ast_t* constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, ast_dup(build(TK_DISPATCHTHIS, {mix_view})));
+  EXPECT_EQ(CAPSET_VAL | CAPSET_BOX, typeparam_capset(def));
+  constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, ast_dup(build(TK_DISPATCHTHIS, {view_mix})));
+  EXPECT_EQ(CAPSET_READ, typeparam_capset(def));
+  ast_free_unattached(def);
+
+  // An unreadable alternative is ignored if another has no capability. If `S`
+  // is a val, no member of the inner union has one.
+  ast_t* c_view = build(TK_ISECTTYPE, {build(TK_ARROW, {s, c}), c});
+  ast_t* d_view = build(TK_ISECTTYPE, {build(TK_ARROW, {s, type_of("d")}), c});
+  ast_t* inner = build(TK_DISPATCHTHIS, {build(TK_UNIONTYPE, {c_view,
+    d_view})});
+
+  // The same, but the unreadable alternative is the first: `R` as a ref.
+  ast_t* r_c = build(TK_ISECTTYPE, {type_of("r"), c});
+  ast_t* tag = ast_from(c, TK_TAG);
+  ast_t* r_c_view = build(TK_ISECTTYPE, {r_c, build(TK_ARROW, {tag, c})});
+  ast_t* inner2 = build(TK_DISPATCHTHIS, {build(TK_UNIONTYPE, {r_c,
+    r_c_view})});
+  ast_free_unattached(tag);
+
+  for(ast_t* member : {inner, inner2})
+  {
+    ast_t* recv = build(TK_DISPATCHTHIS, {build(TK_UNIONTYPE, {c, member})});
+    token_id caps[CAP_SPLIT_MAX];
+    token_id ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    ASSERT_TRUE(viewpoint_readable_caps(recv, caps, ephs, &count, &opt));
+    ASSERT_EQ(1, count);
+    EXPECT_EQ(TK_REF, caps[0]);
+  }
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisAliasInTwoPlaces)
+{
+  const char* src =
+    "trait I\n"
+    "trait J\n"
+    "class C is (I & J)\n"
+    "class D\n"
+    "type Both is (C ref | C val)\n"
+    "type Trn is C trn^\n"
+    "primitive P\n"
+    "  fun f[X: I #any](\n"
+    "    x: X,\n"
+    "    both: Both,\n"
+    "    trn': Trn,\n"
+    "    c: C ref,\n"
+    "    d: D ref,\n"
+    "    j: J box)\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* both = type_of("both");
+  ast_t* trn = type_of("trn'");
+  ast_t* d = type_of("d");
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(both));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(trn));
+
+  // As a constraint, `Both` inside an intersection can be all ref, all val or a
+  // mix. On its own it is always a mix.
+  ast_t* in_isect = build_type(TK_ISECTTYPE, {both, type_of("j")});
+  ast_t* two = build_type(TK_UNIONTYPE, {in_isect, both});
+  ast_t* def = ast_dup((ast_t*)ast_data(type_of("x")));
+  ast_t* constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, build_type(TK_DISPATCHTHIS, {in_isect}));
+  EXPECT_EQ(CAPSET_READ, typeparam_capset(def));
+  constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, build_type(TK_DISPATCHTHIS, {two}));
+  EXPECT_EQ(CAPSET_BOX, typeparam_capset(def));
+
+  ast_t* this_two = build_type(TK_DISPATCHTHIS, {two});
+  constraint = ast_childidx(def, 1);
+  ast_replace(&constraint, build_type(TK_ARROW, {this_two, type_of("c")}));
+  capset_status_t status;
+  EXPECT_EQ(CAPSET_BOX, guard_constraint_exact_capset(def, &opt, false,
+    &status));
+
+  // `trn^` gives ref for `.` and box for `.>`, also through the same alias.
+  ast_t* this_trn = build_type(TK_DISPATCHTHIS, {trn});
+  ast_t* kept_trn = build_type(TK_DISPATCHTHIS_KEPT, {trn});
+  ast_t* by_dot = build_type(TK_ARROW, {this_trn, d});
+  ast_t* by_chain = build_type(TK_ARROW, {kept_trn, d});
+  ast_t* dots = build_type(TK_UNIONTYPE, {by_dot, by_chain});
+  EXPECT_EQ(CAP_DISPATCH_MASK_REF, listed_this_caps(by_dot, false, &opt));
+  EXPECT_EQ(CAP_DISPATCH_MASK_BOX, listed_this_caps(by_chain, false, &opt));
+  EXPECT_EQ(CAP_DISPATCH_MASK_BOX, listed_this_caps(dots, false, &opt));
+
+  for(ast_t* type : {in_isect, two, def, this_two, this_trn, kept_trn, by_dot,
+    by_chain, dots})
+    ast_free_unattached(type);
+}
+
+TEST_F(UnionReceiverTest, OpenDispatchedThisCombinations)
+{
+  const char* src =
+    "interface I\n"
+    "interface J\n"
+    "class C is (I & J)\n"
+    "class D is (I & J)\n"
+    "primitive P\n"
+    "  fun f[T: I #any, V: I #read](\n"
+    "    t: T,\n"
+    "    v: V,\n"
+    "    c_ref: C ref,\n"
+    "    c_val: C val,\n"
+    "    c_tag: C tag,\n"
+    "    d_ref: D ref,\n"
+    "    d_val: D val,\n"
+    "    j_box: J box,\n"
+    "    tup: (C ref, D val))\n"
+    "  => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_compile(src, "expr"));
+  ast_t* t = type_of("t");
+  ast_t* v = type_of("v");
+  ast_t* c_ref = type_of("c_ref");
+  ast_t* c_val = type_of("c_val");
+  ast_t* c_tag = type_of("c_tag");
+  ast_t* d_ref = type_of("d_ref");
+  ast_t* d_val = type_of("d_val");
+  ast_t* j_box = type_of("j_box");
+  ast_t* tup = type_of("tup");
+  const uint8_t all = CAP_DISPATCH_MASK_REF | CAP_DISPATCH_MASK_VAL |
+    CAP_DISPATCH_MASK_BOX;
+
+  // The members of a union have their capabilities at the same time, also
+  // inside an intersection and on the left side of an arrow.
+  ast_t* ref_val = build_type(TK_UNIONTYPE, {c_ref, d_val});
+  ast_t* isect = build_type(TK_ISECTTYPE, {ref_val, j_box});
+  EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(isect, false));
+  EXPECT_EQ(CAP_DISPATCH_MASK_BOX, listed_this_caps(isect, false, &opt));
+
+  ast_t* open_isect = build_type(TK_ISECTTYPE, {ref_val, v});
+  EXPECT_EQ(DISPATCH_THIS_OPEN, cap_dispatch_this(open_isect, false));
+
+  ast_t* refs = build_type(TK_UNIONTYPE, {c_ref, d_ref});
+  ast_t* union_left = build_type(TK_ARROW, {ref_val, refs});
+  EXPECT_EQ(DISPATCH_THIS_BOX, cap_dispatch_this(union_left, false));
+  EXPECT_EQ(CAP_DISPATCH_MASK_BOX, listed_this_caps(union_left, false, &opt));
+
+  ast_t* open_refs = build_type(TK_ARROW, {v, refs});
+  EXPECT_EQ(all, listed_this_caps(open_refs, false, &opt));
+
+  // No capability satisfies `C ref & D val`.
+  ast_t* empty = build_type(TK_ISECTTYPE, {c_ref, d_val});
+  EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(empty, false));
+  ast_t* empty_open = build_type(TK_ISECTTYPE, {empty, v});
+  EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(empty_open, false));
+  ast_t* open_empty = build_type(TK_ISECTTYPE, {v, empty});
+  EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(open_empty, false));
+
+  // A union member that doesn't exist adds nothing.
+  ast_t* this_empty = build_type(TK_DISPATCHTHIS, {empty});
+  ast_t* box_empty = build_type(TK_ISECTTYPE, {j_box, this_empty});
+  ast_t* ref_or_empty = build_type(TK_UNIONTYPE, {c_ref, box_empty});
+  EXPECT_EQ(DISPATCH_THIS_REF, cap_dispatch_this(ref_or_empty, false));
+
+  // A view through `tag` is open, even if no capability satisfies its right
+  // side. A tuple on the right side makes it undefined.
+  ast_t* tag = ast_from(c_ref, TK_TAG);
+  ast_t* tag_empty = build_type(TK_ARROW, {tag, empty});
+  EXPECT_EQ(DISPATCH_THIS_OPEN, cap_dispatch_this(tag_empty, false));
+  ast_t* in_isect = build_type(TK_ISECTTYPE, {tag_empty, j_box});
+  EXPECT_EQ(DISPATCH_THIS_OPEN, cap_dispatch_this(in_isect, false));
+  ast_t* tag_tup = build_type(TK_ARROW, {tag, tup});
+  EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(tag_tup, false));
+
+  // A tuple member makes the result undefined wherever it is.
+  ast_t* or_tup = build_type(TK_UNIONTYPE, {c_ref, tup});
+  ast_t* open_tup = build_type(TK_ARROW, {t, or_tup});
+  EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(open_tup, false));
+
+  // The left side of a closed arrow can be any closed type.
+  ast_t* val_left = build_type(TK_ISECTTYPE, {c_val, j_box});
+  ast_t* closed = build_type(TK_ARROW, {val_left, c_ref});
+  EXPECT_EQ(DISPATCH_THIS_VAL, cap_dispatch_this(closed, false));
+  ast_t* closed_tag = build_type(TK_ARROW, {val_left, c_tag});
+  EXPECT_TRUE(cap_dispatch_is_all_tag(closed_tag));
+
+  // Only the unreadable half of `(C tag | D ref)->(C ref | D ref)` is left out.
+  ast_t* tag_ref = build_type(TK_UNIONTYPE, {c_tag, d_ref});
+  ast_t* half = build_type(TK_ARROW, {tag_ref, refs});
+  ast_t* this_half = build_type(TK_DISPATCHTHIS, {half});
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  EXPECT_EQ(CAP_DISPATCH_MASK_NONE, listed_this_caps(half, false, &opt));
+  ASSERT_TRUE(viewpoint_readable_caps(this_half, caps, ephs, &count, &opt));
+  ASSERT_EQ(1, count);
+  EXPECT_EQ(TK_REF, caps[0]);
+
+  // A union left side with a tag member is always unreadable, and so is the
+  // whole receiver.
+  cap_dispatch_ops_t ops;
+  memset(&ops, 0, sizeof(ops));
+  uint8_t mask;
+  EXPECT_EQ(CAP_DISPATCH_UNREADABLE,
+    cap_dispatch_mask_eval(half, false, &ops, &mask));
+
+  // An empty member adds nothing to a union. But a tuple in it makes the result
+  // undefined, and so does a tuple inside another arrow.
+  ast_t* empty_tup = build_type(TK_ISECTTYPE, {empty, tup});
+  ast_t* ref_or_empty_tup = build_type(TK_UNIONTYPE, {c_ref, empty_tup});
+  EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(ref_or_empty_tup,
+    false));
+  ast_t* arrow_tup = build_type(TK_ARROW, {t, tag_tup});
+  EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(arrow_tup, false));
+  ast_t* empty_left = build_type(TK_ARROW, {empty, c_ref});
+  EXPECT_EQ(DISPATCH_THIS_UNDEFINED, cap_dispatch_this(empty_left, false));
+
+  // `C ref & D val` is empty. With `V` as another member, the result is open,
+  // because the capability of `V` isn't known without type arguments.
+  ast_t* open_between = build_type(TK_ISECTTYPE, {c_ref, v, d_val});
+  ast_t* open_last = build_type(TK_ISECTTYPE, {c_ref, d_val, v});
+  ast_t* ref_or_open = build_type(TK_UNIONTYPE, {c_ref, open_between});
+  ast_t* ref_or_open_last = build_type(TK_UNIONTYPE, {c_ref, open_last});
+  EXPECT_EQ(DISPATCH_THIS_OPEN, cap_dispatch_this(ref_or_open, false));
+  EXPECT_EQ(DISPATCH_THIS_OPEN, cap_dispatch_this(ref_or_open_last, false));
+
+  for(ast_t* type : {empty_tup, ref_or_empty_tup, arrow_tup, empty_left,
+    open_between, open_last, ref_or_open, ref_or_open_last})
+    ast_free_unattached(type);
+
+  // Nothing is left of a union member that is only a view through `tag`.
+  ast_t* tag_ref_view = build_type(TK_ARROW, {tag, c_ref});
+  ast_t* ref_or_view = build_type(TK_UNIONTYPE, {c_ref, tag_ref_view});
+  ast_t* this_view = build_type(TK_DISPATCHTHIS, {ref_or_view});
+  count = 0;
+  EXPECT_FALSE(viewpoint_readable_caps(this_view, caps, ephs, &count, &opt));
+
+  // The left side is a union of an empty receiver and `V`. The capabilities
+  // can't be listed, because `V` can still have one.
+  ast_t* empty_or_open = build_type(TK_UNIONTYPE, {this_empty, v});
+  ast_t* nested = build_type(TK_ARROW, {empty_or_open, c_ref});
+  EXPECT_EQ(CAP_DISPATCH_MASK_NONE, listed_this_caps(nested, false, &opt));
+
+  for(ast_t* type : {tag_ref_view, ref_or_view, this_view, empty_or_open,
+    nested})
+    ast_free_unattached(type);
+
+  for(ast_t* type : {ref_val, isect, open_isect, refs, union_left, open_refs,
+    empty, empty_open, open_empty, this_empty, box_empty, ref_or_empty, tag,
+    tag_empty, in_isect, tag_tup, or_tup, open_tup, val_left, closed,
+    closed_tag, tag_ref, half, this_half})
+    ast_free_unattached(type);
 }
