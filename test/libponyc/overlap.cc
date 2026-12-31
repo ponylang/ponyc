@@ -1032,6 +1032,29 @@ TEST_F(OverlapTest, StructNosupertypeAndBareness)
   OVERLAP_BOTH(NO, "c_bare", "i_any");
 }
 
+// A type argument for a type parameter without a type in its constraint can't
+// be a bare type, but it can be a tuple with one in it.
+TEST_F(OverlapTest, BareTypeAndCapabilitySet)
+{
+  const char* src =
+    "interface Test\n"
+    "  fun z[A: #share, B: Any #share, C: (#share & Any)](a: A, b: B, c: C,\n"
+    "    bare: @{(): None}, pair: (@{(): None}, U8),\n"
+    "    nested: ((@{(): None}, U8), U8), a_pair: (A, U8))";
+
+  TEST_COMPILE(src);
+
+  OVERLAP_BOTH(NO, "a", "bare");
+  OVERLAP_BOTH(MAYBE, "a", "pair");
+  OVERLAP_BOTH(MAYBE, "a", "nested");
+  OVERLAP_BOTH(NO, "a_pair", "pair");
+  OVERLAP_BOTH(MAYBE, "a_pair", "nested");
+  OVERLAP_BOTH(NO, "b", "bare");
+  OVERLAP_BOTH(NO, "b", "pair");
+  OVERLAP_BOTH(NO, "c", "bare");
+  OVERLAP_BOTH(NO, "c", "pair");
+}
+
 // A bare type and a `Pointer` never overlap, whatever the type argument is.
 TEST_F(OverlapTest, BareTypeAndPointer)
 {

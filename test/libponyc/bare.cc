@@ -793,6 +793,37 @@ TEST_F(BareTest, IntersectUnionsWithBareTypesThatTypeArgumentsCanMakeEqual)
     "this returns ((@{(HasU8): U32} val, U8 val) | None val)");
 }
 
+// The type argument can't be the bare lambda, so only None is in both unions.
+TEST_F(BareTest, IntersectUnionsWithBareTypeAndTypeParameter)
+{
+  const char* src =
+    "trait T1[A: #share]\n"
+    "  fun f(): ((A, U8) | None)\n"
+    "trait T2\n"
+    "  fun f(): ((@{(U8): U8}, U8) | None)\n"
+    "class Gen[A: #share]\n"
+    "  fun go(k: (T1[A] & T2)) =>\n"
+    "    let r: None = k.f()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+
+  // The type argument can be (@{(U8): U8}, U8). Then a nested tuple is in both.
+  const char* nested =
+    "trait T1[A: #share]\n"
+    "  fun f(): ((A, U8) | None)\n"
+    "trait T2\n"
+    "  fun f(): (((@{(U8): U8}, U8), U8) | None)\n"
+    "class Gen[A: #share]\n"
+    "  fun go(k: (T1[A] & T2)) =>\n"
+    "    let r: None = k.f()";
+
+  TEST_ERROR_FRAME(nested, "can't use 'f' of (T1[A #share] ref & T2 ref): the "
+    "'f' methods return types that can't be combined into one type",
+    "this returns (((@{(U8): U8} val, U8 val), U8 val) | None val)");
+}
+
 
 TEST_F(BareTest, BareType_TypeArgument)
 {

@@ -798,7 +798,8 @@ static overlap_t overlap_all(overlap_t acc, overlap_t r)
 // relation is symmetric (used for cross-case fallthrough reachability): two
 // same-arity tuples are disjoint if any element pair is disjoint, and a top
 // type and a tuple are disjoint if any element can't match the top type (such
-// as a class marked \nosupertype\). Under OVERLAP_CAPTURE, `operand` and
+// as a class marked \nosupertype\), except an element for which
+// is_bare_element_in_cap_set is true. Under OVERLAP_CAPTURE, `operand` and
 // `pattern` are asymmetric (used for capture soundness): recursive calls must
 // preserve `(operand, pattern)` order, same-arity tuples give OVERLAP_MAYBE (a
 // later element must not exempt an earlier binding), and so does a top-type
@@ -941,6 +942,9 @@ static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
     for(ast_t* child = ast_child(pattern);
       (child != NULL) && (acc != OVERLAP_NO); child = ast_sibling(child))
     {
+      if(is_bare_element_in_cap_set(child, operand, opt))
+        continue;
+
       acc = overlap_all(acc, types_overlap_depth(operand, child, opt,
         depth + 1, mode));
     }
@@ -956,6 +960,9 @@ static overlap_t types_overlap_depth(ast_t* operand, ast_t* pattern,
     for(ast_t* child = ast_child(operand);
       (child != NULL) && (acc != OVERLAP_NO); child = ast_sibling(child))
     {
+      if(is_bare_element_in_cap_set(child, pattern, opt))
+        continue;
+
       acc = overlap_all(acc, types_overlap_depth(child, pattern, opt,
         depth + 1, mode));
     }

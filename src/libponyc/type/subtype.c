@@ -16089,6 +16089,11 @@ bool is_directly_bare(ast_t* type, pass_opt_t* opt)
   return type_union_member(type, opt) == UNION_MEMBER_BARE;
 }
 
+bool is_bare_element_in_cap_set(ast_t* element, ast_t* type, pass_opt_t* opt)
+{
+  return is_bare_cap_set(type) && is_directly_bare(element, opt);
+}
+
 const char* bare_lambda_method(ast_t* type, pass_opt_t* opt)
 {
   if(!is_known(type) || !is_bare(type, opt))

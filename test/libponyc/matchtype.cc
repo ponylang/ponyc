@@ -10166,6 +10166,91 @@ TEST_F(MatchTypeTest, BareLambdaRejectedAgainstAnyValInMatchType)
     is_matchtype(type_of("bare_ref_union"), type_of("any_val"), NULL, &opt));
 }
 
+TEST_F(MatchTypeTest, BareLambdaInTuplePatternForTypeParameter)
+{
+  // A tuple with a bare lambda in it can be the type argument of a type
+  // parameter that has no type in its constraint. The bare lambda itself can't
+  // be, outside of some builtin types.
+  const char* never = "this pattern can never match";
+  const char* unsafe = "this capture violates capabilities";
+
+  struct
+  {
+    const char* typeparam;
+    const char* operand;
+    const char* pattern;
+    const char* error;
+  } cases[] =
+  {
+    {"A", "A!", "(let f: F, let x: Any tag)", NULL},
+    {"A: #any", "A!", "(let f: F, let x: Any tag)", NULL},
+    {"A: #read", "A", "(let f: F, let x: Any box)", NULL},
+    {"A: #share", "A", "(let f: F, let x: U8 tag)", NULL},
+    {"A: #send", "A!", "(let f: F, let x: Any tag)", NULL},
+    {"A: #alias", "A", "(let f: F, let x: Any tag)", NULL},
+    {"A: #any*", "A!", "(let f: F, let x: Any tag)", NULL},
+    {"A: #send*", "A!", "(let f: F, let x: Any tag)", NULL},
+    {"A: #share", "A", "((let f: F, let x: U8 tag), let y: U8 tag)", NULL},
+    {"A: #share", "A", "(let f: F, let g: F)", NULL},
+    {"A: #share", "(A | None)", "(let f: F, let x: U8 tag)", NULL},
+    {"A: #share", "(A, U8)", "((let f: F, let x: U8 tag), let y: U8)", NULL},
+    {"A: #share", "A", "(let f: @{(U8): U8}, let x: U8 tag)", NULL},
+    {"A: #read", "this->A", "(let f: F, let x: C box)", NULL},
+    {"A: B, B: #share", "A", "(let f: F, let x: U8 tag)", NULL},
+
+    // The second tuple has the bare lambda, so the first one, which can't,
+    // doesn't decide it.
+    {"A: #share", "((A, U8) | (F, U8))", "(let f: F, let x: U8)", NULL},
+
+    // The other element decides it.
+    {"A: #share", "A", "(let f: F, let x: C ref)", unsafe},
+    {"A: #read", "A", "(let f: F, let x: C val)", unsafe},
+    {"A: #share", "A", "((let f: F, let x: C ref), let y: U8 tag)", unsafe},
+
+    // No type argument has a bare lambda there.
+    {"A: #share", "(A, U8)", "(let f: F, let x: U8)", never},
+    {"A: Any val", "A", "(let f: F, let x: U8)", never},
+    {"A: (#share & Any)", "A", "(let f: F, let x: U8 tag)", never},
+    {"A: Any #any", "A!", "(let f: F, let x: Any tag)", never},
+    {"A: #share", "Any val", "(let f: F, let x: U8)", never}
+  };
+
+  for(auto& c : cases)
+  {
+    for(bool is_as : {false, true})
+    {
+      std::string pattern = c.pattern;
+
+      if(is_as)
+      {
+        // Leave out each `let` and name, so that the captures become a type.
+        for(const char* capture : {"let f: ", "let g: ", "let x: ", "let y: "})
+        {
+          size_t at = pattern.find(capture);
+
+          if(at != std::string::npos)
+            pattern.erase(at, strlen(capture));
+        }
+      }
+
+      std::string src = "type F is @{(U8): U8}\nclass C\nclass K[" +
+        std::string(c.typeparam) + "]\n  fun m(v: " + c.operand + ") ? =>\n" +
+        (is_as ? ("    v as " + pattern + "\n    error\n") :
+        ("    match v\n    | " + pattern + " => None\n    else error end\n"));
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
+    }
+  }
+}
+
 TEST_F(MatchTypeTest, CanMatchCapabilitySafeTuplesAgainstEmptyInterfaces)
 {
   const char* src =
