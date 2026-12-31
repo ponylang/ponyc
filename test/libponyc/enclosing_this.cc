@@ -2252,9 +2252,6 @@ TEST_F(EnclosingThisTest, PrimitiveFunBoxIsectAliasKeepsRefThisRange)
     "((T trn ^->outer this->I1 ref)!)! and I2 val can't be members of the same "
     "intersection type: every member must have the same capability and "
     "ephemerality",
-    "((T trn ^->outer this->I1 ref)!)! and I2 val can't be members of the same "
-    "intersection type: every member must have the same capability and "
-    "ephemerality",
     NULL
   };
   DO(test_expected_errors(cap_isect_src, "verify", cap_errs));

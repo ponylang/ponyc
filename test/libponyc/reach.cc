@@ -4640,6 +4640,32 @@ TEST_F(ReachTest, UnionsOfTuplesWithUndecidedStorage)
   }
 }
 
+// The compiler copies a field initialiser into each constructor. Each
+// instantiation of the class can still have a mistake of its own in it.
+TEST_F(ReachTest, UndecidedStorageInFieldInitialiserReportedForEachType)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+    "class Box[T]\n"
+    "class C[X: Any val]\n"
+    "  let y: Any = Box[((FlipI, X) | (Flip, X))]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Any = C[U8]\n"
+    "    let b: Any = C[U16]\n";
+
+  const char* error = "can't compile this type: the compiler can't decide";
+  const char* errs[] = {error, error, NULL};
+  DO(test_expected_errors(src, "reach", errs));
+  EXPECT_TRUE(has_info("the type is ((FlipI ref, U8 val) | (Flip ref, U8 val))"));
+  DO(check_info_at(1, "the type is ((FlipI ref, U16 val) | (Flip ref, U16 val))",
+    8, 32));
+}
+
 static void test_union_storage(reach_t* reach, pass_opt_t* opt,
   token_id underlying)
 {

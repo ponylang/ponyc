@@ -1678,7 +1678,8 @@ void codegen_report_held(compile_t* c)
     compare_reports);
 
   for(size_t i = 0; i < c->held_report_count; i++)
-    errorframe_report(&c->held_reports[i].frame, c->opt->check.errors);
+    errorframe_report_distinct(&c->held_reports[i].frame,
+      c->opt->check.errors);
 
   ponyint_pool_free_size(c->held_report_alloc * sizeof(held_report_t),
     c->held_reports);

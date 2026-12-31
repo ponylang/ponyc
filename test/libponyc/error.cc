@@ -186,6 +186,45 @@ TEST(ErrorTest, AnErrorInCopiedCodeIsReportedOnceInBothModes)
   EXPECT_EQ(expect, immediate);
 }
 
+TEST(ErrorTest, ReportDistinctComparesAllLinesInCopiedCode)
+{
+  source_t* source = source_open_string("let x = 1\n");
+  source->file = "a.pony";
+  token_t* token = token_new(TK_ID);
+  token_set_pos(token, source, 1, 5);
+  ast_t* copied = ast_token(token);
+  ast_set_copy_kind(copied, COPY_SAME);
+  errors_t* errors = errors_alloc();
+
+  auto report_with = [&](const char* info)
+  {
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, copied, "one");
+    ast_error_frame(&frame, copied, "%s", info);
+    errorframe_report_distinct(&frame, errors);
+    EXPECT_EQ((errorframe_t)NULL, frame);
+  };
+
+  report_with("a");
+  report_with("b");
+  report_with("a");
+
+  errorframe_t empty = NULL;
+  errorframe_report_distinct(&empty, errors);
+
+  errormsg_t* e = errors_get_first(errors);
+  ASSERT_NE((errormsg_t*)NULL, e);
+  EXPECT_STREQ("a", e->frame->msg);
+  ASSERT_NE((errormsg_t*)NULL, e->next);
+  EXPECT_STREQ("b", e->next->frame->msg);
+  EXPECT_EQ((errormsg_t*)NULL, e->next->next);
+
+  errors_free(errors);
+  source->file = NULL;
+  ast_free(copied);
+  source_close(source);
+}
+
 TEST(ErrorTest, AnErrorInRetypedCodeWithOtherFramesIsReportedInBothModes)
 {
   source_t* source = source_open_string("let x = 1\n");

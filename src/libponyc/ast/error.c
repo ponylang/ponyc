@@ -568,6 +568,16 @@ void errorframe_report(errorframe_t* frame, errors_t* errors)
   *frame = NULL;
 }
 
+void errorframe_report_distinct(errorframe_t* frame, errors_t* errors)
+{
+  pony_assert(frame != NULL);
+
+  if((*frame != NULL) && ((*frame)->copy_kind == COPY_SAME))
+    (*frame)->copy_kind = COPY_RETYPED;
+
+  errorframe_report(frame, errors);
+}
+
 void errorframe_discard(errorframe_t* frame)
 {
   pony_assert(frame != NULL);

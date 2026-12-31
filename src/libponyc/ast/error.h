@@ -188,6 +188,11 @@ void errorframe_append(errorframe_t* first, errorframe_t* second);
 /// The frame is left empty.
 void errorframe_report(errorframe_t* frame, errors_t* errors);
 
+/// As errorframe_report, but in copied code the error is a repeat only if all its
+/// lines are the same, as for COPY_RETYPED. Use it when the first line doesn't
+/// say which type the error is about, and a later one does.
+void errorframe_report_distinct(errorframe_t* frame, errors_t* errors);
+
 /// Discard any errors in the given frame.
 /// The frame is left empty.
 void errorframe_discard(errorframe_t* frame);

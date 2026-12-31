@@ -19708,3 +19708,153 @@ TEST_F(LambdaTest, ObjectLiteralInheritingBehaviourLiftsToActor)
     }
   }
 }
+
+
+// The compiler copies the type that is written for a literal's field or a
+// capture. A mistake in that type is reported once.
+TEST_F(LambdaTest, ErrorInTypeOfLiteralFieldIsReportedOnce)
+{
+  static const char* constraint = "type argument is outside its constraint";
+  static const struct { const char* method; const char* error; size_t line; }
+    cases[] =
+  {
+    {"  fun f() => object let y: (B[String] | None) = None end\n", constraint,
+      4},
+    {"  fun f() => object var y: (B[String] | None) = None end\n", constraint,
+      4},
+    {"  fun f(a: A) => object let y: A iso = a end\n",
+      "can't apply capability 'iso' to type parameter 'A'", 4},
+    {"  fun f() => {()(y: (B[String] | None) = None): None => None}\n",
+      constraint, 4},
+    {"  fun f() => {()(_: (B[String] | None) = None): None => None}\n",
+      constraint, 4},
+    // One literal is in the other.
+    {"  fun f() =>\n"
+      "    object\n"
+      "      let o: Any = object let y: (B[String] | None) = None end\n"
+      "    end\n", constraint, 6},
+    // The literal is in a default argument.
+    {"  fun f(x: Any = object let y: (B[String] | None) = None end) => None\n",
+      constraint, 4},
+    // The iftype narrows A where the lambda is, and not in the literal's class.
+    {"  fun f(x: U8) =>\n"
+      "    match x\n"
+      "    | 1\n"
+      "    | 2 =>\n"
+      "      iftype A <: String then\n"
+      "        {()(y: (B[A] | None) = None): None => None}\n"
+      "      end\n"
+      "    end\n", constraint, 9},
+    // Something around the literal is copied too.
+    {"  let l: Any = object let y: (B[String] | None) = None end\n"
+      "  new create() => None\n"
+      "  new two() => None\n", constraint, 4},
+    {"  fun f(x: U8) =>\n"
+      "    match x\n"
+      "    | 1\n"
+      "    | 2 => object let y: (B[String] | None) = None end\n"
+      "    end\n", constraint, 7},
+    // These get one copy of the type, or stop at the first error.
+    {"  fun f() =>\n"
+      "    object\n"
+      "      let y: (B[String] | None) = None\n"
+      "      be g() => None\n"
+      "    end\n", constraint, 6},
+    {"  fun f(a: T) => object let y: T val = a end\n",
+      "can't apply a capability to a tuple type alias", 4}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "type T is (U8, U8)\n"
+      "class B[A: U8]\n"
+      "class C[A]\n" + std::string(c.method);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.error);
+    DO(check_error_line(0, c.line));
+  }
+}
+
+
+// A mistake in the type of a captured variable is reported at the variable's
+// declaration, and once more for the literal.
+TEST_F(LambdaTest, ErrorInTypeOfCapturedVariableIsReportedTwice)
+{
+  const char* src =
+    "class B[A: U8]\n"
+    "class C\n"
+    "  fun f(y: (B[String] | None)) => {(): Any => y}\n";
+  const char* error = "type argument is outside its constraint";
+
+  TEST_ERRORS_2(src, error, error);
+}
+
+
+// Each instantiation of the method can have a mistake of its own in the type of
+// the literal's field.
+TEST_F(LambdaTest, ErrorsOfInstantiationsInTypeOfLiteralFieldAreAllReported)
+{
+  const char* src =
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+    "interface val Rise1[A]\n"
+    "  fun g(): Rise1[Array[A]]\n"
+    "interface val Rise2[A]\n"
+    "  fun g(): Rise2[Array[A]]\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val]() =>\n"
+    "    object\n"
+    "      let y: (Array[((A, U8) | (B, U8))] | None) = None\n"
+    "      fun h(): U8 => 1\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Grow1[U8], Grow2[U8]]()\n"
+    "    P.f[Rise1[U8], Rise2[U8]]()\n";
+
+  const char* error = "can't compile this type: the compiler can't decide";
+  const char* errs[] = {error, error, NULL};
+  DO(test_expected_errors(src, "reach", errs));
+  DO(check_info_at(0, "the type is ((Grow1[U8 val] val, U8 val) | "
+    "(Grow2[U8 val] val, U8 val))", 12, 30));
+  DO(check_info_at(1, "the type is ((Rise1[U8 val] val, U8 val) | "
+    "(Rise2[U8 val] val, U8 val))", 12, 30));
+}
+
+
+// The same mistake at another place is another mistake.
+TEST_F(LambdaTest, ErrorsInTypesOfTwoLiteralFieldsAreBothReported)
+{
+  const char* error = "type argument is outside its constraint";
+  static const struct { const char* literal; size_t first; size_t second; }
+    cases[] =
+  {
+    {"object\n"
+      "      let y: (B[String] | None) = None\n"
+      "      let z: (B[String] | None) = None\n"
+      "    end", 6, 5},
+    {"{()(\n"
+      "      y: (B[String] | None) = None,\n"
+      "      z: (B[String] | None) = None): None => None}", 5, 6}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class B[A: U8]\n"
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    " + std::string(c.literal) + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2(src.c_str(), error, error);
+    DO(check_error_line(0, c.first));
+    DO(check_error_line(1, c.second));
+  }
+}

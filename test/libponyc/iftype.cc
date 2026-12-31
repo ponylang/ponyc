@@ -6194,8 +6194,7 @@ TEST_F(IftypeTest, TraitLiteralTextBreakingAConstraintOutsideIsRejected)
     "  new create(env: Env) =>\n"
     "    C.make(4)\n";
 
-  const char* errs[] = {"type argument is outside its constraint",
-    "type argument is outside its constraint", NULL};
+  const char* errs[] = {"type argument is outside its constraint", NULL};
   DO(test_expected_errors(src, "ir", errs));
 }
 

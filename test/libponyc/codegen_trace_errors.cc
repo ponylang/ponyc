@@ -201,6 +201,48 @@ TEST_F(CodegenTraceErrorsTest, UndecidedSubtypesReportedOnce)
   DO(check_frame_exact(0, "with this type: QQ[P1 val] box"));
 }
 
+// The class of a literal has copies of the type of its field. Each instantiation
+// of the method around it has another type to trace, with an error of its own.
+TEST_F(CodegenTraceErrorsTest, UndecidedInLiteralFieldReportedForEachType)
+{
+  std::string src =
+    "class W[X]\n"
+    "primitive P1\n"
+    "interface I\n"
+    "  fun o(): U32\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class QQ[X]\n"
+    "  fun f(): QQ[W[X]] => QQ[W[X]]\n"
+    "  fun o(): U32 => 1\n"
+    "class G[X]\n"
+    "  new create() => None\n"
+    "interface Held\n"
+    "  fun ref get(): Any tag\n"
+    "primitive Make\n"
+    "  fun apply[X: Any val](x: X): Held iso^ =>\n"
+    "    recover iso\n"
+    "      object\n"
+    "        let h: (I ref | LoopI tag | X) = QQ[P1]\n"
+    "        fun ref get(): Any tag => h\n"
+    "      end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    take(Make[U8](1))\n"
+    "    take(Make[String](\"s\"))\n"
+    "    G[Two]\n"
+    "    G[Mid]\n"
+    "    G[Three]\n"
+    "  be take(x: Held iso) => None\n" +
+    std::string(uncompared_types);
+
+  const char* errs[] = {undecided_trace_err, undecided_trace_err, NULL};
+  DO(test_expected_errors(src.c_str(), "ir", errs));
+  DO(check_frame_exact(0, "type to trace: (I ref | LoopI tag | String val)"));
+  DO(check_frame_exact(1, "type to trace: (I ref | LoopI tag | U8 val)"));
+}
+
 // GrowTwo and GrowThree grow their type arguments on each step, so the
 // compiler cannot decide whether Two and Three are related. Each union uses
 // distinct classes so errors do not cross between unions.

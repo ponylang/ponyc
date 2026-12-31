@@ -1857,6 +1857,12 @@ ast_t* ast_get_case(ast_t* ast, const char* name, strtable_t* strtab)
   return lookup_name(ast, name, strtab);
 }
 
+void ast_mark_copied(ast_t* ast, copy_kind_t copy_kind)
+{
+  if(ast_copy_kind(ast) == COPY_NONE)
+    ast_set_copy_kind(ast, copy_kind);
+}
+
 copy_kind_t ast_copy_kind(ast_t* ast)
 {
   return token_copy_kind(ast->t);
