@@ -111,29 +111,32 @@ Simple tests run within a single function. When that function exits, either
 returning or raising an error, the test is complete. This is not viable for
 tests that need to use actors.
 
-Long tests allow for delayed completion. Any test can call long_test() on its
-TestHelper to indicate that it needs to keep running. When the test is finally
-complete it calls complete() on its TestHelper.
+Call `TestHelper.long_test` in `UnitTest.apply` to let the test continue after
+`apply` returns. Pass a timeout in nanoseconds. PonyTest starts the timer
+after `apply` returns. If the timer expires before the test finishes,
+PonyTest reports a failure.
 
-The complete() function takes a Bool parameter to specify whether the test was
-a success. If any asserts fail then the test will be considered a failure
-regardless of the value of this parameter. However, complete() must still be
-called.
+Call `TestHelper.complete(true)` when the test succeeds. A failed assertion
+still fails the test. Call `TestHelper.complete(false)` to fail the test
+immediately.
 
-Since failing tests may hang, a timeout must be specified for each long test.
-When the test function exits a timer is started with the specified timeout. If
-this timer fires before complete() is called the test is marked as a failure
-and the timeout is reported.
+When a test registers properties with `for_all`, PonyTest finishes the test
+after it checks the properties. A call to `TestHelper.complete(true)` does
+not skip any of those checks. The unit test timeout covers all the properties.
+Use `PropertyHelper.complete` to finish a single async sample.
+
+If the unit test has no timeout, each property can set its own timeout with
+`PropertyHelper.long_test`. A queued property can continue in async mode.
+If it waits for an action without a timeout, PonyTest starts a timer with
+that property's `PropertyParams.timeout`.
 
 On a timeout the timed_out() function is called on the unit test object. This
 should perform whatever test specific tidy up is required to allow the program
 to exit. There is no need to call complete() if a timeout occurs, although it
 is not an error to do so.
 
-Note that the timeout is only relevant when a test hangs and would otherwise
-prevent the test program from completing. Setting a very long timeout on tests
-that should not be able to hang is perfectly acceptable and will not make the
-test take any longer if successful.
+Allow enough time for all registered properties to finish. A longer timeout
+does not delay a successful test.
 
 Timeouts should not be used as the standard method of detecting if a test has
 failed.

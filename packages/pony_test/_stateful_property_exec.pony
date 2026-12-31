@@ -230,6 +230,8 @@ class ref _StatefulPropertyExec[S, M, Cmd: Stringable val]
 
   fun ref last_sample_passed(): Bool => _pass
 
+  fun timeout(): U64 => _params.timeout
+
   fun ref has_error(): Bool => _has_error
 
   fun ref error_message(): String => _error_msg
