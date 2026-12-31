@@ -16659,7 +16659,10 @@ static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
   // The bounds of a guard can also name the root of a type parameter, so these
   // don't have the roots of the earlier method. A root that the program keeps
   // lets a comparison of two generic methods keep the bounds too
-  // (lasting_typeparam in reify.c).
+  // (lasting_typeparam in reify.c). Don't give each guard its own list. When
+  // the method isn't in a type, the overlap check gives type parameters of two
+  // lists the same keys (see the Keys comment in overlap.c), and can then stop
+  // without an answer.
   subtype_temp_typeparam_enter();
   ast_t* tps = guard_dup_rebound_typeparams(earlier_tps);
 

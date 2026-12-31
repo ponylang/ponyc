@@ -57,11 +57,12 @@ typedef enum
  * out a recursive one, at the depth limit on the check's nested steps, at a
  * work limit that a test sets, and at the work budget, which is a fixed number
  * of counted operations. It also stops when it can't key a definition, because
- * two definitions have the same key or an anonymous definition's method is no
- * longer in its type. A correct compiler gives neither of these two. The budget
- * counts the check's own work and a fixed number of operations for each part it
- * gives to the subtype check. Of the work of the subtype check, it only counts
- * that of the calls inside this one (see below).
+ * two definitions in one query have the same key or a method that a key names
+ * is no longer in its type. A correct compiler gives neither of these two.
+ *
+ * The budget counts the check's own work and a fixed number of operations for
+ * each part it gives to the subtype check. Of the work of the subtype check, it
+ * only counts that of the calls inside this one (see below).
  *
  * If the check finds no proof, it can run a second time. Outside another call,
  * the second run has a new budget. It leaves out the recursive types, those in
@@ -198,8 +199,8 @@ void overlap_set_work_limit(size_t limit);
 /**
  * Whether a run of the last could_overlap call on this thread stopped because
  * it reached the work limit, the work budget or the depth limit, or because it
- * couldn't key a definition: two definitions had the same key, or an anonymous
- * definition's method was no longer in its type. A correct compiler gives
+ * couldn't key a definition: two definitions in one query had the same key, or
+ * a method that a key names was no longer in its type. A correct compiler gives
  * neither. False when the result is OVERLAP_MAYBE, which comes from a first
  * run that none of these stopped, even if one of them stopped the second run.
  * For tests.

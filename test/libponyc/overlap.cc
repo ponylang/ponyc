@@ -6541,13 +6541,13 @@ TEST_F(OverlapTest, DeepTypeArgumentsCompareInLinearTime)
   }
 }
 
-// A correct compiler gives no two definitions one key, and keeps the method
-// that an anonymous definition was made in. If either fails, the engine
-// can't order the definitions by key, so a query stops with INDETERMINATE
-// instead of giving a result that rests on a wrong order. Here a copy of a
-// class with the class's name gives two definitions one key, and a method
-// renamed after the compiler made the lambda type in its signature leaves
-// the lambda type with no position.
+// A correct compiler never gives two definitions in one query the same key, and
+// keeps the method that an anonymous definition was made in. If either fails,
+// the engine can't order the definitions by key, so a query stops with
+// INDETERMINATE instead of giving a result that rests on a wrong order. Here a
+// copy of a class with the class's name gives two definitions one key, and a
+// method renamed after the compiler made the lambda type in its signature
+// leaves the lambda type with no position.
 TEST_F(OverlapTest, UnkeyedDefinitionsStop)
 {
   const char* src =
