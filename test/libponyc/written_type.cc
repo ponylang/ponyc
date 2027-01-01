@@ -1617,25 +1617,25 @@ TEST_F(WrittenTypeTest, LimitIsForOneType)
 TEST_F(WrittenTypeTest, LimitInACheckWhoseErrorsAreThrownAway)
 {
   // The compiler checks the parameter of the lambda first to choose the type of
-  // the lambda, and throws the errors of that check away.
+  // the lambda, and throws the errors of that check away. Big uses itself
+  // twice. Each use removes X0 and puts U8 or T before the last argument, so
+  // the uses reach 2^15 different argument lists.
   const int count = 15;
-  std::string params, args, body;
+  std::string params, args, rest;
 
   for(int i = 0; i < count; i++)
   {
     params += "X" + std::to_string(i) + ", ";
     args += "U8, ";
-    std::string use;
 
-    for(int j = 0; j < count; j++)
-      use += (i == j) ? "T, " : ("X" + std::to_string(j) + ", ");
-
-    body += " | Array[Drop[Big[" + use + "T]]]";
+    if(i > 0)
+      rest += "X" + std::to_string(i) + ", ";
   }
 
   std::string src =
     "type Drop[X] is None\n"
-    "type Big[" + params + "T] is (None | " + body.substr(3) + ")\n"
+    "type Big[" + params + "T] is (None | Array[Drop[Big[" + rest + "U8, T]]]"
+    " | Array[Drop[Big[" + rest + "T, T]]])\n"
     "class C\n"
     "  fun f() =>\n"
     "    let h: ({((None | Array[None]))} ref | {(String)} ref) =\n"

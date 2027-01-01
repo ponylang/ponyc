@@ -21783,35 +21783,47 @@ TEST_P(NoAllocTargetTest, NoAllocBareCallMeetEdgeCases)
     EXPECT_EQ(fwd_name[0], fwd_name[1]);
   }
 
-  // Union arm-count cap: meeting M1..M6 (each 3 arms: None | LAi | LBi)
-  // produces 1 + 2^6 = 65 > MEET_MAX_UNION_ARMS (64) surviving arms before
-  // reaching M7 (4 arms: None | U8 | U16 | U32), so overflow falls back to
-  // checked `Any val` (`C$m_o_v`) instead of narrowing to void `None`
-  // (`C$m_o`).
+  // Union arm-count cap: meeting M1..M3 (each 5 arms: None and 4 interfaces)
+  // produces 1 + 4^3 = 65 > MEET_MAX_UNION_ARMS (64) surviving arms before
+  // reaching M4 (None and 5 primitives), so overflow falls back to checked
+  // `Any val` (`C$m_o_v`) instead of narrowing to void `None` (`C$m_o`). The
+  // meet starts with the unions that have the fewest arms, so M4 has the most.
+  // The meet with the third union is of an intersection and an interface.
   {
     std::string src;
-    for(int i = 1; i <= 6; i++)
+    for(int i = 1; i <= 3; i++)
     {
       std::string s = std::to_string(i);
-      src += "interface val LA" + s + "\n  fun fa" + s + "(): U8\n";
-      src += "interface val LB" + s + "\n  fun fb" + s + "(): U8\n";
-      src += "trait M" + s + "\n  fun @m(): (None | LA" + s + " | LB" + s +
-        ")\n";
+      std::string arms = "None";
+      for(int k = 1; k <= 4; k++)
+      {
+        std::string name = s + "X" + std::to_string(k);
+        src += "interface val L" + name + "\n  fun f" + name + "(): U8\n";
+        arms += " | L" + name;
+      }
+      src += "trait M" + s + "\n  fun @m(): (" + arms + ")\n";
+    }
+    std::string primitives = "None";
+    for(int k = 1; k <= 5; k++)
+    {
+      std::string name = "N" + std::to_string(k);
+      src += "primitive " + name + "\n";
+      primitives += " | " + name;
     }
     src +=
-      "trait M7\n"
-      "  fun @m(): (None | U8 | U16 | U32)\n"
+      "trait M4\n"
+      "  fun @m(): (" + primitives + ")\n"
       "interface I\n"
       "  fun @m(): Any val\n"
-      "class C is (M1 & M2 & M3 & M4 & M5 & M6 & M7)\n"
+      "class C is (M1 & M2 & M3 & M4)\n"
       "  new create() => None\n"
       "  fun @m(): None => None\n"
-      "class D is (M1 & M2 & M3 & M4 & M5 & M6 & M7)\n"
+      "class D is (M1 & M2 & M3 & M4)\n"
       "  new create() => None\n"
       "  fun @m(): None => None\n"
       "primitive P\n"
-      "  fun f(x: (I & M1 & M2 & M3 & M4 & M5 & M6 & M7)): Any val =>\n"
-      "    g[(I & M1 & M2 & M3 & M4 & M5 & M6 & M7)](x)\n"
+      "  fun f(x: (I & M1 & M2 & M3 & M4)): Any val =>\n"
+      "    g[(I & M1 & M2 & M3 & M4)](x)\n"
       "  fun \\noinline\\ g[X: I ref](x: X): Any val => x.m()\n"
       "actor Main\n"
       "  new create(env: Env) =>\n"
@@ -23192,7 +23204,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
   // synthesized meet type `(U8, (One & Two))` must reach the refined type so
   // dynamic matching (`gen_box`) finds it in `reach`. Many has 256 members,
   // which is too many for the walk that narrows a call's types. So `f1` and
-  // `f2` collide on `m_2TCo_v`.
+  // `f2` collide on `m_2TCo_v`. The members are traits because a subtype check
+  // of a trait takes much less time than one of an interface.
   std::string many = "type Many is (Named0";
 
   for(int i = 1; i < 256; i++)
@@ -23201,8 +23214,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
   many += ")\n";
 
   for(int i = 0; i < 256; i++)
-    many += "interface Named" + std::to_string(i) + "\n"
-      "  fun name(): String\n";
+    many += "trait Named" + std::to_string(i) + "\n";
 
   for(const char* type : {"(T1 & T2[(U8, Two)] & Many)",
     "(T2[(U8, Two)] & T1 & Many)"})
@@ -23222,9 +23234,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "  fun @m(): (U8, One)\n"
       "interface T2[R]\n"
       "  fun @m(): R\n"
-      "class C\n"
+      "class C is Many\n"
       "  new create() => None\n"
-      "  fun name(): String => \"c\"\n"
       "  fun @m(): (U8, Both) => (1, Both)\n"
       "primitive P\n"
       "  fun f1[X: T1 ref](x: X): (U8, One) => x.m()\n"
@@ -23276,9 +23287,8 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "interface T2[R]\n"
       "  fun @m(x: U8 = 2): R\n"
       "type Members is (T1 & T2[(U8, Two)] & Many)\n"
-      "class C\n"
+      "class C is Many\n"
       "  new create() => None\n"
-      "  fun name(): String => \"c\"\n"
       "  fun @m(x: U8 = 3): (U8, Both) => (x, Both)\n"
       "primitive P\n"
       "  fun f1[X: T1 ref](x: X): (U8, One) => x.m()\n"
@@ -23320,13 +23330,11 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallAdditionalNarrowingPaths)
       "  fun @m(): (U64 | None)\n"
       "interface T2[R]\n"
       "  fun @m(): R\n"
-      "class C\n"
+      "class C is Many\n"
       "  new create() => None\n"
-      "  fun name(): String => \"c\"\n"
       "  fun @m(): " + impl_ret + " => " + impl_body + "\n"
-      "class D\n"
+      "class D is Many\n"
       "  new create() => None\n"
-      "  fun name(): String => \"d\"\n"
       "  fun @m(): " + impl_ret + " => " + impl_body + "\n"
       "primitive P\n"
       "  fun \\noinline\\ f1[X: T1 ref](x: X): (U64 | None) =>\n"
