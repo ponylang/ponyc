@@ -8,6 +8,13 @@ PONY_EXTERN_C_BEGIN
 
 LLVMValueRef gen_seq(compile_t* c, ast_t* ast);
 
+// Casts `value`, the value of `branch`, to the type of the phi that it goes to.
+// The cast can box the value, and the box has no static type. So the cast comes
+// after everything before the phi that can collect, except gengc_exit_poll,
+// which gives the box its static type.
+LLVMValueRef gen_phi_cast(compile_t* c, LLVMTypeRef phi_type, ast_t* branch,
+  LLVMValueRef value);
+
 LLVMValueRef gen_if(compile_t* c, ast_t* ast);
 
 LLVMValueRef gen_iftype(compile_t* c, ast_t* ast);

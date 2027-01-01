@@ -112,7 +112,7 @@ static void pop_frame(compile_t* c)
 {
   compile_frame_t* frame = c->frame;
   compile_locals_destroy(&frame->locals);
-  gengc_free_liveness(frame->gc_liveness);
+  gengc_free_frame(frame);
 
   c->frame = frame->prev;
   POOL_FREE(compile_frame_t, frame);
@@ -230,6 +230,16 @@ void codegen_set_runtime_attrs(compile_t* c)
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, willreturn_attr);
     // ponyint_gc_actor reads only ctx->current through its argument and writes
     // no memory.
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, argmem_read_attr);
+  }
+
+  fn = LLVMGetNamedFunction(c->module, PONY_GC_HAS_STACK_NAME);
+  if(fn != NULL)
+  {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, willreturn_attr);
+    // ponyint_gc_has_stack reads only ctx->gc_stack_limit through its argument
+    // and writes no memory.
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, argmem_read_attr);
   }
 
@@ -489,6 +499,7 @@ static void init_runtime_decls(compile_t* c)
   LLVMAddFunction(c->module, "ponyint_gc_poll", type);
   type = LLVMFunctionType(c->i1, params, 1, false);
   LLVMAddFunction(c->module, "ponyint_gc_finish", type);
+  LLVMAddFunction(c->module, PONY_GC_HAS_STACK_NAME, type);
   type = LLVMFunctionType(c->void_type, params, 2, false);
   LLVMAddFunction(c->module, "ponyint_gc_final_ready", type);
   LLVMAddFunction(c->module, "ponyint_gc_final_cancel", type);
@@ -2322,6 +2333,7 @@ void codegen_startfun(compile_t* c, LLVMValueRef fun, LLVMMetadataRef file,
 
 void codegen_finishfun(compile_t* c)
 {
+  gengc_finish(c);
   pop_frame(c);
 }
 
@@ -2406,6 +2418,15 @@ void codegen_local_lifetime_start(compile_t* c, const char* name, ast_t* decl)
     gencall_lifetime_start(c, p->alloca);
     p->alive = true;
   }
+}
+
+void codegen_local_lifetime_resume(compile_t* c, const char* name,
+  ast_t* decl)
+{
+  compile_local_t* p = find_local(c, name, decl);
+
+  if((p != NULL) && !p->no_lifetime_markers)
+    p->alive = true;
 }
 
 void codegen_local_lifetime_end(compile_t* c, const char* name, ast_t* decl)
@@ -2563,7 +2584,6 @@ void codegen_pushloop(compile_t* c, LLVMBasicBlockRef continue_target,
   frame->break_target = break_target;
   frame->break_novalue_target = break_novalue_target;
   frame->continue_target = continue_target;
-  frame->is_loop = true;
   frame->error_target = frame->prev->error_target;
   frame->di_file = frame->prev->di_file;
   frame->di_scope = frame->prev->di_scope;

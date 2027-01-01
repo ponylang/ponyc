@@ -112,6 +112,7 @@ inline bool is_non_alloc_gc_helper(const llvm::Function* callee)
   return callee->getName() == "ponyint_assert_fail" ||
     callee->getName() == "pony_ctx" ||
     callee->getName() == PONY_GC_ACTOR_NAME ||
+    callee->getName() == PONY_GC_HAS_STACK_NAME ||
     callee->hasFnAttribute(PONY_ATTR_GC_ACTOR_COPY) ||
     callee->hasFnAttribute(PONY_ATTR_PONY_CTX_COPY);
 }
@@ -931,8 +932,8 @@ inline bool remove_dead_gc_frames(llvm::Function& function)
     }
     else if(is_gc_root_borrow(*call))
     {
-      // Not every record goes through a GC frame record call (caller_frame in
-      // src/libponyc/codegen/gengc.c). The borrows in it lead to its slot.
+      // Not every record goes through a GC frame record call (add_frame_record
+      // in src/libponyc/codegen/gengc.c). The borrows in it lead to its slot.
       if(call->use_empty())
         value_worklist.push_back(call);
       for(llvm::User* user : call->users())

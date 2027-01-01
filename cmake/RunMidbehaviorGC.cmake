@@ -43,6 +43,31 @@ function(check_behavior_sweeps trace actor behaviors)
     endif()
 endfunction()
 
+# Checks that the heap is swept at most limit times during behavior, which runs
+# once.
+function(check_sweep_limit trace actor behavior limit)
+    file(STRINGS "${trace}" events REGEX
+        "\"name\":\"(actor_gc_heap_sweep|actor_behavior_run)\".*\"cat\":\"ACTOR: ${actor}\"")
+    set(active FALSE)
+    set(sweeps 0)
+    foreach(event IN LISTS events)
+        if(event MATCHES "\"ph\":\"([be])\".*\"behavior_name\":\"${actor}[.]${behavior}\"")
+            if(CMAKE_MATCH_1 STREQUAL "b")
+                set(active TRUE)
+            else()
+                break()
+            endif()
+        elseif(active AND event MATCHES
+            "\"name\":\"actor_gc_heap_sweep\".*\"ph\":\"e\"")
+            math(EXPR sweeps "${sweeps} + 1")
+        endif()
+    endforeach()
+    if(NOT active OR sweeps GREATER limit)
+        message(FATAL_ERROR
+            "Expected at most ${limit} sweeps in ${actor}.${behavior}, found ${sweeps}")
+    endif()
+endfunction()
+
 # An optional fifth argument names a variable that receives the matched
 # behavior-end events.
 function(check_behavior_ends trace actor behavior count)
@@ -395,15 +420,21 @@ foreach(mode debug release)
                 --ponytracingcategories=actor_behavior,actor_gc
             WORKING_DIRECTORY "${dir}"
             COMMAND_ERROR_IS_FATAL ANY)
-        # dispatch_with_default isn't here: it doesn't collect on a target that
-        # passes fewer than six arguments in registers.
         set(behaviors count return_nothing build after_another_call dispatch
-            inherited_with_default
+            dispatch_with_default dispatch_with_more_defaults
+            inherited_with_default apply_with_default
             return_call return_call_then_read return_loop_then_read
             return_this return_parameter keep_an_object return_none_in_turns
-            maybe_return_none maybe_return_none_deep return_this_often
+            maybe_return_none maybe_return_none_deep call_in_loop_else
+            more_arguments return_a_local pass_on_counted pass_on_matched
+            pass_on_chosen pass_on_converted pass_on_matched_bool
+            pass_on_guarded pass_on_counted_in_turns pass_on_matched_in_turns
+            return_this_in_turns return_this_often return_this_or_another
             return_pointer)
         check_behavior_sweeps("${trace}" _DeepRecursion "${behaviors}" TRUE)
+        # Each collection walks all frames of the recursion. If the next one
+        # didn't wait longer because of that, there would be hundreds.
+        check_sweep_limit("${trace}" _DeepRecursion return_this_in_turns 100)
         file(REMOVE "${trace}")
     endif()
     # Cloning an empty array copies zero elements to a null pointer.
@@ -424,5 +455,46 @@ foreach(mode debug release)
     set(fun_tag_behaviors _ref _val _box _self_ref _primitive_val
         _interface_ref _rec_ref)
     check_behavior_sweeps("${trace}" _FunTag "${fun_tag_behaviors}" TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            call-positions --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    set(call_positions _elseif _elseif_else _elseif_loop _elseif_condition
+        _iftype _with _with_loop _return _break _tuple _tuple_second _receiver
+        _receiver_object _left _right _second_argument _object_arguments _not
+        _if_condition _while_condition _while_condition_again
+        _repeat_condition _guard _guard_small_number _match_operand
+        _after_consume _loop_after_consume _unassigned _after_for _in_for
+        _after_with _after_destructure _after_array_literal
+        _after_destructuring_for _array_argument _chain _chain_value _try_body
+        _then_clause _identity _consumed_isos
+        _chain_of_an_iso _recursion_with_a_struct)
+    check_behavior_sweeps("${trace}" _CallPositions "${call_positions}" TRUE)
+    check_behavior_sweeps("${trace}" _CallPositions _untraceable_argument FALSE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            replaced-local --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    set(replaced_locals _result _assigned _branch _after _through _after_branch
+        _consumed_in_a_branch)
+    check_behavior_sweeps("${trace}" _ReplacedLocal "${replaced_locals}" TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            consumed-field --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    set(consumed_fields _field _with _with_loop _for _destructuring_for
+        _object_literal _sent_from_a_tuple)
+    check_behavior_sweeps("${trace}" _ConsumedField "${consumed_fields}" FALSE)
+    check_behavior_sweeps("${trace}" _ConsumedField "_assigned_again;_parameter"
+        TRUE)
     file(REMOVE "${trace}")
 endforeach()

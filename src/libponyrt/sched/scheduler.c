@@ -1574,10 +1574,21 @@ static void run(scheduler_t* sched)
   }
 }
 
+// A quarter of the stack that the thread has left is for recursion that
+// collects. The rest is for the ordinary calls that such a recursion makes
+// after that. A call that collects can use more of the stack than an ordinary
+// one, so a larger share would lower the number of levels that fit.
+static void set_gc_stack_limit(pony_ctx_t* ctx)
+{
+  ctx->gc_stack_limit = (uintptr_t)PONY_FRAME_ADDRESS() -
+    (ponyint_thread_stack_left() / 4);
+}
+
 static DECLARE_THREAD_FN(run_thread)
 {
   scheduler_t* sched = (scheduler_t*) arg;
   this_scheduler = sched;
+  set_gc_stack_limit(&sched->ctx);
   ponyint_cpu_affinity(sched->cpu);
   TRACING_THREAD_START(this_scheduler);
 
@@ -2106,6 +2117,7 @@ void ponyint_register_thread()
   this_scheduler->tid = ponyint_thread_self();
   this_scheduler->index = PONY_UNKNOWN_SCHEDULER_INDEX;
   this_scheduler->ctx.scheduler = this_scheduler;
+  set_gc_stack_limit(&this_scheduler->ctx);
 }
 
 void ponyint_unregister_thread()

@@ -10,6 +10,7 @@
 #include "genname.h"
 #include "gentype.h"
 #include "../pass/expr.h"
+#include "../pass/refer.h"
 #include "../pass/sugar.h"
 #include "../pkg/platformfuns.h"
 #include "../reach/reach.h"
@@ -18,8 +19,11 @@
 #include "../type/typealias.h"
 #include "ponyassert.h"
 
+// Assigns r_value to left. The result is the previous value of left if
+// result_needed is true. Otherwise the caller can only compare it with NULL and
+// GEN_NOVALUE.
 static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
-  LLVMValueRef r_value);
+  LLVMValueRef r_value, bool result_needed);
 
 static bool is_always_true(LLVMValueRef val)
 {
@@ -72,7 +76,7 @@ bool gen_binop_operands(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
       return false;
     }
 
-    r_value = gencall_arg(c, call, right, false);
+    r_value = gencall_arg(c, call, right);
 
     if((r_value == NULL) || (r_value == GEN_NOVALUE))
     {
@@ -82,7 +86,7 @@ bool gen_binop_operands(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
   }
   else
   {
-    r_value = gencall_arg(c, call, right, true);
+    r_value = gencall_arg(c, call, right);
 
     if((r_value == NULL) || (r_value == GEN_NOVALUE))
     {
@@ -121,7 +125,7 @@ static LLVMValueRef gen_bool_operand(compile_t* c, ast_t* call, ast_t* expr,
   bool is_right, ast_t* bool_type)
 {
   LLVMValueRef value = is_right ?
-    gencall_arg(c, call, expr, false) : gen_expr(c, expr);
+    gencall_arg(c, call, expr) : gen_expr(c, expr);
 
   if((value == NULL) || (value == GEN_NOVALUE))
     return value;
@@ -633,14 +637,20 @@ static LLVMValueRef make_short_circuit_i1(compile_t* c, ast_t* call,
 }
 
 static LLVMValueRef assign_local(compile_t* c, LLVMValueRef l_value,
-  LLVMValueRef r_value, ast_t* l_type, ast_t* r_type)
+  LLVMValueRef r_value, ast_t* l_type, ast_t* r_type, bool result_needed)
 {
   reach_type_t* t = reach_type(c->reach, l_type, c->opt);
   compile_type_t* c_t = (compile_type_t*)t->c_type;
+  LLVMValueRef result = GEN_NOTNEEDED;
 
-  LLVMValueRef result = LLVMBuildLoad2(c->builder,
-    LLVMGetAllocatedType(l_value), l_value, "");
-  result = gen_assign_cast(c, c_t->use_type, result, l_type);
+  // An unassigned or consumed local has no previous value to load. The verify
+  // pass rejects an assignment to one if the result is needed.
+  if(result_needed)
+  {
+    result = LLVMBuildLoad2(c->builder, LLVMGetAllocatedType(l_value), l_value,
+      "");
+    result = gen_assign_cast(c, c_t->use_type, result, l_type);
+  }
 
   // Cast the rvalue appropriately.
   r_value = gen_assign_cast(c, c_t->mem_type, r_value, r_type);
@@ -783,7 +793,8 @@ static LLVMValueRef assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
         "");
 
       // Recurse, assigning pairwise.
-      LLVMValueRef old_val = assign_rvalue(c, expr, rtype_child, rvalue_child);
+      LLVMValueRef old_val = assign_rvalue(c, expr, rtype_child, rvalue_child,
+        result_type != NULL);
 
       if((old_val == NULL) || (old_val == GEN_NOVALUE))
         return old_val;
@@ -814,7 +825,7 @@ static LLVMValueRef assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
 }
 
 static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
-  LLVMValueRef r_value)
+  LLVMValueRef r_value, bool result_needed)
 {
   deferred_reification_t* reify = c->frame->reify;
 
@@ -827,7 +838,7 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
         pony_assert(ast_childcount(left) == 1);
         left = ast_child(left);
       }
-      return assign_rvalue(c, left, r_type, r_value);
+      return assign_rvalue(c, left, r_type, r_value, result_needed);
 
     case TK_VAR:
     case TK_LET:
@@ -836,12 +847,12 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
       if(gen_localdecl(c, left) == NULL)
         return NULL;
 
-      return assign_rvalue(c, ast_child(left), r_type, r_value);
+      return assign_rvalue(c, ast_child(left), r_type, r_value, result_needed);
     }
 
     case TK_MATCH_CAPTURE:
       // The alloca has already been generated.
-      return assign_rvalue(c, ast_child(left), r_type, r_value);
+      return assign_rvalue(c, ast_child(left), r_type, r_value, result_needed);
 
     case TK_FVARREF:
     case TK_FLETREF:
@@ -901,16 +912,24 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
 
     case TK_VARREF:
     {
-      // The result is the previous value of the local.
       const char* name = ast_name(ast_child(left));
       ast_t* decl = (ast_t*)ast_data(left);
-      codegen_local_lifetime_start(c, name, decl);
+
+      // A start would end the previous value, which the result still needs. The
+      // local can be marked as not alive here only because of a `consume` on
+      // another path.
+      if(result_needed)
+        codegen_local_lifetime_resume(c, name, decl);
+      else
+        codegen_local_lifetime_start(c, name, decl);
+
       LLVMValueRef l_value = codegen_getlocal(c, name, decl);
       pony_assert(l_value != NULL);
 
       ast_t* l_type = deferred_reify(reify, ast_type(left), c->opt);
 
-      LLVMValueRef ret = assign_local(c, l_value, r_value, l_type, r_type);
+      LLVMValueRef ret = assign_local(c, l_value, r_value, l_type, r_type,
+        result_needed);
 
       ast_free_unattached(l_type);
       return ret;
@@ -931,7 +950,7 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
     {
       LLVMTypeRef result_type = NULL;
 
-      if(!tuple_lhs_has_non_readable(left))
+      if(result_needed && !tuple_lhs_has_non_readable(left))
       {
         ast_t* left_type = deferred_reify(reify, ast_type(left), c->opt);
 
@@ -1112,7 +1131,8 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
 
       ast_t* l_type = deferred_reify(reify, ast_type(ast_parent(left)), c->opt);
 
-      LLVMValueRef ret = assign_local(c, l_value, r_value, l_type, r_type);
+      LLVMValueRef ret = assign_local(c, l_value, r_value, l_type, r_type,
+        result_needed);
 
       ast_free_unattached(l_type);
       return ret;
@@ -2460,29 +2480,40 @@ LLVMValueRef gen_gt(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
     LLVMRealOGT, LLVMIntSGT, LLVMIntUGT, safe);
 }
 
-LLVMValueRef gen_assign(compile_t* c, ast_t* ast)
+static LLVMValueRef assign_expr(compile_t* c, ast_t* ast)
 {
   // Must generate the right hand side before the left hand side.
   AST_GET_CHILDREN(ast, left, right);
   LLVMValueRef r_value = gen_expr(c, right);
 
-  if(r_value == NULL)
-    return NULL;
-
-  if(r_value == GEN_NOVALUE)
-    return GEN_NOVALUE;
+  if((r_value == NULL) || (r_value == GEN_NOVALUE))
+    return r_value;
 
   codegen_debugloc(c, ast);
   ast_t* type = deferred_reify(c->frame->reify, ast_type(right), c->opt);
-  LLVMValueRef result = assign_rvalue(c, left, type, r_value);
+  bool result_needed = is_result_needed(ast, c->opt);
+  LLVMValueRef result = assign_rvalue(c, left, type, r_value, result_needed);
   ast_free_unattached(type);
 
   // The result is the old value, which can have other capabilities than the
   // target.
-  if(is_result_needed(ast, c->opt))
+  if(result_needed)
     result = gen_expr_cast(c, ast, result, ast_type(left));
 
   codegen_debugloc(c, NULL);
+  return result;
+}
+
+LLVMValueRef gen_assign(compile_t* c, ast_t* ast)
+{
+  compile_frame_t* f = c->frame->function;
+  bool field_consumed = f->gc_field_consumed;
+  LLVMValueRef result = assign_expr(c, ast);
+
+  // An assignment that can't pair with the consume of a field leaves the field
+  // consumed.
+  if(refer_can_pair_field_consume(c->opt, ast))
+    f->gc_field_consumed = field_consumed;
   return result;
 }
 
@@ -2494,5 +2525,5 @@ LLVMValueRef gen_assign_value(compile_t* c, ast_t* left, LLVMValueRef right,
   if(right == NULL)
     return NULL;
 
-  return assign_rvalue(c, left, right_type, right);
+  return assign_rvalue(c, left, right_type, right, false);
 }

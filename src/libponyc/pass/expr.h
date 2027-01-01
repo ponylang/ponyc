@@ -40,7 +40,7 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt);
  * branches, case bodies, loop bodies and else clauses, try bodies and else
  * clauses, with bodies, recover bodies and tuple elements.
  */
-bool is_method_result(typecheck_t* t, ast_t* ast);
+bool is_method_result(ast_t* method_body, ast_t* ast);
 
 bool is_typecheck_error(ast_t* type);
 

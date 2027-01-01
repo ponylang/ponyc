@@ -20,6 +20,9 @@
 #if defined(PLATFORM_IS_FREEBSD) || defined(PLATFORM_IS_DRAGONFLY) || defined(PLATFORM_IS_OPENBSD)
 #include <pthread_np.h>
 #endif
+#if defined(PLATFORM_IS_EMSCRIPTEN)
+#include <emscripten/stack.h>
+#endif
 #if defined(PLATFORM_IS_FREEBSD)
 #include <sys/cpuset.h>
 typedef cpuset_t cpu_set_t;
@@ -29,6 +32,8 @@ typedef cpuset_t cpu_set_t;
 
 #include <dlfcn.h>
 #include <stdio.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 struct bitmask
 {
@@ -391,6 +396,62 @@ pony_thread_id_t ponyint_thread_self()
 #else
   return pthread_self();
 #endif
+}
+
+// The lowest address in the calling thread's stack, or 0 if that isn't known.
+static uintptr_t lowest_stack_address()
+{
+#if defined(PLATFORM_IS_WINDOWS)
+  ULONG_PTR low;
+  ULONG_PTR high;
+  GetCurrentThreadStackLimits(&low, &high);
+  return (uintptr_t)low;
+#elif defined(PLATFORM_IS_MACOSX)
+  pthread_t self = pthread_self();
+  return (uintptr_t)pthread_get_stackaddr_np(self) -
+    pthread_get_stacksize_np(self);
+#elif defined(PLATFORM_IS_EMSCRIPTEN)
+  return emscripten_stack_get_end();
+#elif defined(PLATFORM_IS_OPENBSD)
+  // ss_sp is the highest address.
+  stack_t stack;
+  if(pthread_stackseg_np(pthread_self(), &stack) != 0)
+    return 0;
+  return (uintptr_t)stack.ss_sp - stack.ss_size;
+#else
+  pthread_attr_t attr;
+#  if defined(PLATFORM_IS_LINUX)
+  if(pthread_getattr_np(pthread_self(), &attr) != 0)
+    return 0;
+  bool known = true;
+#  else
+  if(pthread_attr_init(&attr) != 0)
+    return 0;
+  bool known = pthread_attr_get_np(pthread_self(), &attr) == 0;
+#  endif
+  void* low;
+  size_t size;
+  known = known && (pthread_attr_getstack(&attr, &low, &size) == 0);
+  pthread_attr_destroy(&attr);
+#  if defined(PLATFORM_IS_LINUX) && !defined(__GLIBC__)
+  // For the main thread, musl gives the size that the stack has grown to so
+  // far.
+  struct rlimit limit;
+  if(known && (syscall(SYS_gettid) == getpid()) &&
+    (getrlimit(RLIMIT_STACK, &limit) == 0) &&
+    (limit.rlim_cur != RLIM_INFINITY) && (limit.rlim_cur > size) &&
+    (limit.rlim_cur < (uintptr_t)low + size))
+    low = (void*)((uintptr_t)low + size - (uintptr_t)limit.rlim_cur);
+#  endif
+  return known ? (uintptr_t)low : 0;
+#endif
+}
+
+size_t ponyint_thread_stack_left()
+{
+  uintptr_t low = lowest_stack_address();
+  uintptr_t here = (uintptr_t)PONY_FRAME_ADDRESS();
+  return ((low != 0) && (low < here)) ? (size_t)(here - low) : 0;
 }
 
 #ifdef PLATFORM_IS_ARM32

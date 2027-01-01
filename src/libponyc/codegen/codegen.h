@@ -147,23 +147,28 @@ typedef struct compile_frame_t
   LLVMMetadataRef di_file;
   LLVMMetadataRef di_scope;
   struct compile_frame_t* function;
-  // True when this function may poll for garbage collection and make
-  // collecting calls.
-  bool gc_may_collect;
   LLVMValueRef gc_actor;
   LLVMValueRef gc_parent;
-  ast_t* gc_receiver;
-  struct gc_liveness_t* gc_liveness;
+  // Facts about the method's AST that gengc.c uses. NULL until it is needed.
+  struct gc_method_facts_t* gc_facts;
+  // The static types of the function's values, and the places where the
+  // collector can run. NULL if the function can't collect, and in a collecting
+  // dispatch, which gives its polls their roots itself.
+  struct gcroots_t* gc_roots;
+  struct gc_site_t* gc_sites;
+  // The code being generated runs after a `consume` of a field and before the
+  // assignment that stores the field's next value. Until then, the field holds
+  // an object that another actor may own. The verify pass rejects an error, a
+  // `return`, a `break` or a `continue` that leaves the assignment before that
+  // store.
+  bool gc_field_consumed;
   // The method whose body this function frame generates, if any.
   reach_method_t* reach_method;
-  // This is the frame of a loop's condition and body.
-  bool is_loop;
-  // The loop of this frame polls. Only set while its body is generated.
+  // This is the frame of a loop for which gengc_poll returned true. Only set
+  // while the body is generated.
   bool gc_loop_poll;
   // This is a collecting copy of a recursive method.
   bool gc_recursive_copy;
-  // The entry poll of this collecting copy couldn't trace its roots.
-  bool gc_entry_declined;
   // The last collecting call after which this copy needs neither its own frame
   // nor a poll. gc_tail_result is its result. gc_tail_dispatch is true if it
   // goes to a collecting dispatch.
@@ -183,12 +188,6 @@ typedef struct compile_frame_t
 
   struct compile_frame_t* prev;
 } compile_frame_t;
-
-typedef struct gc_argument_t
-{
-  ast_t* expression;
-  struct gc_argument_t* previous;
-} gc_argument_t;
 
 typedef enum
 {
@@ -219,7 +218,6 @@ typedef struct held_report_t
 typedef struct compile_t
 {
   pass_opt_t* opt;
-  gc_argument_t* gc_arguments;
   struct compile_method_t* gc_pending;
   reach_t* reach;
   genned_strings_t strings;
@@ -544,6 +542,13 @@ void codegen_popscope(compile_t* c);
  * decl with the same rules as codegen_getlocal.
  */
 void codegen_local_lifetime_start(compile_t* c, const char* name, ast_t* decl);
+
+/** Mark the visible local named name that decl declared as alive without
+ * emitting a lifetime start intrinsic, which would end the value it holds.
+ * Matches decl with the same rules as codegen_getlocal.
+ */
+void codegen_local_lifetime_resume(compile_t* c, const char* name,
+  ast_t* decl);
 
 /** Mark the visible local named name that decl declared as no longer alive and
  * emit a lifetime end intrinsic if it was alive. Matches decl with the same

@@ -31,6 +31,10 @@
 // (ponyint_gc_actor in src/libponyrt/gc/marklocal.c).
 #define PONY_GC_ACTOR_NAME "ponyint_gc_actor"
 
+// Returns whether a recursive call can still collect
+// (ponyint_gc_has_stack in src/libponyrt/gc/marklocal.c).
+#define PONY_GC_HAS_STACK_NAME "ponyint_gc_has_stack"
+
 // Switches ctx->current to another actor (ponyint_become in
 // src/libponyrt/actor/actor.c).
 #define PONY_BECOME_NAME "ponyint_become"

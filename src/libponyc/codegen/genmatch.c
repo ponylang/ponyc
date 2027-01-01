@@ -1843,16 +1843,13 @@ static bool case_body(compile_t* c, ast_t* match, bool polls_branches,
   bool needed = is_result_needed(body, c->opt);
   if(needed)
   {
-    ast_t* body_type = deferred_reify(c->frame->reify, ast_type(body), c->opt);
-    body_value = gen_assign_cast(c, phi_type, body_value, body_type);
-    ast_free_unattached(body_type);
-
+    body_value = gen_phi_cast(c, phi_type, body, body_value);
     if(body_value == NULL)
       return false;
   }
 
   if(polls_branches)
-    gengc_exit_poll(c, body_value, body, ast_type(match));
+    body_value = gengc_exit_poll(c, body_value, body, ast_type(match));
 
   if(needed)
   {
@@ -2099,6 +2096,9 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     {
       ast_free_unattached(checked_type);
       checked_type = narrow;
+      match_value = gengc_reified_value(c, match_value, checked_type);
+    } else {
+      match_value = gengc_value(c, match_value, inner);
     }
   } else {
     match_value = gen_expr(c, match_expr);

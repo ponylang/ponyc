@@ -1,4 +1,5 @@
 #include "gentagged.h"
+#include "gengc.h"
 #include "gendesc.h"
 #include "gentype.h"
 #include "../../common/object_tag.h"
@@ -173,6 +174,7 @@ static LLVMValueRef gentagged_fetch_desc(compile_t* c, LLVMValueRef tagged,
 
   LLVMPositionBuilderAtEnd(c->builder, merge_block);
   LLVMValueRef phi = LLVMBuildPhi(c->builder, c->ptr, "");
+  gengc_not_root(c, phi);
 
   reach_type_t* sub;
   size_t i = HASHMAP_BEGIN;
@@ -216,6 +218,7 @@ static LLVMValueRef gentagged_fetch_desc_all(compile_t* c, LLVMValueRef tagged)
 
   LLVMPositionBuilderAtEnd(c->builder, merge_block);
   LLVMValueRef phi = LLVMBuildPhi(c->builder, c->ptr, "");
+  gengc_not_root(c, phi);
 
   reach_type_t* sub;
   size_t i = HASHMAP_BEGIN;
@@ -282,6 +285,7 @@ LLVMValueRef gentagged_fetch_desc_or_heap(compile_t* c, LLVMValueRef value,
   LLVMMoveBasicBlockAfter(merge_block, heap_from);
   LLVMPositionBuilderAtEnd(c->builder, merge_block);
   LLVMValueRef phi = LLVMBuildPhi(c->builder, c->ptr, "");
+  gengc_not_root(c, phi);
   LLVMValueRef descs[2] = {tagged_desc, heap_desc};
   LLVMBasicBlockRef blocks[2] = {tagged_from, heap_from};
   LLVMAddIncoming(phi, descs, blocks, 2);
@@ -322,6 +326,7 @@ LLVMValueRef gentagged_fetch_desc_or_heap_all(compile_t* c,
   LLVMMoveBasicBlockAfter(merge_block, heap_from);
   LLVMPositionBuilderAtEnd(c->builder, merge_block);
   LLVMValueRef phi = LLVMBuildPhi(c->builder, c->ptr, "");
+  gengc_not_root(c, phi);
   LLVMValueRef descs[2] = {tagged_desc, heap_desc};
   LLVMBasicBlockRef blocks[2] = {tagged_from, heap_from};
   LLVMAddIncoming(phi, descs, blocks, 2);

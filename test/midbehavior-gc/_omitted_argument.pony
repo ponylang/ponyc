@@ -14,9 +14,7 @@ actor \nodoc\ _OmittedArgument
     // Which method runs is known only when the program runs, and that method
     // has the default argument for `step`. Each one allocates far past the
     // collection threshold, and nothing else in this behavior allocates, so the
-    // methods have to collect while they run. Each call is a statement of its
-    // own, because a call that is a part of a larger expression doesn't
-    // collect.
+    // methods have to collect while they run.
     let first = _first.count(_kept, n)
     let second = _second.count(_kept, n)
     if (first + second) != 0 then @pony_exitcode(143) end

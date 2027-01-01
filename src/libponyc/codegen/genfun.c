@@ -671,13 +671,9 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
   bool collecting = func == c_m->gc_func;
   if(collecting)
   {
-    c->frame->gc_may_collect = true;
     c->frame->gc_parent = LLVMGetParam(func, LLVMCountParams(func) - 1);
-    if(t->underlying != TK_ACTOR)
-      c->frame->gc_receiver = replace_cap_and_ephemeral(t->ast, m->cap,
-        TK_NONE);
-
-    gengc_start_copy(c, m, body);
+    gengc_start_function(c, t, m);
+    gengc_start_copy(c, m);
   }
 
   bool finaliser = c_m->func == c_t->final_fn;
@@ -714,7 +710,7 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
         if(ret == NULL)
           return false;
 
-        gengc_exit_poll(c, ret, body, NULL);
+        ret = gengc_exit_poll(c, ret, body, NULL);
         codegen_scope_lifetime_end(c);
         codegen_debugloc(c, ast_childlast(body));
 
@@ -748,7 +744,7 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
 
         ast_free_unattached(body_type);
 
-        gengc_exit_poll(c, ret, body, NULL);
+        ret = gengc_exit_poll(c, ret, body, NULL);
         codegen_scope_lifetime_end(c);
         codegen_debugloc(c, ast_childlast(body));
 
@@ -762,7 +758,6 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
     codegen_debugloc(c, NULL);
   }
 
-  ast_free_unattached(c->frame->gc_receiver);
   codegen_finishfun(c);
 
   return true;
@@ -854,7 +849,7 @@ static bool genfun_be(compile_t* c, reach_type_t* t, reach_method_t* m)
     false);
   c->frame->reach_method = m;
   name_params(c, t, m, c_m->func_handler);
-  c->frame->gc_may_collect = true;
+  gengc_start_function(c, t, m);
 
   LLVMValueRef value = gen_method_body(c, m);
 
@@ -995,7 +990,7 @@ static bool genfun_newbe(compile_t* c, reach_type_t* t, reach_method_t* m)
   c->frame->reach_method = m;
   name_params(c, t, m, c_m->func_handler);
   if(t->field_count == 0)
-    c->frame->gc_may_collect = true;
+    gengc_start_function(c, t, m);
 
   LLVMValueRef value = gen_method_body(c, m);
 

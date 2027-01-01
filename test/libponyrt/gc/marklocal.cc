@@ -6,6 +6,7 @@
 #include <mem/heap.h>
 #include <mem/pagemap.h>
 #include <sched/scheduler.h>
+#include <threads.h>
 
 #include <cerrno>
 #include <cstdlib>
@@ -15,6 +16,9 @@
 
 #include "test_type.h"
 #include "test_sections.h"
+#ifdef PLATFORM_IS_LINUX
+#  include <sys/resource.h>
+#endif
 #ifdef PLATFORM_IS_WINDOWS
 #  include <windows.h>
 #endif
@@ -218,6 +222,60 @@ TEST_F(LocalGc, TracesReachableForeignMutableObjectsToOwnedChildren)
   EXPECT_EQ(live, actor.heap.used);
   EXPECT_EQ(dead, node());
   ponyint_heap_destroy(&other.heap);
+}
+
+static void trace_no_roots(pony_ctx_t*, void*)
+{
+}
+
+// A collection walks all frames, so the actor allocates more before the next
+// one if there are many.
+TEST_F(LocalGc, CountsTheFramesThatItWalkedInTheNextThreshold)
+{
+  size_t thresholds[3];
+  for(size_t i = 0; i < 3; i++)
+  {
+    gc_frame_t frames[1000] = {};
+    size_t count = i * 500;
+    for(size_t j = 0; j < count; j++)
+    {
+      frames[j].trace = trace_no_roots;
+      frames[j].parent = (j + 1 < count) ? &frames[j + 1] : nullptr;
+    }
+    node();
+    actor.heap.next_gc = 0;
+    pony_ctx_t* marking = ponyint_gc_poll(ctx,
+      (count > 0) ? &frames[0] : nullptr, ponyint_gc_actor(ctx));
+    ASSERT_NE(nullptr, marking);
+    ASSERT_TRUE(ponyint_gc_finish(marking));
+    EXPECT_EQ(0u, actor.heap.used);
+    thresholds[i] = actor.heap.next_gc;
+  }
+  EXPECT_LT(thresholds[0], thresholds[1]);
+  EXPECT_EQ(thresholds[1] - thresholds[0], thresholds[2] - thresholds[1]);
+}
+
+// The check that a collecting copy makes before it recurses.
+TEST_F(LocalGc, HasStackUntilTheLimit)
+{
+  uintptr_t limit = ctx->gc_stack_limit;
+  // The limit leaves most of the stack for calls that don't collect.
+  size_t left = ponyint_thread_stack_left();
+  EXPECT_LT(0u, left);
+#ifdef PLATFORM_IS_LINUX
+  // This is the main thread. Its stack can grow up to RLIMIT_STACK.
+  struct rlimit stack;
+  ASSERT_EQ(0, getrlimit(RLIMIT_STACK, &stack));
+  if(stack.rlim_cur != RLIM_INFINITY)
+    EXPECT_LT(stack.rlim_cur / 2, left);
+#endif
+  uintptr_t here = (uintptr_t)PONY_FRAME_ADDRESS();
+  EXPECT_LT(limit, here);
+  EXPECT_LT(here - limit, left / 2);
+  EXPECT_TRUE(ponyint_gc_has_stack(ctx));
+  ctx->gc_stack_limit = here;
+  EXPECT_FALSE(ponyint_gc_has_stack(ctx));
+  ctx->gc_stack_limit = limit;
 }
 
 static size_t counted_traces = 0;

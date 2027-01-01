@@ -34,6 +34,7 @@
 
 #include <llvm/IR/GlobalAlias.h>
 #include <llvm/IR/InlineAsm.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstrTypes.h>
@@ -228,15 +229,43 @@ protected:
     return false;
   }
 
+  // The blocks of a collecting copy that only run after it makes an ordinary
+  // recursive call because not enough of the stack is left.
+  static std::set<llvm::BasicBlock*> ordinary_recursion_blocks(
+    llvm::Function& fn)
+  {
+    std::set<llvm::BasicBlock*> blocks;
+    llvm::DominatorTree dominators(fn);
+    for(auto& block : fn)
+    {
+      auto* branch = llvm::dyn_cast<llvm::CondBrInst>(block.getTerminator());
+      if(branch == nullptr)
+        continue;
+      auto* check = llvm::dyn_cast<llvm::CallInst>(branch->getCondition());
+      if(check == nullptr || check->getCalledFunction() == nullptr ||
+        check->getCalledFunction()->getName() != "ponyint_gc_has_stack")
+        continue;
+      for(auto& other : fn)
+        if(dominators.dominates(branch->getSuccessor(1), &other))
+          blocks.insert(&other);
+    }
+    return blocks;
+  }
+
+  // Leaves out the polls after ordinary recursive calls in a collecting copy.
   size_t polls_in(const char* part, const char* suffix)
   {
     EXPECT_FALSE(functions_named(part, "").empty()) << "no " << part;
     size_t count = 0;
     for(auto* fn : functions_named(part, suffix))
+    {
+      auto ordinary = ordinary_recursion_blocks(*fn);
       for(auto& block : *fn)
-        for(auto& inst : block)
-          if(is_poll(inst))
-            count++;
+        if(ordinary.count(&block) == 0)
+          for(auto& inst : block)
+            if(is_poll(inst))
+              count++;
+    }
     return count;
   }
 
@@ -302,25 +331,123 @@ protected:
     return found;
   }
 
-  // Calls to a root-tracing helper, in the method's only collecting copy, that
-  // pass a value loaded from a returned-value slot.
-  size_t rooted_result_polls(const char* method)
+  // The number of roots that the polls of the method's only collecting copy
+  // pass to a root-tracing helper. It leaves out the poll at its entry and
+  // those after ordinary recursive calls.
+  //
+  // If slot isn't NULL, each root has to come from a stack slot whose name
+  // starts with it.
+  size_t roots_of_result_polls(const char* method, const char* slot = nullptr)
   {
     auto copies = functions_named(method, ".gc");
     if(copies.size() != 1)
       return 0;
     size_t rooted = 0;
+    auto ordinary = ordinary_recursion_blocks(*copies[0]);
     for(auto& block : *copies[0])
+    {
+      if(block.getSinglePredecessor() == &copies[0]->getEntryBlock() ||
+        ordinary.count(&block) != 0)
+        continue;
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
           if(call->getCalledFunction() != nullptr &&
             call->getCalledFunction()->getName().starts_with("gc_finish_roots"))
-            for(auto& arg : call->args())
-              if(auto* load = llvm::dyn_cast<llvm::LoadInst>(arg.get()))
-                if(load->getPointerOperand()->getName().starts_with(
-                  "gc_result"))
-                  rooted++;
+          {
+            rooted += call->arg_size() - 1;
+            unsigned count = (slot != nullptr) ? call->arg_size() : 0;
+            for(unsigned i = 1; i < count; i++)
+            {
+              // An `asm` call hides the root from the optimizer.
+              auto* hidden = llvm::dyn_cast<llvm::CallInst>(
+                call->getArgOperand(i));
+              EXPECT_TRUE(hidden != nullptr && hidden->isInlineAsm());
+              auto* load = (hidden == nullptr) ? nullptr :
+                llvm::dyn_cast<llvm::LoadInst>(hidden->getArgOperand(0));
+              EXPECT_TRUE(load != nullptr &&
+                load->getPointerOperand()->getName().starts_with(slot));
+            }
+          }
+    }
     return rooted;
+  }
+
+  // Adds to modes how fn, a helper that traces roots, traces each one.
+  static void add_trace_modes(llvm::Function& fn, std::vector<uint64_t>& modes)
+  {
+    for(auto& inst : llvm::instructions(fn))
+    {
+      auto* trace = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(trace == nullptr || trace->getCalledFunction() == nullptr ||
+        !trace->getCalledFunction()->getName().starts_with("pony_trace"))
+        continue;
+      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(
+        trace->getArgOperand(trace->arg_size() - 1));
+      ASSERT_NE(nullptr, mode);
+      modes.push_back(mode->getZExtValue());
+    }
+  }
+
+  // Adds to modes the trace mode of each root that the polls in block pass to a
+  // root-tracing helper.
+  static void add_root_trace_modes(llvm::BasicBlock& block,
+    std::vector<uint64_t>& modes)
+  {
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr ||
+        !call->getCalledFunction()->getName().starts_with("gc_finish_roots"))
+        continue;
+      DO(add_trace_modes(*call->getCalledFunction(), modes));
+    }
+  }
+
+  size_t calls_to_copies(llvm::Function* fn, const char* method)
+  {
+    size_t count = 0;
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr)
+          {
+            auto name = call->getCalledFunction()->getName();
+            if(name.starts_with(method) && name.ends_with(".gc"))
+              count++;
+          }
+    return count;
+  }
+
+  // Code generation can give a value a second name for a while. True if none is
+  // left.
+  bool names_are_dropped()
+  {
+    for(auto* fn : functions_named("", ""))
+      for(auto& inst : llvm::instructions(*fn))
+        if(llvm::isa<llvm::FreezeInst>(inst))
+          return false;
+    return true;
+  }
+
+  // For each call of a collecting copy in the functions whose names contain
+  // method, how many roots its frame record has. Needs a debug build.
+  std::vector<size_t> roots_of_calls(const char* method)
+  {
+    std::vector<size_t> roots;
+    for(auto* fn : functions_named(method, ""))
+      for(auto& block : *fn)
+        for(auto& inst : block)
+          if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+            if(call->getCalledFunction() != nullptr &&
+              call->getCalledFunction()->getName().ends_with(".gc"))
+            {
+              auto* record = llvm::dyn_cast<llvm::AllocaInst>(
+                call->getArgOperand(call->arg_size() - 1));
+              // The first two fields are the parent and the trace function.
+              roots.push_back(record == nullptr ? 0 :
+                record->getAllocatedType()->getStructNumElements() - 2);
+            }
+    return roots;
   }
 
   // Which of the program's modules a post-link pipeline receives: the module of
@@ -5250,6 +5377,65 @@ TEST_F(CodegenOptimisationTest, StoreCheckRemovedOnlyForProvenNewObjects)
   EXPECT_EQ(1u, checks("realloc"));
 }
 
+// The address of a number is no object, and taking it doesn't stop the actor
+// from collecting. So the call in the last argument still collects.
+TEST_F(CodegenOptimisationTest, CallCollectsWhileABorrowedAddressIsInUse)
+{
+  const char* src =
+    "use @memcmp[I32](a: Pointer[U64], b: Pointer[U64], n: U64)\n"
+    "actor Main\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    var x = n\n"
+    "    let a = Array[U64]\n"
+    "    @memcmp(addressof x, addressof x, churn(n))\n"
+    "    last = a\n"
+    "  fun ref churn(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_run_"));
+}
+
+// A C function can write an object reference through the address of a local
+// that holds an object, even if it doesn't keep the address.
+TEST_F(CodegenOptimisationTest, BorrowedAddressOfAnObjectStopsCollection)
+{
+  for(const char* value : {"Array[U64]", "(U64(1), Array[U64])"})
+  {
+    SCOPED_TRACE(value);
+    std::string src = std::string(
+      "use @memcmp[I32](a: Pointer[None] tag, b: Pointer[None] tag, n: USize)\n"
+      "actor Main\n"
+      "  new create(env: Env) => run()\n"
+      "  be run() =>\n"
+      "    var a = ") + value + "\n"
+      "    @memcmp(addressof a, addressof a, 8)\n";
+    TEST_COMPILE(src.c_str());
+    size_t guards = 0;
+    size_t calls = 0;
+    for(auto* fn : functions_named("Main$tag_run_", ""))
+      for(auto& inst : llvm::instructions(*fn))
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr)
+          {
+            auto name = call->getCalledFunction()->getName();
+            guards += name == "ponyint_gc_native_alias";
+            if(name == "memcmp")
+            {
+              calls++;
+              EXPECT_LT(0u, guards);
+            }
+          }
+    EXPECT_LT(0u, calls);
+  }
+}
+
 TEST_F(CodegenOptimisationTest, BorrowedScalarStackAddress)
 {
   const char* src =
@@ -5289,6 +5475,7 @@ TEST_F(CodegenOptimisationTest, BorrowedScalarStackAddress)
           escapes.push_back(guards);
       }
   }
+  EXPECT_TRUE(names_are_dropped());
   EXPECT_EQ((std::vector<unsigned>{0, 1}), comparisons);
   ASSERT_EQ(1u, escapes.size());
   EXPECT_GT(escapes[0], 0u);
@@ -5389,7 +5576,8 @@ TEST_F(CodegenOptimisationTest,
   // exact memory effects. The reason for each narrow attribute is at its
   // declaration.
   const std::set<std::string> narrow = {"pony_gc_send", "pony_gc_recv",
-    "ponyint_become", "ponyint_gc_actor", "pony_chain", "memcmp", "pony_ctx"};
+    "ponyint_become", "ponyint_gc_actor", "ponyint_gc_has_stack", "pony_chain",
+    "memcmp", "pony_ctx"};
   auto is_runtime = [](const std::string& name)
   {
     return (name.rfind("pony_", 0) == 0) || (name.rfind("ponyint_", 0) == 0);
@@ -5434,9 +5622,12 @@ TEST_F(CodegenOptimisationTest,
     expect_effects(module, "ponyint_become", arg_or_inaccessible);
     expect_effects(module, "ponyint_gc_actor",
       llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
+    expect_effects(module, "ponyint_gc_has_stack",
+      llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
     expect_effects(module, "pony_chain", llvm::MemoryEffects::argMemOnly());
     expect_effects(module, "pony_ctx", llvm::MemoryEffects::none());
-    for(const char* name : {"ponyint_gc_actor", "pony_ctx"})
+    for(const char* name : {"ponyint_gc_actor", "ponyint_gc_has_stack",
+      "pony_ctx"})
     {
       auto* fn = module.getFunction(name);
       if(fn == nullptr)
@@ -5600,7 +5791,8 @@ TEST_F(CodegenOptimisationTest, RuntimeMemoryAttributesCoverTheRuntimeCode)
   // The loop skips a function that isn't declared, has no memory attribute, or
   // has no definition in the runtime. This fails if it skipped one of these.
   EXPECT_EQ((std::set<std::string>{"pony_chain", "pony_ctx", "pony_gc_recv",
-    "pony_gc_send", "ponyint_become", "ponyint_gc_actor"}), compared);
+    "pony_gc_send", "ponyint_become", "ponyint_gc_actor",
+    "ponyint_gc_has_stack"}), compared);
 #endif
 }
 
@@ -6015,9 +6207,8 @@ TEST_F(CodegenOptimisationTest, CycleThatSkipsALoopPollsOnEntry)
   EXPECT_TRUE(polls_at_entry("Main$ref_back_"));
 }
 
-TEST_F(CodegenOptimisationTest, ChainedCallDoesNotMakeCallerCollect)
+TEST_F(CodegenOptimisationTest, ChainedCallMakesCallerCollect)
 {
-  // A `.>` call never runs a collecting copy, so it doesn't give chainer one.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -6035,7 +6226,10 @@ TEST_F(CodegenOptimisationTest, ChainedCallDoesNotMakeCallerCollect)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_FALSE(has_copy("Main$ref_chainer_"));
+  EXPECT_TRUE(has_copy("Main$ref_chainer_"));
+  auto copies = functions_named("Main$ref_chainer_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  EXPECT_EQ(1u, calls_to_copies(copies[0], "Counter$ref_filler_"));
 }
 
 TEST_F(CodegenOptimisationTest, BoxMethodThroughRefReceiverHasCollectingCopy)
@@ -6140,6 +6334,113 @@ TEST_F(CodegenOptimisationTest, InterfaceCallReachingLoopHasCollectingDispatch)
   EXPECT_TRUE(has_copy("Looper$ref_step"));
   EXPECT_TRUE(has_copy("Looper$ref_filler"));
   EXPECT_FALSE(has_copy("Plain$ref_step"));
+}
+
+// RemoveIdlePolls keeps the polls of a copy that makes a call through a vtable.
+TEST_F(CodegenOptimisationTest, DispatchCallsAFewKnownSubtypesDirectly)
+{
+  const std::string plain = "  fun box step(n: U64): U64 => n\n";
+  const std::string loop =
+    "  fun box step(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n";
+  struct
+  {
+    const char* description;
+    std::string others;
+    const char* other;
+    size_t collecting;
+    size_t direct;
+    size_t indirect;
+  } const programs[] = {
+    {"two classes", "class Plain\n" + plain, "Plain", 1, 1, 0},
+    {"four classes", "class Plain\n" + plain + "class B\n" + plain +
+      "primitive C\n" + plain,
+      "if n > 5 then Plain elseif n > 4 then B else C end", 1, 3, 0},
+    {"five classes", "class Plain\n" + plain + "class B\n" + plain +
+      "class C\n" + plain + "class D\n" + plain,
+      "if n > 5 then Plain elseif n > 4 then B elseif n > 3 then C else D end",
+      1, 0, 1},
+    // Each of them has a copy.
+    {"five classes that loop", "class B\n" + loop + "class C\n" + loop +
+      "class D\n" + loop + "class E\n" + loop,
+      "if n > 5 then B elseif n > 4 then C elseif n > 3 then D else E end",
+      5, 0, 1}};
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.description);
+    std::string src =
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    let s: Stepper box = if n > 1 then Looper else " +
+      std::string(program.other) + " end\n"
+      "    s.step(n)\n"
+      "interface Stepper\n"
+      "  fun box step(n: U64): U64\n"
+      "class Looper\n" + loop + program.others;
+    TEST_COMPILE(src.c_str());
+    auto dispatches = functions_named("_step_", ".gc.dispatch");
+    ASSERT_EQ(1u, dispatches.size());
+    std::set<llvm::Function*> collecting;
+    std::set<llvm::Function*> direct;
+    size_t indirect = 0;
+    for(auto& inst : llvm::instructions(*dispatches[0]))
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr)
+        continue;
+      if(call->isIndirectCall())
+        indirect++;
+      else if(call->getCalledFunction()->getName().ends_with(".gc"))
+        collecting.insert(call->getCalledFunction());
+      else if(call->getCalledFunction()->getName().contains("_step_"))
+        direct.insert(call->getCalledFunction());
+    }
+    EXPECT_EQ(program.collecting, collecting.size());
+    EXPECT_EQ(program.direct, direct.size());
+    EXPECT_EQ(program.indirect, indirect);
+  }
+}
+
+// The vtable of a boxed value has a function that unboxes the receiver.
+TEST_F(CodegenOptimisationTest, DispatchToABoxedValueUsesTheVtable)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let s: Adder box = if n > 1 then Looper else n end\n"
+    "    s.add(n)\n"
+    "interface Adder\n"
+    "  fun box add(n: U64): U64\n"
+    "class Looper\n"
+    "  fun box add(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  auto dispatches = functions_named("_add_", ".gc.dispatch");
+  ASSERT_EQ(1u, dispatches.size());
+  size_t indirect = 0;
+  for(auto& inst : llvm::instructions(*dispatches[0]))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call != nullptr && call->isIndirectCall())
+    {
+      indirect++;
+      // The ordinary method has no parameter for the parent frame.
+      EXPECT_EQ(call->arg_size() + 1, dispatches[0]->arg_size());
+    }
+  }
+  EXPECT_EQ(1u, indirect);
 }
 
 TEST_F(CodegenOptimisationTest, InterfaceWithoutLoopsHasNoCollectingDispatch)
@@ -6279,10 +6580,9 @@ TEST_F(CodegenOptimisationTest, RecursionStartingWithLoopLocalPollsOnEntry)
   EXPECT_TRUE(polls_at_entry("Main$ref_descend_"));
 }
 
-TEST_F(CodegenOptimisationTest, EntryPollThatCannotTraceRootsRoutesNoCalls)
+// `a` isn't live after descend consumes it, and `b` isn't during the call.
+TEST_F(CodegenOptimisationTest, RecursionThatConsumesAnIsoCollects)
 {
-  // a is consumed in descend's first statement, so a poll in descend can't
-  // trace a as a root.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -6291,6 +6591,31 @@ TEST_F(CodegenOptimisationTest, EntryPollThatCannotTraceRootsRoutesNoCalls)
     "    let b: Array[U64] iso = consume a\n"
     "    Array[U64]\n"
     "    if n > 0 then descend(consume b, n - 1) end";
+  TEST_COMPILE(src);
+  auto copies = functions_named("Main$ref_descend_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  ASSERT_EQ(1u, calls_to_copies(copies[0], "Main$ref_descend_"));
+  for(auto& inst : llvm::instructions(*copies[0]))
+  {
+    // A call that roots something passes the address of a frame record.
+    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call != nullptr && call->getCalledFunction() == copies[0])
+      EXPECT_EQ(copies[0]->getArg(copies[0]->arg_size() - 1),
+        call->getArgOperand(call->arg_size() - 1));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, EntryPollAndCallWithALivePointerAreRefused)
+{
+  // The collector can't trace a Pointer.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => descend(Pointer[U64], n)\n"
+    "  fun descend(a: Pointer[U64], n: U64): Bool =>\n"
+    "    Array[U64]\n"
+    "    if n > 0 then descend(a, n - 1) end\n"
+    "    a.is_null()";
   TEST_COMPILE(src);
   auto copies = functions_named("Main$ref_descend_", ".gc");
   ASSERT_EQ(1u, copies.size());
@@ -6449,8 +6774,21 @@ TEST_F(CodegenOptimisationTest, MutualRecursionPollsBeforeEachReturn)
   EXPECT_TRUE(polls_before_returns("Main$ref_odd_"));
 }
 
+// On i386, all arguments are on the stack. A call to another method is only a
+// jump if they're all there already.
+static bool is_i386(const char* triple)
+{
+  return llvm::Triple(triple).getArch() == llvm::Triple::x86;
+}
+
+static const char* const NO_JUMP =
+  "the arguments of the calls don't fit in this target's registers";
+
 TEST_F(CodegenOptimisationTest, RecursionThroughInterfacePollsBeforeEachReturn)
 {
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -6532,10 +6870,71 @@ TEST_F(CodegenOptimisationTest, ExitPollRootsReturnedObject)
   TEST_COMPILE(src);
   auto copies = functions_named("Main$ref_build_", ".gc");
   ASSERT_EQ(1u, copies.size());
-  // Every exit poll stores the returned Array to a slot and hands the value
-  // loaded from that slot to the root-tracing helper.
-  size_t rooted = rooted_result_polls("Main$ref_build_");
+  // One root at each of the two ends of the method.
+  size_t rooted = roots_of_result_polls("Main$ref_build_");
   EXPECT_EQ(2u, rooted);
+}
+
+// Nothing collects while the ordinary call runs.
+TEST_F(CodegenOptimisationTest, PollsAfterAnOrdinaryRecursiveCall)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => build(n, Array[U64])\n"
+    "  fun build(n: U64, a: Array[U64]): Array[U64] =>\n"
+    "    if n == 0 then return Array[U64] end\n"
+    "    let below = build(n - 1, Array[U64])\n"
+    "    if n == 1 then a else below end";
+  TEST_COMPILE(src);
+  auto copies = functions_named("Main$ref_build_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  size_t polls = 0;
+  size_t roots = 0;
+  for(auto* block : ordinary_recursion_blocks(*copies[0]))
+    for(auto& inst : *block)
+    {
+      polls += is_poll(inst);
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call != nullptr && call->getCalledFunction() != nullptr &&
+        call->getCalledFunction()->getName().starts_with("gc_finish_roots"))
+        roots += call->arg_size() - 1;
+    }
+  EXPECT_EQ(1u, polls);
+  // What the call returned, and `a`.
+  EXPECT_EQ(2u, roots);
+}
+
+TEST_F(CodegenOptimisationTest, PollAfterAnOrdinaryCallKeepsTheResultTag)
+{
+  // The collector must not read the fields of an object behind a `tag`: another
+  // actor can be changing them.
+  for(const char* result : {"Shared tag", "(Shared tag | None)"})
+  {
+    SCOPED_TRACE(result);
+    std::string src = std::string("class Shared\n"
+      "  var items: Array[U64] = Array[U64]\n"
+      "class Walker\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  fun ref walk(n: U64, s: Shared tag): ") + result + " =>\n"
+      "    if n == 0 then return s end\n"
+      "    let below = walk(n - 1, s)\n"
+      "    last = Array[U64]\n"
+      "    below\n"
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Walker.walk(n, Shared)";
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    std::vector<uint64_t> modes;
+    for(auto* block : ordinary_recursion_blocks(*copies[0]))
+      DO(add_root_trace_modes(*block, modes));
+    // `this` is the only root that isn't the `tag` result.
+    std::sort(modes.begin(), modes.end());
+    EXPECT_EQ((std::vector<uint64_t>{PONY_TRACE_MUTABLE, PONY_TRACE_OPAQUE}),
+      modes);
+  }
 }
 
 TEST_F(CodegenOptimisationTest, ExitPollSkipsUntraceableResult)
@@ -6552,11 +6951,14 @@ TEST_F(CodegenOptimisationTest, ExitPollSkipsUntraceableResult)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("Main$ref_raw_"));
   EXPECT_TRUE(polls_at_entry("Main$ref_raw_"));
-  EXPECT_EQ(1u, polls_in("Main$ref_raw_", ".gc"));
+  // The entry, and the first `return`, whose value is a constant. The poll at
+  // the end can't trace `below`.
+  EXPECT_EQ(2u, polls_in("Main$ref_raw_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, TailCallToOwnCopyHasNoExitPoll)
 {
+  opt.release = true;
   // The callee polls before it returns, and nothing runs after the call, so a
   // poll after it would only stop LLVM from turning the call into a jump.
   const char* src =
@@ -6627,6 +7029,7 @@ TEST_F(CodegenOptimisationTest, ErrorExitFromRecursionPolls)
 
 TEST_F(CodegenOptimisationTest, IfTailCallToOwnCopyHasNoPollAfterIt)
 {
+  opt.release = true;
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -6646,6 +7049,7 @@ TEST_F(CodegenOptimisationTest, IfTailCallToOwnCopyHasNoPollAfterIt)
 
 TEST_F(CodegenOptimisationTest, MatchTailCallToOwnCopyHasNoPollAfterIt)
 {
+  opt.release = true;
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -6690,8 +7094,8 @@ TEST_F(CodegenOptimisationTest, TailCallToNonRecursiveCopyKeepsExitPoll)
 
 TEST_F(CodegenOptimisationTest, ReturnedIfBeforeAThenClauseDoesNotPollBranches)
 {
-  // The then clause runs after the `if` and uses held, so a poll in a branch
-  // could free it. The `return` polls once, after the then clause.
+  // The then clause calls a method after the `if`, so the branches don't poll.
+  // The `return` polls once, after the then clause.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -6765,13 +7169,16 @@ TEST_F(CodegenOptimisationTest, BranchPollsRootReturnedObject)
   TEST_COMPILE(src);
   auto copies = functions_named("Main$ref_build_", ".gc");
   ASSERT_EQ(1u, copies.size());
-  size_t rooted = rooted_result_polls("Main$ref_build_");
+  size_t rooted = roots_of_result_polls("Main$ref_build_");
   // One rooted poll at the end of each branch.
   EXPECT_EQ(2u, rooted);
 }
 
 TEST_F(CodegenOptimisationTest, DispatchTailCallToSomeRecursiveSkipsExitPoll)
 {
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
   // Plain's step loops but doesn't recurse. The same call can also run Back's
   // step, and a poll after it would stop that recursion from being a loop.
   const char* src =
@@ -7056,6 +7463,7 @@ TEST_F(CodegenOptimisationTest, APointerFromAnotherCallIsMarked)
 
 TEST_F(CodegenOptimisationTest, BranchPollsRootThisIfTheMethodReturnsIt)
 {
+  opt.release = true;
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -7065,11 +7473,12 @@ TEST_F(CodegenOptimisationTest, BranchPollsRootThisIfTheMethodReturnsIt)
     "    if n > 0 then walk(n - 1) else Array[U64] end\n"
     "    this";
   TEST_COMPILE(src);
-  EXPECT_EQ(1u, rooted_result_polls("Walker$ref_walk_"));
+  EXPECT_EQ(1u, roots_of_result_polls("Walker$ref_walk_", "this"));
 }
 
 TEST_F(CodegenOptimisationTest, BranchPollsRootAParameterThatIsReturned)
 {
+  opt.release = true;
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -7079,7 +7488,7 @@ TEST_F(CodegenOptimisationTest, BranchPollsRootAParameterThatIsReturned)
     "    if n > 0 then walk(n - 1, m, a) else Array[U64] end\n"
     "    a";
   TEST_COMPILE(src);
-  EXPECT_EQ(1u, rooted_result_polls("Walker$ref_walk_"));
+  EXPECT_EQ(1u, roots_of_result_polls("Walker$ref_walk_", "a"));
 }
 
 TEST_F(CodegenOptimisationTest, BranchPollsRootThisAndAValueThatIsAssigned)
@@ -7096,7 +7505,7 @@ TEST_F(CodegenOptimisationTest, BranchPollsRootThisAndAValueThatIsAssigned)
     "    this";
   TEST_COMPILE(src);
   // Both in each branch of the second `if`.
-  EXPECT_EQ(4u, rooted_result_polls("Walker$ref_walk_"));
+  EXPECT_EQ(4u, roots_of_result_polls("Walker$ref_walk_"));
 }
 
 TEST_F(CodegenOptimisationTest, BranchWithAnUntraceableValueLeavesTheLastPoll)
@@ -7199,8 +7608,8 @@ TEST_F(CodegenOptimisationTest, ActorThatReturnsThisAfterItselfIsATailCall)
 TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
 {
   opt.release = true;
-  // After each of these calls, something calls another method with `a`, or can
-  // allocate.
+  // An object is live after each of these calls, so the call gets a frame
+  // record.
   struct
   {
     const char* body;
@@ -7210,7 +7619,6 @@ TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
     {"    if n == 0 then return end\n    WALK\n    a.push(n)", "None"},
     {"    if n == 0 then return end\n    WALK\n    ignores(a)\n"
       "  fun ignores(a: Array[U64]) => None", "None"},
-    // LLVM can't make a loop if these use the result.
     {"    if n > 0 then twice(WALK) else 0 end\n"
       "  fun twice(x: U64): U64 => x + x", "U64"},
     {"    if n > 0 then twice_plus(WALK) else 0 end\n"
@@ -7234,12 +7642,8 @@ TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
     {"    if n == 0 then return end\n    WALK\n    f = f + 1", "None"},
     {"    if n == 0 then return Plain end\n    WALK\n"
       "    (use_it(a); Plain).create()", "Plain"},
-    {"    if n == 0 then return Other end\n    WALK\n    Other.other()",
-      "Other"},
     {"    if n == 0 then return Takes(0) end\n    WALK\n"
       "    Takes(count_it(a))", "Takes"},
-    {"    if n == 0 then return Allocates end\n    WALK\n    Allocates",
-      "Allocates"},
     {"    if n == 0 then return a end\n    g = WALK", "Array[U64]"},
     {"    if n > 0 then WALK end\n    use_it(a)", "None"},
     {"    try\n      if n == 9 then error end\n      if n > 0 then WALK end\n"
@@ -7268,6 +7672,1089 @@ TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
     EXPECT_FALSE(calls[0]->isTailCall());
     EXPECT_FALSE(passes_parent_frame(calls[0]));
   }
+}
+
+// A collection can only trace an `iso` that this actor still owns. In each
+// method whose call collects, the actor still owns the object while `churn`
+// runs, or has only a `tag` left. The types or a later read of `x` show that.
+// In `alias_kept`, nothing shows it: the alias could be that of a variable that
+// was consumed. In the others, another actor can own the object by then.
+TEST_F(CodegenOptimisationTest, CallWithAnIsoThatMayBeSentIsOrdinary)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U64 = 0\n"
+    "  fun iso gift(o: Other): None => o.take(consume this)\n"
+    "  fun size(): U64 => x\n"
+    "actor Other\n"
+    "  be take(c: C iso) => None\n"
+    "  be take_with(c: C iso, n: U64) => None\n"
+    "class Holder\n"
+    "  var kept: C tag = C\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  fun ref churn(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "  fun keep(x: C tag, n: U64) => None\n"
+    "  fun size_of(x: C iso, n: U64): U64 => x.size()\n"
+    "  fun ref owned(o: Other, x: C iso): U64 =>\n"
+    "    size_of(consume x, churn())\n"
+    "  fun ref sent_later(o: Other, x: C iso) =>\n"
+    "    o.take_with(consume x, churn())\n"
+    "  fun ref alias_kept(o: Other, x: C iso) =>\n"
+    "    keep(x, churn())\n"
+    "  fun ref alias_read(o: Other, x: C iso) =>\n"
+    "    keep(x, churn())\n"
+    "    o.take(consume x)\n"
+    "  fun ref alias_replaced(o: Other, x: C iso) =>\n"
+    "    var y: C iso = consume x\n"
+    "    keep(y, (o.take(consume y); y = recover C end; churn()))\n"
+    "    o.take(consume y)\n"
+    "  fun ref alias_typed(o: Other, x: C iso!) =>\n"
+    "    keep(x, churn())\n"
+    "  fun ref chain_kept(o: Other, x: C iso) =>\n"
+    "    o.take_with((consume x).>size().>size(), churn())\n"
+    "  fun ref made(o: Other, x: C iso) =>\n"
+    "    o.take_with(recover C.>size() end, churn())\n"
+    "  fun ref union_sent(o: Other, x: (C iso | None)) =>\n"
+    "    match consume x\n"
+    "    | let y: C iso if (o.take(consume y); churn() == 3) => None\n"
+    "    | let z: Any tag => None\n"
+    "    end\n"
+    "  fun ref tuple_sent(o: Other, x: C iso) =>\n"
+    "    (_, (let a: C iso, (o.take(consume a); churn(); this).last)) =\n"
+    "      (U64(0), (consume x, Array[U64]))\n"
+    "  fun ref alias_sent(o: Other, x: C iso) =>\n"
+    "    keep(x, (o.take(consume x); churn()))\n"
+    "  fun ref chain_sent(o: Other, x: C iso) =>\n"
+    "    keep((consume x).>gift(o), churn())\n"
+    "  fun ref capture_sent(o: Other, x: C iso) =>\n"
+    "    match consume x\n"
+    "    | let y: C iso if (o.take(consume y); churn() == 3) => None\n"
+    "    | let z: C tag => kept = z\n"
+    "    end\n"
+    "  fun ref recover_sent(o: Other) =>\n"
+    "    match recover C end\n"
+    "    | let y: C iso if (o.take(consume y); churn() == 3) => None\n"
+    "    | let z: C tag => kept = z\n"
+    "    end\n"
+    "  fun ref recover_tag(o: Other) =>\n"
+    "    keep(recover tag C end, churn())\n"
+    "actor Main\n"
+    "  let h: Holder = Holder\n"
+    "  let o: Other = Other\n"
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+    "    argument_sent(recover C end, o)\n"
+    "    Fieldless(recover C end, o)\n"
+    "    no_site(o)\n"
+    "  be no_site(o': Other) => o'.take(recover C end)\n"
+    "  be run() =>\n"
+    "    h.owned(o, recover C end)\n"
+    "    h.alias_sent(o, recover C end)\n"
+    "    h.chain_sent(o, recover C end)\n"
+    "    h.capture_sent(o, recover C end)\n"
+    "    h.sent_later(o, recover C end)\n"
+    "    h.alias_kept(o, recover C end)\n"
+    "    h.union_sent(o, recover C end)\n"
+    "    h.tuple_sent(o, recover C end)\n"
+    "    h.alias_read(o, recover C end)\n"
+    "    h.alias_replaced(o, recover C end)\n"
+    "    let c: C iso = recover C end\n"
+    "    h.alias_typed(o, c)\n"
+    "    h.chain_kept(o, recover C end)\n"
+    "    h.made(o, recover C end)\n"
+    "    h.recover_sent(o)\n"
+    "    h.recover_tag(o)\n"
+    "  be argument_sent(x: C iso, o': Other) =>\n"
+    "    (x, (o'.take(consume x); h.churn()))\n"
+    "actor Fieldless\n"
+    "  new create(x: C iso, o: Other) =>\n"
+    "    let h = Holder\n"
+    "    (x, (o.take(consume x); h.churn()))\n";
+  TEST_COMPILE(src);
+  auto copy_calls = [&](const char* method, const char* suffix)
+  {
+    auto found = functions_named(method, suffix);
+    EXPECT_FALSE(found.empty()) << method;
+    size_t count = 0;
+    for(auto* fn : found)
+      count += calls_to_copies(fn, "Holder$ref_churn_");
+    return count;
+  };
+  EXPECT_EQ(1u, copy_calls("Holder$ref_owned_", ".gc"));
+  EXPECT_EQ(1u, copy_calls("Holder$ref_alias_read_", ".gc"));
+  EXPECT_EQ(0u, copy_calls("Holder$ref_alias_replaced_", ".gc"));
+  EXPECT_EQ(1u, copy_calls("Holder$ref_alias_typed_", ".gc"));
+  EXPECT_EQ(1u, copy_calls("Holder$ref_chain_kept_", ".gc"));
+  EXPECT_EQ(1u, copy_calls("Holder$ref_made_", ".gc"));
+  EXPECT_EQ(0u, copy_calls("Holder$ref_alias_sent_", ".gc"));
+  // The result of the chain is a `tag`, so the collector doesn't read it.
+  EXPECT_EQ(1u, copy_calls("Holder$ref_chain_sent_", ".gc"));
+  EXPECT_EQ(0u, copy_calls("Holder$ref_capture_sent_", ".gc"));
+  // The call that sends the object comes after the collecting one.
+  EXPECT_EQ(1u, copy_calls("Holder$ref_sent_later_", ".gc"));
+  EXPECT_EQ(0u, copy_calls("Holder$ref_alias_kept_", ".gc"));
+  EXPECT_EQ(0u, copy_calls("Holder$ref_union_sent_", ".gc"));
+  EXPECT_EQ(0u, copy_calls("Holder$ref_tuple_sent_", ".gc"));
+  // Inside the `recover`, the same object is a `ref`.
+  EXPECT_EQ(0u, copy_calls("Holder$ref_recover_sent_", ".gc"));
+  EXPECT_EQ(1u, copy_calls("Holder$ref_recover_tag_", ".gc"));
+  EXPECT_EQ(0u, copy_calls("Main$tag_argument_sent_", ""));
+  EXPECT_EQ(0u, copy_calls("Fieldless$tag_create_", ""));
+  // The collector doesn't read an object behind a `tag`.
+  for(const char* method :
+    {"Holder$ref_chain_sent_", "Holder$ref_alias_typed_",
+      "Holder$ref_recover_tag_"})
+  {
+    SCOPED_TRACE(method);
+    std::vector<uint64_t> modes;
+    for(auto* fn : functions_named(method, ".gc"))
+    {
+      for(auto& inst : llvm::instructions(*fn))
+      {
+        auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst);
+        auto* trace = (store == nullptr) ? nullptr :
+          llvm::dyn_cast<llvm::Function>(store->getValueOperand());
+        if(trace != nullptr && trace->getName().starts_with("gc_trace_frame"))
+          DO(add_trace_modes(*trace, modes));
+      }
+    }
+    EXPECT_EQ(1, std::count(modes.begin(), modes.end(),
+      static_cast<uint64_t>(PONY_TRACE_OPAQUE)));
+  }
+  EXPECT_TRUE(names_are_dropped());
+}
+
+// A method that only computes with numbers has nothing to collect.
+TEST_F(CodegenOptimisationTest, LoopThatOnlyComputesHasNoCollectingCopy)
+{
+  const char* src =
+    "use @pony_exitcode[None](code: I32)\n"
+    "actor Main\n"
+    "  var total: U64 = 0\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let w = Walker\n"
+    "    total = w.computes(n) + w.generic[U64](n, n)\n"
+    "    w.generic[(U64 | None)](n, n)\n"
+    "    w.boxes(n)\n"
+    "    w.result_box(n)\n"
+    "    w.calls_c(n)\n"
+    "    w.stores(n)\n"
+    "class Walker\n"
+    "  var count: U64 = 0\n"
+    "  var last: (U64 | None) = None\n"
+    "  fun ref computes(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      count = count + if (i and 1) == 0 then i else 2 end\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    count\n"
+    "  fun generic[A: Any val](n: U64, a: A): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    repeat\n"
+    "      let b: A = a\n"
+    "      i = i + 1\n"
+    "    until i >= n end\n"
+    "    i\n"
+    "  fun boxes(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      let box': (U64 | None) = i\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "  fun result_box(n: U64): (U64 | None) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do i = i + 1 end\n"
+    "    i\n"
+    "  fun calls_c(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      @pony_exitcode(0)\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "  fun ref stores(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      last = i\n"
+    "      i = i + 1\n"
+    "    end";
+  TEST_COMPILE(src);
+  EXPECT_FALSE(has_copy("Walker$ref_computes_"));
+  // Only the one for (U64 | None).
+  EXPECT_EQ(1u, functions_named("Walker$ref_generic_", ".gc").size());
+  EXPECT_TRUE(has_copy("Walker$ref_boxes_"));
+  EXPECT_TRUE(has_copy("Walker$ref_result_box_"));
+  EXPECT_TRUE(has_copy("Walker$ref_calls_c_"));
+  EXPECT_TRUE(has_copy("Walker$ref_stores_"));
+}
+
+// The collector can't trace the Pointer that is live during the calls in the
+// first two statements of `run`. One of those calls is an argument of another,
+// and one has no result.
+TEST_F(CodegenOptimisationTest, CallsThatCannotTraceARootAreOrdinary)
+{
+  const char* src =
+    "use @make_pointer[Pointer[U8]]()\n"
+    "actor Main\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    use_it(@make_pointer(), churn(churn(n)))\n"
+    "    use_it(@make_pointer(), (nothing(n); n))\n"
+    "    churn(n)\n"
+    "  fun use_it(p: Pointer[U8], n: U64) => None\n"
+    "  fun ref churn(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "  fun ref nothing(n: U64) => churn(n)";
+  TEST_COMPILE(src);
+  auto behaviors = functions_named("Main$tag_run_", "");
+  size_t copies = 0;
+  for(auto* fn : behaviors)
+    copies += calls_to_copies(fn, "Main$ref_");
+  // The last statement's call.
+  EXPECT_EQ(1u, copies);
+}
+
+// make() is an ordinary call, because its caller holds a Pointer then. What it
+// returns is a root during churn().
+TEST_F(CodegenOptimisationTest, ResultOfAnOrdinaryCallIsARoot)
+{
+  const char* src =
+    "use @make_pointer[Pointer[U8]]()\n"
+    "class Box\n"
+    "  fun take(p: Pointer[U8]) => None\n"
+    "actor Main\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    keep(make(n).>take(@make_pointer()), churn(n))\n"
+    "  fun keep(a: Box, n: U64) => None\n"
+    "  fun ref make(n: U64): Box => churn(n); Box\n"
+    "  fun ref churn(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  auto behaviors = functions_named("Main$tag_run_", "");
+  size_t made = 0;
+  for(auto* fn : behaviors)
+    made += calls_to_copies(fn, "Main$ref_make_");
+  EXPECT_EQ(0u, made);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_run_"));
+}
+
+// Both branches assign `a`, but code generation skips one of them.
+TEST_F(CodegenOptimisationTest, LocalAssignedInAConstantIfIsARoot)
+{
+  for(const char* condition : {"if true", "if false", "ifdef windows",
+    "ifdef not windows"})
+  {
+    SCOPED_TRACE(condition);
+    std::string src = std::string(
+      "actor Main\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    var a: Array[U64]\n"
+      "    let b: U64 = ") + condition + " then a = Array[U64]; 1\n"
+      "      else a = Array[U64]; 2 end\n"
+      "    churn(n + b)\n"
+      "    last = a\n"
+      "  fun ref churn(n: U64) =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_run_"));
+  }
+}
+
+// The operand's type is a union of tuples, which C.pair returns unboxed.
+TEST_F(CodegenOptimisationTest, GuardRootsAnUnboxedOperandOfAUnionType)
+{
+  const char* src =
+    "class Name\n"
+    "  var n: U64 = 0\n"
+    "  fun size(): U64 => n\n"
+    "trait T\n"
+    "  fun pair(): ((Name ref, U64) | (Name val, U64) | None)\n"
+    "  fun walk(n: U64): U64 =>\n"
+    "    match pair()\n"
+    "    | (let s: Name box, let b: U64) if churn(n) => 1\n"
+    "    | (let s: Name box, let b: U64) => s.size()\n"
+    "    else 0 end\n"
+    "  fun churn(n: U64): Bool =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i == 7\n"
+    "class C is T\n"
+    "  fun pair(): ((Name ref, U64) | (Name val, U64)) => (Name, 1)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run()\n"
+    "  be run() => C.walk(1000)\n";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("C$ref_walk_"));
+  // The collector's trace function gets the tuple, and not a pointer.
+  EXPECT_FALSE(llvm::verifyModule(*llvm::unwrap(compile->module)));
+}
+
+// Each value gets more than one static type, or holds its object in a tuple.
+TEST_F(CodegenOptimisationTest, CallRootsAValueOnce)
+{
+  struct
+  {
+    const char* description;
+    const char* body;
+    std::vector<size_t> roots;
+  } const programs[] = {
+    {"recover to val", "keep(recover val Array[U64] end, churn(n))", {1}},
+    {"recover to tag", "know(recover tag Array[U64] end, churn(n))", {1}},
+    {"tuple with a Bool", "pair((n > 1, Array[U64]), churn(n))", {1}},
+    {"rest of a tuple assignment",
+      "(_, (let a: Array[U64], box_of(churn(n)).held)) =\n"
+      "      (n, (Array[U64], Array[U64]))\n"
+      "    last = a", {2}}};
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.description);
+    std::string src = std::string(
+      "class Box\n"
+      "  var held: Array[U64] = Array[U64]\n"
+      "actor Main\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    ") + program.body + "\n"
+      "  fun keep(a: Array[U64] box, n: U64) => None\n"
+      "  fun know(a: Array[U64] tag, n: U64) => None\n"
+      "  fun pair(a: (Bool, Array[U64]), n: U64) => None\n"
+      "  fun box_of(n: U64): Box => Box\n"
+      "  fun ref churn(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(program.roots, roots_of_calls("Main$tag_run_"));
+  }
+}
+
+// In the module of the trait's package, @take has an integer where the
+// default method gives it a pointer. The pointer is live during the call of
+// size(), and the collector can't trace it, so that call can't collect.
+TEST_F(CodegenOptimisationTest, PointerArgumentConvertedToAnIntegerIsNotLost)
+{
+  const char* package =
+    "use @take[None](p: Pointer[U64], n: U64)\n"
+    "use @make_pointer[Pointer[U64]]()\n"
+    "trait Filler\n"
+    "  fun ref size(): U64\n"
+    "  fun ref fill() => @take(@make_pointer(), size())\n";
+  const char* src =
+    "use \"filler\"\n"
+    "use @take[None](p: USize, n: U64)\n"
+    "class C is Filler\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  fun raw(p: USize) => @take(p, 1)\n"
+    "  fun ref size(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "actor Main\n"
+    "  new create(env: Env) => run()\n"
+    "  be run() =>\n"
+    "    let c = C\n"
+    "    c.raw(1)\n"
+    "    c.fill()";
+  add_module("filler", package);
+  TEST_COMPILE(src);
+  auto converts = [](llvm::Function* fn)
+  {
+    for(auto& inst : llvm::instructions(*fn))
+      if(llvm::isa<llvm::PtrToIntInst>(&inst))
+        return true;
+    return false;
+  };
+  // The ordinary function and the collecting copy.
+  auto functions = functions_named("C$ref_fill_", "");
+  ASSERT_EQ(2u, functions.size());
+  for(auto* fn : functions)
+  {
+    EXPECT_TRUE(converts(fn));
+    EXPECT_EQ(0u, calls_to_copies(fn, "C$ref_size_"));
+  }
+}
+
+// The stack check has to go when the collecting call does.
+TEST_F(CodegenOptimisationTest, RecursiveCallThatCannotTraceARootIsOrdinary)
+{
+  const char* src =
+    "use @make_pointer[Pointer[U8]]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => walk(n)\n"
+    "  fun walk(n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    if n == 0 then 0 else use_it(@make_pointer(), walk(n - 1)) end\n"
+    "  fun use_it(p: Pointer[U8], n: U64): U64 => n";
+  TEST_COMPILE(src);
+  auto copies = functions_named("Main$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  EXPECT_EQ(0u, calls_to_copies(copies[0], "Main$ref_walk_"));
+  size_t ordinary = 0;
+  for(auto& inst : llvm::instructions(*copies[0]))
+  {
+    auto* branch = llvm::dyn_cast<llvm::CondBrInst>(&inst);
+    if(branch != nullptr && llvm::isa<llvm::Constant>(branch->getCondition()))
+      EXPECT_TRUE(
+        llvm::cast<llvm::Constant>(branch->getCondition())->isNullValue());
+    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call != nullptr && call->getCalledFunction() != nullptr)
+    {
+      auto name = call->getCalledFunction()->getName();
+      EXPECT_NE("ponyint_gc_has_stack", name);
+      ordinary += name.starts_with("Main$ref_walk_");
+    }
+  }
+  EXPECT_EQ(1u, ordinary);
+}
+
+// `filler` doesn't read its receiver after the loop, so only the caller's root
+// keeps the object alive until `keep` gets it.
+TEST_F(CodegenOptimisationTest, ChainedCallRootsItsReceiver)
+{
+  const char* src =
+    "class Filler\n"
+    "  fun filler(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => keep(Filler.>filler(n).>filler(n))\n"
+    "  fun keep(f: Filler) => None";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{1, 1}), roots_of_calls("Main$tag_run_"));
+}
+
+// During each call, its own receiver is still an object that the actor owns.
+TEST_F(CodegenOptimisationTest, ChainedCallOnAnIsoRootsIt)
+{
+  const char* src =
+    "class Filler\n"
+    "  fun ref filler(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3, recover Filler end)\n"
+    "  be run(n: U64, f: Filler iso) =>\n"
+    "    keep((consume f).>filler(n).>filler(n))\n"
+    "  fun keep(f: Filler iso) => None";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{1, 1}), roots_of_calls("Main$tag_run_"));
+}
+
+// `f` is read after both calls, so the actor still owns the object. The second
+// call's receiver is the first one's under another name.
+TEST_F(CodegenOptimisationTest, ChainedCallOnAnIsoThatIsReadLaterRootsIt)
+{
+  const char* src =
+    "class Filler\n"
+    "  fun ref filler(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3, recover Filler end)\n"
+    "  be run(n: U64, f: Filler iso) =>\n"
+    "    f.>filler(n).>filler(n)\n"
+    "    keep(consume f)\n"
+    "  fun keep(f: Filler iso) => None";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{1, 1}), roots_of_calls("Main$tag_run_"));
+}
+
+// What nothing reads later is no root, also if the collector couldn't trace it.
+TEST_F(CodegenOptimisationTest, CallRootsOnlyWhatIsLive)
+{
+  struct
+  {
+    const char* description;
+    const char* body;
+  } const programs[] = {
+    {"consumed local that gets a new value",
+      "var a: Array[U64] iso = recover Array[U64] end\n"
+      "    give(consume a)\n"
+      "    churn(n)\n"
+      "    a = recover Array[U64] end\n"
+      "    give(consume a)"},
+    {"pointer", "let p = @make_pointer()\n"
+      "    @take(p)\n"
+      "    churn(n)"},
+    {"local whose address a branch takes", "if n > 5 then\n"
+      "      var p = @make_pointer()\n"
+      "      @fill(addressof p)\n"
+      "    end\n"
+      "    churn(n)"},
+    {"local whose address is taken later", "churn(n)\n"
+      "    var p = @make_pointer()\n"
+      "    @fill(addressof p)"},
+    {"local whose address a later branch takes", "churn(n)\n"
+      "    if n > 5 then\n"
+      "      var p = @make_pointer()\n"
+      "      @fill(addressof p)\n"
+      "    end"},
+    {"local whose address the other branch takes", "if n > 5 then\n"
+      "      var p = @make_pointer()\n"
+      "      @fill(addressof p)\n"
+      "    else\n"
+      "      churn(n)\n"
+      "    end"},
+    {"local whose address each iteration takes", "var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      churn(n)\n"
+      "      var p = @make_pointer()\n"
+      "      @fill(addressof p)\n"
+      "      i = i + 1\n"
+      "    end"}};
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.description);
+    std::string src = std::string(
+      "use @make_pointer[Pointer[U8]]()\n"
+      "use @take[None](p: Pointer[U8])\n"
+      "use @fill[None](p: Pointer[Pointer[U8]])\n"
+      "actor Main\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    ") + program.body + "\n"
+      "  fun give(a: Array[U64] iso) => None\n"
+      "  fun ref churn(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ((std::vector<size_t>{0}), roots_of_calls("Main$tag_run_"));
+  }
+}
+
+// Code generation must box a number for the union only after `churn`, because
+// the box has no static type. In the last program, the value has two union
+// types: one with a `ref` from the `if`, and one with an `iso` from the
+// `recover`.
+TEST_F(CodegenOptimisationTest, CallDuringAnExpressionOfAUnionType)
+{
+  struct
+  {
+    const char* body;
+    std::vector<size_t> roots;
+  } const programs[] = {
+    // The clause runs after the body and after the `else` clause.
+    {"last = try number(n)? else None then churn(n) end", {0, 0}},
+    {"last = try if n > 3 then error end else n then churn(n) end", {0, 0}},
+    // The condition runs before the first iteration and after each one.
+    {"last = while churn(n) < 3 do U64(1) else None end", {0, 0}},
+    {"last = repeat\n        if n == 3 then continue end\n        n\n"
+      "      until churn(n) > 3 else None end", {0, 0}},
+    {"last = while n > 3 do try break n then churn(n) end else None end", {0}},
+    {"let t: ((U64 | None), U64) = (n, churn(n))\n    last = t._1", {0}},
+    {"pair(recover if n > 3 then Array[U64] else Fixed end end, churn(n))",
+      {1}}};
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.body);
+    std::string src = std::string(
+      "class val Fixed\n"
+      "  new val create() => None\n"
+      "actor Main\n"
+      "  var last: Any val = None\n"
+      "  var kept: Array[U64] = Array[U64]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    ") + program.body + "\n"
+      "  fun pair(a: (Array[U64] val | Fixed), n: U64) => None\n"
+      "  fun number(n: U64): U64 ? => if n == 9 then error end; n\n"
+      "  fun ref churn(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      kept = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i";
+    TEST_COMPILE(src.c_str());
+    auto roots = roots_of_calls("Main$tag_run_");
+    std::sort(roots.begin(), roots.end());
+    EXPECT_EQ(program.roots, roots);
+  }
+}
+
+// The send copies the tuple to the stack to trace it.
+TEST_F(CodegenOptimisationTest, LoopThatSendsAUnionOfTuplesCollects)
+{
+  const char* src =
+    "class val A\n"
+    "  new val create() => None\n"
+    "class val B\n"
+    "  new val create() => None\n"
+    "actor Other\n"
+    "  be take(p: ((A, U8) | (B, U8))) => None\n"
+    "actor Main\n"
+    "  let other: Other = Other\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  new create(env: Env) => run(3, (A, 1))\n"
+    "  be run(n: U64, p: ((A, U8) | (B, U8))) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      churn(n)\n"
+    "      other.take(p)\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "  fun ref churn(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  EXPECT_EQ(1u, roots_of_calls("Main$tag_run_").size());
+  EXPECT_EQ(1u, polls_in("Main$tag_run_", ""));
+}
+
+TEST_F(CodegenOptimisationTest, LocalWhoseAddressIsTakenIsARoot)
+{
+  for(const char* body : {
+    "var a = Array[U64]\n"
+      "    churn(n)\n"
+      "    @fill(addressof a, 1)",
+    "var a = Array[U64]\n"
+      "    if n > 5 then churn(n) end\n"
+      "    @fill(addressof a, 1)",
+    "var a = Array[U64]\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      churn(n)\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    @fill(addressof a, 1)",
+    // A local of a condition has no lifetime markers.
+    "if var a = Array[U64]; n > 5 then\n"
+      "      if n > 6 then churn(n) end\n"
+      "      @fill(addressof a, 1)\n"
+      "    end",
+    // The actor still collects if it didn't take the address.
+    "var a = Array[U64]\n"
+      "    if n > 5 then @fill(addressof a, 1) end\n"
+      "    churn(n)\n"
+      "    last = a",
+    // The local is consumed between its `addressof` and the call.
+    "var a = Array[U64]\n"
+      "    churn(n)\n"
+      "    @fill(addressof a, take(consume a))",
+    "var a = Array[U64]\n"
+      "    churn(n)\n"
+      "    @fill(addressof a,\n"
+      "      if n > 5 then take(consume a) else 1 end)"})
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(
+      "use @fill[None](p: Pointer[Array[U64]], n: U64)\n"
+      "actor Main\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    ") + body + "\n"
+      "  fun take(a: Array[U64]): U64 => 1\n"
+      "  fun ref churn(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_run_"));
+  }
+}
+
+// A C function can get the addresses of several locals in one call.
+TEST_F(CodegenOptimisationTest, EveryLocalWhoseAddressIsTakenIsARoot)
+{
+  struct { const char* args; std::vector<size_t> roots; } cases[] = {
+    {"addressof a, addressof b", {2}},
+    {"addressof b, addressof a", {2}},
+    {"addressof a, addressof a", {1}},
+    // The collector can't trace `p`, so the call doesn't collect.
+    {"addressof a, addressof p", {}},
+    {"addressof p, addressof a", {}}};
+
+  for(auto& test : cases)
+  {
+    SCOPED_TRACE(test.args);
+    std::string src = std::string(
+      "use @fill[None](p: Pointer[None] tag, q: Pointer[None] tag)\n"
+      "use @make_pointer[Pointer[U8]]()\n"
+      "actor Main\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    var a = Array[U64]\n"
+      "    var b = Array[U64]\n"
+      "    var p = @make_pointer()\n"
+      "    churn(n)\n"
+      "    @fill(") + test.args + ")\n"
+      "  fun ref churn(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(test.roots, roots_of_calls("Main$tag_run_"));
+    EXPECT_TRUE(names_are_dropped());
+  }
+}
+
+// C code that keeps the address of `a` can read or write `a` at any later time.
+// The roots don't account for those accesses. So the actor has to stop
+// collecting before anything gets the address.
+TEST_F(CodegenOptimisationTest, ActorStopsCollectingBeforeAnAddressOfALocal)
+{
+  const char* src =
+    "use @fill[None](p: Pointer[Array[U64]], n: U64)\n"
+    "actor Main\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    var a = Array[U64]\n"
+    "    churn(n)\n"
+    "    @fill(addressof a, churn(n))\n"
+    "  fun ref churn(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  std::vector<std::string> calls;
+  for(auto* fn : functions_named("Main$tag_run_", ""))
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(call->getCalledFunction() != nullptr)
+        {
+          auto name = call->getCalledFunction()->getName();
+          if(name == "ponyint_gc_native_alias")
+            calls.push_back("stops");
+          else if(name.starts_with("Main$ref_churn_"))
+            calls.push_back("churn");
+        }
+  ASSERT_LE(3u, calls.size());
+  calls.resize(3);
+  EXPECT_EQ((std::vector<std::string>{"churn", "stops", "churn"}), calls);
+}
+
+// Each iteration makes a new object, and sends it only after the collecting
+// call.
+TEST_F(CodegenOptimisationTest, CallInALoopRootsAnIsoThatIsSentLater)
+{
+  const char* src =
+    "actor Other\n"
+    "  be take(a: Array[U64] iso, n: U64) => None\n"
+    "actor Main\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  let other: Other = Other\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      other.take(recover Array[U64] end, churn(n))\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "  fun ref churn(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_run_"));
+}
+
+// The method boxes its number for the union and then polls, so the box is a
+// root of that poll.
+TEST_F(CodegenOptimisationTest, ExitPollRootsABoxedResult)
+{
+  for(const char* body : {
+    "(n: U64): (U64 | None) =>\n"
+      "    if n == 0 then None else walk(n - 1); Array[U64]; n end",
+    "(n: U64): (U64 | None) =>\n"
+      "    if n > 0 then walk(n - 1); Array[U64]; n else None end",
+    "(n: U64): (U64 | None) =>\n"
+      "    match n\n"
+      "    | 0 => None\n"
+      "    else walk(n - 1); Array[U64]; n end",
+    "(n: U64): (U64 | None) =>\n"
+      "    try\n"
+      "      if n == 0 then error end\n"
+      "      walk(n - 1)\n"
+      "      Array[U64]\n"
+      "      n\n"
+      "    else None end",
+    "(n: U64): (U64 | None) =>\n"
+      "    try\n"
+      "      if n > 0 then error end\n"
+      "      None\n"
+      "    else walk(n - 1); Array[U64]; n end",
+    "(n: U64): (U64 | None) =>\n"
+      "    if n > 0 then walk(n - 1); Array[U64]; return n end\n"
+      "    None",
+    "(n: U64): (U64 | None) =>\n"
+      "    if n == 0 then return None end\n"
+      "    walk(n - 1)\n"
+      "    Array[U64]\n"
+      "    n",
+    "(n: U64): (U64 | None) ? =>\n"
+      "    if n > 9 then error end\n"
+      "    if n > 0 then walk(n - 1)?; Array[U64]; return n end\n"
+      "    None",
+    "(n: U64): (U64 | None) ? =>\n"
+      "    if n == 0 then error end\n"
+      "    walk(n - 1)?\n"
+      "    Array[U64]\n"
+      "    n"})
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => ") +
+      ((strstr(body, " ? =>") != nullptr) ? "try walk(n)? end" : "walk(n)") +
+      "\n  fun walk" + body;
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(1u, roots_of_result_polls("Main$ref_walk_"));
+  }
+}
+
+// A partial method returns its result together with an error flag.
+TEST_F(CodegenOptimisationTest, PollAfterAnOrdinaryPartialCallNeedsNoObject)
+{
+  struct
+  {
+    const char* type;
+    const char* value;
+    size_t polls;
+  } const programs[] = {{"U64", "n", 1}, {"Array[U64]", "Array[U64]", 0}};
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.type);
+    std::string src = std::string(
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => try walk(n)? end\n"
+      "  fun walk(n: U64): ") + program.type + " ? =>\n"
+      "    Array[U64]\n"
+      "    if n == 9 then error end\n"
+      "    if n == 0 then " + program.value + " else walk(n - 1)? end";
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Main$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    size_t polls = 0;
+    for(auto* block : ordinary_recursion_blocks(*copies[0]))
+      for(auto& inst : *block)
+        polls += is_poll(inst);
+    EXPECT_EQ(program.polls, polls);
+  }
+}
+
+// The branch that code generation skips has no value.
+TEST_F(CodegenOptimisationTest, ConstantIfWhoseBranchJumpsAwayCompiles)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => f(3); try g(3)? end; h(3)\n"
+    "  fun f(n: U64): U64 =>\n"
+    "    let x: U64 = if true then return 7 else n end\n"
+    "    x + 1\n"
+    "  fun g(n: U64): U64 ? =>\n"
+    "    (let a: U64, let b: U64) = ifdef windows then error else (n, 1) end\n"
+    "    a + b\n"
+    "  fun h(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do i = i + (if false then 1 else break 3 end) end\n"
+    "    i";
+  TEST_COMPILE(src);
+}
+
+// The collector can trace everything that is live during both calls. In the
+// second program, a Pointer is live at the top of the loop, so the loop can't
+// poll. The path with the call doesn't need the Pointer.
+TEST_F(CodegenOptimisationTest, CallInALoopThatCannotPollCollects)
+{
+  struct
+  {
+    const char* held;
+    const char* type;
+    size_t polls;
+  } const programs[] = {
+    {"n", "U64", 1}, {"@make_pointer()", "Pointer[U8]", 0}};
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.held);
+    std::string src = std::string(
+      "use @make_pointer[Pointer[U8]]()\n"
+      "actor Main\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    var i: U64 = 0\n"
+      "    use_it(") + program.held + ",\n"
+      "      while i < n do\n"
+      "        i = i + 1\n"
+      "        if i < 3 then continue end\n"
+      "        churn(i)\n"
+      "        return\n"
+      "      else\n"
+      "        i\n"
+      "      end)\n"
+      "  fun use_it(p: " + program.type + ", n: U64) => None\n"
+      "  fun ref churn(n: U64) =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end";
+    TEST_COMPILE(src.c_str());
+    size_t copies = 0;
+    for(auto* fn : functions_named("Main$tag_run_", ""))
+      copies += calls_to_copies(fn, "Main$ref_churn_");
+    EXPECT_EQ(1u, copies);
+    EXPECT_EQ(program.polls, polls_in("Main$tag_run_", ""));
+  }
+}
+
+// A `while` generates its condition before the poll at the top of the body, and
+// again after the body. A `repeat` generates it only after the body.
+TEST_F(CodegenOptimisationTest, CallInALoopConditionCollects)
+{
+  for(const char* loop : {"while churn(i) < n do i = i + 1 end",
+    "repeat i = i + 1 until churn(i) >= n end"})
+  {
+    SCOPED_TRACE(loop);
+    std::string src = std::string(
+      "actor Main\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    var i: U64 = 0\n"
+      "    ") + loop + "\n"
+      "  fun ref churn(n: U64): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i";
+    TEST_COMPILE(src.c_str());
+    size_t copies = 0;
+    size_t calls = 0;
+    for(auto* fn : functions_named("Main$tag_run_", ""))
+    {
+      copies += calls_to_copies(fn, "Main$ref_churn_");
+      for(auto& inst : llvm::instructions(*fn))
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        calls += call != nullptr && call->getCalledFunction() != nullptr &&
+          call->getCalledFunction()->getName().starts_with("Main$ref_churn_");
+      }
+    }
+    EXPECT_EQ(*loop == 'w' ? 2u : 1u, calls);
+    EXPECT_EQ(calls, copies);
+  }
+}
+
+// These calls aren't in tail position, but no object is live after them.
+TEST_F(CodegenOptimisationTest, CallWithNothingLiveAfterItPassesTheParentFrame)
+{
+  opt.release = true;
+  struct
+  {
+    const char* body;
+    const char* result;
+  } const programs[] = {
+    {"    if n == 0 then return Other end\n    WALK\n    Other.other()",
+      "Other"},
+    {"    if n == 0 then return Allocates end\n    WALK\n    Allocates",
+      "Allocates"},
+  };
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.body);
+    std::string src = walk_program(program.body, program.result);
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    auto calls = self_calls(copies[0]);
+    ASSERT_EQ(1u, calls.size());
+    EXPECT_FALSE(calls[0]->isTailCall());
+    EXPECT_TRUE(passes_parent_frame(calls[0]));
+  }
+}
+
+static bool is_collecting(llvm::CallInst* call)
+{
+  return call->getCalledFunction()->getName().contains(".gc");
+}
+
+// How many recursive calls in fn only collect while enough of the stack is
+// left.
+static size_t stack_checks_in(llvm::Function* fn)
+{
+  size_t count = 0;
+  for(auto& inst : llvm::instructions(*fn))
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+      if(call->getCalledFunction() != nullptr &&
+        call->getCalledFunction()->getName() == "ponyint_gc_has_stack")
+        count++;
+  return count;
 }
 
 TEST_F(CodegenOptimisationTest, PartialCallInATryPassesItsFrame)
@@ -7312,11 +8799,15 @@ TEST_F(CodegenOptimisationTest, PartialCallInATryPassesItsFrame)
       if(call == nullptr || call->getCalledFunction() == nullptr ||
         !call->getCalledFunction()->getName().contains("step"))
         continue;
+      // The other call runs when not enough of the stack is left.
+      if(!is_collecting(call))
+        continue;
       calls++;
       EXPECT_FALSE(call->isTailCall());
       EXPECT_FALSE(passes_parent_frame(call));
     }
     EXPECT_EQ(1u, calls);
+    EXPECT_EQ(1u, stack_checks_in(copies[0]));
   }
 }
 
@@ -7337,16 +8828,15 @@ static std::vector<llvm::CallInst*> walker_calls(llvm::Function* fn)
   return calls;
 }
 
-// On i386, all arguments are on the stack. A call to another method is only a
-// jump if they're all there already.
-static bool is_i386(const char* triple)
+// If fn has one recursive call that checks the stack, returns the collecting
+// one of the two calls that it has there. Otherwise returns nullptr.
+static llvm::CallInst* checked_collecting_call(llvm::Function* fn)
 {
-  return llvm::Triple(triple).getArch() == llvm::Triple::x86;
-}
-
-static bool is_collecting(llvm::CallInst* call)
-{
-  return call->getCalledFunction()->getName().contains(".gc");
+  auto calls = walker_calls(fn);
+  if(stack_checks_in(fn) != 1 || calls.size() != 2 ||
+    is_collecting(calls[0]) == is_collecting(calls[1]))
+    return nullptr;
+  return is_collecting(calls[0]) ? calls[0] : calls[1];
 }
 
 // deep can't call walk. Only the `then` clause reads `a` after the call.
@@ -7397,9 +8887,8 @@ TEST_F(CodegenOptimisationTest, ReturnedCallRootsWhatAThenClauseReads)
   EXPECT_EQ(2u, in_frame);
 }
 
-// The dispose runs after the call and needs `d`. The roots of a `with` block
-// can't be traced.
-TEST_F(CodegenOptimisationTest, ReturnedCallInAWithBlockIsOrdinary)
+// The dispose runs after the call.
+TEST_F(CodegenOptimisationTest, ReturnedCallInAWithBlockChecksTheStack)
 {
   opt.release = true;
   std::string src = walk_program(
@@ -7412,14 +8901,13 @@ TEST_F(CodegenOptimisationTest, ReturnedCallInAWithBlockIsOrdinary)
   TEST_COMPILE(src.c_str());
   auto copies = functions_named("Walker$ref_walk_", ".gc");
   ASSERT_EQ(1u, copies.size());
-  auto calls = walker_calls(copies[0]);
-  ASSERT_EQ(1u, calls.size());
-  EXPECT_FALSE(is_collecting(calls[0]));
+  EXPECT_NE(nullptr, checked_collecting_call(copies[0]));
 }
 
-// A poll in a branch of the inner `if` could free `d` before its dispose.
+// The dispose of `d` runs after the inner `if`, so its branches don't poll.
 TEST_F(CodegenOptimisationTest, ReturnedIfInAWithBlockDoesNotPollBranches)
 {
+  opt.release = true;
   std::string src = walk_program(
     "    with d = Disposes do\n"
     "      if n > 0 then return if n == 9 then 8 else 6 end end\n"
@@ -7428,9 +8916,9 @@ TEST_F(CodegenOptimisationTest, ReturnedIfInAWithBlockDoesNotPollBranches)
     "  new ref create() => None\n"
     "  fun ref dispose() => None";
   TEST_COMPILE(src.c_str());
-  // The entry, the `return`, and both branches of the last `if`. The recursive
-  // call is ordinary, because the roots after a `with` block can't be traced.
-  EXPECT_EQ(4u, polls_in("Walker$ref_walk_", ".gc"));
+  // The entry, the `return`, and the last branch. The recursive call goes to a
+  // copy that polls.
+  EXPECT_EQ(3u, polls_in("Walker$ref_walk_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, LoopInAReturnPolls)
@@ -7450,16 +8938,16 @@ TEST_F(CodegenOptimisationTest, LoopInAReturnPolls)
   EXPECT_EQ(1u, polls_in("Walker$ref_count_", ".gc"));
 }
 
-// The method only reads a value that it already has after these calls. LLVM can
-// make a loop of an ordinary call then, but not of a collecting call. A debug
-// build makes no loops, so there it's a collecting call that keeps the value
-// alive.
-TEST_F(CodegenOptimisationTest, CallBeforeAReadIsOrdinaryInAReleaseBuild)
+// Something runs after each of these recursive calls, so a collecting call
+// keeps a stack frame.
+TEST_F(CodegenOptimisationTest, RecursiveCallBeforeAReadChecksTheStack)
 {
   struct
   {
     const char* body;
     const char* result;
+    // After the call, no object is live except the call's own result.
+    bool nothing_live = false;
   } const programs[] = {
     // It's the called copy's `a` that stays alive, not this one.
     {"    if n == 0 then return a end\n    walk(n - 1, Array[U64])\n    a",
@@ -7482,12 +8970,12 @@ TEST_F(CodegenOptimisationTest, CallBeforeAReadIsOrdinaryInAReleaseBuild)
     {"    let b = Array[U64]\n    if n == 0 then return b end\n"
       "    let r = WALK\n    b", "Array[U64]"},
     // If the call doesn't run, `r` is still `a` when the branch polls.
-    {"    var r = a\n    if n > 0 then r = WALK end\n    r", "Array[U64]"},
+    {"    var r = a\n    if n > 0 then r = WALK end\n    r", "Array[U64]",
+      true},
     // The inner `return` returns another object, and doesn't keep `this` alive.
     {"    if n == 0 then\n"
       "      return if f == 1 then return Array[U64] else this end\n"
       "    end\n    WALK\n    this", "(Walker | Array[U64])"},
-    // LLVM can still make a loop if these run after the call.
     {"    if n > 0 then plus_two(WALK) else 0 end\n"
       "  fun plus_two(x: U64): U64 => x + 2", "U64"},
     {"    if n > 0 then both(WALK, n) else 0 end\n"
@@ -7500,7 +8988,20 @@ TEST_F(CodegenOptimisationTest, CallBeforeAReadIsOrdinaryInAReleaseBuild)
       "    then\n      nothing()\n    end\n    7\n  fun nothing() => None",
       "U64"},
     {"    match WALK\n    | let x: Array[U64] => x\n"
-      "    | let x: None => x\n    end", "(Array[U64] | None)"},
+      "    | let x: None => x\n    end", "(Array[U64] | None)", true},
+    {"    if n > 0 then first(WALK, 1) else 0 end\n"
+      "  fun first(x: U64, y: U64): U64 => x", "U64"},
+    {"    if n > 0 then WALK / 3 else 1 end", "U64", true},
+    {"    if n > 0 then WALK << 1 else 1 end", "U64", true},
+    {"    if n > 0 then WALK * 2 else 1 end", "F64", true},
+    {"    if n > 0 then (WALK; 2.0) + 1 else 1 end", "F64", true},
+    {"    if n > 0 then not WALK else true end", "Bool", true},
+    {"    if n > 0 then if WALK then true else false end else true end",
+      "Bool", true},
+    {"    if n > 0 then match \\exhaustive\\ WALK | true => true\n"
+      "    | false => false end else true end", "Bool", true},
+    {"    match n | let x: U64 if (n > 0) and WALK => true else false end",
+      "Bool", true},
     // other could keep `this` or `a` alive, but that isn't checked.
     {"    if n > 0 then other(n - 1, a) end\n    this\n"
       "  fun ref other(n: U64, a: Array[U64]): Walker =>\n"
@@ -7522,18 +9023,55 @@ TEST_F(CodegenOptimisationTest, CallBeforeAReadIsOrdinaryInAReleaseBuild)
       TEST_COMPILE(src.c_str());
       auto copies = functions_named("Walker$ref_walk_", ".gc");
       ASSERT_EQ(1u, copies.size());
-      auto calls = walker_calls(copies[0]);
-      ASSERT_EQ(1u, calls.size());
-      EXPECT_EQ(!release, is_collecting(calls[0]));
-      if(!release)
-        EXPECT_FALSE(passes_parent_frame(calls[0]));
+      llvm::CallInst* call = checked_collecting_call(copies[0]);
+      ASSERT_NE(nullptr, call);
+      EXPECT_FALSE(call->isTailCall());
+      EXPECT_EQ(program.nothing_live, passes_parent_frame(call));
     }
   }
 }
 
+TEST_F(CodegenOptimisationTest, CallInAnIftypeIsAJump)
+{
+  opt.release = true;
+  for(const char* body : {
+    "    iftype A <: U64 then\n"
+    "      if n == 0 then 7 else walk[A](n - 1) end\n"
+    "    else 8 end",
+    "    iftype A <: U8 then 8 else\n"
+    "      if n == 0 then 7 else walk[A](n - 1) end\n"
+    "    end"})
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => walk[U64](n)\n"
+      "  fun walk[A: Any val](n: U64): U64 =>\n"
+      "    Array[U64]\n") + body;
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Main$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    auto calls = self_calls(copies[0]);
+    ASSERT_EQ(1u, calls.size());
+    EXPECT_TRUE(calls[0]->isTailCall());
+    EXPECT_EQ(0u, stack_checks_in(copies[0]));
+  }
+}
+
+// A debug build keeps a stack frame for every call.
+TEST_F(CodegenOptimisationTest, RecursionInADebugBuildChecksTheStack)
+{
+  std::string src = walk_program("    if n == 0 then 7 else WALK end", "U64");
+  TEST_COMPILE(src.c_str());
+  auto copies = functions_named("Walker$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  EXPECT_NE(nullptr, checked_collecting_call(copies[0]));
+}
+
 // The method returns right after these calls, but LLVM can't be sure to make a
 // jump of a collecting call.
-TEST_F(CodegenOptimisationTest, CallThatCannotBeAJumpIsOrdinary)
+TEST_F(CodegenOptimisationTest, CallThatCannotBeAJumpChecksTheStack)
 {
   opt.release = true;
   struct
@@ -7576,15 +9114,15 @@ TEST_F(CodegenOptimisationTest, CallThatCannotBeAJumpIsOrdinary)
     TEST_COMPILE(src.c_str());
     auto copies = functions_named("Walker$ref_walk_", ".gc");
     ASSERT_EQ(1u, copies.size());
-    auto calls = walker_calls(copies[0]);
-    ASSERT_EQ(1u, calls.size());
-    EXPECT_FALSE(is_collecting(calls[0]));
+    llvm::CallInst* call = checked_collecting_call(copies[0]);
+    ASSERT_NE(nullptr, call);
+    EXPECT_FALSE(call->isTailCall());
   }
 }
 
 // On x86, an argument on the stack has to be there already, and can't be a
 // tuple. On Arm, it only has to need no more of the stack than the caller's.
-TEST_F(CodegenOptimisationTest, CallWithArgumentsOnTheStackCollectsIfTheyFit)
+TEST_F(CodegenOptimisationTest, CallWithArgumentsOnTheStackIsAJumpIfTheyFit)
 {
   opt.release = true;
   struct
@@ -7595,6 +9133,9 @@ TEST_F(CodegenOptimisationTest, CallWithArgumentsOnTheStackCollectsIfTheyFit)
   } const programs[] = {
     {"U64", "a, b, c, d, e, f, g, h", true},
     {"U64", "b, c, d, e, f, g, a, h", false},
+    {"Array[U64]", "a, b, c, d, e, f, g, h", true},
+    {"Array[U64] iso", "a, b, c, d, e, f, g, consume h", true},
+    {"Array[U64]", "a, b, c, d, e, f, g, h.>push(1)", true},
     {"(U64, U64)", "a, b, c, d, e, f, g, h", false}};
   for(auto& program : programs)
   {
@@ -7605,7 +9146,8 @@ TEST_F(CodegenOptimisationTest, CallWithArgumentsOnTheStackCollectsIfTheyFit)
       "    d: U64, e: U64, f: U64, g: U64, h: ") + program.last + "): U64\n"
       "  =>\n"
       "    Array[U64]\n";
-    std::string h = program.last[0] == '(' ? "(8, 9)" : "8";
+    std::string h = program.last[0] == '(' ? "(8, 9)" :
+      (program.last[0] == 'A' ? "recover Array[U64] end" : "8");
     std::string src = "actor Main\n"
       "  new create(env: Env) => run(3)\n"
       "  be run(n: U64) => Walker.walk(n, 1, 2, 3, 4, 5, 6, 7, " + h + ")\n"
@@ -7617,13 +9159,20 @@ TEST_F(CodegenOptimisationTest, CallWithArgumentsOnTheStackCollectsIfTheyFit)
     TEST_COMPILE(src.c_str());
     auto copies = functions_named("Walker$ref_walk_", ".gc");
     ASSERT_EQ(1u, copies.size());
-    auto calls = walker_calls(copies[0]);
-    ASSERT_EQ(1u, calls.size());
     // `n - 1` isn't in a register on i386.
     llvm::Triple triple(opt.triple);
     bool fits = triple.isAArch64() || triple.isARM() ||
       (triple.getArch() == llvm::Triple::x86_64 && program.x86_64);
-    EXPECT_EQ(fits, is_collecting(calls[0]));
+    if(fits)
+    {
+      EXPECT_EQ(0u, stack_checks_in(copies[0]));
+      auto calls = walker_calls(copies[0]);
+      ASSERT_EQ(1u, calls.size());
+      EXPECT_TRUE(is_collecting(calls[0]));
+      EXPECT_TRUE(calls[0]->isTailCall());
+    } else {
+      EXPECT_NE(nullptr, checked_collecting_call(copies[0]));
+    }
   }
 }
 
@@ -7698,8 +9247,8 @@ TEST_F(CodegenOptimisationTest, CopyOfAMethodThatReturnsNoneReturnsNothing)
   }
   bool args_on_stack = is_i386(opt.triple);
   EXPECT_EQ(args_on_stack ? 0u : 1u, jumps);
-  // The entry, `return`, and the path without a call. An ordinary call doesn't
-  // poll, so the path with the call does.
+  // The entry, `return`, and the path without a call. If the call can't be a
+  // jump, walk also polls on the path with the call.
   EXPECT_EQ(args_on_stack ? 4u : 3u, polls_in("Walker$ref_walk_", ".gc"));
 }
 
@@ -7769,6 +9318,7 @@ TEST_F(CodegenOptimisationTest, ObjectThatAJumpGetsStaysOnTheHeap)
 
 TEST_F(CodegenOptimisationTest, BranchAfterARecursiveBranchPolls)
 {
+  opt.release = true;
   // The `else` branch makes garbage after its recursive call.
   std::string src = walk_program("    if (n % 2) == 1 then\n"
     "      WALK\n"
@@ -7806,6 +9356,7 @@ TEST_F(CodegenOptimisationTest, UnusedValueThatCannotBeTracedPolls)
 
 TEST_F(CodegenOptimisationTest, UnusedLoopAfterARecursiveBranchCompiles)
 {
+  opt.release = true;
   // A loop whose value isn't used has no LLVM value.
   std::string src = walk_program("    if n > 0 then\n"
     "      let r = WALK\n"
@@ -7853,6 +9404,9 @@ TEST_F(CodegenOptimisationTest, DispatchWithoutARecursiveTargetKeepsExitPoll)
 
 TEST_F(CodegenOptimisationTest, DispatchPollsAfterATargetThatDoesNot)
 {
+  if(is_i386(opt.triple))
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
   // walk doesn't poll after the last call, because it can run Deep's step,
   // which polls. The dispatch polls after each of the other two: an ordinary
   // method and a collecting copy that isn't recursive.
@@ -7890,6 +9444,9 @@ TEST_F(CodegenOptimisationTest, DispatchPollsAfterATargetThatDoesNot)
 // The copy of Loops' step returns nothing, and the dispatch returns `None`.
 TEST_F(CodegenOptimisationTest, DispatchPollsAfterATargetThatReturnsNothing)
 {
+  if(is_i386(opt.triple))
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
   const char* src =
     "interface Visitor\n"
     "  fun ref step(n: U64, w: Walker): (String | None)\n"
@@ -7911,8 +9468,43 @@ TEST_F(CodegenOptimisationTest, DispatchPollsAfterATargetThatReturnsNothing)
     "  new create(env: Env) => run(3)\n"
     "  be run(n: U64) => Walker.walk(n, if n > 2 then Deep else Loops end)";
   TEST_COMPILE(src);
-  // After Loops' step, and after the ordinary call for any other type.
-  EXPECT_EQ(2u, polls_in("step", ".gc.tail_dispatch"));
+  // After Loops' step.
+  EXPECT_EQ(1u, polls_in("step", ".gc.tail_dispatch"));
+}
+
+// With five subtypes, one arm calls through the vtable.
+TEST_F(CodegenOptimisationTest, DispatchPollsAfterAVtableCall)
+{
+  if(is_i386(opt.triple))
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
+  const char* src =
+    "interface Visitor\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64]\n"
+    "class Deep\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] =>\n"
+    "    if n == 0 then Array[U64] else w.walk(n - 1, this) end\n"
+    "class A\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] => Array[U64]\n"
+    "class B\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] => Array[U64]\n"
+    "class C\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] => Array[U64]\n"
+    "class D\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] => Array[U64]\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): Array[U64] =>\n"
+    "    Array[U64]\n"
+    "    v.step(n, this)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let v: Visitor =\n"
+    "      if n > 5 then Deep elseif n > 4 then A elseif n > 3 then B\n"
+    "      elseif n > 2 then C else D end\n"
+    "    Walker.walk(n, v)";
+  TEST_COMPILE(src);
+  EXPECT_EQ(1u, polls_in("step", ".gc.tail_dispatch"));
 }
 
 TEST_F(CodegenOptimisationTest, OnlyADispatchInTailPositionPolls)
@@ -7974,6 +9566,9 @@ TEST_F(CodegenOptimisationTest, OnlyADispatchInTailPositionPolls)
 
 TEST_F(CodegenOptimisationTest, DispatchPollTracesTheDeclaredResultType)
 {
+  if(is_i386(opt.triple))
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
   // The collector must not read the fields of an object behind a `tag`: another
   // actor can be changing them.
   const char* src =
@@ -7999,28 +9594,12 @@ TEST_F(CodegenOptimisationTest, DispatchPollTracesTheDeclaredResultType)
   auto dispatches = functions_named("_step_", ".gc.tail_dispatch");
   ASSERT_EQ(1u, dispatches.size());
   EXPECT_EQ(1u, polls_in("_step_", ".gc.tail_dispatch"));
-  size_t traces = 0;
-  for(auto& inst : llvm::instructions(*dispatches[0]))
-  {
-    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
-    if(call == nullptr || call->getCalledFunction() == nullptr ||
-      !call->getCalledFunction()->getName().contains("gc_finish_roots"))
-      continue;
-    for(auto& traced : llvm::instructions(*call->getCalledFunction()))
-    {
-      auto* trace = llvm::dyn_cast<llvm::CallBase>(&traced);
-      if(trace == nullptr || trace->getCalledFunction() == nullptr ||
-        !trace->getCalledFunction()->getName().starts_with("pony_trace"))
-        continue;
-      traces++;
-      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(
-        trace->getArgOperand(trace->arg_size() - 1));
-      ASSERT_NE(nullptr, mode);
-      EXPECT_EQ(static_cast<uint64_t>(PONY_TRACE_OPAQUE),
-        mode->getZExtValue());
-    }
-  }
-  EXPECT_LE(1u, traces);
+  std::vector<uint64_t> modes;
+  for(auto& block : *dispatches[0])
+    DO(add_root_trace_modes(block, modes));
+  EXPECT_LE(1u, modes.size());
+  for(uint64_t mode : modes)
+    EXPECT_EQ(static_cast<uint64_t>(PONY_TRACE_OPAQUE), mode);
 }
 
 TEST_F(CodegenOptimisationTest, UnreadLocalThatCannotBeTracedKeepsExitPoll)
@@ -8101,8 +9680,7 @@ TEST_F(CodegenOptimisationTest, MutualTailRecursionPassesNoFrame)
   {
     SCOPED_TRACE(name);
     auto copies = functions_named(name, ".gc");
-    if(jumps)
-      ASSERT_EQ(1u, copies.size());
+    ASSERT_EQ(1u, copies.size());
     size_t calls = 0;
     for(auto* copy : copies)
     {
@@ -8113,16 +9691,19 @@ TEST_F(CodegenOptimisationTest, MutualTailRecursionPassesNoFrame)
           !call->getCalledFunction()->getName().ends_with(".gc"))
           continue;
         calls++;
-        EXPECT_TRUE(call->isTailCall());
+        EXPECT_EQ(jumps, call->isTailCall());
         EXPECT_TRUE(passes_parent_frame(call));
       }
     }
-    EXPECT_EQ(jumps ? 1u : 0u, calls);
+    EXPECT_EQ(1u, calls);
   }
 }
 
 TEST_F(CodegenOptimisationTest, DispatchTailCallToRecursiveSkipsExitPoll)
 {
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
   // Every step that the call can reach is recursive and polls before it
   // returns, also Other's, which isn't in a call cycle with walk. So walk needs
   // no exit poll. With one, LLVM couldn't turn the call into a jump, and walk
@@ -8157,6 +9738,7 @@ TEST_F(CodegenOptimisationTest, DispatchTailCallToRecursiveSkipsExitPoll)
 
 TEST_F(CodegenOptimisationTest, NestedReturnedBranchesPollOnce)
 {
+  opt.release = true;
   // The inner `if` is the value of the outer match's first case, so only its
   // branches poll; the outer case doesn't poll again.
   const char* src =
@@ -8262,24 +9844,20 @@ TEST_F(CodegenOptimisationTest, CollectingCopyAddsOnlyTheParentFrame)
   {
     EXPECT_TRUE(dispatch->hasFnAttribute(PONY_ATTR_GC_COLLECTING));
     size_t targets = 0;
-    size_t ordinary = 0;
     for(auto& block : *dispatch)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
         {
-          if(call->getCalledFunction() == nullptr)
+          // Each subtype has a collecting copy.
+          ASSERT_NE(nullptr, call->getCalledFunction());
+          if(call->getCalledFunction()->getName().ends_with(".gc"))
           {
-            // The fallback: a vtable call to the ordinary method.
-            ordinary++;
-            EXPECT_EQ(call->arg_size() + 1, dispatch->arg_size());
-          } else if(call->getCalledFunction()->getName().ends_with(".gc")) {
             targets++;
             EXPECT_EQ(call->getCalledFunction()->arg_size(),
               dispatch->arg_size());
           }
         }
     EXPECT_EQ(2u, targets);
-    EXPECT_EQ(1u, ordinary);
   }
 }
 
@@ -8741,12 +10319,13 @@ TEST_F(CodegenOptimisationTest, MergeFunctionsPreservesGcPairsAndRedirects)
       "class Holder[A: Any val]\n"
       "  let _x: A\n"
       "  new create(x: A) => _x = x\n"
+      "  fun next(i: U64): U64 => i + 1\n"
       "  fun \\noinline\\ get(n: U64): A =>\n"
       "    var i: U64 = 0\n"
       "    var r = _x\n"
       "    while i < n do\n"
       "      r = _x\n"
-      "      i = i + 1\n"
+      "      i = next(i)\n"
       "    end\n"
       "    r\n"
       "actor Main\n"
@@ -8767,12 +10346,13 @@ TEST_F(CodegenOptimisationTest, MergeFunctionsPreservesGcPairsAndRedirects)
       4u, 2u},
     {"distinct_gc_copies_and_param_attrs",
       "primitive PairOps\n"
+      "  fun next(i: U64): U64 => i + 1\n"
       "  fun \\noinline\\ pair_u(n: U64): (U64, U64) =>\n"
       "    var a: U64 = 3\n"
       "    var i: U64 = 0\n"
       "    while i < n do\n"
       "      a = a + 3\n"
-      "      i = i + 1\n"
+      "      i = next(i)\n"
       "    end\n"
       "    (a, 3)\n"
       "  fun \\noinline\\ pair_i(n: U64): (I64, I64) =>\n"
@@ -8780,7 +10360,7 @@ TEST_F(CodegenOptimisationTest, MergeFunctionsPreservesGcPairsAndRedirects)
       "    var i: U64 = 0\n"
       "    while i < n do\n"
       "      a = a + 3\n"
-      "      i = i + 1\n"
+      "      i = next(i)\n"
       "    end\n"
       "    (a, 3)\n"
       "  fun \\noinline\\ id_str(n: U64, x: String, y: String): String =>\n"
@@ -8788,7 +10368,7 @@ TEST_F(CodegenOptimisationTest, MergeFunctionsPreservesGcPairsAndRedirects)
       "    var i: U64 = 0\n"
       "    while i < n do\n"
       "      r = if (i and 1) == 0 then x else y end\n"
-      "      i = i + 1\n"
+      "      i = next(i)\n"
       "    end\n"
       "    r\n"
       "  fun \\noinline\\ id_usize(n: U64, x: USize, y: USize): USize =>\n"
@@ -8796,7 +10376,7 @@ TEST_F(CodegenOptimisationTest, MergeFunctionsPreservesGcPairsAndRedirects)
       "    var i: U64 = 0\n"
       "    while i < n do\n"
       "      r = if (i and 1) == 0 then x else y end\n"
-      "      i = i + 1\n"
+      "      i = next(i)\n"
       "    end\n"
       "    r\n"
       "actor Main\n"
@@ -9108,11 +10688,10 @@ TEST_F(CodegenOptimisationTest,
   EXPECT_TRUE(tree.dominates(make, allocation));
 }
 
-TEST_F(CodegenOptimisationTest, ReorderedWhereSecondArgDoesNotCollect)
+TEST_F(CodegenOptimisationTest, ReorderedWhereSecondArgRootsTheFirst)
 {
   // In sink(where b = make(), a = poll()), `b` leaves a live temporary before
-  // `a` runs, so `a` (parameter index 0, evaluated second) must not call a
-  // `.gc` copy.
+  // `a` (parameter index 0, evaluated second) runs.
   const char* src =
     "actor Main\n"
     "  var _last: (Array[U64] | None) = None\n"
@@ -9130,21 +10709,13 @@ TEST_F(CodegenOptimisationTest, ReorderedWhereSecondArgDoesNotCollect)
     "    i";
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
-  bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main$tag_go_", ""))
-    for(auto& block : *fn)
-      for(auto& inst : block)
-        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
-          if(call->getCalledFunction() != nullptr &&
-            call->getCalledFunction()->getName().ends_with(".gc"))
-            behavior_calls_a_copy = true;
-  EXPECT_FALSE(behavior_calls_a_copy);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_go_"));
 }
 
 TEST_F(CodegenOptimisationTest, ReorderedWhereFirstArgCollects)
 {
-  // In sink(where b = poll(), a = make()), `b` is the first evaluated argument
-  // so no temporary is live yet and `b` may call a `.gc` copy.
+  // In sink(where b = poll(), a = make()), `b` is the first evaluated argument,
+  // so no temporary is live when it collects.
   const char* src =
     "actor Main\n"
     "  var _last: (Array[U64] | None) = None\n"
@@ -9282,10 +10853,10 @@ TEST_F(CodegenOptimisationTest, OmittedDefaultArgOfDispatchedCallDoesNotCollect)
   EXPECT_EQ(2u, defaults);
 }
 
-TEST_F(CodegenOptimisationTest, OmittedDefaultArgDoesNotCollect)
+TEST_F(CodegenOptimisationTest, OmittedDefaultArgRootsTheOthers)
 {
   // Omitted default arguments run after the receiver and any provided
-  // arguments, so a collecting default must not call a `.gc` copy.
+  // arguments.
   const char* src =
     "primitive Helper\n"
     "  fun poll(): U64 =>\n"
@@ -9305,22 +10876,14 @@ TEST_F(CodegenOptimisationTest, OmittedDefaultArgDoesNotCollect)
     "  fun make(): Array[U64] => Array[U64]";
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
-  bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main$tag_go_", ""))
-    for(auto& block : *fn)
-      for(auto& inst : block)
-        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
-          if(call->getCalledFunction() != nullptr &&
-            call->getCalledFunction()->getName().ends_with(".gc"))
-            behavior_calls_a_copy = true;
-  EXPECT_FALSE(behavior_calls_a_copy);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_go_"));
 }
 
 TEST_F(CodegenOptimisationTest,
-  ZeroArgOmittedDefaultWithAllocatingReceiverDoesNotCollect)
+  ZeroArgOmittedDefaultRootsTheReceiver)
 {
   // With no provided arguments, the receiver runs before omitted defaults and
-  // leaves a live temporary, so the default must not call a `.gc` copy.
+  // leaves a live temporary.
   const char* src =
     "primitive Helper\n"
     "  fun poll(): U64 =>\n"
@@ -9340,21 +10903,13 @@ TEST_F(CodegenOptimisationTest,
     "  fun make_sink(): Sink => Sink";
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
-  bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main$tag_go_", ""))
-    for(auto& block : *fn)
-      for(auto& inst : block)
-        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
-          if(call->getCalledFunction() != nullptr &&
-            call->getCalledFunction()->getName().ends_with(".gc"))
-            behavior_calls_a_copy = true;
-  EXPECT_FALSE(behavior_calls_a_copy);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_go_"));
 }
 
 TEST_F(CodegenOptimisationTest, WhereArgAfterOmittedLocDefaultCollects)
 {
-  // Skipping an earlier `= __loc` default keeps TK_ARGORDER so the provided
-  // `where` argument is still the first evaluated argument and may call `.gc`.
+  // Skipping an earlier `= __loc` default keeps TK_ARGORDER, so the provided
+  // `where` argument is still the first evaluated argument.
   const char* src =
     "interface val SourceLoc\n"
     "  fun tag line(): USize\n"
@@ -9385,7 +10940,7 @@ TEST_F(CodegenOptimisationTest, WhereArgAfterOmittedLocDefaultCollects)
   EXPECT_TRUE(behavior_calls_a_copy);
 }
 
-TEST_F(CodegenOptimisationTest, InfixBinopRhsDoesNotCollectWhileReceiverLive)
+TEST_F(CodegenOptimisationTest, InfixBinopRhsRootsTheReceiver)
 {
   const char* src =
     "class Num\n"
@@ -9407,18 +10962,10 @@ TEST_F(CodegenOptimisationTest, InfixBinopRhsDoesNotCollectWhileReceiverLive)
     "    i";
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
-  bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main$tag_go_", ""))
-    for(auto& block : *fn)
-      for(auto& inst : block)
-        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
-          if(call->getCalledFunction() != nullptr &&
-            call->getCalledFunction()->getName().ends_with(".gc"))
-            behavior_calls_a_copy = true;
-  EXPECT_FALSE(behavior_calls_a_copy);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_go_"));
 }
 
-TEST_F(CodegenOptimisationTest, InfixInlinedBinopRhsDoesNotCollect)
+TEST_F(CodegenOptimisationTest, InfixInlinedBinopRhsCollects)
 {
   const char* src =
     "actor Main\n"
@@ -9436,21 +10983,12 @@ TEST_F(CodegenOptimisationTest, InfixInlinedBinopRhsDoesNotCollect)
     "    i";
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
-  bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main$tag_go_", ""))
-    for(auto& block : *fn)
-      for(auto& inst : block)
-        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
-          if(call->getCalledFunction() != nullptr &&
-            call->getCalledFunction()->getName().ends_with(".gc"))
-            behavior_calls_a_copy = true;
-  EXPECT_FALSE(behavior_calls_a_copy);
+  EXPECT_EQ((std::vector<size_t>{0}), roots_of_calls("Main$tag_go_"));
 }
 
 TEST_F(CodegenOptimisationTest, ExplicitInlinedOperatorCallArgCollects)
 {
-  // Explicit left_val().add(poll()) evaluates poll() before left_val(), so
-  // poll() can call its collecting `.gc` copy.
+  // Explicit left_val().add(poll()) evaluates poll() before left_val().
   const char* src =
     "actor Main\n"
     "  var _last: U64 = 0\n"
@@ -9477,7 +11015,7 @@ TEST_F(CodegenOptimisationTest, ExplicitInlinedOperatorCallArgCollects)
   EXPECT_TRUE(behavior_calls_a_copy);
 }
 
-TEST_F(CodegenOptimisationTest, ShortCircuitBoolRhsDoesNotCollect)
+TEST_F(CodegenOptimisationTest, ShortCircuitBoolRhsCollects)
 {
   const char* src =
     "actor Main\n"
@@ -9495,15 +11033,7 @@ TEST_F(CodegenOptimisationTest, ShortCircuitBoolRhsDoesNotCollect)
     "    i > 0";
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
-  bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main$tag_go", ""))
-    for(auto& block : *fn)
-      for(auto& inst : block)
-        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
-          if(call->getCalledFunction() != nullptr &&
-            call->getCalledFunction()->getName().ends_with(".gc"))
-            behavior_calls_a_copy = true;
-  EXPECT_FALSE(behavior_calls_a_copy);
+  EXPECT_EQ((std::vector<size_t>{0, 0}), roots_of_calls("Main$tag_go"));
 }
 
 TEST_F(CodegenOptimisationTest, InfixAliasedTrnFieldIftypeSpecializationReachesBox)
@@ -9656,7 +11186,7 @@ TEST_F(CodegenOptimisationTest, UnionResultFixtureCopyNeverPolls)
   // Codegen for _UnionWalker.never_polls in
   // test/midbehavior-gc/_union_result.pony emits a collecting copy that never
   // polls and doesn't use its parent parameter. never_polls here has the same
-  // loop shape as never_polls there, using U64 for USize and a constant for
+  // shape as never_polls there, using U64 for USize and a constant for
   // s.size(). Change both together. If this loop starts polling, the fixture
   // needs another such copy.
   const char* src =
@@ -9667,11 +11197,12 @@ TEST_F(CodegenOptimisationTest, UnionResultFixtureCopyNeverPolls)
     "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
     "    var i = n\n"
     "    var t = k\n"
-    "    while (let j = i; j > 0) do\n"
+    "    let p = Pointer[U8]\n"
+    "    while i > 0 do\n"
     "      t = t + 3\n"
     "      i = i - 1\n"
     "    end\n"
-    "    if t == 0 then None else t end";
+    "    if (t == 0) and p.is_null() then None else t end";
   TEST_COMPILE(src);
   auto copies = functions_named("_UnionWalker$ref_never_polls_", ".gc");
   ASSERT_EQ(1u, copies.size());
@@ -9729,12 +11260,13 @@ TEST_F(CodegenOptimisationTest,
     "    Walker.never_polls(n, 1)\n"
     "    Walker.boxed(n)\n"
     "class Walker\n"
+    "  fun less(i: U64): U64 => i - 1\n"
     "  fun \\noinline\\ sum(n: U64): U64 =>\n"
     "    var i = n\n"
     "    var t: U64 = 0\n"
     "    while i > 0 do\n"
     "      t = t + 3\n"
-    "      i = i - 1\n"
+    "      i = less(i)\n"
     "    else\n"
     "      0\n"
     "    end\n"
@@ -9742,11 +11274,12 @@ TEST_F(CodegenOptimisationTest,
     "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
     "    var i = n\n"
     "    var t = k\n"
-    "    while (let j = i; j > 0) do\n"
+    "    let p = Pointer[U8]\n"
+    "    while i > 0 do\n"
     "      t = t + 3\n"
     "      i = i - 1\n"
     "    end\n"
-    "    if t == 0 then None else t end\n"
+    "    if (t == 0) and p.is_null() then None else t end\n"
     "  fun \\noinline\\ boxed(n: U64): (U64 | None) =>\n"
     "    var i = n\n"
     "    var t: U64 = 0\n"
@@ -9833,11 +11366,12 @@ TEST_F(CodegenOptimisationTest, RedirectNonCollectingCopyDropsFrameSetup)
     "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
     "    var i = n\n"
     "    var t = k\n"
-    "    while (let j = i; j > 0) do\n"
+    "    let p = Pointer[U8]\n"
+    "    while i > 0 do\n"
     "      t = t + 3\n"
     "      i = i - 1\n"
     "    end\n"
-    "    if t == 0 then None else t end\n"
+    "    if (t == 0) and p.is_null() then None else t end\n"
     "actor Main\n"
     "  var _out: U64 = 0\n"
     "  new create(env: Env) => run(_Root(3), 3)\n"
@@ -10722,7 +12256,9 @@ TEST_F(CodegenOptimisationTest, PostLinkMakesNoRootCopyInARecursion)
   // implement an interface, codegen checks the receiver's type and calls each
   // class's method directly. So this program has five, one more than
   // GUARDED_DEVIRT_MAX. The visitor comes from a field that the constructor
-  // sets from the program's arguments, so the call in _rec stays indirect.
+  // sets from the program's arguments, so the call in _rec stays indirect. In a
+  // loop that polls, such a call doesn't collect. So _rec calls visit in its
+  // loop, and no frame record holds the Box.
   std::string visitors;
   for(const char* name : {"V1", "V2", "V3", "V4", "V5"})
     visitors += std::string("class ") + name + "\n"
@@ -10750,13 +12286,16 @@ TEST_F(CodegenOptimisationTest, PostLinkMakesNoRootCopyInARecursion)
     "  fun ref _rec(n: U64): U64 =>\n"
     "    let b = Box(n)\n"
     "    var j: U64 = 0\n"
+    "    var v: U64 = 0\n"
     "    while j < 2 do\n"
     "      _last = Array[U64].init(n, 4)\n"
     "      b.v = (b.v * 7) + j\n"
+    "      if (j == 1) and (n > 0) then\n"
+    "        v = _visitor.visit(this, n - 1)\n"
+    "      end\n"
     "      j = j + 1\n"
     "    end\n"
-    "    if n == 0 then return b.v end\n"
-    "    _visitor.visit(this, n - 1) + b.v\n";
+    "    b.v + v\n";
   // How the method calls itself.
   enum class Recursion { direct, through_an_interface };
   struct Case
@@ -11659,13 +13198,22 @@ static size_t count_calls(llvm::Function& fn, llvm::StringRef callee)
   return count;
 }
 
-// The number of polls and heap tests in `fn`: calls to ponyint_gc_poll, and
-// compares like `test`.
-static size_t count_heap_tests(llvm::Function& fn, const HeapTest& test)
+// The number of polls and heap tests in `fn` outside the blocks in `skipped`:
+// calls to ponyint_gc_poll, and compares like `test`.
+static size_t count_heap_tests(llvm::Function& fn, const HeapTest& test,
+  const std::set<llvm::BasicBlock*>& skipped = {})
 {
-  size_t count = count_calls(fn, "ponyint_gc_poll");
+  size_t count = 0;
   for(auto& block : fn)
   {
+    if(skipped.count(&block) != 0)
+      continue;
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call != nullptr && call->getCalledFunction() != nullptr)
+        count += call->getCalledFunction()->getName() == "ponyint_gc_poll";
+    }
     for(auto& inst : block)
     {
       auto* compare = llvm::dyn_cast<llvm::ICmpInst>(&inst);
@@ -11709,7 +13257,7 @@ static const char* const exit_polls =
   "  be report(n: USize) => None\n";
 
 // Checks that the collecting copy of `rec` in exit_polls has only its entry
-// poll.
+// poll and the one after its ordinary recursive call.
 static void expect_only_the_entry_poll(llvm::Module& module,
   const HeapTest& test)
 {
@@ -11717,7 +13265,21 @@ static void expect_only_the_entry_poll(llvm::Module& module,
   llvm::Function* fn = module.getFunction(name);
   ASSERT_NE(nullptr, fn);
   EXPECT_EQ(1u, count_calls(*fn, name));
-  EXPECT_EQ(1u, count_heap_tests(*fn, test));
+
+  const char* ordinary = "Walker$ref_rec_ZZ";
+  ASSERT_EQ(1u, count_calls(*fn, ordinary));
+  std::set<llvm::BasicBlock*> after_ordinary;
+  llvm::DominatorTree dominators(*fn);
+  for(auto& block : *fn)
+    for(auto& inst : block)
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(call->getCalledFunction() != nullptr &&
+          call->getCalledFunction()->getName() == ordinary)
+          for(auto& other : *fn)
+            if(dominators.dominates(&block, &other))
+              after_ordinary.insert(&other);
+  EXPECT_EQ(1u, count_heap_tests(*fn, test, after_ordinary));
+  EXPECT_EQ(2u, count_heap_tests(*fn, test));
 }
 
 TEST_F(CodegenOptimisationTest, PostLinkRemovesTheExitPollsOfACollectingCopy)
@@ -12321,6 +13883,7 @@ TEST_F(CodegenOptimisationTest, PostLinkWorksWithTheRealRuntimePoll)
       "class W\n"
       "  var s: USize = 0\n"
       "  var a: Array[USize] = Array[USize]\n"
+      "  fun next(j: USize): USize => j + 1\n"
       "  fun \\noinline\\ ref step(n: USize) =>\n"
       + std::string(c.before_loops) +
       "    var i: USize = 0\n"
@@ -12328,7 +13891,7 @@ TEST_F(CodegenOptimisationTest, PostLinkWorksWithTheRealRuntimePoll)
       "      var j: USize = 0\n"
       "      while j < n do\n"
       "        s = (s * 31) + j\n"
-      "        j = j + 1\n"
+      "        j = next(j)\n"
       "      end\n"
       "      i = i + 1\n"
       "    end\n"
@@ -12769,6 +14332,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackEmptyTypedArrayIterator)
 
 TEST_F(CodegenOptimisationTest, PollsCacheCurrentActorOnceInEntryBlock)
 {
+  opt.release = true;
   const char* src =
     "interface Visitor\n"
     "  fun ref step(n: U64, w: Walker): Array[U64]\n"
@@ -13371,6 +14935,8 @@ TEST_F(CodegenOptimisationTest, FunTagDirectCallWithOmittedDefaultGetsCopy)
 
 TEST_F(CodegenOptimisationTest, FunTagRecursionThroughNonTagReceivers)
 {
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
   const char* src =
     "interface IRec\n"
     "  fun tag irec(n: U64): U64\n"
@@ -13674,22 +15240,14 @@ TEST_F(CodegenOptimisationTest, FunTagSmallHelperAndDefaultInTailPosition)
 
   opt.release = true;
   TEST_COMPILE(src);
-  // In release mode, both recursive calls stay ordinary self-calls so LLVM can
-  // turn the recursion into a loop instead of keeping a frame per depth.
-  auto self_gc_calls = [&](const char* prefix)
+  // Neither recursive call is in tail position, so each copy has a collecting
+  // call and an ordinary one, and checks the stack to choose.
+  for(const char* prefix : {"Main$ref_sum_acc_", "Main$ref_sum_default_"})
   {
+    SCOPED_TRACE(prefix);
     auto copies = functions_named(prefix, ".gc");
-    EXPECT_EQ(1u, copies.size()) << prefix;
-    if(copies.size() != 1)
-      return size_t(99);
-    size_t count = 0;
-    for(auto& block : *copies[0])
-      for(auto& inst : block)
-        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
-          if(call->getCalledFunction() == copies[0])
-            count++;
-    return count;
-  };
-  EXPECT_EQ(0u, self_gc_calls("Main$ref_sum_acc_"));
-  EXPECT_EQ(0u, self_gc_calls("Main$ref_sum_default_"));
+    ASSERT_EQ(1u, copies.size());
+    EXPECT_EQ(1u, stack_checks_in(copies[0]));
+    EXPECT_EQ(1u, self_calls(copies[0]).size());
+  }
 }

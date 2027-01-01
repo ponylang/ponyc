@@ -7,10 +7,11 @@ a recursion with no loop, as it descends and as it unwinds; an array held only
 as the value a recursive call returns; and an array held across a recursive
 call that can use a native frame map.
 
-In deep recursion, in an optimized build: that the recursion doesn't use more of
-the stack at each level, and that the actor collects during it if its calls can
-become loops or jumps. Each level allocates. After its recursive call, it does
-nothing, or only returns a value that it already has. Also that an object that
+In deep recursion, in an optimized build: that a recursion whose ordinary calls
+can become loops or jumps doesn't overflow the stack, and that the actor
+collects during it. Each level allocates. After its recursive call, it does
+nothing, returns a value that it already has, or does something that the
+optimizer can do in a loop. Also that an object that
 only such a recursion refers to stays alive, and an array that only a `then`
 clause reads after a call or a loop in a `return` expression.
 
@@ -49,6 +50,14 @@ collects.
 
 For an array: that an actor still collects during a behavior after it clones
 an empty array of objects.
+
+For a call in the middle of a larger expression or statement: that the actor
+collects during the call, and that what the rest of the expression and the
+behavior still use stays as it is.
+
+For an object that the actor sends away: that no collection reads the object
+after that, whether a consumed field or a tuple still refers to it, and that
+the actor collects while it still owns the object.
 
 For `fun tag` methods: that an actor collects during a loop or recursion in a
 `fun tag` called through a `ref`, `val`, or `box` receiver on a class, actor

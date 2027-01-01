@@ -224,9 +224,9 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt)
   return true;
 }
 
-bool is_method_result(typecheck_t* t, ast_t* ast)
+bool is_method_result(ast_t* method_body, ast_t* ast)
 {
-  if(ast == t->frame->method_body)
+  if(ast == method_body)
     return true;
 
   ast_t* parent = ast_parent(ast);
@@ -294,7 +294,7 @@ bool is_method_result(typecheck_t* t, ast_t* ast)
       return false;
   }
 
-  return is_method_result(t, parent);
+  return is_method_result(method_body, parent);
 }
 
 bool is_typecheck_error(ast_t* type)

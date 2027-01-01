@@ -78,6 +78,10 @@ void ponyint_thread_detach(pony_thread_id_t thread);
 
 pony_thread_id_t ponyint_thread_self();
 
+// How many bytes of its stack the calling thread hasn't used, or 0 if that
+// isn't known.
+size_t ponyint_thread_stack_left();
+
 PONY_EXTERN_C_END
 
 #endif

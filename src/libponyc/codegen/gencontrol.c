@@ -37,6 +37,15 @@ LLVMValueRef gen_seq(compile_t* c, ast_t* ast)
   return value;
 }
 
+LLVMValueRef gen_phi_cast(compile_t* c, LLVMTypeRef phi_type, ast_t* branch,
+  LLVMValueRef value)
+{
+  ast_t* type = deferred_reify(c->frame->reify, ast_type(branch), c->opt);
+  value = gen_assign_cast(c, phi_type, value, type);
+  ast_free_unattached(type);
+  return value;
+}
+
 LLVMValueRef gen_if(compile_t* c, ast_t* ast)
 {
   bool needed = is_result_needed(ast, c->opt);
@@ -97,8 +106,6 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
   if(gen_left)
   {
     l_value = gen_expr(c, left);
-  } else if(phi_type != NULL) {
-    l_value = LLVMConstNull(phi_type->use_type);
   } else {
     LLVMBuildUnreachable(c->builder);
     l_value = GEN_NOVALUE;
@@ -106,24 +113,19 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
 
   if(l_value != GEN_NOVALUE)
   {
-    if(needed)
-    {
-      ast_t* left_type = ast_type(left);
-
-      // May be NULL if we're in an ifdef with a compile_error.
-      if(left_type != NULL)
-      {
-        left_type = deferred_reify(reify, left_type, c->opt);
-        l_value = gen_assign_cast(c, phi_type->use_type, l_value, left_type);
-        ast_free_unattached(left_type);
-      }
-    }
-
     if(l_value == NULL)
       return NULL;
 
+    if(needed)
+    {
+      l_value = gen_phi_cast(c, phi_type->use_type, left, l_value);
+
+      if(l_value == NULL)
+        return NULL;
+    }
+
     if(polls_branches)
-      gengc_exit_poll(c, l_value, left, ast_type(ast));
+      l_value = gengc_exit_poll(c, l_value, left, ast_type(ast));
 
     then_block = LLVMGetInsertBlock(c->builder);
     LLVMBuildBr(c->builder, post_block);
@@ -137,8 +139,6 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
   if(gen_right)
   {
     r_value = gen_expr(c, right);
-  } else if(phi_type != NULL) {
-    r_value = LLVMConstNull(phi_type->use_type);
   } else {
     LLVMBuildUnreachable(c->builder);
     r_value = GEN_NOVALUE;
@@ -147,24 +147,19 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
   // If the right side returns, we don't branch to the post block.
   if(r_value != GEN_NOVALUE)
   {
-    if(needed)
-    {
-      ast_t* right_type = ast_type(right);
-
-      // May be NULL if we're in an ifdef with a compile_error.
-      if(right_type != NULL)
-      {
-        right_type = deferred_reify(reify, right_type, c->opt);
-        r_value = gen_assign_cast(c, phi_type->use_type, r_value, right_type);
-        ast_free_unattached(right_type);
-      }
-    }
-
     if(r_value == NULL)
       return NULL;
 
+    if(needed)
+    {
+      r_value = gen_phi_cast(c, phi_type->use_type, right, r_value);
+
+      if(r_value == NULL)
+        return NULL;
+    }
+
     if(polls_branches)
-      gengc_exit_poll(c, r_value, right, ast_type(ast));
+      r_value = gengc_exit_poll(c, r_value, right, ast_type(ast));
 
     else_block = LLVMGetInsertBlock(c->builder);
     LLVMBuildBr(c->builder, post_block);
@@ -174,8 +169,9 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
     return GEN_NOVALUE;
 
-  // Reifying an iftype can make both branches jump away even when
-  // AST_FLAG_JUMPS_AWAY is unset, leaving post_block unused.
+  // If the condition is constant and the generated branch jumps away, or if
+  // reifying an iftype makes both branches jump away, nothing gets to
+  // post_block although AST_FLAG_JUMPS_AWAY is unset.
   if((l_value == GEN_NOVALUE) && (r_value == GEN_NOVALUE))
   {
     LLVMDeleteBasicBlock(post_block);
@@ -337,22 +333,12 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
 
     // Body.
     LLVMPositionBuilderAtEnd(c->builder, body_block);
-    c->frame->gc_loop_poll = gengc_poll(c, ast);
+    c->frame->gc_loop_poll = gengc_poll(c);
     l_value = gen_expr(c, body);
     c->frame->gc_loop_poll = false;
 
     if(l_value == NULL)
       return NULL;
-
-    if(needed && (l_value != GEN_NOVALUE) && (ast_type(body) != NULL))
-    {
-      ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
-      l_value = gen_assign_cast(c, phi_type->use_type, l_value, body_type);
-      ast_free_unattached(body_type);
-
-      if(l_value == NULL)
-        return NULL;
-    }
 
     // If the body can't result in a value, don't generate the conditional
     // evaluation. This basic block for the body already has a terminator.
@@ -369,6 +355,12 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
       {
         l_value = GEN_NOVALUE;
       } else {
+        if(needed)
+          l_value = gen_phi_cast(c, phi_type->use_type, body, l_value);
+
+        if(l_value == NULL)
+          return NULL;
+
         body_from = LLVMGetInsertBlock(c->builder);
         br = LLVMBuildCondBr(c->builder, c_value, body_block, post_block);
 
@@ -400,9 +392,10 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
     // and is skipped by the check above. phi_type is therefore never NULL here.
     if(needed)
     {
-      ast_t* else_type = deferred_reify(reify, ast_type(else_clause), c->opt);
-      r_value = gen_assign_cast(c, phi_type->use_type, r_value, else_type);
-      ast_free_unattached(else_type);
+      r_value = gen_phi_cast(c, phi_type->use_type, else_clause, r_value);
+
+      if(r_value == NULL)
+        return NULL;
     }
 
     else_from = LLVMGetInsertBlock(c->builder);
@@ -487,22 +480,12 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
 
   // Body.
   LLVMPositionBuilderAtEnd(c->builder, body_block);
-  c->frame->gc_loop_poll = gengc_poll(c, ast);
+  c->frame->gc_loop_poll = gengc_poll(c);
   LLVMValueRef value = gen_expr(c, body);
   c->frame->gc_loop_poll = false;
 
   if(value == NULL)
     return NULL;
-
-  if(needed && (value != GEN_NOVALUE) && (ast_type(body) != NULL))
-  {
-    ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
-    value = gen_assign_cast(c, phi_type->use_type, value, body_type);
-    ast_free_unattached(body_type);
-
-    if(value == NULL)
-      return NULL;
-  }
 
   LLVMBasicBlockRef body_from = NULL;
 
@@ -521,6 +504,12 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
     {
       value = GEN_NOVALUE;
     } else {
+      if(needed)
+        value = gen_phi_cast(c, phi_type->use_type, body, value);
+
+      if(value == NULL)
+        return NULL;
+
       body_from = LLVMGetInsertBlock(c->builder);
       LLVMValueRef br = LLVMBuildCondBr(c->builder, c_value, post_block,
         body_block);
@@ -588,11 +577,11 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
       // phi_type.
       if(has_phi)
       {
-        ast_t* else_type = deferred_reify(reify, ast_type(else_clause),
-          c->opt);
-        else_value = gen_assign_cast(c, phi_type->use_type, else_value,
-          else_type);
-        ast_free_unattached(else_type);
+        else_value = gen_phi_cast(c, phi_type->use_type, else_clause,
+          else_value);
+
+        if(else_value == NULL)
+          return NULL;
       }
 
       else_from = LLVMGetInsertBlock(c->builder);
@@ -765,19 +754,6 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
 
     if((value == NULL) || (value == GEN_NOVALUE))
       return value;
-
-    if(needed)
-    {
-      // Cast it to the phi type if we need to.
-      LLVMTypeRef phi_type = LLVMTypeOf(post_phi);
-      ast_t* body_type = deferred_reify(c->frame->reify, ast_type(body),
-        c->opt);
-      value = gen_assign_cast(c, phi_type, value, body_type);
-      ast_free_unattached(body_type);
-    }
-
-    if(value == NULL)
-      return NULL;
   }
 
   LLVMValueRef result;
@@ -788,6 +764,10 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
   // Add break value to the post block phi node.
   if(needed)
   {
+    value = gen_phi_cast(c, LLVMTypeOf(post_phi), body, value);
+    if(value == NULL)
+      return NULL;
+
     LLVMBasicBlockRef insert_block = LLVMGetInsertBlock(c->builder);
     LLVMAddIncoming(post_phi, &value, &insert_block, 1);
   }
@@ -850,7 +830,7 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
       ast_t* type = deferred_reify(c->frame->reify, ast_type(expr), c->opt);
       LLVMValueRef ret = gen_assign_cast(c, unwrapped, value, type);
       ast_free_unattached(type);
-      gengc_exit_poll(c, ret, expr, NULL);
+      ret = gengc_exit_poll(c, ret, expr, NULL);
       codegen_scope_lifetime_end(c);
       ret = wrap_result(c, ret, LLVMConstInt(c->i1, 0, false));
       genfun_build_ret(c, ret);
@@ -873,7 +853,7 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
 
     ast_free_unattached(type);
 
-    gengc_exit_poll(c, ret, expr, NULL);
+    ret = gengc_exit_poll(c, ret, expr, NULL);
     codegen_scope_lifetime_end(c);
     genfun_build_ret(c, ret);
   } else {
@@ -923,20 +903,6 @@ static LLVMValueRef finish_try(compile_t* c, ast_t* ast,
   return GEN_NOTNEEDED;
 }
 
-// Cast `value`, the value of `branch`, to the type of the phi that it goes to.
-static LLVMValueRef cast_to_phi(compile_t* c, compile_type_t* phi_type,
-  ast_t* branch, LLVMValueRef value)
-{
-  // After an error, `branch` can have no type: with a return in it, for example.
-  if(value == NULL)
-    return NULL;
-
-  ast_t* type = deferred_reify(c->frame->reify, ast_type(branch), c->opt);
-  value = gen_assign_cast(c, phi_type->use_type, value, type);
-  ast_free_unattached(type);
-  return value;
-}
-
 LLVMValueRef gen_try(compile_t* c, ast_t* ast)
 {
   bool needed = is_result_needed(ast, c->opt);
@@ -968,20 +934,11 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
   LLVMPositionBuilderAtEnd(c->builder, block);
   LLVMValueRef body_value = gen_expr(c, body);
 
-  if(body_value != GEN_NOVALUE)
-  {
-    if(needed)
-      body_value = cast_to_phi(c, phi_type, body, body_value);
-
-    if(body_value == NULL)
-    {
-      codegen_poptry(c);
-      return NULL;
-    }
-  }
-
   // Pop before the then clause, so an error in it goes to the enclosing try.
   codegen_poptry(c);
+
+  if(body_value == NULL)
+    return NULL;
 
   if(body_value != GEN_NOVALUE)
   {
@@ -994,8 +951,14 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
     {
       body_value = GEN_NOVALUE;
     } else {
+      if(needed)
+        body_value = gen_phi_cast(c, phi_type->use_type, body, body_value);
+
+      if(body_value == NULL)
+        return NULL;
+
       if(polls_branches)
-        gengc_exit_poll(c, body_value, body, ast_type(ast));
+        body_value = gengc_exit_poll(c, body_value, body, ast_type(ast));
 
       block = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, post_block);
@@ -1030,19 +993,10 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
 
   LLVMValueRef else_value = gen_expr(c, else_clause);
 
-  if(else_value != GEN_NOVALUE)
-  {
-    if(needed)
-      else_value = cast_to_phi(c, phi_type, else_clause, else_value);
-
-    if(else_value == NULL)
-    {
-      codegen_poptry(c);
-      return NULL;
-    }
-  }
-
   codegen_poptry(c);
+
+  if(else_value == NULL)
+    return NULL;
 
   if(else_value != GEN_NOVALUE)
   {
@@ -1055,8 +1009,15 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
     {
       else_value = GEN_NOVALUE;
     } else {
+      if(needed)
+        else_value = gen_phi_cast(c, phi_type->use_type, else_clause,
+          else_value);
+
+      if(else_value == NULL)
+        return NULL;
+
       if(polls_branches)
-        gengc_exit_poll(c, else_value, else_clause, ast_type(ast));
+        else_value = gengc_exit_poll(c, else_value, else_clause, ast_type(ast));
 
       else_block = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, post_block);
@@ -1118,20 +1079,11 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
   LLVMPositionBuilderAtEnd(c->builder, block);
   LLVMValueRef body_value = gen_expr(c, body);
 
-  if(body_value != GEN_NOVALUE)
-  {
-    if(needed)
-      body_value = cast_to_phi(c, phi_type, body, body_value);
-
-    if(body_value == NULL)
-    {
-      codegen_poptry(c);
-      return NULL;
-    }
-  }
-
   // Pop before the dispose clause, so an error in it doesn't run it again.
   codegen_poptry(c);
+
+  if(body_value == NULL)
+    return NULL;
 
   if(body_value != GEN_NOVALUE)
   {
@@ -1144,6 +1096,12 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
     {
       body_value = GEN_NOVALUE;
     } else {
+      if(needed)
+        body_value = gen_phi_cast(c, phi_type->use_type, body, body_value);
+
+      if(body_value == NULL)
+        return NULL;
+
       block = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, post_block);
     }
@@ -1222,19 +1180,10 @@ LLVMValueRef gen_disposing_block_cant_error(compile_t* c, ast_t* ast)
   LLVMPositionBuilderAtEnd(c->builder, block);
   LLVMValueRef body_value = gen_expr(c, body);
 
-  if(body_value != GEN_NOVALUE)
-  {
-    if(needed)
-      body_value = cast_to_phi(c, phi_type, body, body_value);
-
-    if(body_value == NULL)
-    {
-      codegen_poptry(c);
-      return NULL;
-    }
-  }
-
   codegen_poptry(c);
+
+  if(body_value == NULL)
+    return NULL;
 
   if(body_value != GEN_NOVALUE)
   {
@@ -1247,6 +1196,12 @@ LLVMValueRef gen_disposing_block_cant_error(compile_t* c, ast_t* ast)
     {
       body_value = GEN_NOVALUE;
     } else {
+      if(needed)
+        body_value = gen_phi_cast(c, phi_type->use_type, body, body_value);
+
+      if(body_value == NULL)
+        return NULL;
+
       block = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, post_block);
     }
