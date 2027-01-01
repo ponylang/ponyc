@@ -3437,7 +3437,7 @@ static ast_t* newref_target_cb(ast_t* decl_type,
   }
 }
 
-static ast_t* newref_target_type_ex(ast_t* dest_type, ast_t* pos,
+ast_t* newref_target_type_ex(ast_t* dest_type, ast_t* pos,
   bool* out_indeterminate, pass_opt_t* opt)
 {
   pony_assert(opt != NULL);
@@ -3484,7 +3484,7 @@ bool is_newref_call_value(ast_t* value)
   return unwrap_newref_call(value) != NULL;
 }
 
-static bool cap_lifts_to_target(token_id src_cap, token_id dest_cap)
+bool cap_lifts_to_target(token_id src_cap, token_id dest_cap)
 {
   switch(src_cap)
   {

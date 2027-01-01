@@ -987,12 +987,76 @@ static void rebind_ast_data_many(ast_t* ast, const ast_rebind_pair_t* pairs,
 }
 
 
-// The capability that a lambda needs for a value of type `expected`, which has a
-// viewpoint-adapted type such as `this->Fn` in it. `fn` is the interface in
-// that one. Of the capabilities that a new object can have to be an `expected`,
-// this is the one that all the others are subtypes of. Returns `cap`, the
-// capability that `fn` has itself, if there is no such capability.
-static token_id viewed_lambda_cap(ast_t* expected, ast_t* fn, token_id cap,
+static bool lambda_has_captures(pass_opt_t* opt, ast_t* lambda);
+static token_id lambda_effective_cap(pass_opt_t* opt, ast_t* lambda);
+
+// A callable type that the context of a lambda expects, or one of several.
+typedef struct candidate_t
+{
+  // The method of the interface, with the interface's type arguments.
+  ast_t* def;
+
+  // The interface, seen through the viewpoints on it in the expected type. For
+  // a type parameter there, this has the interface from its constraint.
+  ast_t* type;
+
+  // The member of the expected type: a type parameter, with the viewpoints on
+  // it, or the same as `type`.
+  ast_t* member;
+
+  // A node with the capability that a lambda needs to be a `type`. NULL if that
+  // isn't one capability, or if the lambda has the node now.
+  ast_t* obj_cap;
+
+  // Whether the interface can have several capabilities, because of the
+  // constraint or an iftype of a type parameter.
+  bool has_cap_set;
+
+  // Whether the origins of the viewpoints in `type` can exist.
+  guard_rel_t has_origin;
+
+  // Whether the lambda can be a `type`, and the reason if it can't.
+  guard_rel_t fits;
+  const char* why_not;
+
+  struct candidate_t* next;
+} candidate_t;
+
+static void candidate_free(candidate_t* c)
+{
+  ast_free_unattached(c->def);
+  ast_free_unattached(c->type);
+  ast_free_unattached(c->member);
+  ast_free_unattached(c->obj_cap);
+  POOL_FREE(candidate_t, c);
+}
+
+static void candidates_free(candidate_t* list)
+{
+  while(list != NULL)
+  {
+    candidate_t* next = list->next;
+    candidate_free(list);
+    list = next;
+  }
+}
+
+// The type of a new `fn` object with the capability `cap`. The caller frees it.
+static ast_t* new_object_type(ast_t* fn, token_id cap)
+{
+  ast_t* object = ast_dup(fn);
+  type_clear_changes(object);
+  ast_t* result = set_start_cap_and_ephemeral(object, cap, TK_EPHEMERAL);
+  ast_free_unattached(object);
+  return result;
+}
+
+// The capability that a lambda needs to be a `type`, which is the interface
+// `fn` with viewpoints on it. Of the capabilities that a new object can have to
+// be a `type`, this is the one that all the others are subtypes of. Returns
+// TK_NONE if there is no such capability, or if that isn't decided, and then
+// also sets `*stopped`.
+static token_id viewed_lambda_cap(ast_t* type, ast_t* fn, bool* stopped,
   pass_opt_t* opt)
 {
   static const token_id caps[] =
@@ -1000,17 +1064,20 @@ static token_id viewed_lambda_cap(ast_t* expected, ast_t* fn, token_id cap,
   const size_t count = sizeof(caps) / sizeof(caps[0]);
   bool fits[sizeof(caps) / sizeof(caps[0])];
 
-  ast_t* object = ast_dup(fn);
-  type_clear_changes(object);
-
   for(size_t i = 0; i < count; i++)
   {
-    ast_t* type = set_start_cap_and_ephemeral(object, caps[i], TK_EPHEMERAL);
-    fits[i] = is_subtype(type, expected, NULL, opt);
-    ast_free_unattached(type);
-  }
+    ast_t* object = new_object_type(fn, caps[i]);
+    guard_rel_t result = guard_is_subtype_3val(object, type, opt);
+    ast_free_unattached(object);
 
-  ast_free_unattached(object);
+    if(result == GUARD_REL_INDETERMINATE)
+    {
+      *stopped = true;
+      return TK_NONE;
+    }
+
+    fits[i] = result == GUARD_REL_YES;
+  }
 
   for(size_t i = 0; i < count; i++)
   {
@@ -1026,171 +1093,316 @@ static token_id viewed_lambda_cap(ast_t* expected, ast_t* fn, token_id cap,
       return caps[i];
   }
 
-  return cap;
+  return TK_NONE;
 }
 
-
-// Adds each method that a lambda for a value of type `expected` could implement
-// to `fun_defs`, and the capability that the lambda needs for it to `obj_caps`.
-// `ast` is the part of `expected` to look in. `viewed` is whether it's in a
-// viewpoint-adapted type.
-static void find_possible_fun_defs(pass_opt_t* opt, ast_t* lambda,
-  ast_t* ast, ast_t* expected, bool viewed, astlist_t** fun_defs,
-  astlist_t** obj_caps)
+// The method of the interface `type` for `lambda`, if the interface has only
+// that one and if it's the kind that `lambda` makes: a bare one of a bare
+// lambda type for a bare lambda, and otherwise a fun or a be that isn't bare.
+// Returns NULL if there is none. The caller frees the result.
+static ast_t* callable_method(pass_opt_t* opt, ast_t* lambda, ast_t* type,
+  bool* unresolved)
 {
-  pony_assert(expected != NULL);
+  ast_t* def = (ast_t*)ast_data(type);
 
-  switch(ast_id(ast))
+  if(ast_id(def) != TK_INTERFACE)
+    return NULL;
+
+  ast_t* members = ast_childidx(def, 4);
+  pony_assert(ast_id(members) == TK_MEMBERS);
+
+  if(ast_childcount(members) != 1)
+    return NULL;
+
+  ast_t* member = ast_child(members);
+
+  if(ast_id(member) == TK_METHODGROUP)
+    member = ast_child(member);
+
+  if((ast_id(member) != TK_FUN) && (ast_id(member) != TK_BE))
+    return NULL;
+
+  bool bare = ast_id(ast_child(member)) == TK_AT;
+
+  if((ast_id(lambda) == TK_BARELAMBDA) ? !is_bare(type, opt) : bare)
+    return NULL;
+
+  // A `this` in a type argument is that of the method around the lambda. One
+  // that the interface's method has itself is the lambda's own.
+  ast_t* marked = ast_dup(type);
+  ast_t* typeargs = ast_childidx(marked, 2);
+
+  if(ast_id(typeargs) == TK_TYPEARGS)
+  {
+    typeargs = ast_dup(typeargs);
+
+    if(opt->check.frame->iftype_body != NULL)
+    {
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        ast_t* narrowed = typeparam_current(opt, arg, lambda);
+
+        if(narrowed != arg)
+          ast_replace(&arg, narrowed);
+      }
+    }
+
+    simplify_this_viewpoints(&typeargs, opt);
+    mark_enclosing_this(typeargs);
+    ast_t* old = ast_childidx(marked, 2);
+    ast_replace(&old, typeargs);
+  }
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  ast_t* method = effective_method(marked, ast_name(ast_childidx(member, 1)),
+    unresolved, opt);
+  opt->check.comparing_methods = saved_comparing;
+  ast_free_unattached(marked);
+  return method;
+}
+
+// Whether `type`, the subject of an iftype condition or a part of it, is the
+// type parameter with the root `root` and has a `!` or a `^`.
+static bool modifies_typeparam(ast_t* type, ast_t* root)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    return (typeparam_root((ast_t*)ast_data(type)) == root) &&
+      ((type_eph(type) != TK_NONE) || !cap_series_empty(type));
+  }
+
+  if(ast_id(type) != TK_TUPLETYPE)
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(modifies_typeparam(child, root))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether a condition that narrows the type parameter `def` is about it with a
+// `!` or a `^`, as in `iftype A^ <: F iso^`.
+static bool has_modified_subject(ast_t* def)
+{
+  ast_t* root = typeparam_root(def);
+
+  for(ast_t* origin = typeparam_origin(def); origin != NULL;
+    origin = typeparam_origin(def))
+  {
+    if(modifies_typeparam(ast_child(origin), root))
+      return true;
+
+    def = typeparam_parent(def);
+  }
+
+  return false;
+}
+
+// Merges the ones in `list` that are one interface with several capabilities.
+// An `iftype A^ <: F iso^` makes A a union of an F with each capability for
+// which the condition holds, but A is still one type.
+static void merge_capabilities(candidate_t* list)
+{
+  for(candidate_t* c = list; c != NULL; c = c->next)
+  {
+    ast_t* fn = viewpoint_right_end(c->type);
+    candidate_t** next = &c->next;
+
+    while(*next != NULL)
+    {
+      candidate_t* other = *next;
+      ast_t* other_fn = viewpoint_right_end(other->type);
+
+      if((ast_data(fn) != ast_data(other_fn)) ||
+        !type_same_tree(ast_childidx(fn, 2), ast_childidx(other_fn, 2)))
+      {
+        next = &other->next;
+        continue;
+      }
+
+      c->has_cap_set = true;
+      ast_free_unattached(c->obj_cap);
+      c->obj_cap = NULL;
+      *next = other->next;
+      candidate_free(other);
+    }
+  }
+}
+
+// Adds each type in `type` that `lambda` could implement to `list`. `view` is
+// the viewpoint that `type` is the right end of, or NULL. `member` is the type
+// parameter that has `type` in its constraint, with the viewpoints on it, or
+// NULL.
+static void find_candidates(pass_opt_t* opt, ast_t* lambda, ast_t* type,
+  ast_t* view, ast_t* member, candidate_t** list)
+{
+  switch(ast_id(type))
   {
     case TK_NOMINAL:
     {
-      // A lambda type definition must be an interface.
-      ast_t* def = (ast_t*)ast_data(ast);
-      if(ast_id(def) != TK_INTERFACE)
+      bool unresolved = false;
+      ast_t* def = callable_method(opt, lambda, type, &unresolved);
+
+      if(def == NULL)
         return;
 
-      // The interface must specify just one method in its members.
-      ast_t* members = ast_childidx(def, 4);
-      pony_assert(ast_id(members) == TK_MEMBERS);
-      if(ast_childcount(members) != 1)
-        return;
+      ast_t* viewed = (view != NULL) ? viewpoint_view_as(view, type, opt) :
+        ast_dup(type);
 
-      // That one method is the fun def that we're looking for.
-      ast_t* fun_def = ast_child(members);
-
-      if(ast_id(fun_def) == TK_METHODGROUP)
-        fun_def = ast_child(fun_def);
-
-      // If the interface type has type parameters, we need to reify.
-      ast_t* typeargs = ast_childidx(ast, 2);
-      ast_t* typeparams = ast_childidx(def, 1);
-      if((ast_id(typeargs) == TK_TYPEARGS) &&
-        (ast_id(typeparams) == TK_TYPEPARAMS)
-        )
+      if(viewed == NULL)
       {
-        // A `this` in a type argument is that of the method around the lambda.
-        // One that the interface's method has itself is the lambda's own.
-        typeargs = ast_dup(typeargs);
-
-        if(opt->check.frame->iftype_body != NULL)
-        {
-          for(ast_t* arg = ast_child(typeargs); arg != NULL;
-            arg = ast_sibling(arg))
-          {
-            ast_t* narrowed = typeparam_current(opt, arg, lambda);
-
-            if(narrowed != arg)
-              ast_replace(&arg, narrowed);
-          }
-        }
-
-        simplify_this_viewpoints(&typeargs, opt);
-
-        mark_enclosing_this(typeargs);
-        bool saved_comparing = opt->check.comparing_methods;
-        opt->check.comparing_methods = true;
-        fun_def = reify_method_def(fun_def, typeparams, typeargs, opt);
-        opt->check.comparing_methods = saved_comparing;
-        ast_free_unattached(typeargs);
+        ast_free_unattached(def);
+        return;
       }
 
-      // Return the object's capability after its recorded changes, as a new
-      // node outside any tree, and the method definition.
-      token_id cap = type_cap(ast);
+      candidate_t* c = POOL_ALLOC(candidate_t);
+      memset(c, 0, sizeof(candidate_t));
+      c->def = def;
+      c->type = viewed;
+      ast_set_scope(c->type, lambda);
+      c->member = ast_dup((member != NULL) ? member : viewed);
+      ast_set_scope(c->member, lambda);
+      c->has_origin = GUARD_REL_YES;
+      c->fits = unresolved ? GUARD_REL_INDETERMINATE : GUARD_REL_YES;
 
-      if(viewed)
-        cap = viewed_lambda_cap(expected, ast, cap, opt);
+      token_id cap = type_cap(type);
+      c->has_cap_set = is_cap_set(cap);
 
-      ast_t* obj_cap = ast_from(type_cap_pos(ast), cap);
-      ast_set_scope(obj_cap, NULL);
-      *obj_caps = astlist_push(*obj_caps, obj_cap);
-      *fun_defs = astlist_push(*fun_defs, fun_def);
-      break;
+      if(view != NULL)
+      {
+        bool stopped = false;
+
+        if(viewpoint_type_has_declared_unsat_ex(view, false, &stopped, opt))
+          c->has_origin = GUARD_REL_NO;
+        else if(stopped)
+          c->has_origin = GUARD_REL_INDETERMINATE;
+      }
+
+      if(c->has_cap_set || (c->has_origin == GUARD_REL_NO))
+      {
+        cap = TK_NONE;
+      } else if(view != NULL) {
+        bool stopped = false;
+        cap = viewed_lambda_cap(viewed, type, &stopped, opt);
+
+        // This only matters for a lambda without a written capability.
+        if((stopped || (c->has_origin == GUARD_REL_INDETERMINATE)) &&
+          (ast_id(ast_childidx(lambda, 8)) == TK_NONE))
+          c->fits = GUARD_REL_INDETERMINATE;
+      }
+
+      if(cap != TK_NONE)
+      {
+        c->obj_cap = ast_from(type_cap_pos(type), cap);
+        ast_set_scope(c->obj_cap, NULL);
+      }
+
+      c->next = *list;
+      *list = c;
+      return;
     }
 
     case TK_ARROW:
-      find_possible_fun_defs(opt, lambda, ast_childidx(ast, 1), expected, true,
-        fun_defs, obj_caps);
-      break;
+    {
+      ast_t* both = (view != NULL) ? viewpoint_view_as(view, type, opt) : type;
+
+      if(both == NULL)
+        return;
+
+      find_candidates(opt, lambda, viewpoint_right_end(both), both, member,
+        list);
+
+      if(both != type)
+        ast_free_unattached(both);
+
+      return;
+    }
 
     case TK_TYPEPARAMREF:
     {
-      ast_t* constraint = typeparam_constraint(ast);
+      ast_t* constraint = typeparam_constraint(type);
 
-      if(constraint != NULL)
-        find_possible_fun_defs(opt, lambda, constraint, expected, viewed,
-          fun_defs, obj_caps);
+      if(constraint == NULL)
+        return;
 
-      break;
+      // In `F #read & F val`, which an iftype can make, the lambda can only be
+      // an F val.
+      ast_t* combined = NULL;
+
+      if(ast_id(constraint) == TK_ISECTTYPE)
+        typeparam_combine_constraint_caps(constraint, &combined);
+
+      // A capability on the type parameter replaces the one of the constraint.
+      ast_t* bound = typeparam_apply_series(
+        (combined != NULL) ? combined : constraint, type, opt);
+      ast_free_unattached(combined);
+
+      if(member == NULL)
+        member = (view != NULL) ? view : type;
+
+      if(bound == NULL)
+        return;
+
+      candidate_t* found = NULL;
+      find_candidates(opt, lambda, bound, view, member, &found);
+      ast_free_unattached(bound);
+
+      if(has_modified_subject((ast_t*)ast_data(type)))
+        merge_capabilities(found);
+
+      while(found != NULL)
+      {
+        candidate_t* next = found->next;
+        found->next = *list;
+        *list = found;
+        found = next;
+      }
+
+      return;
     }
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(ast);
+      ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded != NULL)
-      {
-        // Recurse into temporary local lists. The obj_caps entries are new
-        // nodes outside the unfolded tree, so they outlive it. fun_defs
-        // entries point to permanent type definitions (via ast_data) or are
-        // freshly allocated by reify_method_def.
-        astlist_t* local_fun_defs = NULL;
-        astlist_t* local_obj_caps = NULL;
-        find_possible_fun_defs(opt, lambda, unfolded, expected, viewed,
-          &local_fun_defs,
-          &local_obj_caps);
+        find_candidates(opt, lambda, unfolded, view, member, list);
 
-        astlist_t* fd = local_fun_defs;
-        astlist_t* oc = local_obj_caps;
-        while(fd != NULL && oc != NULL)
-        {
-          *fun_defs = astlist_push(*fun_defs, astlist_data(fd));
-
-          *obj_caps = astlist_push(*obj_caps, astlist_data(oc));
-
-          fd = astlist_next(fd);
-          oc = astlist_next(oc);
-        }
-
-        astlist_free(local_fun_defs);
-        astlist_free(local_obj_caps);
-        ast_free_unattached(unfolded);
-      }
-
-      break;
+      ast_free_unattached(unfolded);
+      return;
     }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-    {
-      // In a union of types to choose from, each is a type for the lambda on
-      // its own.
-      bool one_of = is_one_of_types(ast);
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        find_candidates(opt, lambda, c, view, member, list);
 
-      for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-      {
-        find_possible_fun_defs(opt, lambda, c, one_of ? c : expected, viewed,
-          fun_defs, obj_caps);
-      }
+      return;
 
-      break;
-    }
-
-    default:
-      break;
+    default: {}
   }
 }
 
 
 // Replaces `type` with its union with `other`, or with the more specific one
 // (see type_join). Returns false if they aren't equivalent, or if there is no
-// such type. In the signature of a bare lambda, they have to be statically
-// equivalent: the rule is that of bare_methods_match in type/subtype.c.
-static bool join_type(pass_opt_t* opt, bool bare, ast_t* type, ast_t* other)
+// such type. Sets `*stopped` if that wasn't decided.
+static bool join_type(pass_opt_t* opt, ast_t* type, ast_t* other,
+  bool* stopped)
 {
-  bool same = bare ? is_eqtype_exact(type, other, NULL, opt) :
-    is_eqtype(type, other, NULL, opt);
-  ast_t* joined = same ?
+  guard_rel_t same = guard_rel_and(guard_is_subtype_3val(type, other, opt),
+    guard_is_subtype_3val(other, type, opt));
+
+  if(same == GUARD_REL_INDETERMINATE)
+    *stopped = true;
+
+  ast_t* joined = (same == GUARD_REL_YES) ?
     type_join(opt, TK_UNIONTYPE, false, type, other) : NULL;
 
   if(joined == NULL)
@@ -1223,39 +1435,23 @@ static bool can_omit_params(ast_t* params, ast_t* def_params)
   return true;
 }
 
-// Whether `lambda` (with effective object capability `effective_obj_cap`) can
-// be a type with the method `def` and the capability `def_cap`, by the
-// capabilities that the lambda has and the number of its parameters.
-static bool can_have_def(ast_t* lambda, token_id effective_obj_cap,
-  ast_t* def, ast_t* def_cap)
-{
-  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
-    ret_type, raises, body, obj_cap);
-  AST_GET_CHILDREN(def, def_receiver_cap, def_name, def_t_params, def_params);
-
-  // If the lambda has a receiver cap, it must be a supercap of the def's.
-  if((ast_id(receiver_cap) != TK_NONE) && (ast_id(receiver_cap) != TK_AT) &&
-    !is_cap_sub_cap(ast_id(def_receiver_cap), TK_NONE, ast_id(receiver_cap),
-      TK_NONE))
-    return false;
-
-  // If the lambda has an object cap, its effective capability must be a subcap
-  // of the def's. The lambda is a new object, so an iso one can also be a val,
-  // for example.
-  if((effective_obj_cap != TK_NONE) &&
-    !is_cap_sub_cap(effective_obj_cap, TK_EPHEMERAL, ast_id(def_cap), TK_NONE))
-    return false;
-
-  return (ast_childcount(params) == ast_childcount(def_params)) ||
-    ((ast_id(lambda) != TK_BARELAMBDA) && can_omit_params(params, def_params));
-}
-
 // What a lambda has in the source, to compare with the methods that it could
 // implement.
 typedef struct lambda_shape_t
 {
   pass_opt_t* opt;
   ast_t* lambda;
+
+  // The capability that the lambda has as a new object, if one is written, and
+  // otherwise TK_NONE.
+  token_id cap;
+
+  // The capability that automatic recovery gives the lambda where it's used,
+  // or TK_NONE.
+  token_id recovered_cap;
+
+  // Whether ponyc can't tell if there is automatic recovery.
+  bool recovery_undecided;
 
   // As written_param_types gives them. NULL if they aren't compared, or if one
   // isn't valid.
@@ -1285,6 +1481,24 @@ static bool has_typeparam_count(const lambda_shape_t* shape, ast_t* def)
     ast_childcount(ast_childidx(def, 2));
 }
 
+static bool has_param_count(const lambda_shape_t* shape, ast_t* def)
+{
+  ast_t* params = ast_childidx(shape->lambda, 3);
+  ast_t* def_params = ast_childidx(def, 3);
+  return (ast_childcount(params) == ast_childcount(def_params)) ||
+    ((ast_id(shape->lambda) != TK_BARELAMBDA) &&
+      can_omit_params(params, def_params));
+}
+
+// Whether a call through `def` can have the receiver that the lambda needs, if
+// that's written.
+static bool takes_receiver(const lambda_shape_t* shape, ast_t* def)
+{
+  token_id cap = ast_id(ast_child(shape->lambda));
+  return (cap == TK_NONE) || (cap == TK_AT) ||
+    is_cap_sub_cap(ast_id(ast_child(def)), TK_NONE, cap, TK_NONE);
+}
+
 // Whether `type`, which no pass has processed yet, names one of `t_params`.
 static bool names_own_typeparam(ast_t* type, ast_t* t_params)
 {
@@ -1312,12 +1526,15 @@ static bool names_own_typeparam(ast_t* type, ast_t* t_params)
 }
 
 // A copy of `written`, the type of a parameter in the source, after the passes.
-// The caller frees it. NULL if the type isn't valid. This doesn't report the
-// error.
-static ast_t* resolve_written_type(pass_opt_t* opt, ast_t* written)
+// The caller frees it. NULL if the type isn't valid. `report` says whether to
+// report the error. This doesn't check for undecided viewpoints.
+static ast_t* resolve_written_type(pass_opt_t* opt, ast_t* written,
+  bool report)
 {
   errors_t* errors = opt->check.errors;
-  opt->check.errors = errors_alloc();
+
+  if(!report)
+    opt->check.errors = errors_alloc();
 
   // Name resolution looks at what is around a type, such as an iftype. So the
   // copy takes the place of the written type for that time.
@@ -1329,8 +1546,11 @@ static ast_t* resolve_written_type(pass_opt_t* opt, ast_t* written)
   ast_swap(type, written);
   opt->check.ignore_undecided_views = saved_ignore;
 
-  errors_free(opt->check.errors);
-  opt->check.errors = errors;
+  if(!report)
+  {
+    errors_free(opt->check.errors);
+    opt->check.errors = errors;
+  }
 
   if(ok)
     return type;
@@ -1352,10 +1572,11 @@ static bool written_type_for_def(pass_opt_t* opt, ast_t* lambda,
   ast_t* t_params = ast_childidx(lambda, 2);
   ast_t* def_t_params = ast_childidx(def, 2);
 
-  if((ast_id(written) == TK_NONE) ||
-    !names_own_typeparam(written, t_params) ||
-    (ast_childcount(t_params) != ast_childcount(def_t_params)))
+  if((ast_id(written) == TK_NONE) || !names_own_typeparam(written, t_params))
     return true;
+
+  // check_candidate compares the numbers first.
+  pony_assert(ast_childcount(t_params) == ast_childcount(def_t_params));
 
   pony_assert(!ast_has_scope(param));
   ast_scope(param);
@@ -1367,37 +1588,16 @@ static bool written_type_for_def(pass_opt_t* opt, ast_t* lambda,
     def_t = ast_sibling(def_t);
   }
 
-  *type = resolve_written_type(opt, written);
+  *type = resolve_written_type(opt, written, false);
   ast_unscope(param);
   return *type != NULL;
 }
 
-// Whether the type of `param` in the source is valid for one of `defs`. See
-// written_type_for_def.
-static bool valid_for_a_def(pass_opt_t* opt, ast_t* lambda, ast_t* param,
-  astlist_t* defs)
-{
-  for(astlist_t* d = defs; d != NULL; d = astlist_next(d))
-  {
-    ast_t* type = NULL;
-
-    if(written_type_for_def(opt, lambda, param, astlist_data(d), &type))
-    {
-      ast_free_unattached(type);
-      return true;
-    }
-  }
-
-  return false;
-}
-
 // The types that the parameters of `lambda` have in the source, as a
 // TK_TUPLETYPE. It has a TK_NONE for each one that is left out, and for one
-// that names a type parameter of the lambda. If the latter isn't valid for any
-// of `defs`, it can't choose between them, and has a TK_DONTCARETYPE. The caller
-// frees the result. NULL if a type isn't valid.
-static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda,
-  astlist_t* defs)
+// that names a type parameter of the lambda. The caller frees the result. NULL
+// if a type isn't valid.
+static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda)
 {
   AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params);
   ast_t* types = ast_from(params, TK_TUPLETYPE);
@@ -1410,10 +1610,9 @@ static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda,
     if(ast_id(written) == TK_NONE)
       type = ast_from(p, TK_NONE);
     else if(names_own_typeparam(written, t_params))
-      type = ast_from(p, valid_for_a_def(opt, lambda, p, defs) ? TK_NONE :
-        TK_DONTCARETYPE);
+      type = ast_from(p, TK_NONE);
     else
-      type = resolve_written_type(opt, written);
+      type = resolve_written_type(opt, written, false);
 
     if(type == NULL)
     {
@@ -1427,52 +1626,156 @@ static ast_t* written_param_types(pass_opt_t* opt, ast_t* lambda,
   return types;
 }
 
+// Makes each type parameter in `type` the declared one. In an iftype, it's one
+// with a tighter constraint.
+static void use_declared_typeparams(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* root = typeparam_root(def);
+
+    if(def != root)
+    {
+      ast_setdata(type, root);
+      typeparam_set_cap(type);
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    use_declared_typeparams(child);
+}
+
+// Like check_written_views, for `type` and each type in it.
+static bool check_all_written_views(pass_opt_t* opt, ast_t* type)
+{
+  if(!check_written_views(opt, type))
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!check_all_written_views(opt, child))
+      return false;
+  }
+
+  return true;
+}
+
+// Reports the errors in the written parameter types of `lambda`. Returns false
+// if there is one. This leaves out a type that names one of the lambda's own
+// type parameters.
+static bool check_written_param_types(pass_opt_t* opt, ast_t* lambda)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params);
+  size_t count = errors_get_count(opt->check.errors);
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* written = ast_childidx(p, 1);
+
+    if((ast_id(written) == TK_NONE) || names_own_typeparam(written, t_params))
+      continue;
+
+    ast_t* type = resolve_written_type(opt, written, true);
+
+    if(type != NULL)
+    {
+      // The object that the lambda becomes has its own type parameters, with
+      // the declared constraints.
+      use_declared_typeparams(type);
+      check_all_written_views(opt, type);
+      ast_free_unattached(type);
+    }
+  }
+
+  return errors_get_count(opt->check.errors) == count;
+}
+
 // Whether each parameter with a written type takes the arguments of `def`. In a
-// bare lambda, the types have to be statically equivalent. Also true if that
-// can't be decided.
-static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
+// bare lambda, the types have to be statically equivalent. If the answer is no,
+// sets `*why_not` to the reason.
+static guard_rel_t takes_written_types(const lambda_shape_t* shape,
+  ast_t* def, const char** why_not)
 {
   if(shape->written == NULL)
-    return true;
+    return GUARD_REL_YES;
 
+  pass_opt_t* opt = shape->opt;
   ast_t* written = ast_child(shape->written);
   ast_t* own_param = ast_child(ast_childidx(shape->lambda, 3));
   bool bare = (ast_id(shape->lambda) == TK_BARELAMBDA);
-  bool ok = true;
+  guard_rel_t result = GUARD_REL_YES;
 
-  for(ast_t* p = ast_child(ast_childidx(def, 3)); ok && (p != NULL);
-    p = ast_sibling(p))
+  for(ast_t* p = ast_child(ast_childidx(def, 3));
+    (result != GUARD_REL_NO) && (p != NULL); p = ast_sibling(p))
   {
     ast_t* type = written;
 
     // The constraints of the lambda have to accept each type argument that
     // those of `def` do. So a type that isn't valid with those of `def` isn't
     // valid with the lambda's either, or the lambda can't have this method.
-    if((ast_id(written) == TK_NONE) && !written_type_for_def(shape->opt,
+    if((ast_id(written) == TK_NONE) && !written_type_for_def(opt,
       shape->lambda, own_param, def, &type))
-      return false;
+    {
+      *why_not = "a parameter type of the lambda isn't valid with the "
+        "constraints of the method's type parameters";
+      return GUARD_REL_NO;
+    }
 
-    if((type != NULL) && (ast_id(type) != TK_DONTCARETYPE))
+    if(type != NULL)
     {
       // These are the rules for parameters in type/subtype.c: the one in
       // check_fun_params, and for bare types the one in bare_methods_match. If
       // they differ, this can rule out a type that the lambda can have.
       ast_t* arg = ast_childidx(p, 1);
+      guard_rel_t fits = GUARD_REL_YES;
       bool stopped = false;
 
       if(bare)
       {
-        ok = is_eqtype_exact_noting_guard(arg, type, &stopped, shape->opt);
+        if(!is_eqtype_exact_noting_guard(arg, type, &stopped, opt))
+          fits = stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
       } else {
-        arg = consume_type(arg, TK_NONE, false, NULL, shape->opt);
-        ast_t* param = consume_type(type, TK_NONE, false, NULL, shape->opt);
-        ok = (arg == NULL) || (param == NULL) ||
-          is_subtype_noting_guard(arg, param, &stopped, shape->opt);
+        arg = consume_type(arg, TK_NONE, false, NULL, opt);
+        ast_t* param = consume_type(type, TK_NONE, false, NULL, opt);
+
+        if((arg != NULL) && (param != NULL))
+          fits = guard_is_subtype_3val(arg, param, opt);
+
         ast_free_unattached(arg);
         ast_free_unattached(param);
       }
 
-      ok = ok || stopped;
+      if(fits == GUARD_REL_NO)
+      {
+        *why_not = "its method takes other parameter types";
+      } else if(!guard_types_merge(ast_childidx(p, 1), type, opt)) {
+        // If no type argument fits a type parameter in these types, or one of
+        // `def`, the check above holds for any type. So that rules `def` out.
+        guard_rel_t unmet = guard_rel_or(
+          type_has_unsatisfiable_typeparam(ast_childidx(p, 1), shape->lambda,
+            opt),
+          type_has_unsatisfiable_typeparam(type, shape->lambda, opt));
+
+        for(ast_t* t = ast_child(ast_childidx(def, 2)); t != NULL;
+          t = ast_sibling(t))
+        {
+          unmet = guard_rel_or(unmet,
+            guard_constraint_unsatisfiable_rel(ast_childidx(t, 1), opt));
+        }
+
+        if(unmet == GUARD_REL_YES)
+        {
+          *why_not = "no type argument meets the constraints of a type "
+            "parameter in the parameter types";
+        }
+
+        fits = guard_rel_and(fits, guard_rel_not(unmet));
+      }
+
+      result = guard_rel_and(result, fits);
 
       if(type != written)
         ast_free_unattached(type);
@@ -1482,52 +1785,141 @@ static bool takes_written_types(const lambda_shape_t* shape, ast_t* def)
     own_param = ast_sibling(own_param);
   }
 
-  return ok;
+  return result;
 }
 
-// Drops the methods in `defs` that don't fit the lambda, and their capabilities
-// in `caps`. If none fits, all stay, so that an error can name them.
-static void prefer_defs(const lambda_shape_t* shape, astlist_t** defs,
-  astlist_t** caps, bool (*fits)(const lambda_shape_t* shape, ast_t* def))
+// Whether the lambda, with its written capability, is a `c->type` where it's
+// used.
+static guard_rel_t has_fitting_cap(const lambda_shape_t* shape,
+  candidate_t* c)
 {
-  bool any = false;
+  guard_rel_t result = c->has_origin;
 
-  for(astlist_t* d = *defs; d != NULL; d = astlist_next(d))
-    any = any || fits(shape, astlist_data(d));
+  if((result == GUARD_REL_NO) || c->has_cap_set)
+    return result;
 
-  if(!any)
-    return;
+  pass_opt_t* opt = shape->opt;
+  bool lifted = shape->recovered_cap != TK_NONE;
+  ast_t* object = new_object_type(viewpoint_right_end(c->type),
+    lifted ? shape->recovered_cap : shape->cap);
 
-  astlist_t* new_defs = NULL;
-  astlist_t* new_caps = NULL;
-  astlist_t* cap = *caps;
-
-  for(astlist_t* d = *defs; d != NULL; d = astlist_next(d))
+  for(ast_t* ast = shape->lambda; (ast != NULL) && (object != NULL);
+    ast = antecedent_parent(ast, false))
   {
-    if(fits(shape, astlist_data(d)))
-    {
-      new_defs = astlist_append(new_defs, astlist_data(d));
-      new_caps = astlist_append(new_caps, astlist_data(cap));
-    } else {
-      ast_free_unattached(astlist_data(d));
-      ast_free_unattached(astlist_data(cap));
-    }
+    if(ast_id(ast) != TK_RECOVER)
+      continue;
 
-    cap = astlist_next(cap);
+    ast_t* recovered = recover_type(object, ast_id(ast_child(ast)), ast, opt);
+
+    if(recovered != object)
+      ast_free_unattached(object);
+
+    object = recovered;
   }
 
-  astlist_free(*defs);
-  astlist_free(*caps);
-  *defs = new_defs;
-  *caps = new_caps;
+  if(object == NULL)
+    return GUARD_REL_NO;
+
+  guard_rel_t fits = guard_is_subtype_3val(object, c->type, opt);
+  ast_free_unattached(object);
+
+  // Recovery can only make the difference if the lambda doesn't fit without it.
+  if(shape->recovery_undecided && (fits == GUARD_REL_NO))
+    fits = GUARD_REL_INDETERMINATE;
+
+  return guard_rel_and(result, fits);
+}
+
+// Sets what automatic recovery does to the lambda, which goes to an `expected`.
+static void find_recovered_cap(lambda_shape_t* shape, ast_t* expected)
+{
+  // Recovery doesn't change any other capability.
+  if(is_one_of_types(expected) || ((shape->cap != TK_REF) &&
+    (shape->cap != TK_TRN) && (shape->cap != TK_BOX)))
+    return;
+
+  for(ast_t* ast = shape->lambda; ast != NULL;
+    ast = antecedent_parent(ast, false))
+  {
+    if((ast_id(ast) == TK_RECOVER) || (ast_id(ast) == TK_TUPLE))
+      return;
+  }
+
+  ast_t* target = newref_target_type_ex(expected, shape->lambda,
+    &shape->recovery_undecided, shape->opt);
+
+  if((target != NULL) && cap_lifts_to_target(shape->cap, type_cap(target)))
+    shape->recovered_cap = type_cap(target);
+
+  ast_free_unattached(target);
+}
+
+// Checks whether the lambda can be a `c->type`, and puts the answer in `c`.
+// This doesn't look at the types that the lambda writes for its result and its
+// type parameters. A lambda that differs there gets its other types from `c`,
+// and then maybe isn't a `c->type`.
+static void check_candidate(const lambda_shape_t* shape, candidate_t* c)
+{
+  c->why_not = NULL;
+
+  if(!has_method_name(shape, c->def))
+    c->why_not = "its method has another name";
+  else if(!has_typeparam_count(shape, c->def))
+    c->why_not = "its method has a different number of type parameters";
+  else if(!has_param_count(shape, c->def))
+    c->why_not = "its method has a different number of parameters";
+  else if(!is_as_partial(shape, c->def))
+    c->why_not = "its method isn't partial";
+  else if(!takes_receiver(shape, c->def))
+    c->why_not = "its method has another receiver capability";
+
+  if(c->why_not != NULL)
+  {
+    c->fits = GUARD_REL_NO;
+    return;
+  }
+
+  if(shape->cap != TK_NONE)
+  {
+    // Here, each `this->` in `c->type` is that of the method around the lambda.
+    pass_opt_t* opt = shape->opt;
+    bool saved_comparing = opt->check.comparing_methods;
+    opt->check.comparing_methods = false;
+    guard_rel_t has_cap = has_fitting_cap(shape, c);
+    opt->check.comparing_methods = saved_comparing;
+    c->fits = guard_rel_and(c->fits, has_cap);
+
+    if(has_cap == GUARD_REL_NO)
+    {
+      c->why_not = (c->has_origin == GUARD_REL_NO) ?
+        "no value can have this viewpoint" :
+        "the lambda's capability doesn't fit";
+      return;
+    }
+  }
+
+  c->fits = guard_rel_and(c->fits,
+    takes_written_types(shape, c->def, &c->why_not));
+}
+
+static guard_rel_t is_subtype_constraint_3val(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(is_subtype_constraint_noting_guard(sub, super, &stopped, opt))
+    return GUARD_REL_YES;
+
+  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
 }
 
 // Whether the type parameters of two methods admit the same types, and code can
 // construct the same ones. The constraints of both name the type parameters in
 // `def_args`.
-static bool typeparams_agree(pass_opt_t* opt, ast_t* def_args, ast_t* a,
-  ast_t* b)
+static guard_rel_t typeparams_agree(pass_opt_t* opt, ast_t* def_args,
+  ast_t* a, ast_t* b)
 {
+  guard_rel_t result = GUARD_REL_YES;
   a = ast_child(a);
   b = ast_child(b);
 
@@ -1543,41 +1935,84 @@ static bool typeparams_agree(pass_opt_t* opt, ast_t* def_args, ast_t* a,
     bool b_any = is_own_constraint(b_constraint, def);
 
     if((a_any != b_any) || (is_constructable(a) != is_constructable(b)))
-      return false;
+      return GUARD_REL_NO;
 
-    if(!a_any && !type_same_tree(a_constraint, b_constraint) &&
-      (!is_subtype_constraint(a_constraint, b_constraint, NULL, opt) ||
-      !is_subtype_constraint(b_constraint, a_constraint, NULL, opt)))
-      return false;
+    if(!a_any && !type_same_tree(a_constraint, b_constraint))
+    {
+      result = guard_rel_and(result, is_subtype_constraint_3val(a_constraint,
+        b_constraint, opt));
+      result = guard_rel_and(result, is_subtype_constraint_3val(b_constraint,
+        a_constraint, opt));
+
+      // Each type that nothing meets is a subtype of each other one.
+      result = guard_rel_and(result, guard_rel_not(guard_rel_or(
+        guard_constraint_unsatisfiable_rel(a_constraint, opt),
+        guard_constraint_unsatisfiable_rel(b_constraint, opt))));
+    }
 
     a = ast_sibling(a);
     b = ast_sibling(b);
   }
 
-  return true;
+  return result;
 }
 
-// Combines `a` and `b`, two methods that a lambda could get its types from. For
+static candidate_t* candidate_dup(candidate_t* c)
+{
+  candidate_t* result = POOL_ALLOC(candidate_t);
+  *result = *c;
+  result->def = ast_dup(c->def);
+  result->type = ast_dup(c->type);
+  result->member = ast_dup(c->member);
+  result->obj_cap = (c->obj_cap != NULL) ? ast_dup(c->obj_cap) : NULL;
+  result->next = NULL;
+  return result;
+}
+
+// Combines `a` and `b`, two types that a lambda could get its types from. For
 // each type that the lambda leaves out, the result has the union of the two, or
 // the more specific one (see type_join), so their order doesn't matter. Returns
-// NULL if two of those types can't be
-// joined, or if the lambda would get a different capability from each method.
-// Also returns NULL if the lambda leaves out a type and the methods' type
-// parameters don't agree (see typeparams_agree). `a_cap` and `b_cap` are the
-// capabilities of the methods' interfaces. `def_args` names the type parameters
-// that both methods use. It's NULL if the lambda has none, or if the methods
-// have another number of them. The caller frees the result.
-static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
-  ast_t* a, ast_t* a_cap, ast_t* b, ast_t* b_cap)
+// NULL if they are different types and one of these holds:
+// - Two types that the lambda leaves out can't be joined.
+// - The lambda would get a different capability from each of them, or one of
+//   them doesn't give it one.
+// - The lambda leaves out a type, and the type parameters of the methods don't
+//   agree (see typeparams_agree).
+// - The lambda is bare. A bare lambda type stands for exactly one signature.
+// Sets `*stopped` if that wasn't decided. `def_args` names the type parameters
+// that both methods use. It's NULL if the lambda has none. The caller frees the
+// result.
+static candidate_t* join_candidates(pass_opt_t* opt, ast_t* lambda,
+  ast_t* def_args, candidate_t* a, candidate_t* b, bool* stopped)
 {
   AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
     ret_type, raises, body, obj_cap);
 
-  if((ast_id(obj_cap) == TK_NONE) && (ast_id(a_cap) != ast_id(b_cap)))
+  bool bare = (ast_id(lambda) == TK_BARELAMBDA);
+  bool omits_cap = !bare && (ast_id(obj_cap) == TK_NONE);
+
+  if(bare || (omits_cap && ((a->obj_cap == NULL) || (b->obj_cap == NULL))))
+  {
+    // One constraint can have several interfaces, and one interface can be in
+    // several constraints.
+    guard_rel_t same = guard_rel_and(
+      guard_types_agree_3val(a->member, NULL, NULL, b->member, NULL, NULL,
+        opt),
+      guard_types_agree_3val(a->type, NULL, NULL, b->type, NULL, NULL, opt));
+
+    if(same == GUARD_REL_INDETERMINATE)
+      *stopped = true;
+
+    if(same != GUARD_REL_YES)
+      return NULL;
+  }
+
+  if(omits_cap && (a->obj_cap != NULL) && (b->obj_cap != NULL) &&
+    (ast_id(a->obj_cap) != ast_id(b->obj_cap)))
     return NULL;
 
   if((ast_id(receiver_cap) == TK_NONE) &&
-    (ast_id(ast_child(a)) != ast_id(ast_child(b))))
+    (ast_id(ast_child(a->def)) != ast_id(ast_child(b->def))))
     return NULL;
 
   bool omits_type = ast_id(ret_type) == TK_NONE;
@@ -1585,25 +2020,32 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
   for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
     omits_type = omits_type || omits_param_type(p);
 
-  if(omits_type && (def_args != NULL) &&
-    !typeparams_agree(opt, def_args, ast_childidx(a, 2), ast_childidx(b, 2)))
-    return NULL;
+  if(omits_type && (def_args != NULL))
+  {
+    guard_rel_t agree = typeparams_agree(opt, def_args,
+      ast_childidx(a->def, 2), ast_childidx(b->def, 2));
 
-  bool bare = (ast_id(lambda) == TK_BARELAMBDA);
-  ast_t* joined = ast_dup(a);
-  bool ok = (ast_id(ret_type) != TK_NONE) ||
-    join_type(opt, bare, ast_childidx(joined, 4), ast_childidx(b, 4));
+    if(agree == GUARD_REL_INDETERMINATE)
+      *stopped = true;
+
+    if(agree != GUARD_REL_YES)
+      return NULL;
+  }
+
+  ast_t* joined = ast_dup(a->def);
+  bool ok = bare || (ast_id(ret_type) != TK_NONE) ||
+    join_type(opt, ast_childidx(joined, 4), ast_childidx(b->def, 4), stopped);
   ast_t* a_param = ast_child(ast_childidx(joined, 3));
-  ast_t* b_param = ast_child(ast_childidx(b, 3));
+  ast_t* b_param = ast_child(ast_childidx(b->def, 3));
 
-  for(ast_t* param = ast_child(params); ok && (param != NULL);
+  for(ast_t* param = ast_child(params); ok && !bare && (param != NULL);
     param = ast_sibling(param))
   {
     // can_omit_params accepts only defs that have a parameter for this one.
     if(omits_param_type(param))
     {
-      ok = join_type(opt, bare, ast_childidx(a_param, 1),
-        ast_childidx(b_param, 1));
+      ok = join_type(opt, ast_childidx(a_param, 1), ast_childidx(b_param, 1),
+        stopped);
     }
 
     a_param = (a_param != NULL) ? ast_sibling(a_param) : NULL;
@@ -1616,19 +2058,173 @@ static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
     return NULL;
   }
 
-  return joined;
+  candidate_t* result = candidate_dup(a);
+  ast_free_unattached(result->def);
+  result->def = joined;
+  return result;
 }
 
+// Combines the ones in `list` that fit the lambda (see join_candidates). Of
+// those for which that wasn't decided, `maybe` counts if it isn't NULL, and all
+// do if `all_maybes` is true. The caller frees the result.
+static candidate_t* combine_candidates(pass_opt_t* opt, ast_t* lambda,
+  ast_t* def_args, candidate_t* list, candidate_t* maybe, bool all_maybes,
+  bool* stopped)
+{
+  candidate_t* result = NULL;
+
+  for(candidate_t* c = list; c != NULL; c = c->next)
+  {
+    if((c->fits == GUARD_REL_NO) || ((c->fits == GUARD_REL_INDETERMINATE) &&
+      !all_maybes && (c != maybe)))
+      continue;
+
+    candidate_t* current = candidate_dup(c);
+
+    // A joined one can be joined with one that its parts couldn't be joined
+    // with, so go through the others again after a join.
+    bool again = true;
+
+    while(again)
+    {
+      again = false;
+
+      for(candidate_t** other = &result; *other != NULL;
+        other = &(*other)->next)
+      {
+        candidate_t* joined = join_candidates(opt, lambda, def_args, *other,
+          current, stopped);
+
+        if(joined == NULL)
+          continue;
+
+        candidate_t* old = *other;
+        *other = old->next;
+        candidate_free(old);
+        candidate_free(current);
+        current = joined;
+        again = true;
+        break;
+      }
+    }
+
+    current->next = result;
+    result = current;
+  }
+
+  return result;
+}
+
+// Whether the lambda gets the same from `a` as from `b`. NULL stands for no
+// expected type, which gives the lambda its defaults.
+static bool gives_same(pass_opt_t* opt, ast_t* lambda, candidate_t* a,
+  candidate_t* b)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
+    ret_type, raises, body, obj_cap);
+
+  if((a == NULL) && (b == NULL))
+    return true;
+
+  candidate_t* one = (a != NULL) ? a : b;
+  candidate_t* other = (a != NULL) ? b : NULL;
+  bool bare = (ast_id(lambda) == TK_BARELAMBDA);
+
+  if(!bare && (ast_id(obj_cap) == TK_NONE))
+  {
+    token_id standalone = lambda_has_captures(opt, lambda) ? TK_REF : TK_VAL;
+    token_id one_cap = (one->obj_cap != NULL) ? ast_id(one->obj_cap) :
+      standalone;
+    token_id other_cap = ((other != NULL) && (other->obj_cap != NULL)) ?
+      ast_id(other->obj_cap) : standalone;
+
+    if(one_cap != other_cap)
+      return false;
+  }
+
+  if(!bare && (ast_id(receiver_cap) == TK_NONE) &&
+    (ast_id(ast_child(one->def)) !=
+      ((other != NULL) ? ast_id(ast_child(other->def)) : TK_BOX)))
+    return false;
+
+  if((ast_id(ret_type) == TK_NONE) && ((other == NULL) ||
+    !guard_types_merge(ast_childidx(one->def, 4), ast_childidx(other->def, 4),
+      opt)))
+    return false;
+
+  ast_t* one_param = ast_child(ast_childidx(one->def, 3));
+  ast_t* other_param = (other != NULL) ?
+    ast_child(ast_childidx(other->def, 3)) : NULL;
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+  {
+    if(omits_param_type(p) && ((other == NULL) ||
+      !guard_types_merge(ast_childidx(one_param, 1),
+        ast_childidx(other_param, 1), opt)))
+      return false;
+
+    one_param = (one_param != NULL) ? ast_sibling(one_param) : NULL;
+    other_param = (other_param != NULL) ? ast_sibling(other_param) : NULL;
+  }
+
+  return true;
+}
+
+static candidate_t* only_candidate(candidate_t* list)
+{
+  return ((list != NULL) && (list->next == NULL)) ? list : NULL;
+}
+
+// Chooses what the lambda gets its types from out of `list`, in which
+// check_candidate has looked at each one. Sets `*chosen` to what is left after
+// combining: one if the lambda gets its types from that, and otherwise none or
+// several. The caller frees it. Returns false if that depends on a check that
+// stopped before it decided.
+static bool choose_candidate(pass_opt_t* opt, ast_t* lambda, ast_t* def_args,
+  candidate_t* list, candidate_t** chosen)
+{
+  bool stopped = false;
+  *chosen = combine_candidates(opt, lambda, def_args, list, NULL, true,
+    &stopped);
+  bool decided = !stopped;
+
+  // Without the ones that only maybe fit, and with each of them alone, the
+  // result has to be the same.
+  bool any_maybe = false;
+
+  for(candidate_t* c = list; decided && (c != NULL); c = c->next)
+  {
+    if(c->fits != GUARD_REL_INDETERMINATE)
+      continue;
+
+    any_maybe = true;
+    candidate_t* with = combine_candidates(opt, lambda, def_args, list, c,
+      false, &stopped);
+    decided = !stopped && gives_same(opt, lambda, only_candidate(*chosen),
+      only_candidate(with));
+    candidates_free(with);
+  }
+
+  if(decided && any_maybe)
+  {
+    candidate_t* without = combine_candidates(opt, lambda, def_args, list,
+      NULL, false, &stopped);
+    decided = !stopped && gives_same(opt, lambda, only_candidate(*chosen),
+      only_candidate(without));
+    candidates_free(without);
+  }
+
+  return decided;
+}
 
 // Makes the type `*astp`, from a method's signature, use the type parameters of
 // a lambda, `t_params`. `def_args` names the method's type parameters. A
 // reference to one of those becomes the name of the lambda's type parameter at
 // the same place, unresolved, like a type that's written in the lambda (keeping
 // a concrete non-view explicit capability when present). Returns false, with
-// `*astp` possibly changed in part, if a reference can't become a name: the
-// lambda has a different number of type parameters, or the reference has
-// recorded capability changes (such as a trailing viewpoint or multi-step
-// ephemerality) that a written name can't express.
+// `*astp` possibly changed in part, if a reference can't become a name, because
+// it has recorded capability changes (such as a trailing viewpoint or
+// multi-step ephemerality) that a written name can't express.
 static bool name_lambda_typeparams(ast_t** astp, ast_t* def_args,
   ast_t* t_params)
 {
@@ -1646,8 +2242,8 @@ static bool name_lambda_typeparams(ast_t** astp, ast_t* def_args,
       {
         AST_GET_CHILDREN(ast, id, cap, eph);
 
-        if(ast_childcount(def_args) != ast_childcount(t_params))
-          return false;
+        // A lambda only gets types from a method with as many.
+        pony_assert(ast_childcount(def_args) == ast_childcount(t_params));
 
         if(cap_series_empty(ast))
         {
@@ -1712,34 +2308,20 @@ static void infer_lambda_type(ast_t** astp, ast_t* type, ast_t* def_args,
     ast_free_unattached(copy);
 }
 
-// Frees the list from find_possible_fun_defs and the methods that were made for
-// it. ast_free_unattached leaves a method that belongs to an interface alone.
-static void free_fun_defs(astlist_t* fun_defs)
-{
-  for(astlist_t* cursor = fun_defs; cursor != NULL;
-    cursor = astlist_next(cursor))
-  {
-    ast_free_unattached(astlist_data(cursor));
-  }
-
-  astlist_free(fun_defs);
-}
-
 // Reports an error and returns false if the compiler can't decide whether a
 // viewpoint simplifies in a type that the lambda leaves out and that is in one
-// of `fun_defs`.
+// of `list` that can fit the lambda.
 static bool check_inferred_views(pass_opt_t* opt, ast_t* lambda,
-  astlist_t* fun_defs)
+  candidate_t* list)
 {
   AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
     ret_type);
 
-  for(astlist_t* cursor = fun_defs; cursor != NULL;
-    cursor = astlist_next(cursor))
+  for(candidate_t* c = list; c != NULL; c = c->next)
   {
-    ast_t* fun_def = astlist_data(cursor);
+    ast_t* fun_def = c->def;
 
-    if(is_typecheck_error(fun_def))
+    if(c->fits == GUARD_REL_NO)
       continue;
 
     AST_GET_CHILDREN(fun_def, cap, id, def_t_params, def_params, def_result);
@@ -1763,50 +2345,61 @@ static bool check_inferred_views(pass_opt_t* opt, ast_t* lambda,
   return true;
 }
 
-static bool check_non_box_lambda_thistype(pass_opt_t* opt, ast_t* ast)
+// Adds to the last error why a lambda gets no types from its context. If
+// `chosen` has several, the lambda can be each of them. It can't be the ones in
+// `candidates` that have a reason.
+static void add_candidate_notes(pass_opt_t* opt, candidate_t* candidates,
+  candidate_t* chosen)
 {
-  if(ast == NULL)
-    return true;
+  if(only_candidate(chosen) == NULL)
+  {
+    for(candidate_t* c = chosen; c != NULL; c = c->next)
+    {
+      ast_error_continue(opt->check.errors, c->def,
+        "this lambda interface is inferred, but it's not the only one");
+    }
+  }
 
+  for(candidate_t* c = candidates; c != NULL; c = c->next)
+  {
+    if(c->why_not != NULL)
+    {
+      ast_error_continue(opt->check.errors, c->def,
+        "the lambda can't be this type, because %s", c->why_not);
+    }
+  }
+}
+
+// Whether `ast`, a part of a lambda, names the `this` of the lambda's own
+// method in a viewpoint.
+static bool names_lambdas_this(ast_t* ast)
+{
   switch(ast_id(ast))
   {
     case TK_THISTYPE:
-      if(!ast_checkflag(ast, AST_FLAG_ENCLOSING_THIS))
-      {
-        ast_error(opt->check.errors, ast,
-          "can only use 'this' for a viewpoint in a box function");
-        return false;
-      }
-      return true;
+      return !ast_checkflag(ast, AST_FLAG_ENCLOSING_THIS);
 
     case TK_LAMBDA:
       // Capture values and `_` capture types evaluate in the enclosing lambda.
-      return check_non_box_lambda_thistype(opt, ast_childidx(ast, 4));
+      return names_lambdas_this(ast_childidx(ast, 4));
 
     case TK_BARELAMBDA:
     case TK_FUN:
     case TK_NEW:
     case TK_BE:
-      return true;
+      return false;
 
-    default:
-      break;
+    default: {}
   }
-
-  bool ok = true;
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(!check_non_box_lambda_thistype(opt, child))
-      ok = false;
+    if(names_lambdas_this(child))
+      return true;
   }
 
-  return ok;
+  return false;
 }
-
-
-static token_id lambda_effective_cap(pass_opt_t* opt, ast_t* lambda);
-
 
 bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 {
@@ -1827,6 +2420,12 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       written_params = false;
   }
   bool written_types = written_params && (ast_id(ret_type) != TK_NONE);
+
+  // Only a box method can have a viewpoint through its own `this`.
+  if((ast_id(ast) == TK_LAMBDA) && (ast_id(receiver_cap) == TK_NONE) &&
+    (names_lambdas_this(t_params) || names_lambdas_this(params) ||
+      names_lambdas_this(ret_type) || names_lambdas_this(body)))
+    ast_setid(receiver_cap, TK_BOX);
 
   // The lambda is in a call argument, and an error in another argument leaves
   // its parameters without a type. That error is reported already.
@@ -1862,249 +2461,148 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   // The error above needs to know that this is a partial application.
   ast_t* annotation = ast_consumeannotation(ast);
   strip_internal_annotation(&annotation, PARTIAL_APP_ANNOTATION, opt->strtab);
-  astlist_t* possible_fun_defs = NULL;
-  astlist_t* possible_obj_caps = NULL;
-  if(!is_typecheck_error(antecedent_type))
-    find_possible_fun_defs(opt, ast, antecedent_type, antecedent_type, false,
-      &possible_fun_defs,
-      &possible_obj_caps);
+  candidate_t* candidates = NULL;
 
-  size_t t_param_count = ast_childcount(t_params);
+  // A lambda that leaves nothing out takes nothing from its context.
+  if(needs_context && !is_typecheck_error(antecedent_type))
+    find_candidates(opt, ast, antecedent_type, NULL, NULL, &candidates);
 
-  // Names the type parameters that the types of the possible fun defs use.
+  // Names the type parameters that the types of the candidates use.
   ast_t* def_args = NULL;
+  candidate_t* chosen = NULL;
 
-  // The fun defs that were joined into another one.
-  astlist_t* joined_fun_defs = NULL;
-
-  // If there's more than one possible fun defs, rule out impossible ones by
-  // comparing each fun def by some basic criteria against the lambda, and
-  // combine those that join_fun_defs can. Create a new list containing only the
-  // remaining possibilities.
-  if(astlist_length(possible_fun_defs) > 1)
+  if(candidates != NULL)
   {
-    token_id effective_obj_cap = lambda_effective_cap(opt, ast);
-    astlist_t* fitting_fun_defs = NULL;
-    astlist_t* fitting_obj_caps = NULL;
-    astlist_t* obj_cap_cursor = possible_obj_caps;
+    token_id cap = (ast_id(ast) == TK_LAMBDA) ?
+      lambda_effective_cap(opt, ast) : TK_NONE;
+    lambda_shape_t shape = {opt, ast, cap, TK_NONE, false, NULL};
 
-    for(astlist_t* d = possible_fun_defs; d != NULL; d = astlist_next(d))
-    {
-      ast_t* fun_def = astlist_data(d);
-      ast_t* def_obj_cap = astlist_data(obj_cap_cursor);
-
-      if(is_typecheck_error(fun_def))
-      {
-        ast_free_unattached(def_obj_cap);
-      } else if(!can_have_def(ast, effective_obj_cap, fun_def, def_obj_cap)) {
-        ast_free_unattached(fun_def);
-        ast_free_unattached(def_obj_cap);
-      } else {
-        fitting_fun_defs = astlist_append(fitting_fun_defs, fun_def);
-        fitting_obj_caps = astlist_append(fitting_obj_caps, def_obj_cap);
-      }
-
-      obj_cap_cursor = astlist_next(obj_cap_cursor);
-    }
-
-    astlist_free(possible_fun_defs);
-    astlist_free(possible_obj_caps);
+    if(shape.cap != TK_NONE)
+      find_recovered_cap(&shape, antecedent_type);
 
     // The types of a partial application are the ones of the method that it
     // applies, and aren't written in the source.
-    lambda_shape_t shape = {opt, ast, NULL};
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, has_method_name);
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps, is_as_partial);
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
-      has_typeparam_count);
+    if(!is_partial_app)
+      shape.written = written_param_types(opt, ast);
 
-    if(!is_partial_app && (astlist_length(fitting_fun_defs) > 1))
-      shape.written = written_param_types(opt, ast, fitting_fun_defs);
-
-    // Candidate filtering, reification, and signature joining compare each
-    // interface's own `this->` over {ref, val, box} while keeping any
-    // enclosing `this->` at the enclosing method's range.
+    // The checks compare each interface's own `this->` over {ref, val, box}
+    // while keeping any enclosing `this->` at the enclosing method's range.
     bool saved_comparing = opt->check.comparing_methods;
     opt->check.comparing_methods = true;
-    prefer_defs(&shape, &fitting_fun_defs, &fitting_obj_caps,
-      takes_written_types);
+
+    for(candidate_t* c = candidates; c != NULL; c = c->next)
+      check_candidate(&shape, c);
+
     ast_free_unattached(shape.written);
 
-    astlist_t* new_fun_defs = NULL;
-    astlist_t* new_obj_caps = NULL;
-    obj_cap_cursor = fitting_obj_caps;
-
-    for(astlist_t* d = fitting_fun_defs; d != NULL; d = astlist_next(d))
+    // Make the methods use the type parameters of the first one, so that their
+    // types can be compared.
+    for(candidate_t* c = candidates; c != NULL; c = c->next)
     {
-      ast_t* fun_def = astlist_data(d);
-      ast_t* def_obj_cap = astlist_data(obj_cap_cursor);
-      obj_cap_cursor = astlist_next(obj_cap_cursor);
+      ast_t* def_t_params = ast_childidx(c->def, 2);
 
-      // Make these fun defs use the type parameters of the first one, so that
-      // their types can be compared.
-      if((t_param_count > 0) && (ast_childcount(ast_childidx(fun_def, 2)) ==
-        t_param_count))
+      if((c->fits == GUARD_REL_NO) || (ast_id(def_t_params) == TK_NONE))
+        continue;
+
+      if(def_args == NULL)
       {
-        ast_t* def_t_params = ast_childidx(fun_def, 2);
-
-        if(def_args == NULL)
-        {
-          def_args = typeargs_naming_typeparams(def_t_params);
-        } else {
-          ast_t* reified = reify_method_def(fun_def, def_t_params, def_args,
-            opt);
-          ast_free_unattached(fun_def);
-          fun_def = reified;
-        }
+        def_args = typeargs_naming_typeparams(def_t_params);
+      } else {
+        ast_t* reified = reify_method_def(c->def, def_t_params, def_args, opt);
+        ast_free_unattached(c->def);
+        c->def = reified;
       }
-
-      // A joined def can be joined with one that its parts couldn't be joined
-      // with, so go through the others again after a join.
-      bool again = true;
-
-      while(again)
-      {
-        astlist_t* other_fun_defs = NULL;
-        astlist_t* other_obj_caps = NULL;
-        astlist_t* def = new_fun_defs;
-        astlist_t* cap = new_obj_caps;
-        again = false;
-
-        for(; def != NULL; def = astlist_next(def), cap = astlist_next(cap))
-        {
-          ast_t* other_def = astlist_data(def);
-          ast_t* other_cap = astlist_data(cap);
-          ast_t* joined = join_fun_defs(opt, ast, def_args, other_def,
-            other_cap, fun_def, def_obj_cap);
-
-          if(joined != NULL)
-          {
-            joined_fun_defs = astlist_push(joined_fun_defs, other_def);
-            joined_fun_defs = astlist_push(joined_fun_defs, fun_def);
-            ast_free_unattached(other_cap);
-            fun_def = joined;
-            again = true;
-          } else {
-            other_fun_defs = astlist_push(other_fun_defs, other_def);
-            other_obj_caps = astlist_push(other_obj_caps, other_cap);
-          }
-        }
-
-        astlist_free(new_fun_defs);
-        astlist_free(new_obj_caps);
-        new_fun_defs = other_fun_defs;
-        new_obj_caps = other_obj_caps;
-      }
-
-      new_fun_defs = astlist_push(new_fun_defs, fun_def);
-      new_obj_caps = astlist_push(new_obj_caps, def_obj_cap);
     }
 
+    bool decided = choose_candidate(opt, ast, def_args, candidates, &chosen);
     opt->check.comparing_methods = saved_comparing;
 
-    astlist_free(fitting_fun_defs);
-    astlist_free(fitting_obj_caps);
-    possible_fun_defs = new_fun_defs;
-    possible_obj_caps = new_obj_caps;
-  }
-
-  // The lambda gets its types from the fun def that is left, if there is only
-  // one. A join can keep either of two types, so this also checks the fun defs
-  // from before the joins. Otherwise the order of the fun defs would matter.
-  bool decided = (astlist_length(possible_fun_defs) != 1) ||
-    (check_inferred_views(opt, ast, joined_fun_defs) &&
-    check_inferred_views(opt, ast, possible_fun_defs));
-  free_fun_defs(joined_fun_defs);
-
-  if(!decided)
-  {
-    for(astlist_t* oc = possible_obj_caps; oc != NULL; oc = astlist_next(oc))
-      ast_free_unattached(astlist_data(oc));
-
-    astlist_free(possible_obj_caps);
-    free_fun_defs(possible_fun_defs);
-    ast_free_unattached(def_args);
-    ast_free_unattached(annotation);
-
-    if(antecedent_owner != NULL)
-      ast_free_unattached(antecedent_owner);
-
-    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
-    return true;
-  }
-
-  bool had_receiver_cap = (ast_id(receiver_cap) != TK_NONE);
-
-  if(astlist_length(possible_fun_defs) == 1)
-  {
-    ast_t* fun_def = astlist_data(possible_fun_defs);
-    ast_t* def_obj_cap = astlist_data(possible_obj_caps);
-
-    // Try to complete the lambda's type info by inferring from the lambda type.
-    if(!is_typecheck_error(fun_def))
+    // An error in a written type can be the reason, and says more.
+    if(!decided && (is_partial_app || check_written_param_types(opt, ast)))
     {
-      if((def_args == NULL) && (ast_childcount(ast_childidx(fun_def, 2)) > 0))
-        def_args = typeargs_naming_typeparams(ast_childidx(fun_def, 2));
+      ast_error(opt->check.errors, ast,
+        "can't determine the types that this lambda gets from its context: a "
+        "check of its types stopped before it decided");
 
-      // Infer the object cap, receiver cap, and return type if unspecified.
-      // The constraint of a type parameter can have a capability set. For a
-      // set, `obj_cap` stays empty, and the lambda gets its default.
-      if((ast_id(obj_cap) == TK_NONE) && !is_cap_set(ast_id(def_obj_cap)))
+      for(candidate_t* c = candidates; c != NULL; c = c->next)
       {
-        ast_replace(&obj_cap, def_obj_cap);
-        // This capability is written in the expected type, not in the lambda.
-        // With that position, the range of the lambda in pony-lsp can end
-        // there. See `Literals.code` in tools/pony-lsp/literals.pony.
-        ast_setpos(obj_cap, ast_source(ast), ast_line(ast), ast_pos(ast));
+        if(c->fits == GUARD_REL_INDETERMINATE)
+        {
+          ast_error_continue(opt->check.errors, c->def,
+            "ponyc can't tell whether the lambda can be this type");
+        }
       }
 
-      if(ast_id(receiver_cap) == TK_NONE)
-        ast_replace(&receiver_cap, ast_child(fun_def));
-      if(ast_id(ret_type) == TK_NONE)
-        infer_lambda_type(&ret_type, ast_childidx(fun_def, 4), def_args,
-          t_params, opt);
+      ast_error_continue(opt->check.errors, ast, "write the types of the "
+        "lambda's parameters, its result type, and its capabilities, as in "
+        "{box(x: U8): U8 => x} val");
+    } else if(decided && (only_candidate(chosen) != NULL)) {
+      // Combining can keep either of two types, so this also checks the
+      // candidates from before that. Otherwise their order would matter.
+      decided = check_inferred_views(opt, ast, candidates) &&
+        check_inferred_views(opt, ast, chosen);
+    }
 
-      // Infer the type of any parameters that were left unspecified. The method
-      // can have fewer parameters than the lambda. See can_omit_params.
-      ast_t* param = ast_child(params);
-      ast_t* def_param = ast_child(ast_childidx(fun_def, 3));
-      while(param != NULL)
-      {
-        ast_t* param_id = ast_child(param);
-        ast_t* param_type = ast_sibling(param_id);
-
-        // A method can't have a parameter named "_". The name of the expected
-        // parameter could be the name of another parameter here, or a name that
-        // the body uses.
-        if(is_name_dontcare(ast_name(param_id)))
-        {
-          ast_t* new_id = ast_from_string(param_id,
-            module_hygienic_id(&opt->check, opt), opt->strtab);
-          ast_set_nice_name(new_id, "_", opt->strtab);
-          ast_replace(&param_id, new_id);
-        }
-
-        // Give a type-unspecified parameter the type of the expected parameter.
-        if((ast_id(param_type) == TK_NONE) && (def_param != NULL))
-        {
-          infer_lambda_type(&param_type, ast_childidx(def_param, 1), def_args,
-            t_params, opt);
-        }
-
-        param = ast_sibling(param);
-        def_param = (def_param != NULL) ? ast_sibling(def_param) : NULL;
-      }
+    if(!decided)
+    {
+      candidates_free(chosen);
+      candidates_free(candidates);
+      ast_free_unattached(def_args);
+      ast_free_unattached(annotation);
+      ast_free_unattached(antecedent_owner);
+      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+      return true;
     }
   }
 
-  // Free the obj_cap nodes that ast_replace did not move into the tree.
-  // ast_free_unattached leaves a node that has a parent alone.
-  for(astlist_t* oc = possible_obj_caps; oc != NULL;
-    oc = astlist_next(oc))
+  candidate_t* only = only_candidate(chosen);
+
+  if(only != NULL)
   {
-    ast_free_unattached(astlist_data(oc));
+    ast_t* fun_def = only->def;
+
+    // Infer the object cap, receiver cap, and return type if unspecified. If
+    // `only` doesn't give one capability, `obj_cap` stays empty, and the lambda
+    // gets its default.
+    if((ast_id(obj_cap) == TK_NONE) && (ast_id(ast) == TK_LAMBDA) &&
+      (only->obj_cap != NULL))
+    {
+      // The lambda owns the node now, and is freed before the candidate.
+      ast_replace(&obj_cap, only->obj_cap);
+      only->obj_cap = NULL;
+      // This capability is written in the expected type, not in the lambda.
+      // With that position, the range of the lambda in pony-lsp can end
+      // there. See `Literals.code` in tools/pony-lsp/literals.pony.
+      ast_setpos(obj_cap, ast_source(ast), ast_line(ast), ast_pos(ast));
+    }
+
+    if(ast_id(receiver_cap) == TK_NONE)
+      ast_replace(&receiver_cap, ast_child(fun_def));
+
+    if(ast_id(ret_type) == TK_NONE)
+      infer_lambda_type(&ret_type, ast_childidx(fun_def, 4), def_args, t_params,
+        opt);
+
+    // Infer the type of any parameters that were left unspecified. The method
+    // can have fewer parameters than the lambda. See can_omit_params.
+    ast_t* param = ast_child(params);
+    ast_t* def_param = ast_child(ast_childidx(fun_def, 3));
+
+    while(param != NULL)
+    {
+      ast_t* param_type = ast_childidx(param, 1);
+
+      // Give a type-unspecified parameter the type of the expected parameter.
+      if((ast_id(param_type) == TK_NONE) && (def_param != NULL))
+      {
+        infer_lambda_type(&param_type, ast_childidx(def_param, 1), def_args,
+          t_params, opt);
+      }
+
+      param = ast_sibling(param);
+      def_param = (def_param != NULL) ? ast_sibling(def_param) : NULL;
+    }
   }
-  astlist_free(possible_obj_caps);
 
   ast_free_unattached(def_args);
 
@@ -2112,69 +2610,39 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     ast_free_unattached(antecedent_owner);
 
   // If any parameters still have no type specified, it's an error.
-  ast_t* param = ast_child(params);
-  while(param != NULL)
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
   {
-    if(ast_id(ast_childidx(param, 1)) == TK_NONE)
-    {
-      if(antecedent_reported)
-      {
-        free_fun_defs(possible_fun_defs);
-        ast_free_unattached(annotation);
-        return false;
-      }
+    if(ast_id(ast_childidx(param, 1)) != TK_NONE)
+      continue;
 
+    if(!antecedent_reported)
+    {
       ast_error(opt->check.errors, param,
         "a lambda parameter must specify a type or be inferable from context");
-
-      if(astlist_length(possible_fun_defs) > 1)
-      {
-        for(astlist_t* fun_def_cursor = possible_fun_defs;
-          fun_def_cursor != NULL;
-          fun_def_cursor = astlist_next(fun_def_cursor))
-        {
-          ast_error_continue(opt->check.errors, astlist_data(fun_def_cursor),
-            "this lambda interface is inferred, but it's not the only one");
-        }
-      }
-      else if((astlist_length(possible_fun_defs) == 1) &&
-        !is_typecheck_error(astlist_data(possible_fun_defs)))
-      {
-        ast_t* fun_def = astlist_data(possible_fun_defs);
-        AST_GET_CHILDREN(fun_def, def_cap, def_name, def_t_params, def_params);
-
-        // Not if the method has no parameter at this place.
-        if((ast_childcount(def_t_params) != t_param_count) &&
-          (ast_index(param) < ast_childcount(def_params)))
-          ast_error_continue(opt->check.errors, fun_def,
-            "this lambda interface is inferred, but its method has a different "
-            "number of type parameters than the lambda");
-      }
-
-      free_fun_defs(possible_fun_defs);
-      ast_free_unattached(annotation);
-      return false;
+      add_candidate_notes(opt, candidates, chosen);
     }
-    param = ast_sibling(param);
+
+    candidates_free(chosen);
+    candidates_free(candidates);
+    ast_free_unattached(annotation);
+    return false;
   }
 
-  free_fun_defs(possible_fun_defs);
-
-  // An omitted lambda receiver capability was allowed past pass_syntax as
-  // potentially box; if the inferred capability is not box, reject any
-  // written `this->` that belongs to this lambda.
-  if(!had_receiver_cap && (ast_id(receiver_cap) != TK_BOX) &&
-    (ast_id(receiver_cap) != TK_NONE))
+  // A method can't have a parameter named "_". The name of the expected
+  // parameter could be the name of another parameter here, or a name that the
+  // body uses.
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
   {
-    bool ok = check_non_box_lambda_thistype(opt, t_params);
-    ok = check_non_box_lambda_thistype(opt, params) && ok;
-    ok = check_non_box_lambda_thistype(opt, ret_type) && ok;
-    ok = check_non_box_lambda_thistype(opt, body) && ok;
+    ast_t* param_id = ast_child(param);
 
-    if(!ok)
+    if(is_name_dontcare(ast_name(param_id)))
     {
-      ast_free_unattached(annotation);
-      return false;
+      ast_t* new_id = ast_from_string(param_id,
+        module_hygienic_id(&opt->check, opt), opt->strtab);
+      ast_set_nice_name(new_id, "_", opt->strtab);
+      ast_replace(&param_id, new_id);
     }
   }
 
@@ -2234,6 +2702,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
   if(failed)
   {
+    candidates_free(chosen);
+    candidates_free(candidates);
+
     // members holds the capture values that already moved. Freeing a value
     // also frees the scope that holds its locals.
     ast_free(members);
@@ -2304,10 +2775,18 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   ast_add_internal_annotation(*astp, LAMBDA_OBJECT_ANNOTATION, opt->strtab);
 
   // Catch up passes
-  if(ast_visit(astp, pass_syntax, NULL, opt, PASS_SYNTAX) != AST_OK)
-    return false;
+  size_t before = errors_get_count(opt->check.errors);
+  bool ok = (ast_visit(astp, pass_syntax, NULL, opt, PASS_SYNTAX) == AST_OK) &&
+    ast_passes_subtree(astp, opt, PASS_EXPR);
 
-  return ast_passes_subtree(astp, opt, PASS_EXPR);
+  // The lambda can have an error because it has no types from its context.
+  if(!ok && !written_types && (only_candidate(chosen) == NULL) &&
+    (errors_get_count(opt->check.errors) > before))
+    add_candidate_notes(opt, candidates, chosen);
+
+  candidates_free(chosen);
+  candidates_free(candidates);
+  return ok;
 }
 
 

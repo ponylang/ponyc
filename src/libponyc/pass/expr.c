@@ -1385,10 +1385,7 @@ static bool check_lambda_part_views(ast_t* node, alias_part_t part,
     !viewpoint_report_undecided(opt, at, node);
 }
 
-// Checks `ast`, or the types in it if it's a lambda type, for undecided
-// viewpoints. The types in the interface of a lambda type are checked at the
-// lambda type.
-static bool check_written_views(pass_opt_t* opt, ast_t* ast)
+bool check_written_views(pass_opt_t* opt, ast_t* ast)
 {
   if(is_generic_lambda_type_def(opt->check.frame->type))
     return true;

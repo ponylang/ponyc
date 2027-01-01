@@ -144,6 +144,11 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options);
 
 ast_result_t pass_expr(ast_t** astp, pass_opt_t* options);
 
+// Checks `ast`, or the types in it if it's a lambda type, for undecided
+// viewpoints. Reports an error and returns false if there is one. The types in
+// the interface of a lambda type are checked at the lambda type.
+bool check_written_views(pass_opt_t* opt, ast_t* ast);
+
 PONY_EXTERN_C_END
 
 #endif

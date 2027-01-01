@@ -517,16 +517,45 @@ TEST_F(UndecidedViewTest, LambdasThatDoNotUseTheUndecidedType)
 
 TEST_F(UndecidedViewTest, LambdasWithSomeWrittenTypes)
 {
-  // The written type chooses the method that gives the type of y. An error in
-  // it must not make the compiler report that y has no type.
+  // ponyc can't tell whether any type argument takes the branch. So it also
+  // can't tell whether the lambda can be the first type, and the type of y
+  // depends on that.
   const char* ap = "  fun ap(f: ({(T, U8): U8} val | {(U8, U16): U16} val))"
     ": None => None\n";
-  DO(compiles(in_branch("ap({(x: this->T, y) => y })", "", ap)));
+  const char* errs[] = {
+    "can't determine the types that this lambda gets from its context", NULL};
+  DO(test_expected_errors(
+    in_branch("ap({(x: this->T, y) => y })", "", ap).c_str(), "expr", errs));
+
+  // With each type written, it doesn't matter.
+  TearDown();
+  SetUp();
+  DO(compiles(in_branch("ap({(x: this->T, y: U8): U8 => y } val)", "", ap)));
+
+  // The written type chooses the method that gives the type of y. An error in
+  // it must not make the compiler report that y has no type.
   DO(errors_at_marks(std::string(prelude) +
     "class C[T: " BOTH "]\n" + ap +
     "  fun g() => ap({(x: " E "this->T, y) => y })\n"));
 
+  // Outside the iftype, ponyc can tell what this->T is. So that type is valid,
+  // and the error is about the lambda.
+  TearDown();
+  SetUp();
+  std::string other_cap = std::string(prelude) +
+    "class C[T: (Boxed[Grow1[U8]] #read & Boxed[Grow2[U8]] #read)]\n" + ap +
+    "  fun g() =>\n"
+    "    iftype T <: Boxed[Grow2[U8]] val then\n"
+    "      ap({(x: this->T, y) => y })\n"
+    "    end\n";
+  DO(test_expected_errors(other_cap.c_str(), "expr", errs));
+
   // The same for a type inside a lambda type.
+  DO(errors_at_marks(std::string(prelude) +
+    "class C[T: " BOTH "]\n"
+    "  fun ap(f: ({(({(T): None} val | None), U8): U8} val |\n"
+    "    {(U8, U16): U16} val)): None => None\n"
+    "  fun g() => ap({(x: (" E "{(this->T): None} val | None), y) => y })\n"));
   DO(errors_at_marks(std::string(prelude) +
     "class C[T: " BOTH "]\n"
     "  fun ap(f: ({({(T): None} val, U8): U8} val |\n"

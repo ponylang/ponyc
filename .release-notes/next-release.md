@@ -823,9 +823,9 @@ actor Main
 - If one tuple has a type that needs an immutable array, such as `Array[U8] val` or `Any val`, and another one has an array type that a mutable array fits, such as `Array[U8] ref` or `ReadSeq[U8]`, the array is a `ref` now. The same goes for `Any val` in one tuple and `Any ref` in another. Write `recover val [as U8: 1; 2] end` for the `val` one.
 - For an `iftype` whose branches have different bare lambda types, `ponyc` uses the type that they all fit. If they fit several different ones, assign the value to a `let` with the type that you want first, and use that in the tuple. If there's no type that they all fit, it's an error. An `if` or another control expression whose branches have different bare lambda types is always an error.
 
-If parameter types differ only in the names of their methods' parameters, the lambda's parameter gets the union of them. A named argument that they don't agree on is an error. Pass the argument by position, or write the parameter's type.
+If parameter types differ only in the names of their methods' parameters, the parameter of a lambda that isn't bare gets the union of them. A named argument that they don't agree on is an error. Pass the argument by position, or write the parameter's type.
 
-A lambda or an array literal can't get its types from a type such as `Any`. So if one tuple has `Any` and another one has a lambda type or an array type, `ponyc` now uses the types from the other one, even if the value is meant for the tuple with `Any`.
+A lambda or an array literal can't get its types from a type such as `Any`. So if one tuple has `Any` and another one has a lambda type or an array type, `ponyc` now uses the types from the other one if the lambda or the array literal can have that type, even if the value is meant for the tuple with `Any`.
 
 Before:
 
@@ -25169,8 +25169,6 @@ class Example
     let g = {(x: this->String ref): USize => x.size() }
     g("hello") + measure("abc")
 ```
-
-`ponyc` also rejects `this->` viewpoints written in a lambda whose omitted receiver capability is inferred as non-`box`.
 
 ## Accept generic types and methods passing themselves an ignored alias type argument
 
