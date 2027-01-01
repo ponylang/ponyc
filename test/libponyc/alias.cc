@@ -3162,12 +3162,12 @@ TEST_F(AliasTest, DestructureRepeatedAliases)
 
   DO(test_compile(src, "flatten"));
   ast_t* type = type_of("x");
-  ASSERT_EQ(TK_TUPLETYPE, type_destructure_check(type, 2));
+  ASSERT_EQ(TK_TUPLETYPE, type_destructure_check(&opt, type, 2));
   ast_t* elem = type_destructure_elem(&opt, type, 0);
   ASSERT_TRUE(is_eqtype(type_of("e"), elem, NULL, &opt));
   ast_free_unattached(elem);
 
-  ASSERT_EQ(TK_UNIONTYPE, type_destructure_check(type_of("y"), 2));
+  ASSERT_EQ(TK_UNIONTYPE, type_destructure_check(&opt, type_of("y"), 2));
 }
 
 

@@ -175,6 +175,28 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
       return result;
     }
 
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      // Without a path, the local gets the type as it is.
+      if(path == NULL)
+        return type;
+
+      ast_t* tuple = type_tuple_bound(opt, type);
+
+      if(tuple == NULL)
+        return NULL;
+
+      ast_t* result = find_infer_type_rec(opt, tuple, path, memos, types);
+
+      // `result` can be a part of `tuple`, as for an alias.
+      if((result != NULL) && (ast_parent(result) != types))
+        result = ast_add(types, result);
+
+      ast_free_unattached(tuple);
+      return result;
+    }
+
     default:
       if(path != NULL)  // Type doesn't match path
         return NULL;
@@ -287,6 +309,17 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
       if(infer_type == NULL)
       {
         ast_error(opt->check.errors, left, "could not infer type of local");
+
+        if(path->root->next != NULL)
+          explain_no_tuple(opt, left, r_type);
+
+        ast_settype(left, ast_from(left, TK_ERRORTYPE));
+        return INFER_ERROR;
+      }
+
+      if(!has_element_type(opt, left, infer_type))
+      {
+        ast_free_unattached(infer_type);
         ast_settype(left, ast_from(left, TK_ERRORTYPE));
         return INFER_ERROR;
       }
@@ -1147,7 +1180,7 @@ static bool check_destructure(pass_opt_t* opt, ast_t* ast, ast_t* left,
   size_t arity = ast_childcount(left);
   const char* what;
 
-  switch(type_destructure_check(type, arity))
+  switch(type_destructure_check(opt, type, arity))
   {
     case TK_TUPLETYPE:
       what = NULL;
@@ -1174,6 +1207,7 @@ static bool check_destructure(pass_opt_t* opt, ast_t* ast, ast_t* left,
     ast_error_continue(opt->check.errors, left,
       "type destructured by this pattern: %s",
       ast_print_type(type, opt->strtab));
+    explain_no_tuple(opt, left, type);
     return false;
   }
 

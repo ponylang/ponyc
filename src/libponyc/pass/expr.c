@@ -335,7 +335,8 @@ bool is_one_of_types(ast_t* type)
 // One that is the same type as an element in `elems` isn't added. There is no
 // case for a viewpoint, because one on a tuple is moved to its elements, and
 // none for an intersection, because check_isect_types rejects one with a tuple
-// in it.
+// in it. A type parameter gives no elements, even if a condition says that it's
+// a tuple.
 static void add_tuple_elems(ast_t* type, size_t count, size_t index,
   ast_t* elems, pass_opt_t* opt)
 {

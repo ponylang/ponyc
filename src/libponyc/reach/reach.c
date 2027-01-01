@@ -5010,6 +5010,11 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
       {
         ast_t* type = ast_type(ast);
 
+        // The index of an element access isn't a value. Its type is the tuple
+        // (see make_tuple_access).
+        if(ast_id(ast_parent(ast)) == TK_TUPLEELEMREF)
+          break;
+
         // type will be reified in reachable_method
         if(type != NULL)
           reachable_method(r, reify, type, stringtab(opt->strtab, "create"), NULL, opt);
@@ -5032,6 +5037,16 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
       case TK_TUPLE:
       case TK_CONSUME:
       {
+        // The receiver is converted to this tuple (see gen_tupleelemptr).
+        if((ast_id(ast) == TK_TUPLEELEMREF) &&
+          (ast_type(ast_childidx(ast, 1)) != NULL))
+        {
+          ast_t* tuple = deferred_reify(reify, ast_type(ast_childidx(ast, 1)),
+            opt);
+          add_type(r, tuple, opt);
+          ast_free_unattached(tuple);
+        }
+
         ast_t* type = deferred_reify(reify, ast_type(ast), opt);
         add_type(r, type, opt);
         ast_free_unattached(type);

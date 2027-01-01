@@ -9,7 +9,11 @@ class _NoCreate
 
 actor Main
   new create(env: Env) =>
+    let pair: _Pair = (1, 2)
+    pair._3
     _NeedsArgument.f()
     _NoCreate.create()
     _NoCreate.f()
     let undefined_capture = {()(missing) => None }
+
+type _Pair is (U8, U8)

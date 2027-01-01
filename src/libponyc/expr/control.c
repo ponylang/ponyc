@@ -1227,7 +1227,8 @@ static ast_t* fill_dontcare(pass_opt_t* opt, ast_t* target, ast_t* type)
     return ast_dup(type);
 
   if((ast_id(target) != TK_TUPLETYPE) ||
-    (type_destructure_check(type, ast_childcount(target)) != TK_TUPLETYPE))
+    (type_destructure_check(opt, type, ast_childcount(target)) !=
+      TK_TUPLETYPE))
     return ast_dup(target);
 
   ast_t* filled = ast_from(target, TK_TUPLETYPE);

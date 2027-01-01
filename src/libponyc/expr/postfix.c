@@ -735,15 +735,17 @@ static bool make_tuple_index(ast_t** astp)
   return true;
 }
 
-static bool tuple_access(pass_opt_t* opt, ast_t* ast)
+// Turns `ast`, a dot, into the access to an element of `tuple`, the tuple that
+// the value of the left side is. The type of the left side can be another one,
+// such as a type parameter or a union. The value then has the layout of that
+// type, so the index gets `tuple` as its type, and code generation converts the
+// value to it.
+static bool make_tuple_access(pass_opt_t* opt, ast_t* ast, ast_t* tuple)
 {
   // Left is a postfix expression, right is a lookup name.
   ast_t* left = ast_child(ast);
   ast_t* right = ast_sibling(left);
-  ast_t* type = ast_type(left);
-
-  if(is_typecheck_error(type))
-    return false;
+  ast_t* type = tuple;
 
   // Change the lookup name to an integer index.
   if(!make_tuple_index(&right))
@@ -774,10 +776,28 @@ static bool tuple_access(pass_opt_t* opt, ast_t* ast)
   type = ast_childidx(type, right_idx);
   pony_assert(type != NULL);
 
+  if(!has_element_type(opt, right, type))
+    return false;
+
   ast_setid(ast, TK_TUPLEELEMREF);
   ast_t* r_val = recover_outer_value(opt, ast, type);
   ast_settype(ast, r_val);
-  return ast_id(r_val) != TK_ERRORTYPE;
+  bool ok = ast_id(r_val) != TK_ERRORTYPE;
+
+  if(tuple != ast_type(left))
+    ast_settype(right, tuple);
+
+  return ok;
+}
+
+// As make_tuple_access, and takes `tuple`, unless it has a parent.
+static bool tuple_access(pass_opt_t* opt, ast_t* ast, ast_t* tuple)
+{
+  bool ok = make_tuple_access(opt, ast, tuple);
+
+  // On success, the index can have it.
+  ast_free_unattached(tuple);
+  return ok;
 }
 
 // Whether `member` can be accessed on a tag with `.`, `.>` or `~`.
@@ -1056,20 +1076,33 @@ bool expr_qualify(pass_opt_t* opt, ast_t** astp)
   return expr_qualify(opt, astp);
 }
 
-// The tuple that `type` stands for if it's an alias for one, or NULL. The
-// caller frees it.
-static ast_t* unfold_tuple_alias(ast_t* type)
+// The tuple that `type` stands for if it's an alias, a type parameter or a
+// viewpoint that can only be one tuple, or NULL. The caller frees it.
+static ast_t* only_tuple(pass_opt_t* opt, ast_t* type)
 {
-  if(ast_id(type) != TK_TYPEALIASREF)
+  if((ast_id(type) != TK_TYPEALIASREF) && (ast_id(type) != TK_TYPEPARAMREF) &&
+    (ast_id(type) != TK_ARROW))
     return NULL;
 
-  ast_t* unfolded = typealias_unfold(type);
+  ast_t* tuple = type_tuple_bound(opt, type);
 
-  if((unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE))
-    return unfolded;
+  if((tuple != NULL) && (ast_id(tuple) == TK_TUPLETYPE))
+    return tuple;
 
-  ast_free_unattached(unfolded);
+  ast_free_unattached(tuple);
   return NULL;
+}
+
+// As member_access, for a value of the type `type`. If it has no such member,
+// the error says why a condition doesn't give it elements.
+static bool value_member_access(pass_opt_t* opt, ast_t* ast, ast_t* type,
+  ast_t* folded)
+{
+  if(member_access(opt, ast, folded))
+    return true;
+
+  explain_no_tuple(opt, ast, type);
+  return false;
 }
 
 static bool entity_access(pass_opt_t* opt, ast_t** astp)
@@ -1107,27 +1140,23 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   type = ast_type(left);
   pony_assert(type != NULL);
 
-  // tuple_access looks at the elements of the type.
-  ast_t* tuple = unfold_tuple_alias(type);
+  if(ast_id(type) == TK_TUPLETYPE)
+    return tuple_access(opt, ast, type);
+
+  ast_t* tuple = only_tuple(opt, type);
 
   if(tuple != NULL)
-  {
-    ast_settype(left, tuple);
-    type = tuple;
-  }
-
-  if(ast_id(type) == TK_TUPLETYPE)
-    return tuple_access(opt, ast);
+    return tuple_access(opt, ast, tuple);
 
   // The method or field is looked up in the type of a value. That can turn a
   // union of equivalent tuples into one tuple.
   ast_t* folded = fold_as_value(type, NULL, opt);
 
   if(folded == type)
-    return member_access(opt, ast, NULL);
+    return value_member_access(opt, ast, type, NULL);
 
   // The member that is left can be an alias for a tuple.
-  tuple = unfold_tuple_alias(folded);
+  tuple = only_tuple(opt, folded);
 
   if(tuple != NULL)
   {
@@ -1136,10 +1165,7 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
   }
 
   if(ast_id(folded) == TK_TUPLETYPE)
-  {
-    ast_settype(left, folded);
-    return tuple_access(opt, ast);
-  }
+    return tuple_access(opt, ast, folded);
 
   if(ast_id(ast) != TK_CHAIN)
   {

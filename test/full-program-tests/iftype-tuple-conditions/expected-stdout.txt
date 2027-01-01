@@ -1,0 +1,53 @@
+U16 700, U16 5
+U8 7, U8 5
+a, b
+U8 1, U16 2
+not a pair
+U16 700, U16 5
+a, b
+U8 1, U16 2
+14 times U16 2
+14 times U16 700
+14 times b
+9
+pair 4
+none
+3
+other
+U16 3, U16 700
+U8 1, U8 2
+kept5
+6
+14
+8
+6
+14
+12
+1 and 2
+5
+5
+11
+4
+5
+8
+9
+4
+0
+11
+disposed
+disposed
+pair 3
+s1
+none
+other
+3
+4
+no
+7
+other
+true
+true
+7
+none
+7
+nothing

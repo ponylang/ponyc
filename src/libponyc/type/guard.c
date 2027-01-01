@@ -4918,7 +4918,9 @@ static bool refute_unfolded_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   // type/subtype.c). `l` is a type and not a constraint, and all members of an
   // intersection type have the same capability (see type/isect.c). With a
   // union, a constraint can leave only some of the union's members (see
-  // distributed_isect_sub_x in type/subtype.c).
+  // distributed_isect_sub_x in type/subtype.c). The rule also doesn't hold
+  // for a condition with tuples, because what meets
+  // `(C, Any val) & (Any val, D)` is a `(C, D)`. A type can't have such an `&`.
   if((ast_id(l) == TK_ISECTTYPE) && !isect_has_union_part(l))
   {
     bool per_member_only = (ast_id(r) == TK_TUPLETYPE);
@@ -6177,7 +6179,7 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
               ast_t* narrowing = typeparam_modified_narrowing(narrowed);
 
               if(narrowing != NULL)
-                typeparam_finish_narrowing(narrowed, narrowing, true);
+                typeparam_finish_narrowing(narrowed, narrowing, true, opt);
 
               if(ast_type(method) != NULL)
                 guard_replace_typeparam(ast_type(method), narrowed, narrowed);
@@ -7868,7 +7870,7 @@ static void add_condition(guard_parts_t* parts, ast_t* sub, ast_t* super,
   ast_t* narrowing = ast_child(typeparam_narrowing_store(clause));
   ast_setdata(narrowing, root);
   subtype_temp_typeparam_enter();
-  typeparam_narrow_argument(narrowing, sub);
+  typeparam_narrow_argument(narrowing, sub, opt);
   subtype_temp_typeparam_leave();
 
   ast_vec_push(&parts->subs, typeparam_plain_ref(root, opt));

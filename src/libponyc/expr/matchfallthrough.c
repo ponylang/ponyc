@@ -2,6 +2,7 @@
 #include "match.h"
 #include "../pass/expr.h"
 #include "../type/alias.h"
+#include "../type/assemble.h"
 #include "../type/matchtype.h"
 #include "../type/overlap.h"
 #include "../type/subtype.h"
@@ -2222,6 +2223,24 @@ static ast_t* held_case_type(ast_t* the_case, ast_t* owned, pass_opt_t* opt)
   return held;
 }
 
+// The tuples that a value of `type` can be if `type` is a type parameter or a
+// viewpoint that can only be a tuple, as in an `iftype A <: (C iso, U8)`. NULL
+// for any other type. Each element keeps all the capabilities that it can have.
+// The caller frees the result.
+static ast_t* operand_tuples(pass_opt_t* opt, ast_t* type)
+{
+  if((ast_id(type) != TK_TYPEPARAMREF) && (ast_id(type) != TK_ARROW))
+    return NULL;
+
+  ast_t* tuple = type_tuple_bound(opt, type);
+
+  if(tuple == NULL)
+    return NULL;
+
+  ast_free_unattached(tuple);
+  return type_condition_alts(opt, type, COND_PARAMS_BOUND, NULL);
+}
+
 bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
 {
   pony_assert(ast_id(match) == TK_MATCH);
@@ -2236,6 +2255,8 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
   if(case_count < 2)
     return true;
 
+  ast_t* tuples = operand_tuples(opt, operand_type);
+
   access_list_t* accesses = (access_list_t*)ponyint_pool_alloc_size(
     case_count * sizeof(access_list_t));
   memset(accesses, 0, case_count * sizeof(access_list_t));
@@ -2244,6 +2265,13 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
   ast_t* owned = ast_from(cases, TK_TUPLETYPE);
   bool exposed = false;
   size_t i = 0;
+
+  // The positions in the operand are the elements of the tuple.
+  if(tuples != NULL)
+  {
+    ast_append(owned, tuples);
+    operand_type = tuples;
+  }
 
   for(ast_t* the_case = ast_child(cases); the_case != NULL;
     the_case = ast_sibling(the_case))

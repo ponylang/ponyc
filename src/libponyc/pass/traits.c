@@ -887,7 +887,7 @@ static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
       ast_set_name(ast_child(narrowed), ast_name(ast_child(target)),
         opt->strtab);
       ast_setdata(narrowed, target);
-      typeparam_narrow_argument(narrowed, arg);
+      typeparam_narrow_argument(narrowed, arg, opt);
       break;
     }
   }
