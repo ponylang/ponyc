@@ -325,11 +325,28 @@ static matchtype_t isect_acc_finish(isect_acc_t* acc)
   return acc->ok;
 }
 
+// Whether a sibling before `member` is the same type.
+static bool is_repeated_member(ast_t* member)
+{
+  for(ast_t* prev = ast_previous(member); prev != NULL;
+    prev = ast_previous(prev))
+  {
+    if(type_same_tree(prev, member))
+      return true;
+  }
+
+  return false;
+}
+
 // Matches each member of an intersection, which is `operand` if
 // `split_operand` and `pattern` otherwise, against the other type. A member
 // that rejects makes the result a rejection. Otherwise every member must
 // accept, except for an intersection operand in MODE_EXTRACTABLE where any
 // accepting member suffices.
+//
+// A repeated member can't change the result, so this looks at it only once. If
+// each bound in a chain of type parameters names the next one twice, the work
+// would double with each link.
 static matchtype_t match_isect(ast_t* operand, ast_t* pattern,
   bool split_operand, pass_opt_t* opt)
 {
@@ -338,6 +355,9 @@ static matchtype_t match_isect(ast_t* operand, ast_t* pattern,
   for(ast_t* child = ast_child(split_operand ? operand : pattern);
     (child != NULL) && !acc.settled; child = ast_sibling(child))
   {
+    if(is_repeated_member(child))
+      continue;
+
     match_indet_t indet;
     matchtype_t r = match_with_indet(split_operand ? child : operand,
       split_operand ? pattern : child, &indet, opt);
@@ -435,7 +455,8 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
       child != NULL;
       child = ast_sibling(child))
     {
-      if(match_quiet(child, pattern, opt) == ok)
+      if(!is_repeated_member(child) &&
+        (match_quiet(child, pattern, opt) == ok))
         is_x_match_x(child, pattern, errorf, report_reject, opt);
     }
 
@@ -3829,7 +3850,7 @@ static void report_isect_pattern_children(ast_t* operand, ast_t* members,
     child != NULL;
     child = ast_sibling(child))
   {
-    if(match_quiet(operand, child, opt) == ok)
+    if(!is_repeated_member(child) && (match_quiet(operand, child, opt) == ok))
       is_x_match_x(operand, child, errorf, report_reject, opt);
   }
 }
