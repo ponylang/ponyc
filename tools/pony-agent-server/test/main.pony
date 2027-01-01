@@ -1819,9 +1819,9 @@ class \nodoc\ iso _TypeAPIRecoveryByNameTest is UnitTest
 
 class \nodoc\ iso _TypeAPIRecoveryUnionTest is UnitTest
   """
-  The compiler recovers all members of a union or none. A `box` can't recover,
-  so nothing can go in or out. The members have different signatures for
-  `takes_tag`, and it isn't listed if the call has to recover.
+  The conditions for a union are those that work when all its members recover.
+  A `box` can't recover, so nothing can go in or out. The members have different
+  signatures for `takes_tag`, and it isn't listed if the call has to recover.
   """
   fun name(): String => "type_api/recovery_union"
 

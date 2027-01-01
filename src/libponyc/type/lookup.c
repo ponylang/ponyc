@@ -3339,6 +3339,19 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   return NULL;
 }
 
+// Look up `name` on `type`, the receiver in `memo`, and free what the lookup
+// adds to `memo`.
+static deferred_reification_t* lookup_with_memo(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, bool errors, bool allow_private,
+  found_methods_t* found, lookup_memo_t* memo)
+{
+  deferred_reification_t* result = lookup_base(opt, from, type, type, type,
+    name, errors, allow_private, found, memo);
+  ref_memo_free(memo->refs);
+  ref_memo_free(memo->params);
+  return result;
+}
+
 // Look up `name` for a call on `type`. `call`, `typeargs` and `written` are as
 // in lookup_memo_t.
 static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
@@ -3352,10 +3365,8 @@ static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
   lookup_memo_t memo = {.receiver = type, .skip_defaults = skip_defaults,
     .dispatch_this = dt, .typeargs = typeargs, .written = written,
     .call = call, .undecided = undecided, .all_args = all_args};
-  deferred_reification_t* result = lookup_base(opt, from, type, type, type,
-    name, errors, allow_private, found, &memo);
-  ref_memo_free(memo.refs);
-  ref_memo_free(memo.params);
+  deferred_reification_t* result = lookup_with_memo(opt, from, type, name,
+    errors, allow_private, found, &memo);
   dispatch_this_ref_destroy(&own_dt);
   return result;
 }
@@ -4166,6 +4177,21 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
 {
   return lookup_for_call(opt, NULL, from, type, name, typeargs, errors,
     allow_private, false);
+}
+
+deferred_reification_t* lookup_call_member(pass_opt_t* opt, ast_t* from,
+  ast_t* receiver, ast_t* member, const char* name, ast_t* typeargs)
+{
+  pony_assert((ast_id(member) != TK_UNIONTYPE) &&
+    (ast_id(member) != TK_ISECTTYPE) && (ast_id(member) != TK_TYPEALIASREF) &&
+    (ast_id(member) != TK_TYPEPARAMREF) && (ast_id(member) != TK_ARROW));
+  dispatch_this_ref_t dt = dispatch_this_ref_init(receiver, from);
+  lookup_memo_t memo = {.receiver = member, .dispatch_this = &dt,
+    .typeargs = typeargs, .written = written_for_lookup(typeargs)};
+  deferred_reification_t* result = lookup_with_memo(opt, from, member, name,
+    false, true, NULL, &memo);
+  dispatch_this_ref_destroy(&dt);
+  return result;
 }
 
 deferred_reification_t* lookup_called(pass_opt_t* opt, ast_t* call, ast_t* from,

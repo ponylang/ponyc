@@ -5021,3 +5021,379 @@ TEST_F(UnionReceiverTest, OpenDispatchedThisCombinations)
     closed_tag, tag_ref, half, this_half})
     ast_free_unattached(type);
 }
+
+
+#define RECEIVER "receiver type is not a subtype of target type"
+
+// The results of W's methods are safe to take out of an iso, except that `make`
+// also gives its type argument. The results of T's methods aren't safe. Each
+// test needs its own call to be right, so no call here depends on the rules for
+// a receiver.
+static const char* recover_decls =
+  "class V\n"
+  "class W\n"
+  "  fun ref get(): U8 => 1\n"
+  "  fun ref put(x: V ref): U8 => 1\n"
+  "  fun ref gen[A: Any #any](x: A): U8 => 1\n"
+  "  fun ref make[A: Any #any](): (A | U8) => 1\n"
+  "  fun ref arr(x: Array[V]): U8 => 1\n"
+  "class T\n"
+  "  fun ref get(): V ref => V\n"
+  "  fun ref put(x: V ref): V ref => x\n"
+  "  fun ref gen[A: Any #any](x: A): V ref => V\n"
+  "  fun ref make[A: Any #any](): (A | V ref) => V\n"
+  "  fun ref arr(x: Array[V]): V ref => V\n"
+  "class AnyTag\n"
+  "  fun ref get(): Any tag => this\n"
+  "class AnyBox\n"
+  "  fun box get(): Any tag => this\n"
+  "class BoxV\n"
+  "  let v: V = V\n"
+  "  fun box get(): this->V => v\n"
+  "type WIso is W iso\n"
+  "type WT is (WIso | T ref)\n";
+
+// The programs with `method` and the receiver `first | second`, in both orders.
+// A % in `method` stands for the receiver's type.
+static std::vector<std::string> both_orders(const std::string& method,
+  const std::string& first, const std::string& second)
+{
+  std::vector<std::string> result;
+
+  for(const std::string& type : {"(" + first + " | " + second + ")",
+    "(" + second + " | " + first + ")"})
+  {
+    std::string src = method;
+    size_t pos;
+
+    while((pos = src.find('%')) != std::string::npos)
+      src.replace(pos, 1, type);
+
+    result.push_back(std::string(recover_decls) + "primitive P\n  " + src +
+      "\n");
+  }
+
+  return result;
+}
+
+
+TEST_F(UnionReceiverTest, MemberRecoversWithItsOwnResult)
+{
+  const char* methods[] =
+  {
+    "fun g(r: %): (U8 | V ref) => r.get()",
+    "fun g[A: %](r: A): (U8 | V ref) => r.get()",
+    "fun g(r: %): (U8 | V ref) => r.gen[U8](1)",
+    "fun g(r: %): (U8 | V ref) => r.make[U8]()",
+    "fun g(r: %): (U8 | V ref) => r.gen(U8(1))",
+    "fun g(r: (% | BoxV val)): (U8 | V box) => r.get()",
+    "fun g(r: %) => let z: {ref(): (U8 | V ref)} ref = (consume r)~get()"
+  };
+
+  for(const char* method : methods)
+  {
+    for(const char* cap : {"iso", "trn"})
+    {
+      for(const std::string& src : both_orders(method,
+        std::string("W ") + cap, "T ref"))
+        compiles(src);
+    }
+  }
+
+  compiles(std::string(recover_decls) +
+    "class H\n"
+    "  var f: (W iso | T ref) = T\n"
+    "  fun ref a(): (U8 | V ref) => f.get()\n"
+    "primitive P\n"
+    "  fun g(h: H ref): (U8 | V ref) => h.f.get()\n");
+
+  for(const char* method : {"fun g(r: WT): (U8 | V ref) => r.get()",
+    "fun g(r: (WIso | T ref)): (U8 | V ref) => r.get()"})
+    compiles(std::string(recover_decls) + "primitive P\n  " + method + "\n");
+}
+
+
+TEST_F(UnionReceiverTest, MemberWithACapabilitySetRecoversWithItsOwnResult)
+{
+  // The receiver of each call can only be a W iso, a W ref or a T ref.
+  for(const char* method : {
+    "fun g[A: (W #any | T ref)](r: A): (U8 | V ref) =>\n"
+    "    iftype A <: (W iso | T ref) then r.get() else 0 end",
+    "fun g[A: (T ref | W #any)](r: A): (U8 | V ref) =>\n"
+    "    iftype A <: (W iso | W ref | T ref) then r.get() else 0 end",
+    "fun g[A: ((W #any | T ref) & (W iso | T ref))](r: A): (U8 | V ref) =>\n"
+    "    r.get()",
+    "fun g[A: W #any](r: (A | T ref)): (U8 | V ref) =>\n"
+    "    iftype A <: (W iso | W ref) then r.get() else 0 end",
+    "fun g[A: (W #any | T ref)](r: A, x: V val) =>\n"
+    "    iftype A <: (W iso | T ref) then\n"
+    "      let z: Any ref = (consume r)~gen[V val](x)\n"
+    "    end"})
+    compiles(std::string(recover_decls) + "primitive P\n  " + method + "\n");
+
+  // A member's own result or an argument isn't safe, or the receiver can be a
+  // W val.
+  for(const char* method : {
+    "fun g[A: (T #any | W ref)](r: A): (U8 | V ref) =>\n"
+    "    iftype A <: (T iso | W ref) then r.get() else 0 end",
+    "fun g[A: (W #any | T ref)](r: A, x: V ref): (U8 | V ref) =>\n"
+    "    iftype A <: (W iso | T ref) then r.put(x) else 0 end",
+    "fun g[A: (W #any | T ref)](r: A, x: V ref) =>\n"
+    "    iftype A <: (W iso | T ref) then\n"
+    "      let z: Any ref = (consume r)~put(x)\n"
+    "    end",
+    "fun g[A: (W #any | T ref)](r: A): (U8 | V ref) =>\n"
+    "    iftype A <: (W iso | W val | T ref) then r.get() else 0 end",
+    "fun g[A: (W #any | T ref)](r: A): (U8 | V ref) => r.get()"})
+    fails(std::string(recover_decls) + "primitive P\n  " + method + "\n",
+      RECEIVER);
+}
+
+
+TEST_F(UnionReceiverTest, MemberRecoversWithTheCombinedResult)
+{
+  // T's own result, a V ref, can't leave a T iso. The caller only gets an Any
+  // tag.
+  for(const char* cap : {"iso", "trn"})
+  {
+    for(const std::string& src : both_orders(
+      "fun g(r: %) => let z: Any tag = r.get()", std::string("T ") + cap,
+      std::string("AnyTag ") + cap))
+      compiles(src);
+
+    // AnyBox's method needs less than T's, so only T has to recover.
+    for(const std::string& src : both_orders(
+      "fun g(r: %) => let z: Any tag = r.get()", std::string("T ") + cap,
+      "AnyBox box"))
+      compiles(src);
+  }
+
+  compiles(std::string(recover_decls) +
+    "primitive P\n"
+    "  fun g[A: (T #any | AnyTag ref)](r: A) =>\n"
+    "    iftype A <: (T iso | AnyTag ref) then let z: Any tag = r.get() end\n");
+}
+
+
+TEST_F(UnionReceiverTest, MemberWithUnsafeResultDoesNotRecover)
+{
+  for(const char* method : {"fun g(r: %): (U8 | V ref) => r.get()",
+    "fun g[A: %](r: A): (U8 | V ref) => r.get()",
+    "fun g(r: %): (U8 | V ref) => r.gen[U8](1)",
+    "fun g(r: (% | W iso)): (U8 | V ref) => r.get()",
+    "fun g(r: %) => let z: Any ref = (consume r)~get()"})
+  {
+    for(const char* cap : {"iso", "trn"})
+    {
+      for(const std::string& src : both_orders(method, "W ref",
+        std::string("T ") + cap))
+        fails(src, RECEIVER);
+    }
+  }
+
+  // The type argument makes the result of W's method unsafe too.
+  for(const std::string& src : both_orders(
+    "fun g(r: %): (U8 | V ref) => r.make[V ref]()", "W iso", "T ref"))
+    fails(src, RECEIVER);
+}
+
+
+TEST_F(UnionReceiverTest, MemberWithUnsafeArgumentDoesNotRecover)
+{
+  // W's own result is safe, but a V ref isn't safe to move into it.
+  for(const char* method : {"fun g(r: %, x: V ref): (U8 | V ref) => r.put(x)",
+    "fun g(r: %, x: V ref): (U8 | V ref) => r.gen[V ref](x)",
+    "fun g(r: %): (U8 | V ref) => r.arr([V])",
+    "fun g(r: %) => let z: Any ref = (consume r)~put()"})
+  {
+    for(const char* cap : {"iso", "trn"})
+    {
+      for(const std::string& src : both_orders(method,
+        std::string("W ") + cap, "T ref"))
+        fails(src, RECEIVER);
+    }
+  }
+}
+
+
+TEST_F(UnionReceiverTest, ReceiverFromOutsideRecoverNeedsSendableResult)
+{
+  // The receiver isn't sendable and comes from outside the recover. So the
+  // result of the whole call has to be sendable, and T's V ref isn't.
+  for(const std::string& src : both_orders(
+    "fun g(r: %) => let z: Any tag = recover val r.get() end", "W iso",
+    "T ref"))
+    fails(src, "can't call method on non-sendable object inside of a recover "
+      "expression");
+
+  for(const std::string& src : both_orders(
+    "fun g(r: %) => let z: Any tag = recover val r.get() end", "W iso",
+    "W ref"))
+    compiles(src);
+}
+
+
+TEST_F(UnionReceiverTest, MemberThatCannotRecoverIsRejected)
+{
+  // A safe result doesn't give a member more than its capability allows.
+  for(const char* cap : {"box", "val", "tag"})
+  {
+    for(const std::string& src : both_orders(
+      "fun g(r: %): (U8 | V ref) => r.get()", std::string("W ") + cap,
+      "T ref"))
+      fails(src, RECEIVER);
+  }
+}
+
+
+TEST_F(UnionReceiverTest, OwnResultIsOfTheVersionThatTheCallRuns)
+{
+  // The object can be an iso or a val, so `this` is a box in the call. That
+  // selects the version of `get` that gives a V box. A call on only the iso
+  // would run the one that gives a U8.
+  std::string decls =
+    "class V\n"
+    "class val K[X: Any #any]\n"
+    "  new val create() => None\n"
+    "class M[A: Any val]\n"
+    "  var v: V ref = V\n"
+    "  fun box get(): U8 iftype A <: K[this->V ref] val => 1\n"
+    "  fun box get(): (U8 | this->V ref) => v\n"
+    "class val N\n"
+    "  new val create() => None\n"
+    "  fun box get(): U8 => 1\n"
+    "primitive P\n"
+    "  fun g";
+
+  for(const char* type : {"(M[K[V ref] val] iso | N val)",
+    "(N val | M[K[V ref] val] iso)"})
+  {
+    fails(decls + "(r: " + type + "): (U8 | V box) => r.get()\n", RECEIVER);
+    fails(decls + "[B: " + type + "](r: B): (U8 | V box) => r.get()\n",
+      RECEIVER);
+  }
+
+  compiles(decls + "(r: M[K[V ref] val] iso): U8 => r.get()\n");
+
+  // In a nested union, `this` also depends on the outer one's members.
+  decls = "class R\n  fun box get(): U8 => 1\n"
+    "type I is (M[K[V ref] val] iso | R ref)\n" + decls;
+  fails(decls + "(r: (I | N val)): (U8 | V box) => r.get()\n", RECEIVER);
+  fails(decls + "(r: (N val | I)): (U8 | V box) => r.get()\n", RECEIVER);
+  fails(decls + "[B: I](r: (B | N val)): (U8 | V box) => r.get()\n", RECEIVER);
+  compiles(decls + "(r: I): U8 => r.get()\n");
+}
+
+
+TEST_F(UnionReceiverTest, HintsFollowTheRuleForEachMember)
+{
+  const char* errs[] = {RECEIVER, NULL};
+
+  // In a ref function, the call is valid with the results that the methods
+  // have.
+  std::string src = std::string(recover_decls) +
+    "class B\n"
+    "  var f: (W iso | T ref) = T\n"
+    "  fun box a(): (U8 | V ref) => f.get()\n";
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0, "you are trying to change state in a box "
+    "function; this would be possible in a ref function"));
+
+  // Here, T's result would also have to be another one.
+  TearDown();
+  SetUp();
+  src = std::string(recover_decls) +
+    "class B\n"
+    "  var f: (T iso | W ref) = W\n"
+    "  fun box a(): (U8 | V ref) => f.get()\n";
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0, "you are trying to change state in a box "
+    "function; this would be possible in a ref function if the arguments and "
+    "return value were all sendable"));
+
+  // A ref function also makes this partial application valid.
+  for(const char* cap : {"ref", "box"})
+  {
+    TearDown();
+    SetUp();
+    src = std::string(recover_decls) +
+      "class B\n"
+      "  fun box h(): (this->W iso^ | this->T ref) => recover W end\n"
+      "  fun " + cap + " a() => let z: Any ref = h()~get()\n";
+
+    if(strcmp(cap, "ref") == 0)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+      continue;
+    }
+
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    DO(check_frame_exact(0, "you are trying to change state in a box "
+      "function; this would be possible in a ref function"));
+  }
+
+  // `r + 1` is valid. The second call is only invalid because its right operand
+  // consumes `r`, so the call uses an alias of `r`.
+  std::string decls =
+    "class V\n"
+    "class W\n"
+    "  fun ref add(x: U8): U8 => 1\n"
+    "class T\n"
+    "  fun ref add(x: U8): V ref => V\n"
+    "primitive P\n"
+    "  fun g(r: (W iso | T ref)): (U8 | V ref) => r + ";
+  compiles(decls + "1\n");
+  TearDown();
+  SetUp();
+  src = decls + "(let s: (W iso | T ref) = consume r; U8(1))\n";
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_frame_exact(0, "an infix operator aliases its receiver "
+    "before evaluating the right operand"));
+
+  // Without the alias, T still couldn't recover.
+  TearDown();
+  SetUp();
+  size_t pos = src.find("(W iso | T ref)): ");
+  src.replace(pos, strlen("(W iso | T ref)"), "(W ref | T iso)");
+  pos = src.find("s: (W iso | T ref)");
+  src.replace(pos, strlen("s: (W iso | T ref)"), "s: (W ref | T iso)");
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+    f = f->frame)
+    ASSERT_EQ((const char*)NULL, strstr(f->msg, "aliases its receiver"));
+}
+
+
+TEST_F(UnionReceiverTest, NoHintsThatOnlyWorkForACall)
+{
+  // A ref function makes the call valid, but not the addressof.
+  std::string decls = "use @foo[None](f: Pointer[None])\n" +
+    std::string(recover_decls);
+  const char* errs[] = {RECEIVER, NULL};
+  const char* box_fun = "class D\n"
+    "  var f: (W ref | AnyBox val) = W\n"
+    "  fun box a() => ";
+  const char* ref_fun = "class D\n"
+    "  var f: (W ref | AnyBox val) = W\n"
+    "  fun ref a() => ";
+
+  fails(decls + ref_fun + "@foo(addressof f.get)\n", RECEIVER);
+  compiles(decls + ref_fun + "f.get()\n");
+
+  for(bool call : {false, true})
+  {
+    TearDown();
+    SetUp();
+    std::string src = decls + box_fun +
+      (call ? "f.get()\n" : "@foo(addressof f.get)\n");
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    bool found = false;
+
+    for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+      f = f->frame)
+      found = found || (strstr(f->msg, "possible in a ref function") != NULL);
+
+    ASSERT_EQ(call, found);
+  }
+}

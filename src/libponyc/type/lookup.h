@@ -84,6 +84,15 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors, bool allow_private);
 
+// lookup_call without errors for `member`, which is `receiver` or one of the
+// types in it, but not a union, an intersection, an alias, a type parameter or
+// a viewpoint. In a call, `this` has the same capability in the `fun box`
+// method of each of those types, and it depends on the whole receiver. So this
+// can find another specialization than a lookup on `member` alone. It also
+// finds a private method of another package.
+deferred_reification_t* lookup_call_member(pass_opt_t* opt, ast_t* from,
+  ast_t* receiver, ast_t* member, const char* name, ast_t* typeargs);
+
 // lookup_call for `call`. A member of an intersection only counts if the call's
 // arguments and the member's result allow it (see call_may_use_method).
 deferred_reification_t* lookup_called(pass_opt_t* opt, ast_t* call, ast_t* from,

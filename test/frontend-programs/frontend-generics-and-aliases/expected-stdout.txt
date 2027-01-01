@@ -140,5 +140,12 @@ value-fits-because-of-another-type-parameter: 13
 value-fits-because-of-another-type-parameter: 14/None/14
 value-fits-because-of-another-type-parameter: 14/14/None
 value-fits-because-of-another-type-parameter: 15
+union-member-that-recovers: iso number 1
+union-member-that-recovers: ref name 7
+union-member-that-recovers: generic number 1
+union-member-that-recovers: set number 1
+union-member-that-recovers: add number 4
+union-member-that-recovers: after number 5
+union-member-that-recovers: val number 5
 generic-call-on-intersection-with-member-that-cannot-take-type-argument: any argument
 capability-on-alias-in-message: 5
