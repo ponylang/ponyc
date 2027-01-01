@@ -297,8 +297,8 @@ ast_t* reify_keep_unused(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
 /**
  * Like reify, but leaves TK_ARROW nodes at the top level and inside unions,
  * tuples, intersections, alias type arguments, and arrow right-hand sides
- * unreduced so an enclosing viewpoint can adapt them top-down. Clears
- * AST_FLAG_ISECT_CHECKED as reify does.
+ * unreduced, for an enclosing viewpoint to evaluate before it adapts them.
+ * Clears AST_FLAG_ISECT_CHECKED as reify does.
  */
 ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt, bool duplicate);

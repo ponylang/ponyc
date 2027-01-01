@@ -60,9 +60,8 @@ typedef void (*viewpoint_ctx_visit_t)(ast_t** typep, void* env);
 /**
  * Call `visit` on each type that the view context of `arrow` holds (see
  * ast_arrow_view_ctx): the leaf, then each segment's gate and each of its
- * siblings, innermost segment first. An absent leaf or gate gives no call. A
- * TK_VIEWFORCED segment gives a call for its gate only. Does nothing when
- * `arrow` has no context.
+ * siblings. An absent leaf or gate gives no call. A TK_VIEWFORCED segment gives
+ * a call for its gate only. Does nothing when `arrow` has no context.
  */
 void viewpoint_ctx_each_type(ast_t* arrow, viewpoint_ctx_visit_t visit,
   void* env);

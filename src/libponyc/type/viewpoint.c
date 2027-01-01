@@ -808,7 +808,7 @@ static void apply_deferred_arrow_left(ast_t* arrow, ast_t* pos,
 // into) or descended below a recorded-steps arrow (for which
 // `viewpoint_can_reduce_arrow_in` skips `viewpoint_typeparams_have_caps`).
 // In DEFERRED_NORMALIZE mode, right-hand sides stay uncompacted and aliases
-// stay unexpanded for outer ephemeral downgrade and leaf counting.
+// stay unexpanded.
 static void walk_deferred_arrows(ast_t** astp, deferred_arrow_mode_t mode,
   bool in_typeargs, bool can_reduce_verified, pass_opt_t* opt)
 {
@@ -2431,7 +2431,7 @@ static bool collect_isect_members_impl(ast_t* type, astlist_t** members,
       if(type_visit_contains_alias(visited, type))
         return false;
 
-      ast_t* unfolded = typealias_unfold_defer_arrows(type);
+      ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return false;
@@ -2456,27 +2456,44 @@ static bool collect_isect_members(ast_t* type, astlist_t** members,
 static unsigned int count_non_sendable_leaves_impl(ast_t* type,
   leaf_visit_t* visited, unsigned int tuple_depth, pass_opt_t* opt);
 
-// Whether `left` is iso^ at every instantiation. What it adapts is then always
-// sendable: an iso^, a val or a tag where one leaf isn't sendable, and a val
-// for each where two aren't.
-static bool left_is_only_ephemeral_iso(ast_t* left, pass_opt_t* opt)
+// The largest number of non-sendable leaves that a view can have when what it
+// adapts has two or more, and its left side has one of these capabilities. 2
+// means two or more. An `iso` or `val` left side gives only sendable leaves. A
+// `trn^` adapts as itself where one leaf isn't sendable, and as `val` where two
+// aren't.
+static unsigned int caps_max_non_sendable(const token_id* caps,
+  const token_id* ephs, int count)
+{
+  unsigned int max = (count > 0) ? 0 : 2;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id cap = caps[i];
+    token_id eph = ephs[i];
+    cap_aliasing(&cap, &eph);
+
+    if((cap == TK_ISO) || (cap == TK_VAL))
+      continue;
+
+    if((cap != TK_TRN) || (eph != TK_EPHEMERAL))
+      return 2;
+
+    max = 1;
+  }
+
+  return max;
+}
+
+static unsigned int left_max_non_sendable(ast_t* left, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
   if(!viewpoint_possible_caps(left, caps, ephs, &count, opt))
-    return false;
+    return 2;
 
-  for(int i = 0; i < count; i++)
-  {
-    cap_aliasing(&caps[i], &ephs[i]);
-
-    if((caps[i] != TK_ISO) || (ephs[i] != TK_EPHEMERAL))
-      return false;
-  }
-
-  return count > 0;
+  return caps_max_non_sendable(caps, ephs, count);
 }
 
 // The left sides that a leaf is adapted through, innermost first.
@@ -2513,7 +2530,7 @@ static bool view_may_be_non_sendable(ast_t* type, const view_lefts_t* lefts,
     {
       // An alias can refer to itself only in a class's type arguments, which
       // this doesn't look at.
-      ast_t* unfolded = typealias_unfold_defer_arrows(type);
+      ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return true;
@@ -2542,31 +2559,93 @@ static unsigned int count_isect_non_sendable_leaves(ast_t* type,
   pass_opt_t* opt)
 {
   unsigned int result = 0;
-  bool all_can_be_tuple = true;
   bool any_contains_tuple = false;
 
   for(astlist_t* p = members; p != NULL; p = astlist_next(p))
   {
-    ast_t* m = astlist_data(p);
-
-    if(type_contains_tuple(m))
+    if(type_contains_tuple(astlist_data(p)))
+    {
       any_contains_tuple = true;
-
-    if(!type_can_be_tuple(m, opt))
-      all_can_be_tuple = false;
+      break;
+    }
   }
 
-  if(!all_can_be_tuple && !any_contains_tuple)
+  if(!any_contains_tuple)
   {
-    // No runtime value of this intersection can be a tuple, so all
-    // members denote one object reference.
-    for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+    // Every member describes the same value, so none adds leaves to another.
+    for(astlist_t* p = members; (p != NULL) && (result < 2);
+      p = astlist_next(p))
     {
       unsigned int c = count_non_sendable_leaves_impl(astlist_data(p),
         visited, tuple_depth, opt);
 
       if(c > result)
         result = c;
+    }
+
+    return result;
+  }
+
+  // Positional counting deduplicates matching element positions across
+  // intersected tuple members of the same arity.
+  bool positional = true;
+  size_t tuple_count = 0;
+  size_t arity = 0;
+  ast_t* only_tuple = NULL;
+
+  for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+  {
+    ast_t* m = astlist_data(p);
+
+    if(ast_id(m) == TK_TUPLETYPE)
+    {
+      size_t n = ast_childcount(m);
+
+      if(tuple_count == 0)
+      {
+        arity = n;
+        only_tuple = m;
+      } else if(n != arity) {
+        positional = false;
+        break;
+      }
+
+      tuple_count++;
+    } else if(type_contains_tuple(m) ||
+      (count_non_sendable_leaves_impl(m, visited, tuple_depth,
+        opt) != 0)) {
+      positional = false;
+      break;
+    }
+  }
+
+  if(positional && (tuple_count > 0))
+  {
+    for(size_t j = 0; j < arity; j++)
+    {
+      unsigned int c = 0;
+
+      if(tuple_count == 1)
+      {
+        c = count_non_sendable_leaves_impl(ast_childidx(only_tuple, j),
+          visited, tuple_depth + 1, opt);
+      } else {
+        ast_t* tmp = ast_from(type, TK_ISECTTYPE);
+
+        for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+        {
+          ast_t* m = astlist_data(p);
+
+          if(ast_id(m) == TK_TUPLETYPE)
+            ast_append(tmp, ast_dup(ast_childidx(m, j)));
+        }
+
+        c = count_non_sendable_leaves_impl(tmp, visited,
+          tuple_depth + 1, opt);
+        ast_free_unattached(tmp);
+      }
+
+      result += c;
 
       if(result >= 2)
       {
@@ -2576,80 +2655,6 @@ static unsigned int count_isect_non_sendable_leaves(ast_t* type,
     }
 
     return result;
-  }
-
-  if(any_contains_tuple)
-  {
-    // Positional counting deduplicates matching element positions across
-    // intersected tuple members of the same arity.
-    bool positional = true;
-    size_t tuple_count = 0;
-    size_t arity = 0;
-    ast_t* only_tuple = NULL;
-
-    for(astlist_t* p = members; p != NULL; p = astlist_next(p))
-    {
-      ast_t* m = astlist_data(p);
-
-      if(ast_id(m) == TK_TUPLETYPE)
-      {
-        size_t n = ast_childcount(m);
-
-        if(tuple_count == 0)
-        {
-          arity = n;
-          only_tuple = m;
-        } else if(n != arity) {
-          positional = false;
-          break;
-        }
-
-        tuple_count++;
-      } else if(type_contains_tuple(m) ||
-        (count_non_sendable_leaves_impl(m, visited, tuple_depth,
-          opt) != 0)) {
-        positional = false;
-        break;
-      }
-    }
-
-    if(positional && (tuple_count > 0))
-    {
-      for(size_t j = 0; j < arity; j++)
-      {
-        unsigned int c = 0;
-
-        if(tuple_count == 1)
-        {
-          c = count_non_sendable_leaves_impl(ast_childidx(only_tuple, j),
-            visited, tuple_depth + 1, opt);
-        } else {
-          ast_t* tmp = ast_from(type, TK_ISECTTYPE);
-
-          for(astlist_t* p = members; p != NULL; p = astlist_next(p))
-          {
-            ast_t* m = astlist_data(p);
-
-            if(ast_id(m) == TK_TUPLETYPE)
-              ast_append(tmp, ast_dup(ast_childidx(m, j)));
-          }
-
-          c = count_non_sendable_leaves_impl(tmp, visited,
-            tuple_depth + 1, opt);
-          ast_free_unattached(tmp);
-        }
-
-        result += c;
-
-        if(result >= 2)
-        {
-          result = 2;
-          break;
-        }
-      }
-
-      return result;
-    }
   }
 
   // In a mixed intersection that contains a tuple branch (such as
@@ -3005,7 +3010,7 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
         }
       }
 
-      ast_t* unfolded = typealias_unfold_defer_arrows(type);
+      ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return 1;
@@ -3041,15 +3046,15 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
       if(r_count == 0)
         return 0;
 
-      // This ignores the downgrade of the arrow and its view context. They can
-      // only make a leaf a val, so the count can be too high but never too low.
+      // This ignores the view context of the arrow. It can only make a leaf a
+      // val, so the count can be too high but never too low.
       // A call to viewpoint_arrow_downgrade would count the right side again,
       // and so on at each level of a nested viewpoint.
       if(arrow_left_forces_sendable(left, NULL, opt))
         return 0;
 
       if(r_count >= 2)
-        return left_is_only_ephemeral_iso(left, opt) ? 0 : 2;
+        return left_max_non_sendable(left, opt);
 
       if((ast_id(right) == TK_NOMINAL) || (ast_id(right) == TK_TYPEPARAMREF))
         return is_type_sendable(type, opt) ? 0 : 1;
@@ -3176,7 +3181,7 @@ static bool always_non_sendable_impl(ast_t* left, ast_t* type,
       if(type_visit_contains_alias(visited, type))
         return false;
 
-      ast_t* unfolded = typealias_unfold_defer_arrows(type);
+      ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return false;
@@ -3191,10 +3196,22 @@ static bool always_non_sendable_impl(ast_t* left, ast_t* type,
     {
       AST_GET_CHILDREN(type, inner_left, inner_right);
 
+      // A view of a sendable leaf is sendable. This is also much faster to
+      // check than the capabilities of a nested viewpoint.
+      if(!always_non_sendable_impl(NULL, inner_right, visited, opt))
+        return false;
+
       if((left == NULL) && arrow_mods_empty(type) &&
         (ast_arrow_view_ctx(type) == NULL) &&
         (ast_id(inner_right) != TK_ARROW))
+      {
+        // A trn^ adapts two non-sendable leaves as val.
+        if(viewpoint_left_is_ephemeral_isolated(inner_left, NULL, opt) &&
+          (count_non_sendable_leaves(inner_right, opt) >= 2))
+          return false;
+
         return always_non_sendable_impl(inner_left, inner_right, visited, opt);
+      }
     }
     // fall-through
 
@@ -3230,7 +3247,8 @@ static bool always_non_sendable(ast_t* type, unsigned int max, pass_opt_t* opt)
 }
 
 // Whether `left` adapts each non-sendable capability to a non-sendable one, as
-// a `box` or a `trn` does. An `iso^` or a `trn^` can adapt one as `val`.
+// a `box` or a `trn` does. An `iso^` or a `trn^` can adapt one as `val`. An
+// iftype doesn't change the answer.
 static bool left_keeps_any_non_sendable(ast_t* left, pass_opt_t* opt)
 {
   static const cap_member_t members[] = {{TK_TRN, TK_NONE},
@@ -3240,7 +3258,7 @@ static bool left_keeps_any_non_sendable(ast_t* left, pass_opt_t* opt)
   int count = 0;
 
   if(viewpoint_left_is_ephemeral_isolated(left, NULL, opt) ||
-    !viewpoint_possible_caps(left, caps, ephs, &count, opt))
+    !declared_caps(left, caps, ephs, &count, opt))
     return false;
 
   for(int i = 0; i < count; i++)
@@ -3256,63 +3274,6 @@ static bool left_keeps_any_non_sendable(ast_t* left, pass_opt_t* opt)
   }
 
   return count > 0;
-}
-
-// Whether `type` has a potentially non-sendable leaf at every instantiation
-// where the type parameter reference `leaf` does. That holds when `type` is
-// `leaf`'s type parameter, or has it as an element or a member: a `!` or `^`
-// keeps a sendable capability sendable and a non-sendable one non-sendable. It
-// also holds for a view of that through a `box`.
-//
-// It can't be shown for a type parameter whose constraint is `leaf`'s: with
-// B: A, A can be a (C1 ref | C2 val) where B is a C2 val.
-static bool non_sendable_with(ast_t* leaf, ast_t* type,
-  const type_visit_t* visited, pass_opt_t* opt)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEALIASREF:
-    {
-      if(type_visit_contains_alias(visited, type))
-        return false;
-
-      ast_t* unfolded = typealias_unfold_defer_arrows(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      type_visit_t next = { type, visited };
-      bool ok = non_sendable_with(leaf, unfolded, &next, opt);
-      ast_free_unattached(unfolded);
-      return ok;
-    }
-
-    case TK_TUPLETYPE:
-    case TK_UNIONTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(non_sendable_with(leaf, child, visited, opt))
-          return true;
-      }
-
-      return false;
-
-    case TK_TYPEPARAMREF:
-      return (ast_id(leaf) == TK_TYPEPARAMREF) &&
-        (typeparam_root((ast_t*)ast_data(leaf)) ==
-          typeparam_root((ast_t*)ast_data(type))) &&
-        (type_start_cap(leaf) == type_start_cap(type)) &&
-        !cap_series_has_conversion(leaf) && !cap_series_has_conversion(type);
-
-    case TK_ARROW:
-      return non_sendable_with(leaf, ast_childidx(type, 1), visited, opt) &&
-        left_keeps_any_non_sendable(ast_child(type), opt);
-
-    default: {}
-  }
-
-  return false;
 }
 
 // The capabilities that a type can have. `listed` is false if they can't be
@@ -3387,6 +3348,40 @@ static bool downgrade_can_matter(const cap_list_t* list)
   return !list->listed;
 }
 
+// Replace the capabilities in `list` by what the viewpoint `arrow` gives for
+// them when it doesn't downgrade. False if they can't be listed.
+static bool cap_list_view(cap_list_t* list, ast_t* arrow, pass_opt_t* opt)
+{
+  cap_list_t left;
+  cap_list_of(&left, ast_child(arrow), opt);
+
+  if(!left.listed || !list->listed)
+    return false;
+
+  cap_list_t next = { true, 0, {TK_NONE}, {TK_NONE} };
+
+  for(int i = 0; i < left.count; i++)
+  {
+    for(int j = 0; j < list->count; j++)
+    {
+      token_id cap = list->caps[j];
+      token_id eph = list->ephs[j];
+
+      if(!cap_view_upper(left.caps[i], left.ephs[i], &cap, &eph))
+        return false;
+
+      arrow_mods_apply_pair(arrow, &cap, &eph);
+      cap_aliasing(&cap, &eph);
+
+      if(!add_cap_pair(cap, eph, next.caps, next.ephs, &next.count))
+        return false;
+    }
+  }
+
+  *list = next;
+  return true;
+}
+
 static bool leaf_may_be_non_sendable(ast_t* leaf, const view_lefts_t* lefts,
   pass_opt_t* opt)
 {
@@ -3398,32 +3393,8 @@ static bool leaf_may_be_non_sendable(ast_t* leaf, const view_lefts_t* lefts,
 
   for(const view_lefts_t* l = lefts; l != NULL; l = l->outer)
   {
-    cap_list_t left;
-    cap_list_of(&left, ast_child(l->arrow), opt);
-
-    if(!left.listed)
+    if(!cap_list_view(&cur, l->arrow, opt))
       return true;
-
-    cap_list_t next = { true, 0, {TK_NONE}, {TK_NONE} };
-
-    for(int i = 0; i < left.count; i++)
-    {
-      for(int j = 0; j < cur.count; j++)
-      {
-        token_id cap = cur.caps[j];
-        token_id eph = cur.ephs[j];
-
-        if(!cap_view_upper(left.caps[i], left.ephs[i], &cap, &eph))
-          return true;
-
-        arrow_mods_apply_pair(l->arrow, &cap, &eph);
-
-        if(!add_cap_pair(cap, eph, next.caps, next.ephs, &next.count))
-          return true;
-      }
-    }
-
-    cur = next;
   }
 
   for(int i = 0; i < cur.count; i++)
@@ -3480,10 +3451,214 @@ static bool leaf_is_single_type(ast_t* leaf)
   return leaf_is_single_type_impl(leaf, NULL);
 }
 
+// The siblings in `ctx`: a TK_VIEWSIBS, or a TK_VIEWFORCED. NULL if it has
+// none.
+static ast_t* view_ctx_sibs(ast_t* ctx)
+{
+  ast_t* seg = (ctx != NULL) ? ast_childidx(ctx, 1) : NULL;
+  return (seg != NULL) ? ast_childidx(seg, 1) : NULL;
+}
+
+// The capabilities of `type`, a type parameter seen through any number of
+// viewpoints, where the type parameter is `start` and no viewpoint downgrades.
+static bool cap_list_from_start(cap_list_t* list, ast_t* type,
+  cap_member_t start, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_ARROW)
+    return cap_list_from_start(list, ast_childidx(type, 1), start, opt) &&
+      cap_list_view(list, type, opt);
+
+  // A `!` or a `^` before any recorded change is part of where a type starts.
+  token_id start_eph = type_start_eph(type);
+
+  if(start_eph == TK_ALIASED)
+    start.eph = cap_apply_eph(start.cap, start.eph, CAP_EPH_ALIAS);
+  else if(start_eph == TK_EPHEMERAL)
+    start.eph = cap_apply_eph(start.cap, start.eph, CAP_EPH_CONSUME);
+
+  list->count = 0;
+  list->listed = cap_series_replay_split(type, start, list->caps, list->ephs,
+    &list->count);
+
+  for(int i = 0; i < list->count; i++)
+    cap_aliasing(&list->caps[i], &list->ephs[i]);
+
+  return list->listed;
+}
+
+static bool sibs_have(ast_t* sibs, ast_t* type);
+static ast_t* counted_form(ast_t* type, pass_opt_t* opt);
+static void settle_ctx(ast_t* arrow, pass_opt_t* opt);
+
+// Whether each viewpoint in `sib`, a sibling of a leaf with the siblings
+// `sibs`, is known to downgrade only where the leaf does. A viewpoint in `sib`
+// downgrades where one of its own siblings is non-sendable. If that one is in
+// `sibs` too, the leaf also downgrades there. A TK_VIEWFORCED doesn't say which
+// siblings it stands for, so this is false for one.
+static bool sib_downgrades_with_leaf(ast_t* sib, ast_t* sibs, pass_opt_t* opt)
+{
+  for(; ast_id(sib) == TK_ARROW; sib = ast_childidx(sib, 1))
+  {
+    ast_t* ctx = ast_arrow_view_ctx(sib);
+
+    if((ctx == NULL) ||
+      !viewpoint_left_is_ephemeral_isolated(ast_child(sib), NULL, opt))
+      continue;
+
+    ast_t* own = view_ctx_sibs(ctx);
+
+    if((ast_id(ast_child(ctx)) != TK_NONE) ||
+      ((own != NULL) && (ast_id(own) == TK_VIEWFORCED)))
+      return false;
+
+    for(ast_t* s = (own != NULL) ? ast_child(own) : NULL; s != NULL;
+      s = ast_sibling(s))
+    {
+      if(!sibs_have(sibs, s))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+// Whether no type argument for `def`, a TK_TYPEPARAM, can have a sendable part.
+static bool typeparam_never_sendable(ast_t* def)
+{
+  capset_t set = typeparam_capset(def);
+  return (set != CAPSET_NONE) && ((set & CAPSET_SEND_STAR) == 0);
+}
+
+// Whether `sib` or another one of `sibs`, the siblings of `leaf`, is
+// non-sendable at every instantiation where `leaf` is and doesn't downgrade by
+// itself. Where `sib` is a val because of its own sibling, that one is in
+// `sibs`.
+//
+// Both have to be views of one type parameter. This compares them for each
+// non-sendable capability that it can have. That is enough for a type argument
+// that is a union, which is non-sendable if one of its members is, and for a
+// tuple. One with two non-sendable elements downgrades `leaf` by itself.
+//
+// A conversion, as an `A trn` has, can make a sendable element non-sendable.
+// Then a type argument with one non-sendable element can give a `leaf` or a
+// `sib` with two, which a trn^-> makes sendable. So this returns false for a
+// conversion unless the constraint allows no sendable element. The capability
+// of `leaf` doesn't show that: where the compiler compares one capability at a
+// time, `leaf` is an `A ref` for a (C ref, C val) too.
+//
+// This returns false for a type parameter whose constraint is the leaf's type
+// parameter: with B: A, A can be a (C1 ref | C2 val) where B is a C2 val.
+static bool non_sendable_with(ast_t* leaf, ast_t* sib, ast_t* sibs,
+  const type_visit_t* visited, pass_opt_t* opt)
+{
+  switch(ast_id(sib))
+  {
+    case TK_TYPEALIASREF:
+    {
+      if(type_visit_contains_alias(visited, sib))
+        return false;
+
+      ast_t* unfolded = typealias_unfold(sib);
+
+      if(unfolded == NULL)
+        return false;
+
+      type_visit_t next = { sib, visited };
+      bool ok = non_sendable_with(leaf, unfolded, sibs, &next, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(sib); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(non_sendable_with(leaf, child, sibs, visited, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+      break;
+
+    default:
+      return false;
+  }
+
+  ast_t* a = viewpoint_right_end(leaf);
+  ast_t* b = viewpoint_right_end(sib);
+
+  if((ast_id(a) != TK_TYPEPARAMREF) || (ast_id(b) != TK_TYPEPARAMREF) ||
+    (typeparam_root((ast_t*)ast_data(a)) !=
+      typeparam_root((ast_t*)ast_data(b))) ||
+    (type_start_cap(a) != type_start_cap(b)) ||
+    !sib_downgrades_with_leaf(sib, sibs, opt))
+    return false;
+
+  cap_member_t starts[CAP_SPLIT_MAX];
+  int start_count = 0;
+
+  if(cap_series_has_conversion(a) || cap_series_has_conversion(b))
+  {
+    ast_t* def = (ast_t*)ast_data(b);
+
+    if(!typeparam_never_sendable(def))
+      return false;
+
+    start_count = capset_members(typeparam_capset(def), starts);
+  } else {
+    ast_t* plain = counted_form(a, opt);
+    cap_list_t list;
+    cap_list_of(&list, plain, opt);
+    ast_free_unattached(plain);
+
+    if(!list.listed)
+      return false;
+
+    for(; start_count < list.count; start_count++)
+    {
+      starts[start_count].cap = list.caps[start_count];
+      starts[start_count].eph = list.ephs[start_count];
+    }
+  }
+
+  for(int i = 0; i < start_count; i++)
+  {
+    cap_member_t start = starts[i];
+
+    if(cap_sendable(start.cap))
+      continue;
+
+    cap_list_t list;
+    bool leaf_sendable = cap_list_from_start(&list, leaf, start, opt);
+
+    for(int j = 0; (j < list.count) && leaf_sendable; j++)
+      leaf_sendable = cap_sendable(list.caps[j]);
+
+    if(leaf_sendable)
+      continue;
+
+    if(!cap_list_from_start(&list, sib, start, opt))
+      return false;
+
+    for(int j = 0; j < list.count; j++)
+    {
+      if(cap_sendable(list.caps[j]))
+        return false;
+    }
+  }
+
+  return true;
+}
+
 // How an `iso^` or `trn^` left side adapts `right`, whose view context is
 // `ctx`, or NULL. It adapts as `val` in two cases: the leaf of the context can
 // be a tuple with two or more non-sendable parts, or the leaf is non-sendable
-// and has a non-sendable sibling in a tuple around it.
+// and has a non-sendable sibling in a tuple around it. ALWAYS can also mean
+// that the left side and a `val` give the same type.
 //
 // `right_caps` has the capabilities of `right` if the caller has listed them,
 // or is NULL. Listing them again at each level of a nested viewpoint would take
@@ -3495,66 +3670,69 @@ static viewpoint_downgrade_t ctx_downgrade(ast_t* right, ast_t* ctx,
   unsigned int leaf_max = count_non_sendable_leaves(leaf, opt);
 
   if(leaf_max == 0)
-    return VIEWPOINT_DOWNGRADE_NEVER;
+  {
+    if(ast_id(right) != TK_ARROW)
+      return VIEWPOINT_DOWNGRADE_NEVER;
+
+    // A view that gives only a val, a box or a tag is the same type through a
+    // val. It is written that way, so that equal views have one form.
+    cap_list_t caps;
+
+    if(right_caps == NULL)
+    {
+      cap_list_of(&caps, right, opt);
+      right_caps = &caps;
+    }
+
+    return downgrade_can_matter(right_caps) ? VIEWPOINT_DOWNGRADE_NEVER :
+      VIEWPOINT_DOWNGRADE_ALWAYS;
+  }
 
   bool leaf_fixed = ((ast_id(leaf) == TK_NOMINAL) ||
     (ast_id(leaf) == TK_ISECTTYPE)) && leaf_count_is_fixed(leaf);
   bool sometimes = leaf_max >= 2;
   bool always = leaf_fixed && sometimes;
 
-  // Whether a sibling is non-sendable wherever the element beside it is.
+  // Whether a sibling is non-sendable wherever the leaf is.
   bool beside_always = false;
-  ast_t* seg = (ctx != NULL) ? ast_childidx(ctx, 1) : NULL;
+  ast_t* sibs = always ? NULL : view_ctx_sibs(ctx);
 
-  for(; (seg != NULL) && !always; seg = ast_sibling(seg))
+  if(sibs != NULL)
   {
-    ast_t* gate = ast_child(seg);
-    ast_t* sibs = ast_sibling(gate);
     bool sibling = ast_id(sibs) == TK_VIEWFORCED;
-    bool sibling_always = sibling;
+    beside_always = sibling;
+
+    if(!sibling && (ast_id(leaf) != TK_TYPEPARAMREF))
+    {
+      // A sibling with the form of the leaf is non-sendable where the leaf is.
+      ast_t* same = counted_form(leaf, opt);
+      beside_always = sibling = sibs_have(sibs, same);
+      ast_free_unattached(same);
+    }
 
     // The answer matters only where the leaf is non-sendable. A tuple with many
-    // elements makes this loop quadratic, so a type parameter's leaves are
-    // counted only until one sibling is found.
-    for(ast_t* sib = ast_child(sibs); (sib != NULL) && !sibling_always;
+    // elements makes this loop quadratic. So once one sibling is found, this
+    // counts only a type whose count is fixed: that count can set
+    // beside_always.
+    for(ast_t* sib = ast_child(sibs); (sib != NULL) && !beside_always;
       sib = ast_sibling(sib))
     {
-      if(ast_id(sib) == TK_TYPEPARAMREF)
+      bool fixed = leaf_count_is_fixed(sib);
+
+      if(!sibling || fixed)
       {
-        sibling_always = non_sendable_with(leaf, sib, NULL, opt) ||
-          always_non_sendable_impl(NULL, sib, NULL, opt);
-        sibling = sibling || sibling_always ||
-          (count_non_sendable_leaves(sib, opt) > 0);
-      } else {
-        unsigned int sib_max = count_non_sendable_leaves(sib, opt);
-        sibling_always = always_non_sendable(sib, sib_max, opt) ||
-          non_sendable_with(leaf, sib, NULL, opt);
-        sibling = sibling || (sib_max > 0);
+        if(count_non_sendable_leaves(sib, opt) == 0)
+          continue;
+
+        sibling = true;
       }
+
+      beside_always = fixed || non_sendable_with(leaf, sib, sibs, NULL, opt) ||
+        always_non_sendable_impl(NULL, sib, NULL, opt);
     }
 
-    // This segment can't change the answer, so don't look at its gate, which
-    // has every inner arrow in it.
-    if(!sibling || (sometimes && !sibling_always))
-      continue;
-
-    // A sibling counts only where the element beside it does. That element is
-    // the leaf itself, or the leaf adapted through inner arrows.
-    bool elem_always = true;
-
-    if(ast_id(gate) != TK_NONE)
-    {
-      unsigned int gate_max = count_non_sendable_leaves(gate, opt);
-
-      if(gate_max == 0)
-        continue;
-
-      elem_always = always_non_sendable(gate, gate_max, opt);
-    }
-
-    sometimes = true;
-    always = elem_always && sibling_always;
-    beside_always = beside_always || sibling_always;
+    sometimes = sometimes || sibling;
+    always = beside_always;
   }
 
   if(!sometimes)
@@ -3572,10 +3750,11 @@ static viewpoint_downgrade_t ctx_downgrade(ast_t* right, ast_t* ctx,
 
   bool single_leaf = (leaf == right) && leaf_is_single_type(leaf);
 
-  // The list for `right` answers for the leaf too when they are the same
-  // single type (not a compound type).
+  // The list for `right` answers for the leaf too when they are the same type.
+  // An intersection is looked at member by member.
   if(always && !leaf_fixed)
-    always = !(single_leaf ? right_may_hold_iso : leaf_may_hold_iso(leaf, opt));
+    always = !(((leaf == right) && (ast_id(leaf) != TK_ISECTTYPE)) ?
+      right_may_hold_iso : leaf_may_hold_iso(leaf, opt));
 
   // Where the leaf is sendable, `iso^` and `val` adapt it alike unless it is an
   // iso. The same holds for the element beside a sibling, which is `right`.
@@ -3615,56 +3794,27 @@ static ast_t* view_ctx_create(ast_t* pos)
   return ctx;
 }
 
-static ast_t* counted_form(ast_t* type, pass_opt_t* opt);
+static ast_t* counted_form_owned(ast_t* r, pass_opt_t* opt);
+static bool append_adapted(ast_t* type, ast_t* member);
 
-// The outermost segment of `ctx`, if it is for `gate`, which is NULL when no
-// inner arrow lies between the segment and the leaf. Otherwise a new one
-// around the others.
-//
-// A gate that counts the same as a type parameter is the leaf. Any other view
-// of a type parameter stays an arrow. A view of a nominal type can reduce to
-// that type with another capability, so its gate is kept.
-static ast_t* view_ctx_segment(ast_t* ctx, ast_t* gate, pass_opt_t* opt)
+// view_ctx_sibs, with a new empty TK_VIEWSIBS if `ctx` has none.
+static ast_t* view_ctx_sibs_create(ast_t* ctx)
 {
-  ast_t* last = NULL;
+  ast_t* sibs = view_ctx_sibs(ctx);
 
-  if(gate != NULL)
-  {
-    gate = counted_form(gate, opt);
-
-    if(ast_id(gate) == TK_TYPEPARAMREF)
-    {
-      ast_free_unattached(gate);
-      gate = NULL;
-    }
-  }
-
-  for(ast_t* seg = ast_childidx(ctx, 1); seg != NULL; seg = ast_sibling(seg))
-    last = seg;
-
-  if(last != NULL)
-  {
-    ast_t* last_gate = ast_child(last);
-    bool same = (gate == NULL) ? (ast_id(last_gate) == TK_NONE) :
-      ((ast_id(last_gate) != TK_NONE) && type_same_tree(last_gate, gate));
-
-    if(same)
-    {
-      ast_free_unattached(gate);
-      return last;
-    }
-  }
+  if(sibs != NULL)
+    return sibs;
 
   ast_t* seg = ast_from(ctx, TK_VIEWSEG);
-  ast_append(seg, (gate != NULL) ? gate : ast_from(ctx, TK_NONE));
+  ast_append(seg, ast_from(ctx, TK_NONE));
   ast_append(seg, ast_from(ctx, TK_VIEWSIBS));
   ast_append(ctx, seg);
-  return seg;
+  return ast_childidx(seg, 1);
 }
 
-static void view_ctx_force(ast_t* ctx, ast_t* gate, pass_opt_t* opt)
+static void view_ctx_force(ast_t* ctx)
 {
-  ast_t* sibs = ast_childidx(view_ctx_segment(ctx, gate, opt), 1);
+  ast_t* sibs = view_ctx_sibs_create(ctx);
 
   if(ast_id(sibs) != TK_VIEWFORCED)
     ast_replace(&sibs, ast_from(ctx, TK_VIEWFORCED));
@@ -3705,15 +3855,77 @@ static void view_parts_free(view_parts_t* p)
     ponyint_pool_free_size(p->alloc * sizeof(view_part_t), p->parts);
 }
 
-// A copy of `type` that is A for A!, A^ and ref->A, and box->A for box->A!,
-// box->A^ and (box->A)!. Those have the same number of non-sendable leaves, so
-// an ephemeral downgrade has one answer for all of them. That isn't so through
-// a trn^: trn^->trn is a trn^, and trn^->trn! is a val. But an A that is never
-// an iso or a trn is the same type as A! and A^, so it has one answer there
-// too.
+// Whether each capability that the declared constraints allow for `left` is in
+// `members`.
+static bool left_is_one_of(ast_t* left, const cap_member_t* members,
+  size_t member_count, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!declared_caps(left, caps, ephs, &count, opt))
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    bool found = false;
+
+    for(size_t j = 0; (j < member_count) && !found; j++)
+      found = (caps[i] == members[j].cap) && (ephs[i] == members[j].eph);
+
+    if(!found)
+      return false;
+  }
+
+  return count > 0;
+}
+
+// Whether `left->(inner->A)` is known to have as many non-sendable leaves as
+// `left->A`.
+//
+// A trn-> or a trn^-> can make a ref a trn. Each left side makes both sendable
+// or neither. A trn^-> also makes a box sendable, and both of a pair, so then
+// `left` has to be one that leaves nothing non-sendable in a box or a pair.
+static bool inner_view_keeps_count(ast_t* left, ast_t* inner, pass_opt_t* opt)
+{
+  static const cap_member_t ref_or_trn[] = {{TK_REF, TK_NONE},
+    {TK_TRN, TK_NONE}};
+  static const cap_member_t or_trn_eph[] = {{TK_REF, TK_NONE},
+    {TK_TRN, TK_NONE}, {TK_TRN, TK_EPHEMERAL}};
+
+  if(left_is_one_of(inner, ref_or_trn, 2, opt))
+    return true;
+
+  if(!left_is_one_of(inner, or_trn_eph, 3, opt))
+    return false;
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  return declared_caps(left, caps, ephs, &count, opt) &&
+    (caps_max_non_sendable(caps, ephs, count) < 2);
+}
+
+// A copy of `type` in a simpler form. Two types with the same form have the
+// same number of non-sendable leaves, so an ephemeral downgrade has one answer
+// for both. Types with different forms can have the same number too. The form
+// is A for A!, A^ and (box->A)!, and for a view of A through a ref, a trn or a
+// box.
+//
+// Inside an iso^-> or a trn^->, the form of A! is A only if A is never an iso
+// or a trn: trn^->trn is a trn^, and trn^->trn! is a val. Directly inside, a
+// ref->A, a trn->A or a trn^->A has the form of A where inner_view_keeps_count
+// allows it. A C trn or a C trn^ has the form of a C ref. An A^ has the form of
+// A, unless the `^` is a recorded change, as it is on a #any* or a #send*.
 static ast_t* counted_form(ast_t* type, pass_opt_t* opt)
 {
-  ast_t* r = ast_dup(type);
+  return counted_form_owned(ast_dup(type), opt);
+}
+
+// counted_form, in place of `r`, which has no parent.
+static ast_t* counted_form_owned(ast_t* r, pass_opt_t* opt)
+{
   ast_t* end = r;
   bool isolated = false;
 
@@ -3731,10 +3943,53 @@ static ast_t* counted_form(ast_t* type, pass_opt_t* opt)
     end = ast_childidx(end, 1);
   }
 
-  end = viewpoint_right_end(end);
+  ast_t* view = isolated ? end : NULL;
+  bool directly_inside = false;
+  bool shorter = false;
 
+  if(isolated)
+  {
+    ast_t* inner = ast_childidx(end, 1);
+
+    while((ast_id(inner) == TK_ARROW) && arrow_mods_empty(inner) &&
+      (ast_arrow_view_ctx(inner) == NULL) &&
+      inner_view_keeps_count(ast_child(end), ast_child(inner), opt))
+    {
+      ast_t* right = ast_dup(ast_childidx(inner, 1));
+      ast_replace(&inner, right);
+      shorter = true;
+    }
+
+    // What is left can have siblings that make one of `end` redundant. Without
+    // this, the form of the form would be another one.
+    if(shorter)
+      settle_ctx(end, opt);
+
+    directly_inside = ast_id(ast_childidx(end, 1)) != TK_ARROW;
+  }
+
+  end = viewpoint_right_end(end);
+  ast_t* before = ast_dup(end);
+
+  // Where A can only be a trn, an `A trn` is an A. A later pass writes it that
+  // way, and the form must not depend on whether it has.
+  if((ast_id(end) == TK_TYPEPARAMREF) && cap_series_has_conversion(end))
+  {
+    ast_t* canon = typeparam_explicit_cap_canon_root(end);
+    int aliases = 0;
+    bool consumed = false;
+    bool base_eph = false;
+
+    if((canon != NULL) && typeparam_explicit_cap_canon_plan(end,
+      typeparam_capset(canon), &aliases, &consumed, &base_eph))
+      type_set_canonical_eph(end, aliases, consumed, base_eph, end);
+  }
+
+  // Directly inside, a trn^ counts like a trn, and an iso^ like an iso.
   if((ast_id(end) == TK_TYPEPARAMREF) && !cap_series_has_conversion(end) &&
-    (!isolated || !cap_has_iso_or_trn(type_start_cap(end))))
+    (!isolated || !cap_has_iso_or_trn(type_start_cap(end)) ||
+    (directly_inside && cap_series_empty(end) &&
+    (type_eph(end) == TK_EPHEMERAL))))
   {
     token_id start = type_start_cap(end);
     bool pending = type_starts_with_pending_capset(end);
@@ -3748,13 +4003,61 @@ static ast_t* counted_form(ast_t* type, pass_opt_t* opt)
     if(pending && is_cap_set(start))
       ast_setflag(ast_childidx(end, 1), AST_FLAG_WRITTEN_CAP);
   }
+  else if((ast_id(end) == TK_NOMINAL) && !is_cap_set(type_cap(end)))
+  {
+    // How a single capability came about doesn't change what it counts as.
+    token_id cap = type_cap(end);
+    token_id eph = (isolated && cap_has_iso_or_trn(cap)) ?
+      type_eph(end) : TK_NONE;
+
+    if(directly_inside && (cap == TK_TRN) && (eph != TK_ALIASED))
+    {
+      cap = TK_REF;
+      eph = TK_NONE;
+    }
+
+    type_clear_changes(end);
+    type_replace_cap_eph(end, cap, eph);
+  }
+
+  // A view can downgrade wherever its leaf isn't an iso. Then what it gives is
+  // always sendable, and it counts like a view through a val. The simpler leaf
+  // can show this where the type doesn't. An evaluated type can still have an
+  // innermost view like this: it stays a view because it keeps an iso as iso^.
+  bool changed = shorter || !type_same_tree(before, end);
+  ast_free_unattached(before);
+
+  for(; (view != NULL) && (ast_id(view) == TK_ARROW);
+    view = ast_childidx(view, 1))
+  {
+    bool ephemeral = false;
+    bool innermost = ast_id(ast_childidx(view, 1)) != TK_ARROW;
+
+    if((!changed && !innermost) || (ast_arrow_view_ctx(view) == NULL) ||
+      !viewpoint_left_is_ephemeral_isolated(ast_child(view), &ephemeral, opt) ||
+      !ephemeral)
+      continue;
+
+    viewpoint_downgrade_t d = viewpoint_ephemeral_arrow_downgrade(view, opt);
+
+    if((d == VIEWPOINT_DOWNGRADE_ALWAYS) ||
+      (d == VIEWPOINT_DOWNGRADE_EXCEPT_ISO))
+    {
+      ast_t* left = ast_child(view);
+      ast_t* val_cap = ast_from(left, TK_VAL);
+      ast_replace(&left, val_cap);
+      ast_remove(ast_arrow_view_ctx(view));
+    }
+  }
 
   normalize_deferred_arrows(&r, opt);
 
   ast_t* seen = r;
 
-  while((ast_id(seen) == TK_ARROW) && (ast_arrow_view_ctx(seen) == NULL) &&
-    view_is_ref(ast_child(seen), opt))
+  // A view through one of these left sides is sendable exactly where the type
+  // that it adapts is.
+  while((ast_id(seen) == TK_ARROW) &&
+    left_keeps_any_non_sendable(ast_child(seen), opt))
     seen = ast_childidx(seen, 1);
 
   if(seen == r)
@@ -3786,7 +4089,7 @@ static void view_parts_add(view_parts_t* p, ast_t* type, size_t elem,
       if(type_visit_contains_alias(visited, type))
         return;
 
-      ast_t* unfolded = typealias_unfold_defer_arrows(type);
+      ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         break;
@@ -3800,21 +4103,26 @@ static void view_parts_add(view_parts_t* p, ast_t* type, size_t elem,
     default: {}
   }
 
-  unsigned int max = count_non_sendable_leaves(type, opt);
+  // The form can show what `type` doesn't: that it's never non-sendable, or
+  // that it always is.
+  ast_t* part = counted_form(type, opt);
+  unsigned int max = count_non_sendable_leaves(part, opt);
 
   if(max == 0)
+  {
+    ast_free_unattached(part);
     return;
+  }
 
-  if(always_non_sendable(type, max, opt))
+  if(always_non_sendable(part, max, opt))
   {
     if((p->always == 0) || (p->always_elem != elem))
       p->always++;
 
     p->always_elem = elem;
+    ast_free_unattached(part);
     return;
   }
-
-  ast_t* part = counted_form(type, opt);
 
   for(size_t i = 0; i < p->count; i++)
   {
@@ -3849,84 +4157,266 @@ static void view_parts_add(view_parts_t* p, ast_t* type, size_t elem,
   p->count++;
 }
 
-// Add the parts of a tuple around the leaf, except those of `elem`, the element
-// with the leaf, to the outermost segment of `ctx`.
-static void view_ctx_add_parts(ast_t* ctx, ast_t* gate, const view_parts_t* p,
+static bool sibs_have(ast_t* sibs, ast_t* type)
+{
+  for(ast_t* s = ast_child(sibs); s != NULL; s = ast_sibling(s))
+  {
+    if(type_same_tree(s, type))
+      return true;
+  }
+
+  return false;
+}
+
+// The arrow that `type` is, or the first one if it is an intersection that one
+// viewpoint adapted member by member. NULL otherwise.
+static ast_t* view_arrow_of(ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+    return type;
+
+  if(ast_id(type) != TK_ISECTTYPE)
+    return NULL;
+
+  ast_t* first = ast_child(type);
+
+  for(ast_t* child = first; child != NULL; child = ast_sibling(child))
+  {
+    if((ast_id(child) != TK_ARROW) ||
+      !type_same_tree(ast_child(child), ast_child(first)))
+      return NULL;
+  }
+
+  return first;
+}
+
+// A copy of what the viewpoint that view_arrow_of finds in `type` adapts.
+static ast_t* view_rights_of(ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+    return ast_dup(ast_childidx(type, 1));
+
+  ast_t* r = ast_from(type, TK_ISECTTYPE);
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    ast_append(r, ast_childidx(child, 1));
+
+  return r;
+}
+
+// Whether `right` is known to be sendable through `left` wherever all of `sibs`
+// are sendable. It has the form of one of them, by itself or seen through
+// `left`.
+static bool sibs_have_view(ast_t* sibs, ast_t* left, ast_t* right,
+  pass_opt_t* opt)
+{
+  // The form of the type without `left` is enough if it's there, and it takes
+  // less time.
+  ast_t* form = counted_form(right, opt);
+  bool found = sibs_have(sibs, form);
+  ast_free_unattached(form);
+
+  if(found)
+    return true;
+
+  BUILD(view, left, NODE(TK_ARROW, TREE(ast_dup(left)) TREE(ast_dup(right))));
+  view = counted_form_owned(view, opt);
+
+  for(ast_t* s = ast_child(sibs); (s != NULL) && !found; s = ast_sibling(s))
+  {
+    BUILD(other, left, NODE(TK_ARROW, TREE(ast_dup(left)) TREE(ast_dup(s))));
+    other = counted_form_owned(other, opt);
+    found = type_same_tree(view, other);
+    ast_free_unattached(other);
+  }
+
+  ast_free_unattached(view);
+  return found;
+}
+
+// `sib`, a sibling of `leaf`, as simple as it can be and still be non-sendable
+// at the same instantiations as `sib` where `leaf` is non-sendable. NULL if it
+// is never non-sendable there.
+//
+// This matters when both come from one tuple that an inner arrow adapted:
+// T^->(A, B) is a T^->A beside B and a T^->B beside A. Where T^ is an iso^ or a
+// trn^ and T^->A isn't sendable, T^->A didn't downgrade. So B is sendable, and
+// so is T^->B. Where T^ is neither, T^->B doesn't downgrade. In both cases its
+// own siblings don't matter. If each type listed the siblings of every other
+// one, and so on inward, a view context would grow very fast with the depth of
+// a nested viewpoint.
+static ast_t* sibling_beside(ast_t* leaf, ast_t* sib, pass_opt_t* opt)
+{
+  bool always_ephemeral = false;
+  ast_t* leaf_arrow = view_arrow_of(leaf);
+  ast_t* sib_arrow = view_arrow_of(sib);
+
+  if((leaf_arrow == NULL) || (sib_arrow == NULL) ||
+    !type_same_tree(ast_child(leaf_arrow), ast_child(sib_arrow)) ||
+    !viewpoint_left_is_ephemeral_isolated(ast_child(sib_arrow),
+      &always_ephemeral, opt))
+    return ast_dup(sib);
+
+  ast_t* beside = view_ctx_sibs(ast_arrow_view_ctx(leaf_arrow));
+  ast_t* leaf_right = view_rights_of(leaf);
+  ast_t* sib_right = view_rights_of(sib);
+  ast_t* right = sibling_beside(leaf_right, sib_right, opt);
+  ast_free_unattached(leaf_right);
+  ast_free_unattached(sib_right);
+  bool sendable = right == NULL;
+
+  if(!sendable && (beside != NULL))
+    sendable = sibs_have_view(beside, ast_child(sib_arrow), right, opt);
+
+  ast_free_unattached(right);
+
+  if(!sendable)
+    return ast_dup(sib);
+
+  if(always_ephemeral)
+    return NULL;
+
+  // The siblings don't matter, so a TK_VIEWFORCED takes their place. Then two
+  // types that differ only in those siblings have one form.
+  ast_t* r = ast_dup(sib);
+
+  for(ast_t* arrow = view_arrow_of(r); arrow != NULL;
+    arrow = (arrow == r) ? NULL : ast_sibling(arrow))
+  {
+    if(ast_arrow_view_ctx(arrow) != NULL)
+      ast_remove(ast_arrow_view_ctx(arrow));
+
+    ast_t* ctx = view_ctx_create(arrow);
+    view_ctx_force(ctx);
+    ast_arrow_set_view_ctx(arrow, ctx);
+  }
+
+  return r;
+}
+
+// Add the parts of a tuple around `leaf`, except those of `elem`, the element
+// with the leaf, to the siblings in `ctx`.
+static void view_ctx_add_parts(ast_t* ctx, ast_t* leaf, const view_parts_t* p,
   size_t elem, pass_opt_t* opt)
 {
   bool own_always = (p->always == 1) && (p->always_elem == elem);
 
   if((p->always > 0) && !own_always)
   {
-    view_ctx_force(ctx, gate, opt);
+    view_ctx_force(ctx);
     return;
   }
 
   ast_t* sibs = NULL;
   ast_t* last = NULL;
-  bool was_empty = true;
 
   for(size_t i = 0; i < p->count; i++)
   {
     if(p->parts[i].elem == elem)
       continue;
 
+    ast_t* sib = sibling_beside(leaf, p->parts[i].type, opt);
+
+    if(sib == NULL)
+      continue;
+
     if(sibs == NULL)
     {
-      sibs = ast_childidx(view_ctx_segment(ctx, gate, opt), 1);
+      sibs = view_ctx_sibs_create(ctx);
 
       if(ast_id(sibs) == TK_VIEWFORCED)
+      {
+        ast_free_unattached(sib);
         return;
+      }
 
       last = ast_childlast(sibs);
-      was_empty = last == NULL;
     }
 
-    // The parts of one tuple differ from each other.
-    bool found = false;
-
-    for(ast_t* s = was_empty ? NULL : ast_child(sibs); (s != NULL) && !found;
-      s = ast_sibling(s))
-      found = type_same_tree(s, p->parts[i].type);
-
-    if(!found)
-      ast_list_append(sibs, &last, ast_dup(p->parts[i].type));
+    if(sibs_have(sibs, sib))
+      ast_free_unattached(sib);
+    else
+      ast_list_append(sibs, &last, sib);
   }
 }
 
-// Add the segments of `stored`, a view context made for the same leaf before
-// one of its types changed, around those of `ctx`. `gate` is the outermost
-// inner arrow that the leaf now has, or NULL: it is the element beside the
-// siblings that had the leaf itself beside them.
-static void view_ctx_add_stored(ast_t* ctx, ast_t* stored, ast_t* gate,
-  pass_opt_t* opt)
+// A copy of `type` with each viewpoint in it evaluated. An outer viewpoint
+// adapts the types that the inner ones give, so this comes first. What stays an
+// arrow depends on a type parameter or on `this`. An alias stays as it is:
+// typealias_unfold evaluates the viewpoints in its body. NULL if one can't be
+// evaluated.
+static ast_t* evaluate_views(ast_t* type, pass_opt_t* opt)
 {
-  if(stored == NULL)
-    return;
-
-  for(ast_t* seg = ast_childidx(stored, 1); seg != NULL;
-    seg = ast_sibling(seg))
+  switch(ast_id(type))
   {
-    AST_GET_CHILDREN(seg, seg_gate, sibs);
-    ast_t* g = (ast_id(seg_gate) == TK_NONE) ? gate : seg_gate;
-
-    if((g != NULL) && (count_non_sendable_leaves(g, opt) == 0))
-      continue;
-
-    if(ast_id(sibs) == TK_VIEWFORCED)
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
     {
-      view_ctx_force(ctx, g, opt);
-      continue;
+      bool saved_isect = (opt != NULL) && opt->check.in_isect_norm;
+
+      if((opt != NULL) && (ast_id(type) == TK_ISECTTYPE))
+        opt->check.in_isect_norm = true;
+
+      ast_t* r = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!append_adapted(r, evaluate_views(child, opt)))
+        {
+          r = NULL;
+          break;
+        }
+      }
+
+      if(opt != NULL)
+        opt->check.in_isect_norm = saved_isect;
+
+      return r;
     }
 
-    view_parts_t parts = { NULL, 0, 0, 0, 0 };
+    case TK_ARROW:
+      return viewpoint_rebuild_arrow(type, ast_child(type),
+        ast_childidx(type, 1), opt);
 
-    for(ast_t* sib = ast_child(sibs); sib != NULL; sib = ast_sibling(sib))
-      view_parts_add(&parts, sib, 0, NULL, opt);
-
-    view_ctx_add_parts(ctx, g, &parts, VIEW_ELEM_NONE, opt);
-    view_parts_free(&parts);
+    default:
+      return ast_dup(type);
   }
+}
+
+// Add the siblings of `stored`, a view context made for the same leaf before
+// one of its types changed, to those of `ctx`. `leaf` is what the leaf is now.
+static void view_ctx_add_stored(ast_t* ctx, ast_t* leaf, ast_t* stored,
+  pass_opt_t* opt)
+{
+  ast_t* sibs = view_ctx_sibs(stored);
+
+  if(sibs == NULL)
+    return;
+
+  if(ast_id(sibs) == TK_VIEWFORCED)
+  {
+    view_ctx_force(ctx);
+    return;
+  }
+
+  view_parts_t parts = { NULL, 0, 0, 0, 0 };
+
+  for(ast_t* sib = ast_child(sibs); sib != NULL; sib = ast_sibling(sib))
+  {
+    // A changed type can have left a viewpoint that now gives a tuple.
+    ast_t* now = evaluate_views(sib, opt);
+
+    // Keep a sibling that can't be evaluated. Without it, an element that
+    // downgrades could stay an iso^.
+    view_parts_add(&parts, (now != NULL) ? now : sib, 0, NULL, opt);
+    ast_free_unattached(now);
+  }
+
+  view_ctx_add_parts(ctx, leaf, &parts, VIEW_ELEM_NONE, opt);
+  view_parts_free(&parts);
 }
 
 // Whether the capability of `type`, a side of an arrow, comes from a view. A
@@ -4427,9 +4917,10 @@ static ast_t* view_adapted_left(ast_t* l_type, ast_t* r_type, void* env,
   return view_adapted(l_type, r_type, a->leaf, a->ctx, visited, opt);
 }
 
-// `l_type->r_type` for a right side that is already adapted, where `ctx` holds
-// the segments around `leaf`, the leaf of `r_type` before it was adapted.
-// `r_type` is `leaf` itself when nothing adapted it.
+// `l_type->r_type`, where the viewpoints in `r_type` are evaluated. The
+// downgrade counts `leaf`, and `ctx` holds its siblings. `leaf` is `r_type`, an
+// intersection that `r_type` is a member of, or a type that `r_type` has taken
+// the place of.
 static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
   ast_t* ctx, const type_visit_t* visited, pass_opt_t* opt)
 {
@@ -4533,171 +5024,53 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
   return result;
 }
 
-typedef enum view_step_t
-{
-  // An element of a tuple.
-  VIEW_STEP_ELEM,
-
-  // An intersection, which has one capability, so its members share the
-  // downgrade of the whole.
-  VIEW_STEP_ISECT,
-
-  // An inner arrow of the type being adapted.
-  VIEW_STEP_ARROW,
-
-  // An inner arrow that adapted the leaf before one of its types changed. The
-  // view contexts of the arrows around it already account for it.
-  VIEW_STEP_OLD_ARROW
-} view_step_t;
-
-// The way from the leaf out to the type being adapted.
+// The way from a leaf out to the type being adapted: each tuple element or
+// intersection that the leaf is in.
 typedef struct view_path_t
 {
-  view_step_t step;
-  ast_t* ast;
   const struct view_path_t* outer;
+
+  // An intersection, which has one capability, so its members share the
+  // downgrade of the whole. NULL for an element of a tuple.
+  ast_t* isect;
 
   // For an element: the parts of its tuple, and its position.
   const view_parts_t* parts;
   size_t elem;
 } view_path_t;
 
-static void remove_view_ctxs(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_ARROW:
-      if(ast_arrow_view_ctx(type) != NULL)
-        ast_remove(ast_arrow_view_ctx(type));
-
-      remove_view_ctxs(ast_child(type));
-      remove_view_ctxs(ast_childidx(type, 1));
-      return;
-
-    case TK_TUPLETYPE:
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-        remove_view_ctxs(child);
-
-      return;
-
-    default: {}
-  }
-}
-
-// The gate for segments around `adapted`, a leaf adapted through inner arrows.
-//
-// It has no view contexts. A context can only make an inner arrow give `val`
-// where it would give something else. The type that the outer arrow adapts is
-// then `val` or `tag` too, which `iso^` and `val` adapt alike, so the outer
-// arrow's downgrade has no effect there. With contexts, each gate would hold
-// every gate inside it, and nested viewpoints would double in size at each
-// level.
-static ast_t* view_gate_create(ast_t* adapted)
-{
-  ast_t* gate = ast_dup(adapted);
-  remove_view_ctxs(gate);
-  return gate;
-}
-
-// Adapt `leaf` through each inner arrow on `path`, innermost first, and then
-// through `l_type`. Each arrow downgrades by itself, for the tuple elements
-// between it and the leaf. `stored` is the view context of the arrow that this
-// replaces, or NULL.
+// Adapt `leaf` through `l_type`. `stored` is the view context of the arrow that
+// this replaces, or NULL.
 static ast_t* view_from_leaf(ast_t* l_type, ast_t* leaf,
   const view_path_t* path, ast_t* stored, pass_opt_t* opt)
 {
-  ast_t* cur = ast_dup(leaf);
+  ast_t* counted = leaf;
   ast_t* ctx = view_ctx_create(leaf);
 
-  // The leaf adapted through every VIEW_STEP_ARROW so far, or NULL.
-  ast_t* gate = NULL;
-
-  for(const view_path_t* p = path; (p != NULL) && (cur != NULL); p = p->outer)
+  for(const view_path_t* p = path; p != NULL; p = p->outer)
   {
-    switch(p->step)
+    if(p->isect == NULL)
     {
-      case VIEW_STEP_ELEM:
-        view_ctx_add_parts(ctx, gate, p->parts, p->elem, opt);
-        break;
-
-      case VIEW_STEP_ISECT:
-        leaf = p->ast;
-        ast_free_unattached(gate);
-        gate = NULL;
-        ast_free_unattached(ctx);
-        ctx = view_ctx_create(leaf);
-        break;
-
-      case VIEW_STEP_ARROW:
-      case VIEW_STEP_OLD_ARROW:
-      {
-        ast_t* own = ast_dup(ctx);
-        view_ctx_add_stored(own, ast_arrow_view_ctx(p->ast), gate, opt);
-        ast_t* next = view_adapted(ast_child(p->ast), cur, leaf, own, NULL,
-          opt);
-        ast_free_unattached(own);
-        ast_free_unattached(cur);
-        cur = next;
-
-        if((p->step == VIEW_STEP_ARROW) && (cur != NULL))
-        {
-          ast_free_unattached(gate);
-          gate = view_gate_create(cur);
-        }
-        break;
-      }
+      view_ctx_add_parts(ctx, counted, p->parts, p->elem, opt);
+    } else {
+      counted = p->isect;
+      ast_free_unattached(ctx);
+      ctx = view_ctx_create(leaf);
     }
   }
 
-  ast_t* result = NULL;
-
-  if(cur != NULL)
-  {
-    view_ctx_add_stored(ctx, stored, gate, opt);
-    result = view_adapted(l_type, cur, leaf, ctx, NULL, opt);
-    ast_free_unattached(cur);
-  }
-
-  ast_free_unattached(gate);
+  view_ctx_add_stored(ctx, counted, stored, opt);
+  ast_t* result = view_adapted(l_type, leaf, counted, ctx, NULL, opt);
   ast_free_unattached(ctx);
   return result;
 }
 
 // Adapt the type `r_type`, at `path` in the type being adapted, through
-// `l_type`, which can be `iso^` or `trn^`: each leaf by itself, top down, so
-// that an inner `iso->` doesn't make two non-sendable leaves sendable first.
+// `l_type`, which can be `iso^` or `trn^`: each leaf by itself. The viewpoints
+// in `r_type` are evaluated, so one that is still an arrow is a leaf. Those in
+// the body of an alias are evaluated when this unfolds it.
 // defer_adapted and defer_arrow_left (pass/flatten.c) must follow the same
 // steps.
-static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
-  ast_t* stored, const type_visit_t* visited, pass_opt_t* opt);
-
-// view_down to `leaf`, which `r_type` adapts through inner arrows that the
-// view context holding `leaf` accounts for. Sets `found` to false if `r_type`
-// isn't an adapted `leaf`.
-static ast_t* view_down_old(ast_t* l_type, ast_t* r_type, ast_t* leaf,
-  const view_path_t* path, ast_t* stored, const type_visit_t* visited,
-  bool* found, pass_opt_t* opt)
-{
-  if(type_same_tree(r_type, leaf))
-  {
-    *found = true;
-    return view_down(l_type, r_type, path, stored, visited, opt);
-  }
-
-  if((ast_id(r_type) != TK_ARROW) || !arrow_mods_empty(r_type))
-  {
-    *found = false;
-    return NULL;
-  }
-
-  view_path_t next = { VIEW_STEP_OLD_ARROW, r_type, path, NULL, 0 };
-  return view_down_old(l_type, ast_childidx(r_type, 1), leaf, &next, stored,
-    visited, found, opt);
-}
-
 static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
   ast_t* stored, const type_visit_t* visited, pass_opt_t* opt)
 {
@@ -4716,8 +5089,8 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
       if((opt != NULL) && isect)
         opt->check.in_isect_norm = true;
 
-      view_path_t inside = { VIEW_STEP_ISECT, r_type, path, NULL, 0 };
       view_parts_t parts = { NULL, 0, 0, 0, 0 };
+      view_path_t inside = { path, isect ? r_type : NULL, &parts, 0 };
       size_t elem = 0;
 
       for(ast_t* child = tuple ? ast_child(r_type) : NULL; child != NULL;
@@ -4725,20 +5098,18 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
         view_parts_add(&parts, child, elem++, NULL, opt);
 
       ast_t* type = ast_from(r_type, ast_id(r_type));
-      elem = 0;
 
       for(ast_t* child = ast_child(r_type); child != NULL;
         child = ast_sibling(child))
       {
-        view_path_t step = { VIEW_STEP_ELEM, child, path, &parts, elem++ };
-        const view_path_t* next = isect ? &inside : (tuple ? &step : path);
-
-        if(!append_adapted(type, view_down(l_type, child, next, stored,
-          visited, opt)))
+        if(!append_adapted(type, view_down(l_type, child,
+          (isect || tuple) ? &inside : path, stored, visited, opt)))
         {
           type = NULL;
           break;
         }
+
+        inside.elem++;
       }
 
       if(opt != NULL)
@@ -4753,8 +5124,11 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
       if(type_visit_contains_alias(visited, r_type))
         return ast_dup(r_type);
 
+      // This evaluates the viewpoints in the body.
+      // typealias_unfold_defer_arrows would leave them for `l_type` to adapt
+      // first.
       unfold_scope_begin();
-      ast_t* unfolded = typealias_unfold_defer_arrows(r_type);
+      ast_t* unfolded = typealias_unfold(r_type);
       type_visit_t next = { r_type, visited };
       ast_t* result = (unfolded != NULL) ?
         view_down(l_type, unfolded, path, stored, &next, opt) : NULL;
@@ -4768,44 +5142,6 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
     }
 
     case TK_ARROW:
-    {
-      AST_GET_CHILDREN(r_type, inner_left, inner_right);
-
-      // An inner arrow with a whole-type `!` or `^` stays nested: adapting its
-      // leaf through `l_type` would apply the step to the leaf.
-      if(arrow_mods_empty(r_type))
-      {
-        view_path_t next = { VIEW_STEP_ARROW, r_type, path, NULL, 0 };
-        ast_t* leaf = view_ctx_leaf(ast_arrow_view_ctx(r_type), inner_right);
-
-        if(leaf == inner_right)
-          return view_down(l_type, inner_right, &next, stored, visited, opt);
-
-        bool found = false;
-        ast_t* result = view_down_old(l_type, inner_right, leaf, &next, stored,
-          visited, &found, opt);
-
-        if(found)
-          return result;
-      }
-
-      ast_t* reduced = viewpoint_rebuild_arrow(r_type, inner_left,
-        inner_right, opt);
-
-      if(reduced == NULL)
-        return NULL;
-
-      ast_t* result = (ast_id(reduced) == TK_ARROW) ?
-        view_from_leaf(l_type, reduced, path, stored, opt) :
-        view_down(l_type, reduced, path, stored, visited, opt);
-
-      if((result != NULL) && (ast_parent(result) == NULL))
-        ast_set_scope(result, ast_scope_parent(r_type));
-
-      ast_free_unattached(reduced);
-      return result;
-    }
-
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
       return view_from_leaf(l_type, r_type, path, stored, opt);
@@ -4830,9 +5166,9 @@ static ast_t* viewpoint_type_left(ast_t* l_type, ast_t* r_type, void* env,
 // removes from a reduced arrow: they follow how this unfolds alias references,
 // adapts each member of a union, intersection or tuple, adapts inner arrows
 // (deferring eliminated left origins and adapting the right side), and keeps
-// nominal RHS types whole. For an iso^ or trn^ left side, view_down does these
-// steps. A change to any of them in either function needs the same change
-// there.
+// nominal RHS types whole. For an iso^ or trn^ left side, evaluate_views adapts
+// the inner arrows and view_down does the other steps. A change to one of these
+// functions needs the same change in defer_adapted and defer_arrow_left.
 static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
   ast_t* stored, const type_visit_t* visited, pass_opt_t* opt)
 {
@@ -4846,39 +5182,28 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
   if(viewpoint_left_is_ephemeral_isolated(l_type, NULL, opt))
   {
     ast_t* leaf = view_ctx_leaf(stored, r_type);
-
-    if(leaf == r_type)
-      return view_down(l_type, r_type, NULL, stored, NULL, opt);
-
-    bool found = false;
-    ast_t* result = view_down_old(l_type, r_type, leaf, NULL, stored, NULL,
-      &found, opt);
-
-    if(found)
-      return result;
-
-    // An inner arrow that adapted the leaf has reduced, or the leaf is an
-    // intersection that `r_type` is a member of. The leaf still says how many
-    // values `r_type` was.
-    ast_t* reduced = (ast_id(r_type) == TK_ARROW) ?
-      viewpoint_rebuild_arrow(r_type, ast_child(r_type),
-        ast_childidx(r_type, 1), opt) : ast_dup(r_type);
+    ast_t* reduced = evaluate_views(r_type, opt);
 
     if(reduced == NULL)
       return NULL;
 
-    if((ast_id(leaf) == TK_NOMINAL) || (ast_id(leaf) == TK_TYPEPARAMREF) ||
-      (ast_id(leaf) == TK_ISECTTYPE) || (ast_id(leaf) == TK_ARROW))
+    ast_t* result;
+
+    if((leaf == r_type) || ((ast_id(leaf) != TK_NOMINAL) &&
+      (ast_id(leaf) != TK_TYPEPARAMREF) && (ast_id(leaf) != TK_ISECTTYPE) &&
+      (ast_id(leaf) != TK_ARROW)))
     {
+      // Where the arrow has no leaf of its own, or its leaf has become a tuple,
+      // a union or an alias, each part of `reduced` is a leaf.
+      result = view_down(l_type, reduced, NULL, stored, NULL, opt);
+    } else {
+      // The leaf is an intersection that `r_type` is a member of, or a type
+      // that `r_type` has taken the place of. It still says how many values
+      // `r_type` was.
       ast_t* ctx = view_ctx_create(leaf);
-      view_ctx_add_stored(ctx, stored, NULL, opt);
+      view_ctx_add_stored(ctx, leaf, stored, opt);
       result = view_adapted(l_type, reduced, leaf, ctx, NULL, opt);
       ast_free_unattached(ctx);
-    } else {
-      // The leaf has become a tuple, a union or an alias, and a step on the
-      // inner arrow keeps it from being the leaf of `r_type`. The step was
-      // applied to each part of `reduced`, so each part is a leaf.
-      result = view_down(l_type, reduced, NULL, stored, NULL, opt);
     }
 
     if((result != NULL) && (ast_parent(result) == NULL))
@@ -5815,16 +6140,33 @@ struct viewpoint_case_t
 // non-sendable leaves at every instantiation.
 static bool same_leaf(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  ast_t* a_leaf = counted_form(arrow_leaf(a), opt);
-  ast_t* b_leaf = counted_form(arrow_leaf(b), opt);
+  a = arrow_leaf(a);
+  b = arrow_leaf(b);
+
+  if(leaf_count_is_fixed(a) && leaf_count_is_fixed(b))
+    return count_non_sendable_leaves(a, opt) ==
+      count_non_sendable_leaves(b, opt);
+
+  ast_t* a_leaf = counted_form(a, opt);
+  ast_t* b_leaf = counted_form(b, opt);
   bool same = type_assume_same(a_leaf, b_leaf, true);
   ast_free_unattached(a_leaf);
   ast_free_unattached(b_leaf);
   return same;
 }
 
+// A new context with the siblings of `arrow` and no leaf. It leaves out a
+// sibling that an iftype has narrowed to be always sendable. It has a
+// TK_VIEWFORCED if one is now always non-sendable.
+static ast_t* live_ctx(ast_t* arrow, pass_opt_t* opt)
+{
+  ast_t* ctx = view_ctx_create(arrow);
+  view_ctx_add_stored(ctx, arrow_leaf(arrow), ast_arrow_view_ctx(arrow), opt);
+  return ctx;
+}
+
 // Whether two arrows are known to have the same downgrade at every
-// instantiation. It depends on the leaf and the segments alone.
+// instantiation. It depends on the leaf and the siblings alone.
 static bool same_downgrade(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   ast_t* a_ctx = ast_arrow_view_ctx(a);
@@ -5836,30 +6178,24 @@ static bool same_downgrade(ast_t* a, ast_t* b, pass_opt_t* opt)
   if(ctx_segs_same(a_ctx, b_ctx, same_ctx_type, NULL))
     return true;
 
-  // An iftype can narrow a sibling so that it no longer counts. Copying the
-  // segments leaves out the ones that don't.
-  ast_t* a_live = view_ctx_create(a);
-  ast_t* b_live = view_ctx_create(b);
-  view_ctx_add_stored(a_live, a_ctx, NULL, opt);
-  view_ctx_add_stored(b_live, b_ctx, NULL, opt);
+  ast_t* a_live = live_ctx(a, opt);
+  ast_t* b_live = live_ctx(b, opt);
   bool same = ctx_segs_same(a_live, b_live, same_ctx_type, NULL);
   ast_free_unattached(a_live);
   ast_free_unattached(b_live);
   return same;
 }
 
-// Whether `a` is known to downgrade wherever `b` does: they have the same leaf,
-// and `a` has at least the siblings of `b`. So one element of a pair downgrades
-// wherever its type does by itself.
+// Whether `a` is known to downgrade wherever `b` does: same_leaf is true for
+// them, and `a` has at least the siblings of `b`. So one element of a pair
+// downgrades wherever its type does by itself.
 static bool downgrades_with(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   if(!same_leaf(a, b, opt))
     return false;
 
-  ast_t* a_live = view_ctx_create(a);
-  ast_t* b_live = view_ctx_create(b);
-  view_ctx_add_stored(a_live, ast_arrow_view_ctx(a), NULL, opt);
-  view_ctx_add_stored(b_live, ast_arrow_view_ctx(b), NULL, opt);
+  ast_t* a_live = live_ctx(a, opt);
+  ast_t* b_live = live_ctx(b, opt);
   bool within = ctx_segs_within(b_live, a_live, same_ctx_type, NULL);
   ast_free_unattached(a_live);
   ast_free_unattached(b_live);
@@ -6003,8 +6339,7 @@ static void settle_ctx(ast_t* arrow, pass_opt_t* opt)
   if(stored == NULL)
     return;
 
-  ast_t* ctx = view_ctx_create(stored);
-  view_ctx_add_stored(ctx, stored, NULL, opt);
+  ast_t* ctx = live_ctx(arrow, opt);
   ast_t* leaf = ast_child(stored);
 
   if(ast_id(leaf) != TK_NONE)
@@ -6070,11 +6405,11 @@ static ast_t* settle_dispatch_recv(ast_t* recv, bool* rebuilt, pass_opt_t* opt)
   }
 }
 
-static void force_ctx(ast_t* arrow, pass_opt_t* opt)
+static void force_ctx(ast_t* arrow)
 {
   ast_t* stored = ast_arrow_view_ctx(arrow);
   ast_t* ctx = view_ctx_create(arrow);
-  view_ctx_force(ctx, NULL, opt);
+  view_ctx_force(ctx);
 
   if(stored != NULL)
   {
@@ -6170,7 +6505,7 @@ static ast_t* settle_arrows(ast_t* arrow, bool open, bool* rebuilt,
   ast_t* ctx = ast_arrow_view_ctx(result);
 
   if(force_unsat)
-    force_ctx(result, opt);
+    force_ctx(result);
   else if(varies)
     settle_ctx(result, opt);
   else if((d == VIEWPOINT_DOWNGRADE_NEVER) && (ctx != NULL))
@@ -7374,7 +7709,6 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
 
     if(viewpoint_can_reduce_arrow_in(ast, arrow_in_typeargs))
     {
-      // Recalculate outermost arrow types top-down.
       ast_t* r_type = viewpoint_reduce(ast, ast_child(ast), arrow_in_typeargs,
         opt);
 
@@ -14522,7 +14856,7 @@ void viewpoint_returned_note(errorframe_t* errorf, ast_t* pos,
 // Text in every note of one kind, which has_note looks for.
 static const char* const alias_note_text = "is an alias of a value of type";
 static const char* const siblings_note_text =
-  "is an element of a tuple that also holds";
+  "is an element of a tuple. Another element is non-sendable where";
 
 // Whether the error already has a note with `text`. A check against a union, a
 // type alias or each instantiation of a type parameter checks the parts again,
@@ -14560,9 +14894,11 @@ void viewpoint_siblings_note(errorframe_t* errorf, ast_t* pos, ast_t* arrow,
     for(ast_t* sib = ast_child(ast_childidx(seg, 1)); sib != NULL;
       sib = ast_sibling(sib))
       ast_error_frame(errorf, pos,
-        "%s %s %s. It is val where both are non-sendable",
+        "%s %s %s is. Where %s is non-sendable too, an iso^-> or a trn^-> "
+        "makes it a val",
         ast_print_type(element, opt->strtab), siblings_note_text,
-        ast_print_type(sib, opt->strtab));
+        ast_print_type(sib, opt->strtab),
+        ast_print_type(ast_childidx(element, 1), opt->strtab));
   }
 
   ast_free_unattached(element);

@@ -395,11 +395,11 @@ bool typealias_contains_isect(ast_t* ref);
 /**
  * Like typealias_unfold, but leaves TK_ARROW nodes at the top level and
  * inside unions, tuples, intersections, alias type arguments, and arrow
- * right-hand sides unreduced (when no bare `!`/`^` modifier applies) so an
- * enclosing viewpoint can adapt them top-down. A recursive alias that is the
- * type argument of an alias in a union or intersection can be unfolded too.
- * With `type Id[X] is X` and a recursive alias `Tree`, that happens for
- * `Id[Tree]`. May only be called after PASS_TYPEALIAS_RECURSION has run.
+ * right-hand sides unreduced (when no bare `!`/`^` modifier applies).
+ * typealias_unfold evaluates those. A recursive alias that is the type argument
+ * of an alias in a union or intersection can be unfolded too. With
+ * `type Id[X] is X` and a recursive alias `Tree`, that happens for `Id[Tree]`.
+ * May only be called after PASS_TYPEALIAS_RECURSION has run.
  * Returns a newly allocated AST node that the caller must free with
  * ast_free_unattached, or NULL if reification fails.
  */

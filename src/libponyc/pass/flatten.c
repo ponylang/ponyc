@@ -2801,13 +2801,14 @@ static void defer_arrows_in_type(pass_opt_t* opt, ast_t* type,
 }
 
 // Record what viewpoint_type removes from the tree when it adapts `type`.
-// This follows viewpoint_type_impl and view_down (type/viewpoint.c): it unfolds
-// an alias reference that isn't inside a nominal type, adapts each member of a
-// union, intersection or tuple, adapts inner arrows (deferring a removed left
-// side and adapting the right side), and keeps a nominal type whole. A
-// type argument of an unfolded alias stays in the result where the alias body
-// puts it unmodified in a nominal type and not on the left side of `->` (though
-// deferred arrows inside it still reduce on substitution).
+// This follows viewpoint_type_impl, evaluate_views and view_down
+// (type/viewpoint.c): it unfolds an alias reference that isn't inside a nominal
+// type, adapts each member of a union, intersection or tuple, adapts inner
+// arrows (deferring a removed left side and adapting the right side), and keeps
+// a nominal type whole. A type argument of an unfolded alias stays in the
+// result where the alias body puts it unmodified in a nominal type and not on
+// the left side of `->` (though deferred arrows inside it still reduce on
+// substitution).
 static void defer_adapted(pass_opt_t* opt, ast_t* type,
   bool viewed_isects_deferred, bool in_unfolded_alias)
 {
@@ -3128,16 +3129,14 @@ static bool defer_after_nominal_args(ast_t* arrow)
 
 // Whether this arrow must stay unreduced until an enclosing arrow, type alias,
 // or interface of a lambda type is processed. Keeping it unreduced preserves
-// four invariants:
+// three invariants:
 // 1. Deferral covers every position typealias.c's apply_cap_to_type descends
 //    into. A capability set on an alias reference applies under the viewpoint,
 //    so the viewpoint must still be there.
-// 2. An enclosing viewpoint adapts inner viewpoints top-down before an inner
-//    non-ephemeral `iso->` compacts non-sendable tuple elements into `iso`.
-// 3. An alias body's arrows are reduced only after type arguments are
+// 2. An alias body's arrows are reduced only after type arguments are
 //    substituted, so bare-type and intersection checks apply to the
 //    instantiated arguments rather than the alias's own type parameters.
-// 4. Unfolding an alias that applies a viewpoint, capability, or modifier to a
+// 3. Unfolding an alias that applies a viewpoint, capability, or modifier to a
 //    type argument applies that change before inner arrows are reduced and
 //    intersection-checked.
 static bool in_enclosing_arrow_or_alias(ast_t* arrow)
@@ -3913,8 +3912,8 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
     return AST_ERROR;
 
   // Keep arrows inside an enclosing arrow's RHS or a type alias until the
-  // outermost arrow adapts them top-down or alias unfolding reduces them. Keep
-  // an arrow in a constraint, so that later checks of the constraint find it.
+  // outermost arrow is reduced or alias unfolding reduces them. Keep an arrow
+  // in a constraint, so that later checks of the constraint find it.
   if(in_enclosing_arrow_or_alias(*astp) || in_constraint)
     return AST_OK;
 

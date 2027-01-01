@@ -6554,8 +6554,8 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
 
   if(ast_id(ast) == TK_ARROW)
   {
-    // Defer inner TK_ARROW reductions on the right side so the outermost
-    // arrow adapts them top-down.
+    // Defer inner TK_ARROW reductions on the right side. The outermost arrow
+    // evaluates them before it adapts them.
     ast_t* left = child;
     ast_t* right = ast_sibling(left);
     ast_t* alias = (ast_id(left) == TK_TYPEALIASREF) ? ast_dup(left) : NULL;

@@ -4621,7 +4621,20 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     ast_t* vt_tarr = viewpoint_type(type_of("he"), tup_arr, &opt);
     ASSERT_NE((void*)NULL, vt_tarr);
     ASSERT_EQ(TK_TUPLETYPE, ast_id(vt_tarr));
-    // Each element can be trn^ or val, so whether the pair downgrades varies.
+    // Each element can be trn^ or val, but both are the same one. Two trn^
+    // downgrade, so either way each gives a val.
+    ASSERT_EQ(TK_ARROW, ast_id(ast_child(vt_tarr)));
+    ASSERT_EQ(TK_VAL, ast_id(ast_child(ast_child(vt_tarr))));
+    ast_free_unattached(vt_tarr);
+    ast_free_unattached(tup_arr);
+
+    // Beside another type parameter, whether the trn^ downgrades varies.
+    tup_arr = ast_from(trn_arr, TK_TUPLETYPE);
+    ast_append(tup_arr, ast_dup(trn_arr));
+    ast_append(tup_arr, ast_dup(type_of("u")));
+    vt_tarr = viewpoint_type(type_of("he"), tup_arr, &opt);
+    ASSERT_NE((void*)NULL, vt_tarr);
+    ASSERT_EQ(TK_TUPLETYPE, ast_id(vt_tarr));
     ASSERT_EQ(TK_ARROW, ast_id(ast_child(vt_tarr)));
     ASSERT_EQ(VIEWPOINT_DOWNGRADE_VARIES,
       viewpoint_arrow_downgrade(ast_child(vt_tarr), &opt));
