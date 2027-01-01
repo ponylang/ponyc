@@ -4259,6 +4259,670 @@ TEST_F(CodegenOptimisationTest, StoreAfterPartialConstructorHasNoCheck)
   EXPECT_EQ(0u, count_store_checks(*run));
 }
 
+namespace
+{
+  struct TaggedNumberCase
+  {
+    const char* name;
+    // The body of a function that takes the new object %p. %n is an argument.
+    const char* body;
+  };
+
+  std::string tagged_number_ir(const TaggedNumberCase& test_case,
+    const char* layout)
+  {
+    return std::string("target datalayout = \"") + layout + "\"\n"
+      "@global = external global i8\n"
+      "declare ptr @pony_ctx()\n"
+      "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+      "declare void @sink(i64)\n"
+      "declare i1 @is_null_elsewhere(ptr captures(address_is_null))"
+      " memory(none)\n"
+      "define i1 @is_null(ptr captures(address_is_null) %p)"
+      " noinline memory(none) {\n"
+      "  %r = icmp eq ptr %p, null\n"
+      "  ret i1 %r\n"
+      "}\n"
+      "define i64 @number_or_field(ptr %k) noinline {\n"
+      "  %tagged = icmp slt ptr %k, null\n"
+      "  br i1 %tagged, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %k to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  %v = load i64, ptr %k\n"
+      "  ret i64 %v\n"
+      "}\n"
+      "define i64 @number_if_object(ptr %k) noinline {\n"
+      "  %tagged = icmp slt ptr %k, null\n"
+      "  br i1 %tagged, label %number, label %object\n"
+      "number:\n"
+      "  ret i64 0\n"
+      "object:\n"
+      "  %i = ptrtoint ptr %k to i64\n"
+      "  ret i64 %i\n"
+      "}\n"
+      "define i64 @frozen_number(ptr %k) noinline {\n"
+      "  %q = freeze ptr %k\n"
+      "  %tagged = icmp slt ptr %q, null\n"
+      "  %i = ptrtoint ptr %q to i64\n"
+      "  %s = select i1 %tagged, i64 %i, i64 7\n"
+      "  ret i64 %s\n"
+      "}\n"
+      "define i64 @frozen_address(ptr %k) noinline {\n"
+      "  %q = freeze ptr %k\n"
+      "  %i = ptrtoint ptr %q to i64\n"
+      "  ret i64 %i\n"
+      "}\n"
+      "define i1 @tuple_is_global({ ptr, i64 } %t) noinline {\n"
+      "  %k = extractvalue { ptr, i64 } %t, 0\n"
+      "  %r = icmp eq ptr %k, @global\n"
+      "  ret i1 %r\n"
+      "}\n"
+      "define i1 @tuple_is_tagged({ ptr, i64 } %t) noinline {\n"
+      "  %k = extractvalue { ptr, i64 } %t, 0\n"
+      "  %r = icmp slt ptr %k, null\n"
+      "  ret i1 %r\n"
+      "}\n"
+      "define i64 @f(i64 %n, ptr %other) {\n"
+      "entry:\n"
+      "  %c = call ptr @pony_ctx()\n"
+      "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n" +
+      test_case.body + "}\n";
+  }
+
+  const char* const layout_64 = "e-p:64:64-i64:64";
+  const char* const layout_32 = "e-p:32:32-i64:64";
+}
+
+class HeapToStackTaggedNumberTest : public CodegenOptimisationTest
+{
+protected:
+  static size_t allocs_left(const TaggedNumberCase& test_case,
+    const char* layout)
+  {
+    llvm::LLVMContext context;
+    llvm::SMDiagnostic err;
+    auto module = llvm::parseAssemblyString(
+      tagged_number_ir(test_case, layout), err, context);
+
+    if(module == nullptr)
+    {
+      ADD_FAILURE() << test_case.name << ": " << err.getMessage().str();
+      return (size_t)-1;
+    }
+
+    run_heap_to_stack_on(*module);
+    return count_alloc_calls(*module->getFunction("f"));
+  }
+};
+
+// A match of an object against a number tests the tag bit of the pointer and
+// reads the number only if the bit is set. An object's address never has the
+// bit set, so neither keeps the object on the heap.
+TEST_F(HeapToStackTaggedNumberTest, MovesObject)
+{
+  const TaggedNumberCase cases[] =
+  {
+    {"field_tag_test",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %r = icmp slt ptr %q, null\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"field_of_field_tag_test",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %q2 = getelementptr inbounds i8, ptr %q, i64 8\n"
+      "  %r = icmp slt ptr %q2, null\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"field_null_test_in_call",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %r = call i1 @is_null(ptr %q)\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"field_null_test_elsewhere",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %r = call i1 @is_null_elsewhere(ptr %q)\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"number_behind_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"field_number_behind_test_of_an_equal_address",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %q2 = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %r = icmp slt ptr %q, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %q2 to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"number_used_after_join",
+      "  %r = icmp slt ptr %p, null\n"
+      "  br i1 %r, label %number, label %join\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %s = phi i64 [ %i, %number ], [ 7, %entry ]\n"
+      "  ret i64 %s\n"},
+    {"number_two_blocks_behind_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %big = icmp sgt i64 %n, 10\n"
+      "  br i1 %big, label %read, label %object\n"
+      "read:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"number_selected_by_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %low = and i64 %i, 4294967295\n"
+      "  %sum = add i64 %low, %n\n"
+      "  %s = select i1 %r, i64 %sum, i64 7\n"
+      "  ret i64 %s\n"},
+    {"number_in_callee",
+      "  %s = call i64 @number_or_field(ptr %p)\n"
+      "  ret i64 %s\n"},
+    {"field_number_in_callee",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %s = call i64 @number_or_field(ptr %q)\n"
+      "  ret i64 %s\n"},
+    {"object_or_number",
+      "  %c0 = icmp sgt i64 %n, 10\n"
+      "  br i1 %c0, label %use_object, label %join\n"
+      "use_object:\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %k = phi ptr [ %p, %use_object ], [ %other, %entry ]\n"
+      "  %r = icmp slt ptr %k, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %k to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"field_tag_test_through_slot",
+      "  %slot = alloca ptr\n"
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  store ptr %q, ptr %slot\n"
+      "  %k = load ptr, ptr %slot\n"
+      "  %r = icmp slt ptr %k, null\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"field_tag_test_through_tuple",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %t = insertvalue { ptr, i64 } undef, ptr %q, 0\n"
+      "  %r = call i1 @tuple_is_tagged({ ptr, i64 } %t)\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"number_four_blocks_behind_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %big = icmp sgt i64 %n, 10\n"
+      "  br i1 %r, label %b1, label %object\n"
+      "b1:\n"
+      "  br i1 %big, label %b2, label %object\n"
+      "b2:\n"
+      "  br i1 %big, label %b3, label %object\n"
+      "b3:\n"
+      "  br i1 %big, label %b4, label %object\n"
+      "b4:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"number_read_before_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"number_compared_then_selected",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %c0 = icmp ugt i64 %i, 5\n"
+      "  %a = select i1 %c0, i64 1, i64 2\n"
+      "  %s = select i1 %r, i64 %a, i64 7\n"
+      "  ret i64 %s\n"},
+    {"number_compared_and_tested",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %c0 = icmp eq i64 %i, 5\n"
+      "  %b = and i1 %r, %c0\n"
+      "  %s = select i1 %b, i64 1, i64 7\n"
+      "  ret i64 %s\n"},
+    {"number_clamped",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %m = call i64 @llvm.umax.i64(i64 %i, i64 9)\n"
+      "  %s = select i1 %r, i64 %m, i64 7\n"
+      "  ret i64 %s\n"},
+    {"frozen_in_callee",
+      "  %s = call i64 @frozen_number(ptr %p)\n"
+      "  ret i64 %s\n"},
+    {"frozen_object",
+      "  %q = freeze ptr %p\n"
+      "  %r = icmp slt ptr %q, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %q to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  %v = load i64, ptr %q\n"
+      "  ret i64 %v\n"}
+  };
+
+  for(const TaggedNumberCase& test_case : cases)
+    EXPECT_EQ((size_t)0, allocs_left(test_case, layout_64)) << test_case.name;
+}
+
+// Each of these is close to a case above, but its result can depend on where
+// the object is.
+TEST_F(HeapToStackTaggedNumberTest, KeepsObjectWhoseAddressMatters)
+{
+  const TaggedNumberCase cases[] =
+  {
+    {"any_offset_tag_test",
+      "  %q = getelementptr i8, ptr %p, i64 %n\n"
+      "  %r = icmp slt ptr %q, null\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"field_of_any_offset_tag_test",
+      "  %q = getelementptr i8, ptr %p, i64 %n\n"
+      "  %q2 = getelementptr inbounds i8, ptr %q, i64 8\n"
+      "  %r = icmp slt ptr %q2, null\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"any_offset_of_field_null_test_in_call",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+      "  %q2 = getelementptr i8, ptr %q, i64 %n\n"
+      "  %r = call i1 @is_null(ptr %q2)\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"any_offset_null_test_elsewhere",
+      "  %q = getelementptr i8, ptr %p, i64 %n\n"
+      "  %r = call i1 @is_null_elsewhere(ptr %q)\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"any_offset_number_behind_its_own_test",
+      "  %q = getelementptr i8, ptr %p, i64 %n\n"
+      "  %r = icmp slt ptr %q, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %q to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"field_equals_global",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 32\n"
+      "  %r = icmp eq ptr %q, @global\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"number_if_not_tagged",
+      "  %r = icmp slt ptr %p, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  ret i64 0\n"
+      "object:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"},
+    {"number_on_both_sides",
+      "  %r = icmp slt ptr %p, null\n"
+      "  br i1 %r, label %both, label %both\n"
+      "both:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"},
+    {"number_after_join",
+      "  %r = icmp slt ptr %p, null\n"
+      "  br i1 %r, label %number, label %join\n"
+      "number:\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"},
+    {"number_behind_test_of_another_pointer",
+      "  %r = icmp slt ptr %other, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"number_behind_null_test",
+      "  %r = icmp ne ptr %p, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"number_selected_if_not_tagged",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %s = select i1 %r, i64 7, i64 %i\n"
+      "  ret i64 %s\n"},
+    {"number_selected_by_another_pointer",
+      "  %r = icmp slt ptr %other, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %s = select i1 %r, i64 %i, i64 7\n"
+      "  ret i64 %s\n"},
+    {"number_selected_and_passed",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %low = and i64 %i, 4294967295\n"
+      "  call void @sink(i64 %low)\n"
+      "  %s = select i1 %r, i64 %low, i64 7\n"
+      "  ret i64 %s\n"},
+    {"number_in_callee_if_not_tagged",
+      "  %s = call i64 @number_if_object(ptr %p)\n"
+      "  ret i64 %s\n"},
+    {"object_or_number_if_not_tagged",
+      "  %c0 = icmp sgt i64 %n, 10\n"
+      "  br i1 %c0, label %use_object, label %join\n"
+      "use_object:\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %k = phi ptr [ %p, %use_object ], [ %other, %entry ]\n"
+      "  %r = icmp slt ptr %k, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  ret i64 0\n"
+      "object:\n"
+      "  %i = ptrtoint ptr %k to i64\n"
+      "  ret i64 %i\n"},
+    {"number_behind_test_of_the_last_iteration",
+      "  br label %loop\n"
+      "loop:\n"
+      "  %last = phi ptr [ %other, %entry ], [ %new, %loop_end ]\n"
+      "  %r = icmp slt ptr %last, null\n"
+      "  %new = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+      "  br i1 %r, label %number, label %loop_end\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %new to i64\n"
+      "  ret i64 %i\n"
+      "loop_end:\n"
+      "  %c0 = icmp sgt i64 %n, 10\n"
+      "  br i1 %c0, label %loop, label %done\n"
+      "done:\n"
+      "  ret i64 0\n"},
+    {"field_equals_global_through_slot",
+      "  %slot = alloca ptr\n"
+      "  %q = getelementptr inbounds i8, ptr %p, i64 32\n"
+      "  store ptr %q, ptr %slot\n"
+      "  %k = load ptr, ptr %slot\n"
+      "  %r = icmp eq ptr %k, @global\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"field_equals_global_through_tuple",
+      "  %q = getelementptr inbounds i8, ptr %p, i64 32\n"
+      "  %t = insertvalue { ptr, i64 } undef, ptr %q, 0\n"
+      "  %r = call i1 @tuple_is_global({ ptr, i64 } %t)\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"any_offset_tag_test_through_slot",
+      "  %slot = alloca ptr\n"
+      "  %q = getelementptr i8, ptr %p, i64 %n\n"
+      "  store ptr %q, ptr %slot\n"
+      "  %k = load ptr, ptr %slot\n"
+      "  %r = icmp slt ptr %k, null\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"any_offset_tag_test_through_tuple",
+      "  %q = getelementptr i8, ptr %p, i64 %n\n"
+      "  %t = insertvalue { ptr, i64 } undef, ptr %q, 0\n"
+      "  %r = call i1 @tuple_is_tagged({ ptr, i64 } %t)\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"number_turned_back_into_a_pointer",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %q = inttoptr i64 %i to ptr\n"
+      "  %v = load i64, ptr %q\n"
+      "  %s = select i1 %r, i64 %i, i64 %v\n"
+      "  ret i64 %s\n"},
+    {"number_divides",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %low = and i64 %i, 4096\n"
+      "  %d = udiv i64 1, %low\n"
+      "  %s = select i1 %r, i64 %d, i64 7\n"
+      "  ret i64 %s\n"},
+    {"number_read_before_test_of_object",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  ret i64 0\n"
+      "object:\n"
+      "  ret i64 %i\n"},
+    {"number_read_before_test_and_used_twice",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 %i\n"},
+    {"number_compared_or_tested",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %c0 = icmp eq i64 %i, 5\n"
+      "  %b = or i1 %r, %c0\n"
+      "  %s = select i1 %b, i64 1, i64 7\n"
+      "  ret i64 %s\n"},
+    {"number_compared_and_other",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %c0 = icmp eq i64 %i, 5\n"
+      "  %c1 = icmp eq i64 %n, 5\n"
+      "  %b = and i1 %c1, %c0\n"
+      "  %s = select i1 %b, i64 1, i64 7\n"
+      "  ret i64 %s\n"},
+    {"number_compared_in_branch",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %c0 = icmp eq i64 %i, 5\n"
+      "  br i1 %c0, label %five, label %other_number\n"
+      "five:\n"
+      "  ret i64 1\n"
+      "other_number:\n"
+      "  ret i64 0\n"},
+    {"number_clamped_and_returned",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %m = call i64 @llvm.umax.i64(i64 %i, i64 9)\n"
+      "  ret i64 %m\n"},
+    {"number_joined_from_object",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  br label %join\n"
+      "object:\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %s = phi i64 [ 7, %number ], [ %i, %object ]\n"
+      "  ret i64 %s\n"},
+    {"frozen_in_callee_and_returned",
+      "  %s = call i64 @frozen_address(ptr %p)\n"
+      "  ret i64 %s\n"},
+    {"frozen_object_returned",
+      "  %q = freeze ptr %p\n"
+      "  %i = ptrtoint ptr %q to i64\n"
+      "  ret i64 %i\n"}
+  };
+
+  for(const TaggedNumberCase& test_case : cases)
+    EXPECT_EQ((size_t)1, allocs_left(test_case, layout_64)) << test_case.name;
+}
+
+// The result of each of these doesn't depend on where the object is, but the
+// search for the tag test doesn't find it.
+TEST_F(HeapToStackTaggedNumberTest, KeepsObjectIfTestIsNotFound)
+{
+  const TaggedNumberCase cases[] =
+  {
+    {"number_five_blocks_behind_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %big = icmp sgt i64 %n, 10\n"
+      "  br i1 %r, label %b1, label %object\n"
+      "b1:\n"
+      "  br i1 %big, label %b2, label %object\n"
+      "b2:\n"
+      "  br i1 %big, label %b3, label %object\n"
+      "b3:\n"
+      "  br i1 %big, label %b4, label %object\n"
+      "b4:\n"
+      "  br i1 %big, label %b5, label %object\n"
+      "b5:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"any_offset_number_behind_test",
+      "  %q = getelementptr i8, ptr %p, i64 %n\n"
+      "  %r = icmp slt ptr %p, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %q to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"number_joined",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  br label %join\n"
+      "object:\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %s = phi i64 [ %i, %number ], [ 7, %object ]\n"
+      "  ret i64 %s\n"},
+    {"number_selected_by_inverted_test",
+      "  %r = icmp sge ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %s = select i1 %r, i64 7, i64 %i\n"
+      "  ret i64 %s\n"},
+    {"number_selected_by_combined_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %c0 = icmp sgt i64 %n, 10\n"
+      "  %b = and i1 %r, %c0\n"
+      "  %s = select i1 %b, i64 %i, i64 7\n"
+      "  ret i64 %s\n"}
+  };
+
+  for(const TaggedNumberCase& test_case : cases)
+    EXPECT_EQ((size_t)1, allocs_left(test_case, layout_64)) << test_case.name;
+}
+
+// The search for the tag test that a read depends on stops after 16 uses of the
+// number.
+TEST_F(HeapToStackTaggedNumberTest, LimitsUsesOfNumber)
+{
+  for(int uses = 16; uses <= 17; uses++)
+  {
+    std::string body =
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i0 = ptrtoint ptr %p to i64\n";
+
+    // The select is the last use.
+    for(int i = 1; i < uses; i++)
+      body += "  %i" + std::to_string(i) + " = add i64 %i" +
+        std::to_string(i - 1) + ", %n\n";
+
+    body += "  %s = select i1 %r, i64 %i" + std::to_string(uses - 1) +
+      ", i64 7\n"
+      "  ret i64 %s\n";
+
+    TaggedNumberCase test_case = {"uses", body.c_str()};
+    EXPECT_EQ((size_t)(uses - 16), allocs_left(test_case, layout_64)) << uses;
+  }
+}
+
+// A 32-bit target has no tagged numbers, and an address there can have the top
+// bit set. In the cases that read a number, the tag test alone also keeps the
+// object on the heap.
+TEST_F(HeapToStackTaggedNumberTest, KeepsObjectOn32Bit)
+{
+  const TaggedNumberCase cases[] =
+  {
+    {"field_tag_test",
+      "  %q = getelementptr inbounds i8, ptr %p, i32 8\n"
+      "  %r = icmp slt ptr %q, null\n"
+      "  %z = zext i1 %r to i64\n"
+      "  ret i64 %z\n"},
+    {"number_behind_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  br i1 %r, label %number, label %object\n"
+      "number:\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  ret i64 %i\n"
+      "object:\n"
+      "  ret i64 0\n"},
+    {"number_selected_by_test",
+      "  %r = icmp slt ptr %p, null\n"
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  %s = select i1 %r, i64 %i, i64 7\n"
+      "  ret i64 %s\n"}
+  };
+
+  for(const TaggedNumberCase& test_case : cases)
+    EXPECT_EQ((size_t)1, allocs_left(test_case, layout_32)) << test_case.name;
+}
+
+// pony_alloc returns null for size 0, and a stack address is never null.
+TEST_F(HeapToStackTaggedNumberTest, KeepsEmptyAllocation)
+{
+  const char* ir =
+    "target datalayout = \"e-p:64:64-i64:64\"\n"
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc(ptr, i64)\n"
+    "define i1 @empty() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc(ptr %c, i64 0)\n"
+    "  %r = icmp eq ptr %p, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @one_byte() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc(ptr %c, i64 1)\n"
+    "  %r = icmp eq ptr %p, null\n"
+    "  ret i1 %r\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  auto stack_objects = [&](const char* name)
+  {
+    return llvm::count_if(module->getFunction(name)->getEntryBlock(),
+      [](llvm::Instruction& inst)
+      {
+        return llvm::isa<llvm::AllocaInst>(inst);
+      });
+  };
+
+  EXPECT_EQ(0, stack_objects("empty"));
+  EXPECT_EQ(1, stack_objects("one_byte"));
+}
+
 // HeapToStack keeps an object on the heap when a call to
 // ponyint_gc_native_store takes its address, whatever attributes that
 // function has. @g is the control: the same attributes on another function

@@ -2120,10 +2120,11 @@ void ponyint_unregister_thread()
   ponyint_pool_thread_cleanup();
 }
 
-// This body must keep a use of `address` as an integer. After inlining, that
-// use is what stops HeapToStack (default case of canStackAlloc in
-// libponylto/heap_to_stack.cc) from moving an object with a checked store to
-// the stack, where the store would set gc_native_alias.
+// This body must keep a use of `address` as an integer, and not only for an
+// address with the tag bit set. After inlining, that use is what stops
+// HeapToStack (readsOnlyTaggedNumber in libponylto/heap_to_stack.cc) from
+// moving an object with a checked store to the stack, where the store would set
+// gc_native_alias.
 PONY_API void ponyint_gc_native_store(void* address)
 {
   if(this_scheduler == NULL)

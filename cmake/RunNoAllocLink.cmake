@@ -226,10 +226,14 @@ string(CONCAT _output_accepted-known-receiver
     "tagged_object 19\ntagged_number 212\ntwo_step 12\nhelper_two_step 13\n"
     "noalloc_two_step 21\nmatch_union 11\nmatch_local 11\n"
     "read 33\nread_some 12\nsum 1794\n")
-# accepted-match and accepted-two-step are separate programs because other calls
-# of \noalloc\ methods in the same program change which calls ThinLTO keeps.
+# accepted-match, accepted-number-match and accepted-two-step are separate
+# programs because other calls of \noalloc\ methods in the same program change
+# which calls ThinLTO keeps.
 set(_output_accepted-match
     "global 11\nnew_object 13\nlast_case 23\nembedded 33\nsum 20\n")
+string(CONCAT _output_accepted-number-match
+    "whole 23\nembedded 24\nselected 7\nin_tuple 10\nrecursive 2127\n"
+    "compared 2\nflag 7\nfloat 7\nidentity 2\nnumbers 9 9 10 45 1 1 9 1\n")
 set(_output_accepted-two-step "step 11\nnoalloc_step 12\nsum 1795\n")
 
 # A debug build doesn't put objects on the stack.
@@ -273,7 +277,7 @@ foreach(mode full thin)
 endforeach()
 
 foreach(program accepted accepted-known-receiver accepted-match
-    accepted-two-step)
+    accepted-number-match accepted-two-step)
     foreach(mode full thin debug)
         compile(${program} ${mode})
         if(NOT rc EQUAL 0)
