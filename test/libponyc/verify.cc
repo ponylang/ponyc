@@ -12518,7 +12518,6 @@ TEST_F(VerifyTest, MethodGroupGuardsOnDiamondAliasesDontShadow)
 
 TEST_F(VerifyTest, MethodGroupGuardShadowsItsOwnOpenAliasMember)
 {
-  // N[P] can't be unfolded, because that loses the capability of P.
   const char* src =
     "trait val A\n"
     "type N[X: Any #any] is Array[X!] val\n"
@@ -12553,7 +12552,7 @@ TEST_F(VerifyTest, MethodGroupGuardsOnLambdaParamOfOneSideDontShadow)
 
 TEST_F(VerifyTest, MethodGroupGuardOnEmptyInterfaceShadowsOpenAlias)
 {
-  // N[P] can't be unfolded, and every type that it can name is an E.
+  // Every type that N[P] can name is an E.
   const char* src =
     "interface val E\n"
     "type N[X: Any #any] is Array[X!] val\n"

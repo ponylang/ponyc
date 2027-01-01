@@ -546,8 +546,23 @@ static bool clause_can_bound(ast_t* sub)
   return is_plain_typeparamref(sub);
 }
 
-guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
-  pass_opt_t* opt)
+// Whether `current`, the constraint of the type parameter `root` so far, says
+// nothing more about a type argument that is within `sup`. True only for an
+// interface with no methods, such as Any #any: with no methods to compare,
+// `sup` can name a type parameter here, unlike in isect_of_bounds. If `sup`
+// leads to `root`, `root` needs `current` too.
+static bool current_adds_nothing(guard_bounds_t* bounds, ast_t* root,
+  ast_t* current, ast_t* sup, pass_opt_t* opt)
+{
+  return is_top_type(current, true, opt) &&
+    !bounds_lead_to(bounds, root, sup) &&
+    is_subtype_constraint(sup, current, NULL, opt);
+}
+
+// As guard_bounds_make. With `leave_out`, a constraint leaves out the one
+// before it if that adds nothing.
+static guard_bounds_t* bounds_make(ast_t** subs, ast_t** sups, size_t count,
+  bool leave_out, pass_opt_t* opt)
 {
   guard_bounds_t* bounds = POOL_ALLOC(guard_bounds_t);
   bounds->omits_clause = false;
@@ -583,8 +598,9 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       // A type parameter with no constraint has itself as its constraint.
       bool self = (ast_id(current) == TK_TYPEPARAMREF) &&
         (typeparam_root((ast_t*)ast_data(current)) == root);
-      ast_t* constraint = self ? ast_dup(sup) :
-        isect_of_bounds(current, sup, opt);
+      ast_t* constraint = (self || (leave_out &&
+        current_adds_nothing(bounds, root, current, sup, opt))) ?
+        ast_dup(sup) : isect_of_bounds(current, sup, opt);
 
       ast_setflag_tree(constraint, AST_FLAG_SYNTHESIZED);
 
@@ -621,6 +637,12 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
   }
 
   return bounds;
+}
+
+guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
+  pass_opt_t* opt)
+{
+  return bounds_make(subs, sups, count, false, opt);
 }
 
 bool guard_bounds_omits_clause(guard_bounds_t* bounds)
@@ -5450,8 +5472,6 @@ typedef struct guard_parts_t
 // The most parts that one guard splits into.
 #define GUARD_PARTS_LIMIT 256
 
-static bool subj_open_alias_can_unfold(ast_t* alias);
-
 // Split `l <: r` into clauses that must all hold: a union on the left gives a
 // clause for each member, an intersection on the right likewise, two tuples
 // with the same number of elements give a clause for each element, and a
@@ -5459,9 +5479,9 @@ static bool subj_open_alias_can_unfold(ast_t* alias);
 // each element. So `(M, N) <: (U8, U16)` is `M <: U8 and N <: U16`. A union on
 // the right isn't split: one member is enough there. A clause under a
 // viewpoint, and a type parameter that stands for a tuple, aren't split either:
-// such a clause is evaluated whole. An alias that can be unfolded is split like
-// the type that it names, with a `!` or a `^` on it put onto each member. Takes
-// ownership of `l` and `r`.
+// such a clause is evaluated whole. An alias is split like the type that it
+// names, with a `!` or a `^` on it put onto each member. Takes ownership of `l`
+// and `r`.
 static void guard_split_clause(ast_t* l, ast_t* r, guard_parts_t* parts,
   pass_opt_t* opt)
 {
@@ -5478,8 +5498,7 @@ static void guard_split_clause(ast_t* l, ast_t* r, guard_parts_t* parts,
 
       // A recursive alias names itself only inside a named type's type
       // arguments, which aren't split, so this ends.
-      if((ast_id(alias) != TK_TYPEALIASREF) ||
-        !subj_open_alias_can_unfold(alias))
+      if(ast_id(alias) != TK_TYPEALIASREF)
         continue;
 
       ast_t* unfolded = typealias_unfold(alias);
@@ -6469,235 +6488,6 @@ static bool typeparamref_same_modifiers(ast_t* a, ast_t* b)
   bool same = (type_eph(a) == type_eph(b)) ||
     (!cap_tracks_eph(type_cap(a)) && !cap_tracks_eph(type_cap(b)));
   return same && cap_series_equal(a, b);
-}
-
-static bool subj_open_alias_mentions_open_param(ast_t* node, ast_t* typeparams,
-  ast_t* typeargs)
-{
-  if(node == NULL)
-    return false;
-
-  if(ast_id(node) == TK_TYPEPARAMREF)
-  {
-    ast_t* root = typeparam_root((ast_t*)ast_data(node));
-    int idx = typeparam_root_index(typeparams, root);
-
-    if(idx >= 0)
-    {
-      ast_t* arg = ast_childidx(typeargs, (size_t)idx);
-      return (arg != NULL) && type_mentions_typeparam(arg);
-    }
-
-    return false;
-  }
-
-  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
-  {
-    if(subj_open_alias_mentions_open_param(child, typeparams, typeargs))
-      return true;
-  }
-
-  return false;
-}
-
-// `can_unfold` has the references that this search has found with
-// `in_eager_reify` and that can be unfolded. Any other result ends the search.
-static bool subj_open_alias_can_unfold_visited(ast_t* alias,
-  bool in_eager_reify, const alias_visit_t* visited, alias_memo_t** can_unfold);
-
-// The aliases around `reified`, which was reified from `node`, a reference in
-// the body of the last alias in `visited`. A reference to a renaming alias
-// becomes its type argument, which can come from outside of these aliases. If
-// it's from the body, the search looks at it as a type argument too.
-static const alias_visit_t* subj_visited_of(ast_t* node, ast_t* reified,
-  const alias_visit_t* visited)
-{
-  return (ast_data(reified) == ast_data(node)) ? visited : NULL;
-}
-
-static bool subj_type_has_blocked_alias(ast_t* node,
-  const alias_visit_t* visited, alias_memo_t** can_unfold)
-{
-  if(node == NULL)
-    return false;
-
-  if(ast_id(node) == TK_NOMINAL)
-    return false;
-
-  if(ast_id(node) == TK_TYPEALIASREF)
-    return !subj_open_alias_can_unfold_visited(node, true, visited, can_unfold);
-
-  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
-  {
-    if(subj_type_has_blocked_alias(child, visited, can_unfold))
-      return true;
-  }
-
-  return false;
-}
-
-// Whether `node`, from the body of an alias, has a part that keeps the alias
-// from being unfolded. That's a viewpoint like `X->C`, if `X` is a type
-// parameter of the alias and its type argument names a type parameter. With
-// `in_eager_reify`, it's also another alias that can't be unfolded, except in
-// the type arguments of a named type.
-static bool subj_open_alias_has_blocked_part(ast_t* node, ast_t* typeparams,
-  ast_t* typeargs, bool in_eager_reify, const alias_visit_t* visited,
-  alias_memo_t** can_unfold)
-{
-  if(node == NULL)
-    return false;
-
-  token_id id = ast_id(node);
-
-  if(id == TK_TYPEPARAMREF)
-  {
-    ast_t* root = typeparam_root((ast_t*)ast_data(node));
-    int idx = typeparam_root_index(typeparams, root);
-
-    if(idx >= 0)
-    {
-      ast_t* arg = ast_childidx(typeargs, (size_t)idx);
-
-      if(in_eager_reify && (arg != NULL) && type_mentions_typeparam(arg) &&
-        subj_type_has_blocked_alias(arg, NULL, can_unfold))
-        return true;
-    }
-
-    return false;
-  }
-
-  if(id == TK_TYPEALIASREF)
-  {
-    if(in_eager_reify && subj_open_alias_mentions_open_param(
-      ast_childidx(node, 1), typeparams, typeargs))
-    {
-      if(subj_open_alias_has_blocked_part(ast_childidx(node, 1), typeparams,
-        typeargs, true, visited, can_unfold))
-        return true;
-
-      ast_t* r_node = reify(node, typeparams, typeargs, NULL, true);
-
-      if(r_node == NULL)
-        return true;
-
-      bool blocked = (ast_id(r_node) == TK_TYPEALIASREF) &&
-        !subj_open_alias_can_unfold_visited(r_node, true,
-          subj_visited_of(node, r_node, visited), can_unfold);
-      ast_free_unattached(r_node);
-      return blocked;
-    }
-  }
-
-  if((id == TK_ARROW) &&
-    subj_open_alias_mentions_open_param(ast_child(node), typeparams, typeargs))
-    return true;
-
-  bool child_eager = (id == TK_NOMINAL) ? false :
-    (in_eager_reify || (id == TK_ARROW) || (id == TK_UNIONTYPE) ||
-      (id == TK_ISECTTYPE));
-
-  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
-  {
-    if(subj_open_alias_has_blocked_part(child, typeparams, typeargs,
-      child_eager, visited, can_unfold))
-      return true;
-  }
-
-  return false;
-}
-
-static bool subj_open_alias_body_can_unfold(ast_t* alias, ast_t* def,
-  bool in_eager_reify, const alias_visit_t* visited, alias_memo_t** can_unfold)
-{
-  alias_visit_t frame = { def, visited };
-  ast_t* typeparams = ast_childidx(def, 1);
-  ast_t* provides = ast_childidx(def, 3);
-  ast_t* body = (provides != NULL) ? ast_child(provides) : NULL;
-  ast_t* typeargs = ast_childidx(alias, 1);
-
-  if(body == NULL)
-    return false;
-
-  if(ast_id(body) == TK_TYPEALIASREF)
-  {
-    ast_t* body_args = ast_childidx(body, 1);
-
-    if(subj_open_alias_has_blocked_part(body_args, typeparams, typeargs,
-      in_eager_reify, &frame, can_unfold))
-      return false;
-
-    ast_t* next = reify(body, typeparams, typeargs, NULL, true);
-
-    if(next == NULL)
-      return false;
-
-    bool ok = (ast_id(next) == TK_TYPEALIASREF) &&
-      subj_open_alias_can_unfold_visited(next, in_eager_reify,
-        subj_visited_of(body, next, &frame), can_unfold);
-    ast_free_unattached(next);
-    return ok;
-  }
-
-  if(subj_open_alias_has_blocked_part(body, typeparams, typeargs,
-    in_eager_reify, &frame, can_unfold))
-    return false;
-
-  if(ast_id(body) == TK_TYPEPARAMREF)
-  {
-    ast_t* root = typeparam_root((ast_t*)ast_data(body));
-    int idx = typeparam_root_index(typeparams, root);
-
-    if(idx >= 0)
-    {
-      ast_t* arg = ast_childidx(typeargs, (size_t)idx);
-
-      if((arg != NULL) && (ast_id(arg) == TK_TYPEALIASREF))
-        return subj_open_alias_can_unfold_visited(arg, in_eager_reify, NULL,
-          can_unfold);
-    }
-
-    return true;
-  }
-
-  return true;
-}
-
-static bool subj_open_alias_can_unfold_visited(ast_t* alias,
-  bool in_eager_reify, const alias_visit_t* visited, alias_memo_t** can_unfold)
-{
-  if(!type_mentions_typeparam(alias))
-    return true;
-
-  ast_t* def = (ast_t*)ast_data(alias);
-
-  if((def == NULL) || alias_visit_has(visited, def))
-    return false;
-
-  const void* ignored;
-
-  if(in_eager_reify && alias_memo_get(*can_unfold, alias, &ignored))
-    return true;
-
-  bool ok = subj_open_alias_body_can_unfold(alias, def, in_eager_reify, visited,
-    can_unfold);
-
-  // Each alias in `visited` is named in the body of the one before it. So if
-  // the result depends on `visited`, this alias leads to one that leads back to
-  // this one.
-  if(ok && in_eager_reify && !typealias_is_recursive(def))
-    alias_memo_add(can_unfold, alias, NULL);
-
-  return ok;
-}
-
-static bool subj_open_alias_can_unfold(ast_t* alias)
-{
-  alias_memo_t* can_unfold = NULL;
-  bool ok = subj_open_alias_can_unfold_visited(alias, false, NULL,
-    &can_unfold);
-  alias_memo_free(can_unfold);
-  return ok;
 }
 
 guard_rel_t guard_rel_and(guard_rel_t a, guard_rel_t b)
@@ -13404,16 +13194,14 @@ static bool guard_keeps_recursive(guard_agree_mode_t mode)
     (mode == AGREE_NARROWED);
 }
 
-// Whether a comparison looks at what `alias` names. A recursive alias opens in
-// each mode if it can't have the capability that is written on it.
+// Whether a comparison looks at what `alias` names. Only a recursive alias can
+// stay closed. It opens in each mode if it can't have the capability that is
+// written on it.
 static bool guard_alias_opens(ast_t* alias, guard_agree_mode_t mode)
 {
-  if(guard_keeps_recursive(mode) &&
-    typealias_is_recursive((ast_t*)ast_data(alias)) &&
-    !typealias_needs_open(alias, pass_active_opt()))
-    return false;
-
-  return (mode == AGREE_EQUIVALENT) || subj_open_alias_can_unfold(alias);
+  return !guard_keeps_recursive(mode) ||
+    !typealias_is_recursive((ast_t*)ast_data(alias)) ||
+    typealias_needs_open(alias, pass_active_opt());
 }
 
 // Whether opening `alias` stops at a recursive alias.
@@ -14135,8 +13923,9 @@ bool guard_same_constructable(ast_t* a, ast_t* b)
 static guard_rel_t guard_same_alias_agrees(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt)
 {
-  if((ast_id(a) != ast_id(b)) || (ast_data(a) != ast_data(b)) ||
-    !typealias_caps_agree(a, b, opt) || !cap_series_equal(a, b))
+  if((ast_id(a) != TK_TYPEALIASREF) || (ast_id(b) != TK_TYPEALIASREF) ||
+    (ast_data(a) != ast_data(b)) || !typealias_caps_agree(a, b, opt) ||
+    !cap_series_equal(a, b))
     return GUARD_REL_NO;
 
   // An alias that opens is compared by the lambda types in it instead.
@@ -15188,6 +14977,11 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
       return GUARD_REL_INDETERMINATE;
   }
 
+  // An alias can name a viewpoint, so it has to be open before a viewpoint is
+  // dropped from the other type.
+  if(guard_is_open_alias(a, with->mode) || guard_is_open_alias(b, with->mode))
+    return guard_aliases_agree(a, b, with, opt);
+
   bool drop_views = with->mode == AGREE_EQUIVALENT;
   bool equivalent = false;
 
@@ -15220,10 +15014,6 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 
   bool alias = (ast_id(a) == TK_TYPEALIASREF) ||
     (ast_id(b) == TK_TYPEALIASREF);
-
-  if(alias && (guard_is_open_alias(a, with->mode) ||
-    guard_is_open_alias(b, with->mode)))
-    return guard_aliases_agree(a, b, with, opt);
 
   // An alias that doesn't open is compared as one type.
   if(with->mode == AGREE_NARROWED)
@@ -15549,7 +15339,7 @@ static ast_t* guard_flat_copy_within(ast_t* type, size_t* left)
   ast_t* compound = type;
   ast_t* unfolded = NULL;
 
-  if((ast_id(type) == TK_TYPEALIASREF) && subj_open_alias_can_unfold(type))
+  if(ast_id(type) == TK_TYPEALIASREF)
   {
     unfolded = typealias_unfold(type);
 
@@ -15686,10 +15476,13 @@ static guard_rel_t guard_parts_cover_clauses(guard_parts_t* e,
     return GUARD_REL_INDETERMINATE;
 
   // Making the bounds already checks types that name the narrowed type
-  // parameters.
+  // parameters. An intersection with a constraint such as Any #any can make the
+  // checks below take exponentially long, so that's left out. A check of
+  // methods, which makes new bounds at each step, keeps it. It counts how often
+  // a named type comes up, and would stop earlier with the other bound alone.
   subtype_temp_typeparam_enter();
-  guard_bounds_t* bounds = guard_bounds_make(l->subs.items, l->sups.items,
-    l->subs.count, opt);
+  guard_bounds_t* bounds = bounds_make(l->subs.items, l->sups.items,
+    l->subs.count, true, opt);
   guard_rel_t res = GUARD_REL_YES;
 
   size_t i;

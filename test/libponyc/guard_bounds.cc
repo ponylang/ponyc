@@ -294,6 +294,29 @@ TEST_F(GuardBoundsTest, ClauseWithItsTypeParameterLeftOfAViewpointIsABound)
   guard_bounds_free(bounds);
 }
 
+// A check that an `or` guard narrows makes bounds for each alternative. Making
+// them must not start the same check again.
+TEST_F(GuardBoundsTest, AlternativesThatNameTheirTypeParameterInTypeArguments)
+{
+  static const struct { const char* typeparams; const char* guard; } cases[] =
+  {
+    {"X: Any #send", "X <: Array[X] #read or X <: Any val"},
+    {"X: Any val", "X <: Array[X] ref or X <: Any #any"},
+    {"X: Any trn", "X <: Array[X] #read or X <: Array[X] #any"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string method = std::string("  fun f[") + c.typeparams + "](): U8";
+    std::string src = "primitive P\n" + method + " iftype " + c.guard +
+      " => 0\n" + method + " => 9\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
 TEST_F(GuardBoundsTest, ClausesOnOneSubjectAreCheckedTogether)
 {
   const char* src =

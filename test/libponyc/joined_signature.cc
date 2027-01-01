@@ -5613,3 +5613,148 @@ TEST_F(JoinedSignatureTest, CallsOfGroupsOfMethods)
     DO(check(decls + "primitive Q\n  fun q[R: (" + c.group + ")](x: " +
       c.receiver + ") =>\n    " + c.body + "\n", c.error));
 }
+
+// Whether two results combine into one type doesn't depend on whether they are
+// written with aliases.
+TEST_F(JoinedSignatureTest, ResultsWrittenAsAliases)
+{
+  static const struct { const char* a; const char* b; const char* error; }
+  cases[] =
+  {
+    // A T and a U always have the same capability, so these are equivalent. But
+    // both name a type parameter, so neither is more specific.
+    {"T->K ref", "U->K ref", no_type},
+    {"T->K ref", "View[U, K ref]", no_type},
+    {"View[T, K ref]", "View[U, K ref]", no_type},
+    {"ViewK[T]", "U->K ref", no_type},
+    {"ViewK[T]", "ViewK[U]", no_type},
+    {"T->K ref", "View[U, K ref]!", no_type},
+    {"T->K ref", "Nested[U]", no_type},
+    {"Array[View[T, Array[N]]]", "Array[U->Array[F64]]", no_type},
+    {"T->Array[T->K ref] ref", "U->Array[ViewK[T]] ref", no_type},
+
+    // These are the same type.
+    {"T->K ref", "View[T, K ref]", NULL},
+    {"ViewK[T]", "View[T, K ref]", NULL},
+    {"N", "Same[N]", NULL},
+    {"(K ref | T->K ref)", "(K ref | ViewK[T])", NULL},
+
+    // An N can only be an F64. So it's more specific than an F64.
+    {"N", "F64", NULL},
+    {"Same[N]", "F64", NULL},
+    {"N", "Number1", NULL},
+    {"Same[N]", "Number1", NULL},
+    {"Array[N]", "List1[F64]", NULL},
+    {"List1[N]", "Array[F64]", NULL},
+    {"(Same[N], U8)", "(Number1, U8)", NULL},
+    {"Array[T->Array[N]]", "Array[T->Array[F64]]", NULL},
+    {"Array[T->Array[N]]", "Array[View[T, Array[F64]]]", NULL},
+    {"Array[View[T, Array[N]]]", "Array[T->Array[F64]]", NULL},
+    {"Array[View[T, Array[N]]]", "Array[ViewF[T]]", NULL},
+    {"Array[(T->Array[N] | None)]", "Array[Maybe[T]]", NULL},
+    {"Array[(T->Array[N], None)]", "Array[Pair[T]]", NULL},
+
+    // Each and Other lead to each other, so they are recursive. Both isn't.
+    {"Array[Both[N]]", "Array[(Each[F64] | Other[F64, F64])]", NULL},
+
+    // A recursive alias is one type, also if it names a union.
+    {"Array[V]", "Array[Array[(F64 | Rec)] val]", NULL},
+    {"Array[V]", "Array[Rec]", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool swap : {false, true})
+      DO(check(std::string(prelude) +
+        "class Boxed\n"
+        "class K\n"
+        "type View[O: Any #read, X: Any #any] is O->X\n"
+        "type ViewK[O: Any #read] is O->K ref\n"
+        "type ViewF[O: Any #read] is O->Array[F64]\n"
+        "type Nested[O: Any #read] is ViewK[O]\n"
+        "type Maybe[O: Any #read] is (ViewF[O] | None)\n"
+        "type Pair[O: Any #read] is (ViewF[O], None)\n"
+        "type Same[X: Any #any] is X\n"
+        "type Number1 is F64\n"
+        "type List1[X: Any val] is Array[X] ref\n"
+        "type Rec is (Array[(F64 | Rec)] val | Array[(Rec | F64)] val)\n"
+        "class C[X: Any #any]\n"
+        "class E[X: Any #any]\n"
+        "type F[X: Any #any] is (C[X] ref | E[C[X]] ref)\n"
+        "type Each[X: Any #any] is (F[Other[U8, X]] | E[X] ref)\n"
+        "type Other[X: Any #any, Y: Any #any] is (F[Each[X]] | C[Y] ref)\n"
+        "type Both[X: Any #any] is (Each[X] | Other[X, X])\n"
+        "primitive Get\n  fun apply[X: Any #any](): X ? => error\n"
+        "interface R0[X: Any #any]\n  fun f(): X\n  fun r0()\n"
+        "interface R1[X: Any #any]\n  fun f(): X\n  fun r1()\n"
+        "primitive Q\n"
+        "  fun q[T: Boxed #read, U: T, N: Any val, V: Any val]() =>\n"
+        "    iftype (N, V) <: (F64, Array[(F64 | Rec)] val) then\n"
+        "      try Get[(R0[" + (swap ? c.b : c.a) + "] box & R1[" +
+        (swap ? c.a : c.b) + "] box)]()?.f() end\n"
+        "    end\n", c.error));
+  }
+}
+
+// Two viewpoints of a recursive alias, such as O->Tree[X], aren't two uses of
+// the alias. They are compared by the types that they give.
+TEST_F(JoinedSignatureTest, ViewpointsOfARecursiveAlias)
+{
+  static const struct { const char* receiver; const char* error; } cases[] =
+  {
+    {"(R0[C[O->Tree[X]]] | R1[C[O->X]])", NULL},
+    {"(R0[C[In[O, X]]] | R1[C[C[O->X]]])", NULL},
+    {"(R0[C[O->Tree[X]]] & R1[C[O->X]])", no_type},
+    {"(R1[C[O->X]] & R0[C[O->Tree[X]]])", no_type},
+    {"(R0[C[In[O, X]]] & R1[C[C[O->X]]])", no_type},
+    {"(R0[C[O->Tree[X]]] & R1[C[O->Tree[X]]])", NULL}
+  };
+
+  for(const auto& c : cases)
+    DO(check(std::string(prelude) +
+      "class Boxed\n"
+      "class C[X: Any #any]\n"
+      "type Tree[X: Any #any] is (None | Array[Tree[X]] | C[X])\n"
+      "type In[O: Boxed #read, X: Any #any] is C[O->Tree[X]]\n"
+      "interface R0[X: Any #any]\n  fun f(): X\n  fun r0()\n"
+      "interface R1[X: Any #any]\n  fun f(): X\n  fun r1()\n"
+      "primitive Q\n"
+      "  fun q[O: Boxed #read, X: Any val](r: " + c.receiver + ") =>\n"
+      "    r.f()\n", c.error));
+}
+
+// T->WR ref and U->HR ref are equivalent, but neither is more specific. So both
+// stay in the result, also if one is written as an alias.
+TEST_F(JoinedSignatureTest, MembersWrittenAsAliases)
+{
+  static const struct { const char* receiver; const char* call; } uses[] =
+  {
+    {"(R0[$A] box | R1[$B] box)", ".f()"},
+    {"(R0[(U8, $A)] box | R1[(U8, $B)] box)", ".f()._2"},
+    {"(R0[Array[$A]] box | R1[Array[$B]] box)", ".f()(0)?"}
+  };
+
+  for(const auto& use : uses)
+  {
+    for(const char* b : {"U->HR ref", "ViewH[U]"})
+    {
+      for(bool swap : {false, true})
+      {
+        std::string receiver = with(with(use.receiver, "$A",
+          swap ? b : "T->WR ref"), "$B", swap ? "T->WR ref" : b);
+        DO(check(std::string(prelude) +
+          "class Boxed\n"
+          "interface ref WR\n  fun area(w: U8, h: U8): U8\n"
+          "interface ref HR\n  fun area(h: U8, w: U8): U8\n"
+          "type ViewH[O: Any #read] is O->HR ref\n"
+          "primitive Get\n  fun apply[X: Any #any](): X ? => error\n"
+          "interface R0[X: Any #any]\n  fun f(): X\n  fun r0()\n"
+          "interface R1[X: Any #any]\n  fun f(): X\n  fun r1()\n"
+          "primitive Q\n"
+          "  fun q[T: Boxed #read, U: T]() =>\n"
+          "    try Get[" + receiver + "]()?" + use.call + BY_NAME + " end\n",
+          disagree));
+      }
+    }
+  }
+}
