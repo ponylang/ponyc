@@ -235,15 +235,6 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
 // `.>` / `~`), or the pattern whose `eq` is called.
 ast_t* lookup_receiver_this(ast_t* type, ast_t* from, pass_opt_t* opt);
 
-// Whether the methods named `name` that a call on `type` can run can take
-// `typeargs`, as far as concrete type arguments go. `lookup` gives only one of
-// the methods of a union, and another member's can need a concrete type
-// argument when that one doesn't. In an intersection, one member whose method
-// can take them is enough, if they meet its constraints too. If `errors` is
-// true, reports an error at `from`.
-bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
-  const char* name, ast_t* typeargs, bool errors);
-
 // Finds a constructor `name` on `type` that has no `?` and accepts `typeargs`.
 // If there is one, a call at `from` can't raise an error. Returns NULL if there
 // is none. One member of an intersection is enough, because the object that the

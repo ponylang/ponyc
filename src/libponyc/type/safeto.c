@@ -68,12 +68,18 @@ static guard_rel_t is_safe_move(ast_t* type, void* env, pass_opt_t* opt)
 }
 
 // Whether a value of `type` is safe to move into or out of a field, through a
-// receiver with the capability `cap`. An undecided answer is no.
+// receiver with the capability `cap`.
+static guard_rel_t safe_field_move_3val(token_id cap, ast_t* type,
+  direction direction, pass_opt_t* opt)
+{
+  safe_move_t move = {cap, direction};
+  return value_all_hold(type, is_safe_move, &move, opt);
+}
+
 static bool safe_field_move(token_id cap, ast_t* type, direction direction,
   pass_opt_t* opt)
 {
-  safe_move_t move = {cap, direction};
-  return value_all_hold(type, is_safe_move, &move, opt) == GUARD_REL_YES;
+  return safe_field_move_3val(cap, type, direction, opt) == GUARD_REL_YES;
 }
 
 // The capability of a receiver of type `type`, or TK_NONE if no field can be
@@ -191,46 +197,42 @@ bool safe_to_move(ast_t* ast, ast_t* declared, ast_t* type,
 // receiver_allows_move for `cap`, one of several capabilities that the receiver
 // can have. Only an iso or trn is recovered. A receiver with any other
 // capability is used as it is, so it doesn't matter what moves.
-static bool recovery_allows_move(token_id cap, ast_t* type,
+static guard_rel_t recovery_allows_move(token_id cap, ast_t* type,
   direction direction, pass_opt_t* opt)
 {
-  return ((cap != TK_ISO) && (cap != TK_TRN)) ||
-    safe_field_move(cap, type, direction, opt);
+  return ((cap != TK_ISO) && (cap != TK_TRN)) ? GUARD_REL_YES :
+    safe_field_move_3val(cap, type, direction, opt);
 }
 
-static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
+// Whether a receiver of type `receiver_type` can recover if `type` moves into
+// or out of it.
+static guard_rel_t receiver_allows_move(ast_t* receiver_type, ast_t* type,
   direction direction, pass_opt_t* opt)
 {
   switch(ast_id(receiver_type))
   {
     case TK_ISECTTYPE:
     {
-      ast_t* child = ast_child(receiver_type);
+      guard_rel_t ok = GUARD_REL_NO;
 
-      while(child != NULL)
-      {
-        if(receiver_allows_move(child, type, direction, opt))
-          return true;
+      for(ast_t* child = ast_child(receiver_type);
+        (child != NULL) && (ok != GUARD_REL_YES); child = ast_sibling(child))
+        ok = guard_rel_or(ok, receiver_allows_move(child, type, direction,
+          opt));
 
-        child = ast_sibling(child);
-      }
-
-      return false;
+      return ok;
     }
 
     case TK_UNIONTYPE:
     {
-      ast_t* child = ast_child(receiver_type);
+      guard_rel_t ok = GUARD_REL_YES;
 
-      while(child != NULL)
-      {
-        if(!receiver_allows_move(child, type, direction, opt))
-          return false;
+      for(ast_t* child = ast_child(receiver_type);
+        (child != NULL) && (ok != GUARD_REL_NO); child = ast_sibling(child))
+        ok = guard_rel_and(ok, receiver_allows_move(child, type, direction,
+          opt));
 
-        child = ast_sibling(child);
-      }
-
-      return true;
+      return ok;
     }
 
     case TK_NOMINAL:
@@ -246,17 +248,17 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
         count = typeparam_keep_permitted_caps(receiver_type, members, count,
           true);
 
-        for(int i = 0; i < count; i++)
-        {
-          if(!recovery_allows_move(members[i].cap, type, direction, opt))
-            return false;
-        }
+        guard_rel_t ok = (count > 0) ? GUARD_REL_YES : GUARD_REL_NO;
 
-        return count > 0;
+        for(int i = 0; (i < count) && (ok != GUARD_REL_NO); i++)
+          ok = guard_rel_and(ok, recovery_allows_move(members[i].cap, type,
+            direction, opt));
+
+        return ok;
       }
 
       if(has_one_cap(receiver_type))
-        return safe_field_move(cap_single(receiver_type), type, direction,
+        return safe_field_move_3val(cap_single(receiver_type), type, direction,
           opt);
       /* fall through */
 
@@ -268,33 +270,33 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
 
       if(!viewpoint_possible_caps(receiver_type, caps, ephs, &count, opt) ||
         (count == 0))
-        return false;
+        return GUARD_REL_NO;
 
-      for(int i = 0; i < count; i++)
+      guard_rel_t ok = GUARD_REL_YES;
+
+      for(int i = 0; (i < count) && (ok != GUARD_REL_NO); i++)
       {
         token_id c = caps[i];
         token_id e = ephs[i];
         cap_aliasing(&c, &e);
-
-        if(!recovery_allows_move(c, type, direction, opt))
-          return false;
+        ok = guard_rel_and(ok, recovery_allows_move(c, type, direction, opt));
       }
 
-      return true;
+      return ok;
     }
 
     case TK_TUPLETYPE:
       // A tuple has no methods.
-      return false;
+      return GUARD_REL_NO;
 
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(receiver_type);
 
       if(unfolded == NULL)
-        return false;
+        return GUARD_REL_NO;
 
-      bool ok = receiver_allows_move(unfolded, type, direction, opt);
+      guard_rel_t ok = receiver_allows_move(unfolded, type, direction, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -303,7 +305,7 @@ static bool receiver_allows_move(ast_t* receiver_type, ast_t* type,
   }
 
   pony_assert(0);
-  return false;
+  return GUARD_REL_NO;
 }
 
 bool receiver_type_mutable(ast_t* type)
@@ -367,19 +369,26 @@ bool safe_to_mutate(ast_t* ast)
   return false;
 }
 
-bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
-  bool alias_type, pass_opt_t* opt)
+guard_rel_t safe_to_autorecover_3val(ast_t* receiver_type, ast_t* type,
+  direction direction, bool alias_type, pass_opt_t* opt)
 {
   pony_assert(!alias_type || (direction == WRITE));
 
   ast_t* moved = alias_type ? alias_held(type, opt) : type;
-  bool ok = (moved != NULL) &&
-    receiver_allows_move(receiver_type, moved, direction, opt);
+  guard_rel_t ok = (moved != NULL) ?
+    receiver_allows_move(receiver_type, moved, direction, opt) : GUARD_REL_NO;
 
   if(moved != type)
     ast_free_unattached(moved);
 
   return ok;
+}
+
+bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
+  bool alias_type, pass_opt_t* opt)
+{
+  return safe_to_autorecover_3val(receiver_type, type, direction, alias_type,
+    opt) == GUARD_REL_YES;
 }
 
 bool safe_to_write_cap(token_id cap, ast_t* type, pass_opt_t* opt)

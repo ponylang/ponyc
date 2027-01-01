@@ -24364,9 +24364,9 @@ If the argument has a type that you can't write, such as an object literal, use 
 
 `ponyc` also can't tell if an argument fits when it can't compare a method that has an `iftype` specialization with the method of an interface.
 
-You also get an error if the type argument depends on whether a type is allowed by the type parameter's constraint, on which one of two arguments has the more general type, or on whether two types are the same, and `ponyc` can't tell. If there are too many checks like that in one call, it's an error even if they don't change the type arguments.
+You also get an error if the type argument depends on whether a type is allowed by the type parameter's constraint, on which one of two arguments has the more general type, on whether two types are the same, on whether the receiver can return the result, or on whether a new object can have the capability that the type argument needs, and `ponyc` can't tell. Whether the receiver can return the result matters if the receiver is an `iso` or a `trn`, or if the call is in a `recover` expression and the receiver is from outside it and isn't sendable. If one call has too many checks that `ponyc` can't decide, including whether a number literal fits, it's an error even if they don't change the type arguments.
 
-A call on an intersection type has one more change. If `ponyc` couldn't tell whether the type arguments are valid for the method of one member, it ignored that member and called the method of the other one. This call used the `f` of `B`:
+Calls on an intersection type have two more changes. If `ponyc` couldn't tell whether the type arguments are valid for the method of one member, it ignored that member and called the method of the other one. This call used the `f` of `B`:
 
 ```pony
 interface val A
@@ -24387,6 +24387,41 @@ primitive Q
   fun g(r: (A & B)) =>
     let b: B = r
     b.f[U8](1)
+```
+
+The second change is about a type argument, written or from a default, that is a union. A call on an intersection type is now an error if `ponyc` can't tell whether all the types in that union are the same type. This only happens if the constraint in the method of one member has a constructor, because that method needs a concrete type. Before, `ponyc` ignored that member and called the method of the other one. This call used the `m` of `Take`:
+
+```pony
+interface val N[T: Any #any]
+  fun add(y: U8): N[N[T]]
+
+interface val L[T: Any #any]
+  fun add(y: U8): L[L[T]]
+
+interface val Make
+  new val create()
+
+class val Box[A: Any #any]
+  new val create() => None
+
+trait Need
+  fun m[X: Make val](): None
+
+trait Take
+  fun m[X: Any val](): None
+  fun only_take(): None
+
+primitive P
+  fun g(r: (Need & Take)) =>
+    r.m[(Box[N[None]] | Box[L[None]])]()
+```
+
+To keep calling that one, assign the receiver to a variable that has the type of the other member:
+
+```pony
+  fun g(r: (Need & Take)) =>
+    let t: Take = r
+    t.m[(Box[N[None]] | Box[L[None]])]()
 ```
 
 ## Fix "not enough arguments" when each method that can run has a default

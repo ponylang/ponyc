@@ -10939,9 +10939,9 @@ bool typeargs_meet_constraints(ast_t* typeparams, ast_t* typeargs,
   return true;
 }
 
-// Whether `b`, which is a subtype of `a`, is the same type because both are
-// concrete and always have one and the same capability. With B: A, each B is an
-// A.
+// Whether both types always have one and the same capability. If they're also
+// concrete and `b` is a subtype of `a`, they are the same type. With B: A, each
+// B is an A.
 static bool has_same_single_cap(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   ast_t* a_open = viewpoint_or_alias_open(a, opt);
@@ -10990,24 +10990,92 @@ static bool has_same_single_cap(ast_t* a, ast_t* b, pass_opt_t* opt)
   }
 }
 
-// Whether `a` and `b`, which are concrete, are the same type. A subtype of a
-// concrete type is that type with the same capability or a stronger one.
-static bool is_same_concrete(ast_t* a, ast_t* b, pass_opt_t* opt)
+// Whether `b`, which is concrete, is the same type as `a`, which is too. With
+// B: A, a B is an A, but an A isn't a B. A subtype of a concrete type is that
+// type with the same capability or a stronger one. If both have the same
+// capability, the answer can't depend on which one that is (see
+// one_concrete_members).
+static guard_rel_t is_same_concrete(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  return (a == b) || types_are_equivalent(a, b, opt) ||
-    (is_subtype(b, a, NULL, opt) && has_same_single_cap(a, b, opt));
+  if(a == b)
+    return GUARD_REL_YES;
+
+  // Then the other direction can't change the answer. Skip it, because one
+  // check can use up the whole work limit.
+  if(has_same_single_cap(a, b, opt))
+    return guard_is_subtype_3val(b, a, opt);
+
+  guard_rel_t same = guard_is_exact_subtype_3val(a, b, opt);
+  return (same == GUARD_REL_NO) ? same :
+    guard_rel_and(same, guard_is_exact_subtype_3val(b, a, opt));
 }
 
-bool is_union_of_one_concrete(ast_t* type, pass_opt_t* opt)
+// Opens and flattens `type`. The caller frees the result.
+static ast_t* open_members(ast_t* type, pass_opt_t* opt)
 {
   ast_t* opened = viewpoint_or_alias_open(type, opt);
-  ast_t* u = (opened != NULL) ? opened : type;
-  ast_t* flat = typealias_flatten(u);
+  ast_t* flat = typealias_flatten((opened != NULL) ? opened : type);
 
-  if(flat != NULL)
-    u = flat;
+  if(flat == NULL)
+    return (opened != NULL) ? opened : ast_dup(type);
 
-  bool found = false;
+  ast_free_unattached(opened);
+  return flat;
+}
+
+ast_t* one_concrete_members(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* members = open_members(type, opt);
+
+  if(ast_id(members) != TK_UNIONTYPE)
+    return members;
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(((ast_id(m) != TK_NOMINAL) && (ast_id(m) != TK_TYPEPARAMREF)) ||
+      cap_series_ends_in_view(m) ||
+      !has_same_single_cap(ast_child(members), m, opt))
+      return members;
+  }
+
+  ast_t* tags = ast_from(members, TK_UNIONTYPE);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+    ast_append(tags, replace_cap_and_ephemeral(m, TK_TAG, TK_NONE));
+
+  ast_free_unattached(members);
+  return tags;
+}
+
+// Whether each member of the union from `b` on is the same type as `a`. Sets
+// `*stop` to the first one that isn't or, with `stop_undecided`, for which
+// ponyc can't tell.
+static guard_rel_t are_same_concrete(ast_t* a, ast_t* b, bool stop_undecided,
+  ast_t** stop, pass_opt_t* opt)
+{
+  guard_rel_t all = GUARD_REL_YES;
+
+  for(; b != NULL; b = ast_sibling(b))
+  {
+    all = guard_rel_and(all, is_same_concrete(a, b, opt));
+
+    if((all == GUARD_REL_NO) ||
+      (stop_undecided && (all == GUARD_REL_INDETERMINATE)))
+    {
+      *stop = b;
+      return all;
+    }
+  }
+
+  return all;
+}
+
+// is_union_of_one_concrete, with GUARD_REL_INDETERMINATE if ponyc can't tell
+// whether the members are the same type.
+static guard_rel_t is_union_of_one_concrete_3val(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* u = open_members(type, opt);
+  guard_rel_t found = GUARD_REL_NO;
 
   if(ast_id(u) == TK_UNIONTYPE)
   {
@@ -11016,32 +11084,61 @@ bool is_union_of_one_concrete(ast_t* type, pass_opt_t* opt)
     for(ast_t* m = ast_child(u); concrete && (m != NULL); m = ast_sibling(m))
       concrete = is_concrete(m);
 
-    for(ast_t* a = ast_child(u); concrete && !found && (a != NULL);
-      a = ast_sibling(a))
-    {
-      found = true;
+    // Each comparison can take long if ponyc can't tell, so this doesn't
+    // compare all pairs. `other` is the member that the last rejected `a`
+    // differs from. The next `a` probably differs from it too.
+    ast_t* other = NULL;
 
-      for(ast_t* b = ast_child(u); found && (b != NULL); b = ast_sibling(b))
-        found = is_same_concrete(a, b, opt);
+    for(ast_t* a = ast_child(u); concrete && (found != GUARD_REL_YES) &&
+      (a != NULL); a = ast_sibling(a))
+    {
+      if((other != NULL) && (is_same_concrete(a, other, opt) == GUARD_REL_NO))
+        continue;
+
+      ast_t* stop;
+      guard_rel_t all = are_same_concrete(a, ast_child(u), true, &stop, opt);
+
+      // If another member can already be the one that all are the same as, it
+      // doesn't matter whether `a` can.
+      if((all == GUARD_REL_INDETERMINATE) && (found == GUARD_REL_NO))
+        all = guard_rel_and(all,
+          are_same_concrete(a, ast_sibling(stop), false, &stop, opt));
+
+      if(all == GUARD_REL_NO)
+        other = stop;
+      else
+        found = all;
     }
   }
 
-  ast_free_unattached(flat);
-  ast_free_unattached(opened);
+  ast_free_unattached(u);
   return found;
 }
 
-bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
+bool is_union_of_one_concrete(ast_t* type, pass_opt_t* opt)
+{
+  return is_union_of_one_concrete_3val(type, opt) == GUARD_REL_YES;
+}
+
+guard_rel_t typearg_concrete_if_required_3val(ast_t* typeparam, ast_t* typearg,
   pass_opt_t* opt)
 {
   if(is_concrete(typearg))
-    return true;
+    return GUARD_REL_YES;
 
   if(is_constructable(typeparam))
-    return is_union_of_one_concrete(typearg, opt);
+    return is_union_of_one_concrete_3val(typearg, opt);
 
-  return !admits_only_concrete(ast_childidx(typeparam, 1), opt) ||
-    admits_only_concrete(typearg, opt);
+  return (!admits_only_concrete(ast_childidx(typeparam, 1), opt) ||
+    admits_only_concrete(typearg, opt)) ? GUARD_REL_YES : GUARD_REL_NO;
+}
+
+// Whether typearg_concrete_if_required_3val is GUARD_REL_YES.
+static bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
+  pass_opt_t* opt)
+{
+  return typearg_concrete_if_required_3val(typeparam, typearg, opt) ==
+    GUARD_REL_YES;
 }
 
 // As typearg_concrete_if_required, for each member if `typearg` is a union.
@@ -11107,8 +11204,10 @@ bool explain_not_concrete(ast_t* type, pass_opt_t* opt)
   }
 }
 
-void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
-  ast_t* typearg, pass_opt_t* opt)
+// Reports at `orig` that `typearg` fails typearg_concrete_if_required for
+// `typeparam`. `undecided` is whether that's because ponyc can't tell.
+static void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
+  ast_t* typearg, bool undecided, pass_opt_t* opt)
 {
   ast_error(opt->check.errors, orig, "a constructable constraint can only be "
     "fulfilled by a concrete type argument");
@@ -11116,6 +11215,11 @@ void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
     ast_print_type(typearg, opt->strtab));
   ast_error_continue(opt->check.errors, typeparam, "constraint: %s",
     ast_print_type(ast_childidx(typeparam, 1), opt->strtab));
+
+  if(undecided)
+    ast_error_continue(opt->check.errors, typearg,
+      "ponyc can't tell whether all the types in %s are the same type",
+      ast_print_type(typearg, opt->strtab));
 
   explain_not_concrete(typearg, opt);
 }
@@ -11255,10 +11359,12 @@ typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
     return stopped ? TYPEARG_UNDECIDED : TYPEARG_OUTSIDE_CONSTRAINT;
   }
 
-  if(!typearg_concrete_if_required(typeparam, typearg, opt))
-    return TYPEARG_NOT_CONCRETE;
-
-  return TYPEARG_OK;
+  switch(typearg_concrete_if_required_3val(typeparam, typearg, opt))
+  {
+    case GUARD_REL_YES: return TYPEARG_OK;
+    case GUARD_REL_NO: return TYPEARG_NOT_CONCRETE;
+    default: return TYPEARG_CONCRETE_UNDECIDED;
+  }
 }
 
 typearg_fault_t typeargs_fault(ast_t* typeparams, ast_t* typeargs,
@@ -11274,8 +11380,12 @@ typearg_fault_t typeargs_fault(ast_t* typeparams, ast_t* typeargs,
       typeargs, NULL, opt);
 
     if((fault == TYPEARG_UNDECIDED) &&
-      !typearg_concrete_if_required(typeparam, typearg, opt))
+      (typearg_concrete_if_required_3val(typeparam, typearg, opt) ==
+        GUARD_REL_NO))
       fault = TYPEARG_NOT_CONCRETE;
+
+    if(fault == TYPEARG_CONCRETE_UNDECIDED)
+      fault = TYPEARG_UNDECIDED;
 
     if((fault != TYPEARG_OK) && (fault != TYPEARG_UNDECIDED))
       return fault;
@@ -11436,18 +11546,24 @@ static bool check_constraints_impl(ast_t* orig, ast_t* pos, ast_t* typeparams,
         return false;
 
       // typearg_fault stops at the constraint.
-      if(!typearg_concrete_if_required(typeparam, typearg, opt))
-        fault = TYPEARG_NOT_CONCRETE;
+      guard_rel_t concrete = typearg_concrete_if_required_3val(typeparam,
+        typearg, opt);
+
+      if(concrete != GUARD_REL_YES)
+        fault = (concrete == GUARD_REL_NO) ? TYPEARG_NOT_CONCRETE :
+          TYPEARG_CONCRETE_UNDECIDED;
     }
 
     // In code that never runs, the members of a union don't have to be the same
     // type. Each still has to be concrete.
-    if((fault == TYPEARG_NOT_CONCRETE) && !(report_errors &&
+    if(((fault == TYPEARG_NOT_CONCRETE) ||
+      (fault == TYPEARG_CONCRETE_UNDECIDED)) && !(report_errors &&
       members_concrete_if_required(typeparam, typearg, opt) &&
       guard_never_runs(pos, typearg, NULL, opt)))
     {
       if(report_errors)
-        report_typearg_not_concrete(orig, typeparam, typearg, opt);
+        report_typearg_not_concrete(orig, typeparam, typearg,
+          fault == TYPEARG_CONCRETE_UNDECIDED, opt);
 
       return false;
     }

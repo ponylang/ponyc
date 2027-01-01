@@ -15096,6 +15096,17 @@ guard_rel_t guard_is_subtype_3val(ast_t* sub, ast_t* super,
   return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
 }
 
+guard_rel_t guard_is_exact_subtype_3val(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(is_subtype_exact_dontcare_noting_guard(sub, super, &stopped, opt))
+    return GUARD_REL_YES;
+
+  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
 // Whether two types are the same under normalized structural type agreement
 // (see "Pony compares compile-time type structure under normalized structural
 // type agreement" in design/PONY_LANGUAGE_DESIGN.md).

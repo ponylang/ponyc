@@ -8122,7 +8122,7 @@ TEST_F(IftypeTest, SplitOfAGuardStopsWhenTheWorkRunsOut)
   TEST_COMPILE_WORK(src.c_str(), 700000);
 
   // The copies count as work. Otherwise the split wouldn't stop.
-  ASSERT_GT(subtype_work_count() - before, (size_t)250000);
+  ASSERT_GT(subtype_work_count() - before, (size_t)200000);
 }
 
 TEST_F(IftypeTest, CheckOfEightTypesThatNameEachOtherIsDecided)

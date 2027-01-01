@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/guard.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -108,18 +109,18 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type,
 /// `then` branches between `literal_expr` and `outer_stop`; if `literal_expr`
 /// or a literal subexpression inside it lies in an `iftype` `then` branch
 /// below `outer_stop`, checks that the resulting expression type still fits
-/// `target_type` after leaving those branches (returning false if
+/// `target_type` after leaving those branches (GUARD_REL_NO if
 /// `literal_expr` contains an array literal, because Array is invariant).
 /// If `siblings` is non-NULL, a literal that gets no type from `target_type`
 /// can get one from `siblings`. That literal has to be in the range of the
 /// type, and the resulting expression type has to fit `target_type`. This
-/// returns false for a `literal_expr` that contains an array literal if a
+/// is GUARD_REL_NO for a `literal_expr` that contains an array literal if a
 /// literal needs a type from `siblings`, or if `siblings->whole` is true.
 /// Doesn't check the range of a literal that gets its type from `target_type`.
-/// Also returns true if ponyc can't tell whether a literal or the resulting
-/// expression type fits, so that the check that follows reports the error.
+/// GUARD_REL_INDETERMINATE if ponyc can't tell whether a literal or the
+/// resulting expression type fits, and everything else does.
 /// Reports no errors and leaves the AST unchanged.
-bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
+guard_rel_t literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
   ast_t* outer_stop, const lit_siblings_t* siblings, pass_opt_t* options);
 
 /// Returns `siblings` with the types of the other branches of `control` added

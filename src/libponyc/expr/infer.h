@@ -56,9 +56,12 @@ typedef struct infer_names_t
 // the branches of a control-flow expression one by one. Only an iftype with a
 // literal in it is still checked by its branches. Without strict, a default
 // can also fit in those ways: that's the loose rule for defaults. The result
-// with such defaults is used if the call is known to accept it. If a part of
+// with such defaults is used if the arguments are known to fit it. If a part of
 // the call can't be checked yet, it's used only if the call is known not to
-// accept the result without them.
+// accept the result without them. In both cases, the result without them is
+// used instead if it's valid, the receiver of a method call rules out the one
+// with them and is known to allow the other one, and the arguments aren't known
+// not to fit that.
 // visit_args: whether to visit arguments that the caller skipped because
 // infer_needs_antecedent_type is true for them. This happens only if a type
 // parameter without a default is undetermined otherwise. Such an argument can
