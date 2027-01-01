@@ -167,3 +167,14 @@ capture-used-later-in-its-pattern: object: different
 capture-used-later-in-its-pattern: generic: same 7
 capture-used-later-in-its-pattern: generic: different
 capture-used-later-in-its-pattern: generic: different
+match-tuple-with-many-unions: first: a
+match-tuple-with-many-unions: first: 2
+match-tuple-with-many-unions: one: first
+match-tuple-with-many-unions: one: last
+match-tuple-with-many-unions: one: middle
+match-tuple-with-many-unions: one: none
+match-tuple-with-many-unions: nested: true 3
+match-tuple-with-many-unions: nested: false 4
+match-tuple-with-many-unions: nested: last
+match-tuple-with-many-unions: whole: object 5
+match-tuple-with-many-unions: whole: number

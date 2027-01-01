@@ -365,17 +365,6 @@ static ast_t* expand_bool_in_type(ast_t* type)
   }
 }
 
-// Puts back the Bool nominals that expand_bool_in_type replaced in `type`.
-static void restore_bool_in_type(ast_t* type)
-{
-  if((ast_id(type) == TK_BOOL_TRUE) || (ast_id(type) == TK_BOOL_FALSE))
-    ast_setid(type, TK_NOMINAL);
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-    restore_bool_in_type(child);
-}
-
 // Walk a case expression and its corresponding type in parallel. Wherever
 // the expression is a Bool literal (TK_TRUE/TK_FALSE), replace the type with
 // the corresponding singleton (TK_BOOL_TRUE/TK_BOOL_FALSE). Returns a new
@@ -468,7 +457,7 @@ static ast_t* narrow_to_alternative(ast_t* type, ast_t* alt, bool keep_type,
       ast_append(result, ast_dup(member));
 
     ast_t* whole = ast_dup(member);
-    restore_bool_in_type(whole);
+    matchtype_restore_bool(whole);
     ast_append(result, viewpoint_view_as(type, whole, opt));
     ast_free_unattached(whole);
 
@@ -812,6 +801,10 @@ static params_t params_for_cases(ast_t* cases_type)
   return type_has_typeparamref(cases_type) ? PARAMS_NARROW : PARAMS_SPLIT;
 }
 
+// The most alternatives of the bound of a type parameter that the
+// exhaustiveness check looks at.
+#define MAX_EXHAUSTIVE_ALTERNATIVES 1024
+
 // Whether the cases cover each member of `bound`, the bound of the type
 // parameter that `type` is or has at its right end. No case covers the whole of
 // `type`.
@@ -843,7 +836,7 @@ static bool cases_cover_bound(ast_t* type, ast_t* bound, ast_t* cases_type,
     default: {}
   }
 
-  ast_t* alts = expand_alternatives(bound, 256,
+  ast_t* alts = expand_alternatives(bound, MAX_EXHAUSTIVE_ALTERNATIVES,
     params_for_cases(cases_type), NULL, opt);
 
   if(alts == NULL)
@@ -863,90 +856,295 @@ static bool cases_cover_bound(ast_t* type, ast_t* bound, ast_t* cases_type,
   return covered;
 }
 
-// Whether the cases cover each alternative of `type`, a tuple.
-static bool cases_cover_alternatives(ast_t* type, ast_t* cases_type,
-  params_t params, pass_opt_t* opt)
-{
-  ast_t* alternatives = expand_alternatives(type, 256, params, NULL,
-    opt);
-
-  if(alternatives == NULL)
-    return false;
-
-  bool covered = true;
-
-  for(ast_t* alt = ast_child(alternatives); covered && (alt != NULL);
-    alt = ast_sibling(alt))
-  {
-    covered = is_subtype(alt, cases_type, NULL, opt);
-
-    // Split the type parameters only where the cases don't cover them whole.
-    // Then the limit is for each alternative, so it doesn't stop a match that
-    // doesn't need the split.
-    if(!covered && (params == PARAMS_WHOLE) && type_has_typeparamref(alt))
-      covered = cases_cover_alternatives(alt, cases_type,
-        params_for_cases(cases_type), opt);
-  }
-
-  ast_free_unattached(alternatives);
-  return covered;
-}
-
-// Whether the cases cover type. Subtyping doesn't distribute a tuple over the
-// unions in its elements, but a match covers a tuple of unions when its cases
-// cover each combination of the element types' members. A type parameter counts
-// as the union in its constraint.
+// Whether the cases cover `type`, which isn't a union, a tuple or an alias of
+// one. A type parameter counts as the union in its constraint.
 static bool cases_cover(ast_t* type, ast_t* cases_type, pass_opt_t* opt)
 {
+  pony_assert((ast_id(type) != TK_UNIONTYPE) &&
+    (ast_id(type) != TK_TUPLETYPE) && (ast_id(type) != TK_TYPEALIASREF));
+
   if(is_subtype(type, cases_type, NULL, opt))
     return true;
 
-  switch(ast_id(type))
+  if((ast_id(type) != TK_TYPEPARAMREF) && (ast_id(type) != TK_ARROW))
+    return false;
+
+  ast_t* bound = bound_with_bool_values(type, opt);
+
+  if(bound == NULL)
+    return false;
+
+  bool r = cases_cover_bound(type, bound, cases_type, opt);
+  ast_free_unattached(bound);
+  return r;
+}
+
+// `type` is a union without a parent. If it has one member, returns that member
+// and frees the union. Otherwise returns `type`.
+static ast_t* without_union(ast_t* type)
+{
+  if(ast_childcount(type) != 1)
+    return type;
+
+  ast_t* member = ast_pop(type);
+  ast_free_unattached(type);
+  return member;
+}
+
+// The most pieces that the cases so far can leave of one tuple of the match
+// type. Each case can multiply the number, and is compared with each piece, so
+// without a limit the check can take too long.
+#define MAX_TUPLE_PIECES 512
+
+// The most alternatives of unions and type parameters that the check looks at
+// for one tuple of the match type and one type that a case takes. A case with a
+// union as its type takes each member of it. If all the alternatives are taken
+// in the end, they leave no pieces, so MAX_TUPLE_PIECES doesn't limit them.
+#define MAX_CASE_ALTERNATIVES 16384
+
+// A part of a tuple: the tuple with some of the unions and type parameters in
+// it replaced by some of the types that they can be.
+typedef struct piece_t
+{
+  ast_t* type;
+
+  // A case may take some of the values of this piece, but a limit kept the
+  // piece from being split for that case.
+  bool limited;
+
+  struct piece_t* next;
+} piece_t;
+
+// A member of the match type, and what the cases so far leave of it.
+typedef struct uncovered_t
+{
+  ast_t* type;
+
+  // For a tuple, the pieces that no case covers, and how many there are.
+  piece_t* pieces;
+  size_t count;
+
+  // How many more alternatives the check can look at for the current type that
+  // a case takes.
+  size_t work;
+} uncovered_t;
+
+static void add_piece(uncovered_t* u, ast_t* type, bool limited)
+{
+  piece_t* piece = POOL_ALLOC(piece_t);
+  piece->type = type;
+  piece->limited = limited;
+  piece->next = u->pieces;
+  u->pieces = piece;
+  u->count++;
+}
+
+static void uncovered_init(uncovered_t* u, ast_t* type)
+{
+  u->type = type;
+  u->pieces = NULL;
+  u->count = 0;
+  u->work = 0;
+
+  if(ast_id(type) == TK_TUPLETYPE)
+    add_piece(u, ast_dup(type), false);
+}
+
+static void uncovered_free(uncovered_t* u)
+{
+  while(u->pieces != NULL)
   {
-    case TK_UNIONTYPE:
+    piece_t* piece = u->pieces;
+    u->pieces = piece->next;
+    ast_free_unattached(piece->type);
+    POOL_FREE(piece_t, piece);
+  }
+}
+
+// Whether the exhaustiveness check can split `leaf`: it's a union, or a type
+// parameter or a viewpoint of one that has a bound. The alternatives that
+// expand_alternatives gives for a type parameter are intersections, which can't
+// be split, so the splitting ends.
+static bool is_splittable_leaf(ast_t* leaf, void* arg, pass_opt_t* opt)
+{
+  (void)arg;
+
+  if(ast_id(leaf) == TK_UNIONTYPE)
+    return true;
+
+  if((ast_id(leaf) != TK_TYPEPARAMREF) && (ast_id(leaf) != TK_ARROW))
+    return false;
+
+  ast_t* bound = bound_of_param(leaf, opt);
+  bool r = bound != NULL;
+  ast_free_unattached(bound);
+  return r;
+}
+
+// Adds what a case leaves of `type` to `u->pieces`, or all of it if that would
+// be too many pieces. `taken` is a union with one member, a type that the case
+// takes, and it can take some of the values of `type`. `params` says how to
+// split a type parameter. Takes ownership of `type`. `limited` is as in
+// piece_t.
+//
+// `pending` is the number of pieces that the callers still have to look at.
+static void split_piece(uncovered_t* u, ast_t* type, bool limited,
+  ast_t* taken, params_t params, size_t pending, pass_opt_t* opt)
+{
+  ast_t* leaf = matchtype_leaf_to_split(type, taken, is_splittable_leaf, NULL,
+    opt);
+
+  if(leaf == NULL)
+  {
+    add_piece(u, type, limited);
+    return;
+  }
+
+  bool is_union = ast_id(leaf) == TK_UNIONTYPE;
+  ast_t* alternatives = is_union ? ast_dup(leaf) :
+    expand_alternatives(leaf, MAX_EXHAUSTIVE_ALTERNATIVES, params, NULL, opt);
+
+  size_t work = (alternatives != NULL) ? ast_childcount(alternatives) : 0;
+
+  if((alternatives == NULL) || (work > u->work))
+  {
+    ast_free_unattached(alternatives);
+    add_piece(u, type, true);
+    return;
+  }
+
+  u->work -= work;
+
+  // Each alternative that has a piece of its own can make the later cases
+  // slower, so as many as possible stay together. `some` has those that this
+  // case can take a part of. `rest` has those that it leaves as they are.
+  ast_t* whole = ast_dup(leaf);
+  bool drop_empty = !is_union && matchtype_may_have_values(type, opt);
+  ast_t* rest = ast_from(type, TK_UNIONTYPE);
+  ast_t* some = ast_from(type, TK_UNIONTYPE);
+
+  for(ast_t* alternative = ast_child(alternatives); alternative != NULL;
+    alternative = ast_sibling(alternative))
+  {
+    ast_replace(&leaf, ast_dup(alternative));
+
+    // No case has to take a type without values, such as (A & Tr) for a class A
+    // that isn't a Tr, and a case for it would be an error. If `type` has no
+    // values before the split, as in a branch of an iftype that is never used,
+    // the cases have to cover it like any other type.
+    if(drop_empty && !matchtype_may_have_values(type, opt))
+      continue;
+
+    switch(matchtype_takes(type, ast_child(taken), opt))
     {
-      // Each member is covered on its own, so the limit on the number of
-      // combinations is for each tuple.
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
+      case TAKES_NONE: ast_append(rest, ast_dup(alternative)); break;
+      case TAKES_SOME: ast_append(some, ast_dup(alternative)); break;
+      case TAKES_ALL: break;
+    }
+  }
+
+  // If the case can take a part of every alternative, the next split would find
+  // this leaf again. So each alternative that can be split further gets a piece
+  // of its own. The others stay together in `rest`, because the case can't take
+  // a known part of them. If these aren't all the alternatives, the next split
+  // can find another leaf, or has fewer alternatives to look at.
+  ast_t* parts = ast_from(type, TK_UNIONTYPE);
+  bool split_all = ast_childcount(some) == ast_childcount(alternatives);
+  ast_free_unattached(alternatives);
+
+  if(split_all)
+  {
+    ast_t* alternative;
+
+    while((alternative = ast_pop(some)) != NULL)
+    {
+      ast_replace(&leaf, ast_dup(alternative));
+      ast_t* part = ast_dup(type);
+
+      if(matchtype_leaf_to_split(part, taken, is_splittable_leaf, NULL, opt)
+        != NULL)
       {
-        if(!cases_cover(child, cases_type, opt))
-          return false;
+        ast_append(parts, part);
+        ast_free_unattached(alternative);
+      } else {
+        ast_append(rest, alternative);
+        ast_free_unattached(part);
       }
-
-      return true;
     }
+  }
 
-    case TK_TYPEALIASREF:
+  if(ast_child(some) != NULL)
+  {
+    ast_replace(&leaf, without_union(some));
+    ast_append(parts, ast_dup(type));
+  } else {
+    ast_free_unattached(some);
+  }
+
+  size_t added = ast_childcount(parts) + ((ast_child(rest) != NULL) ? 1 : 0);
+
+  if((u->count + pending + added) > MAX_TUPLE_PIECES)
+  {
+    ast_replace(&leaf, whole);
+    add_piece(u, type, true);
+    ast_free_unattached(rest);
+    ast_free_unattached(parts);
+    return;
+  }
+
+  ast_free_unattached(whole);
+
+  if(ast_child(rest) != NULL)
+  {
+    ast_replace(&leaf, without_union(rest));
+    add_piece(u, type, limited);
+  } else {
+    ast_free_unattached(rest);
+    ast_free_unattached(type);
+  }
+
+  size_t left = ast_childcount(parts);
+  ast_t* part;
+
+  while((part = ast_pop(parts)) != NULL)
+    split_piece(u, part, limited, taken, params, pending + --left, opt);
+
+  ast_free_unattached(parts);
+}
+
+// Removes what a case takes from `u->pieces`. See split_piece for `taken`.
+static void take_pieces(uncovered_t* u, ast_t* taken, params_t params,
+  pass_opt_t* opt)
+{
+  piece_t* piece = u->pieces;
+  size_t pending = u->count;
+  u->pieces = NULL;
+  u->count = 0;
+  u->work = MAX_CASE_ALTERNATIVES;
+
+  while(piece != NULL)
+  {
+    piece_t* next = piece->next;
+    pending--;
+
+    switch(matchtype_takes(piece->type, ast_child(taken), opt))
     {
-      ast_t* unfolded = typealias_unfold(type);
+      case TAKES_NONE:
+        add_piece(u, piece->type, piece->limited);
+        break;
 
-      if(unfolded == NULL)
-        return false;
+      case TAKES_SOME:
+        split_piece(u, piece->type, piece->limited, taken, params, pending,
+          opt);
+        break;
 
-      bool r = cases_cover(unfolded, cases_type, opt);
-      ast_free_unattached(unfolded);
-      return r;
+      case TAKES_ALL:
+        ast_free_unattached(piece->type);
+        break;
     }
 
-    case TK_TUPLETYPE:
-      return cases_cover_alternatives(type, cases_type, PARAMS_WHOLE, opt);
-
-    case TK_TYPEPARAMREF:
-    case TK_ARROW:
-    {
-      ast_t* bound = bound_with_bool_values(type, opt);
-
-      if(bound == NULL)
-        return false;
-
-      bool r = cases_cover_bound(type, bound, cases_type, opt);
-      ast_free_unattached(bound);
-      return r;
-    }
-
-    default:
-      return false;
+    POOL_FREE(piece_t, piece);
+    piece = next;
   }
 }
 
@@ -961,6 +1159,25 @@ static ast_t* case_value_type(ast_t* case_expr, ast_t* expr_type)
   return result;
 }
 
+// Whether a case takes every value of the type of its pattern. See
+// only_identity_parts for `expr_type` and `pattern_type`.
+static bool case_can_cover(pass_opt_t* opt, ast_t* the_case, ast_t* expr_type,
+  ast_t* pattern_type)
+{
+  AST_GET_CHILDREN(the_case, case_expr, guard);
+
+  // Only cases with no guard clause can count toward exhaustive match,
+  // because the truth of a guard clause can't be statically evaluated.
+  // So, for the purposes of exhaustive match, we ignore those cases.
+  if(ast_id(guard) != TK_NONE)
+    return false;
+
+  // Only cases that match on type alone can count toward exhaustive match,
+  // because matches on structural equality can't be statically evaluated.
+  // So, for the purposes of exhaustive match, we ignore those cases.
+  return only_identity_parts(opt, case_expr, expr_type, pattern_type, true);
+}
+
 // The type whose values a case takes, so that no later case gets them, or NULL
 // when the case can leave some of them to a later case. `expr_type` is the
 // reified type of the case expression, and `pattern_type` that of the case.
@@ -968,18 +1185,9 @@ static ast_t* case_covered_type(pass_opt_t* opt, ast_t* the_case,
   ast_t* expr_type, ast_t* pattern_type)
 {
   pony_assert(ast_id(the_case) == TK_CASE);
-  AST_GET_CHILDREN(the_case, case_expr, guard);
+  ast_t* case_expr = ast_child(the_case);
 
-  // Only cases with no guard clause can count toward exhaustive match,
-  // because the truth of a guard clause can't be statically evaluated.
-  // So, for the purposes of exhaustive match, we ignore those cases.
-  if(ast_id(guard) != TK_NONE)
-    return NULL;
-
-  // Only cases that match on type alone can count toward exhaustive match,
-  // because matches on structural equality can't be statically evaluated.
-  // So, for the purposes of exhaustive match, we ignore those cases.
-  if(!only_identity_parts(opt, case_expr, expr_type, pattern_type, true))
+  if(!case_can_cover(opt, the_case, expr_type, pattern_type))
     return NULL;
 
   return case_value_type(case_expr, expr_type);
@@ -1052,7 +1260,7 @@ static void order_members(ast_t* type, pass_opt_t* opt)
   {
     members[i].type = ast_pop(type);
     ast_t* named = ast_dup(members[i].type);
-    restore_bool_in_type(named);
+    matchtype_restore_bool(named);
     members[i].name = genname_written_type(named, opt->strtab);
     ast_free_unattached(named);
   }
@@ -1126,18 +1334,6 @@ static void move_members(ast_t* to, ast_t* from)
     ast_append(to, ast_pop(from));
 
   ast_free_unattached(from);
-}
-
-// `type` is a union without a parent. If it has one member, returns that member
-// and frees the union. Otherwise returns `type`.
-static ast_t* without_union(ast_t* type)
-{
-  if(ast_childcount(type) != 1)
-    return type;
-
-  ast_t* member = ast_pop(type);
-  ast_free_unattached(type);
-  return member;
 }
 
 // Replaces the members of the union `*type` with what `taken` leaves of them.
@@ -1354,59 +1550,147 @@ ast_t* match_left_type(match_left_t* left, pass_opt_t* opt)
 {
   update_parts(left, opt);
   ast_t* type = ast_dup(left->parts);
-  restore_bool_in_type(type);
+  matchtype_restore_bool(type);
   return type;
+}
+
+// The type of the pattern of `the_case`, with the type of its value in place of
+// each Bool literal. NULL if the case doesn't count toward an exhaustive match.
+static ast_t* exhaustive_case_type(pass_opt_t* opt, ast_t* the_case)
+{
+  if(!case_can_cover(opt, the_case, NULL, NULL))
+    return NULL;
+
+  ast_t* case_expr = ast_child(the_case);
+  return substitute_bool_singleton_type(case_expr, ast_type(case_expr));
+}
+
+// How to split the type parameters for all of `cases`. If any case names a type
+// parameter, every split has to keep it in the alternatives. Otherwise a later
+// case that names it can't cover a piece that an earlier case split.
+static params_t params_for_match(pass_opt_t* opt, ast_t* cases)
+{
+  for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
+  {
+    ast_t* type = exhaustive_case_type(opt, c);
+    bool named = (type != NULL) && type_has_typeparamref(type);
+    ast_free_unattached(type);
+
+    if(named)
+      return PARAMS_NARROW;
+  }
+
+  return PARAMS_SPLIT;
+}
+
+// Whether the cases cover all of `uncovered`. If not, sets `*undecided` to
+// whether a limit kept every piece that is left from being split.
+static bool all_covered(uncovered_t* uncovered, size_t count,
+  ast_t* cases_type, bool* undecided, pass_opt_t* opt)
+{
+  bool covered = true;
+  *undecided = false;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    uncovered_t* u = &uncovered[i];
+
+    if((ast_id(u->type) != TK_TUPLETYPE) &&
+      !cases_cover(u->type, cases_type, opt))
+    {
+      *undecided = false;
+      return false;
+    }
+
+    for(piece_t* piece = u->pieces; piece != NULL; piece = piece->next)
+    {
+      covered = false;
+      *undecided = piece->limited;
+
+      if(!piece->limited)
+        return false;
+    }
+  }
+
+  return covered;
 }
 
 /**
  * return a pointer to the case expr at which the match can be considered
- * exhaustive or NULL if it is not exhaustive.
+ * exhaustive or NULL if it is not exhaustive. In that case, sets `*undecided`
+ * to true if the cases may cover every value, but a limit stopped the check.
  **/
 static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
-  ast_t* cases)
+  ast_t* cases, bool* undecided)
 {
   pony_assert(expr_type != NULL);
   pony_assert(ast_id(cases) == TK_CASES);
+  *undecided = false;
 
   // Expand Bool in the discriminee type to (TK_BOOL_TRUE | TK_BOOL_FALSE).
   // This lets Bool literals in tuple patterns participate in exhaustiveness
-  // checking through cases_cover.
+  // checking.
   ast_t* expanded_expr_type = expand_bool_in_type(expr_type);
+
+  // Each member is covered on its own, so the limit on the number of pieces is
+  // for each tuple.
+  ast_t* members = type_union_members(expanded_expr_type);
+  ast_free_unattached(expanded_expr_type);
+  size_t count = ast_childcount(members);
+  size_t size = count * sizeof(uncovered_t);
+  uncovered_t* uncovered = (uncovered_t*)ponyint_pool_alloc_size(size);
+
+  for(size_t i = 0; i < count; i++)
+    uncovered_init(&uncovered[i], ast_childidx(members, i));
 
   // Construct a union of all pattern types that count toward exhaustive match.
   ast_t* cases_union_type = ast_from(cases, TK_UNIONTYPE);
+  params_t params = params_for_match(opt, cases);
   ast_t* result = NULL;
 
-  for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
+  for(ast_t* c = ast_child(cases); (result == NULL) && (c != NULL);
+    c = ast_sibling(c))
   {
-    AST_GET_CHILDREN(c, case_expr, guard, case_body);
-    ast_t* case_type = ast_type(case_expr);
-
     // if any case is a `_` we have an exhaustive match
     // and we can shortcut here
-    if(ast_id(case_expr) == TK_DONTCAREREF)
+    if(ast_id(ast_child(c)) == TK_DONTCAREREF)
     {
       result = c;
-      break;
+      continue;
     }
 
-    if(ast_id(guard) != TK_NONE)
+    ast_t* case_type = exhaustive_case_type(opt, c);
+
+    if(case_type == NULL)
       continue;
 
-    if(!case_expr_matches_type_alone(opt, case_expr))
-      continue;
+    ast_t* case_members = type_union_members(case_type);
+    ast_free_unattached(case_type);
+    ast_t* member;
 
-    ast_add(cases_union_type,
-      substitute_bool_singleton_type(case_expr, case_type));
-
-    if(cases_cover(expanded_expr_type, cases_union_type, opt))
+    while((member = ast_pop(case_members)) != NULL)
     {
-      result = c;
-      break;
+      ast_t* taken = ast_from(cases, TK_UNIONTYPE);
+      ast_append(taken, member);
+
+      for(size_t i = 0; i < count; i++)
+        take_pieces(&uncovered[i], taken, params, opt);
+
+      ast_append(cases_union_type, ast_pop(taken));
+      ast_free_unattached(taken);
     }
+
+    ast_free_unattached(case_members);
+
+    if(all_covered(uncovered, count, cases_union_type, undecided, opt))
+      result = c;
   }
 
-  ast_free_unattached(expanded_expr_type);
+  for(size_t i = 0; i < count; i++)
+    uncovered_free(&uncovered[i]);
+
+  ponyint_pool_free_size(size, uncovered);
+  ast_free_unattached(members);
   ast_free_unattached(cases_union_type);
   return result;
 }
@@ -1477,7 +1761,8 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
   }
 
   // analyze exhaustiveness
-  ast_t* exhaustive_at = is_match_exhaustive(opt, expr_type, cases);
+  bool undecided;
+  ast_t* exhaustive_at = is_match_exhaustive(opt, expr_type, cases, &undecided);
 
   if(exhaustive_at == NULL)
   {
@@ -1488,6 +1773,13 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
       {
         ast_error(opt->check.errors, ast,
           "match marked \\exhaustive\\ is not exhaustive");
+
+        if(undecided)
+          ast_error_continue(opt->check.errors, expr,
+            "the compiler can't tell if the cases cover every value, because "
+            "there are too many combinations of types to check; add an else "
+            "clause, or try the cases in another order");
+
         ast_free_unattached(type);
         return false;
       }
@@ -3168,78 +3460,32 @@ static member_check_t check_ephemeral_member(ast_t* operand, ast_t* member,
 // operand. It keeps the check from taking too long.
 #define MAX_CAPTURED_TUPLES 256
 
-// Returns types that together have every value of `element`, an element of a
-// tuple, as a union: the members of a union, or the bound of a type parameter
-// or of a viewpoint on one. A tuple gives one for each type that its first
-// element with such types can be. Returns NULL if there are none. Sets
-// `limited` to true if they can't be listed (see matchtype_bound).
-static ast_t* element_alternatives(ast_t* element, bool* limited,
-  pass_opt_t* opt)
+// The types that a part of a tuple can be, as a union.
+typedef struct leaf_types_t
 {
-  switch(ast_id(element))
+  ast_t* types;
+
+  // They can't be listed (see matchtype_bound).
+  bool limited;
+} leaf_types_t;
+
+// Whether the capture check can split `leaf`: it's a union, or a type parameter
+// or a viewpoint on one that has a bound. Sets the leaf_types_t `arg` to the
+// types that `leaf` can be. Also returns true if a limit stops the search for
+// those types.
+static bool find_leaf_types(ast_t* leaf, void* arg, pass_opt_t* opt)
+{
+  leaf_types_t* found = (leaf_types_t*)arg;
+  ast_t* bound = (ast_id(leaf) == TK_UNIONTYPE) ? ast_dup(leaf) :
+    matchtype_bound(leaf, &found->limited, opt);
+
+  if(bound != NULL)
   {
-    case TK_UNIONTYPE:
-      return type_union_members(element);
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(element);
-
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* result = element_alternatives(unfolded, limited, opt);
-      ast_free_unattached(unfolded);
-      return result;
-    }
-
-    case TK_TUPLETYPE:
-    {
-      size_t index = 0;
-
-      for(ast_t* child = ast_child(element); child != NULL;
-        child = ast_sibling(child), index++)
-      {
-        ast_t* alternatives = element_alternatives(child, limited, opt);
-
-        if(alternatives == NULL)
-        {
-          if(*limited)
-            return NULL;
-
-          continue;
-        }
-
-        ast_t* result = ast_from(element, TK_UNIONTYPE);
-        ast_t* alternative;
-
-        while((alternative = ast_pop(alternatives)) != NULL)
-        {
-          ast_t* tuple = ast_dup(element);
-          ast_t* slot = ast_childidx(tuple, index);
-          ast_replace(&slot, alternative);
-          ast_append(result, tuple);
-        }
-
-        ast_free_unattached(alternatives);
-        return result;
-      }
-
-      return NULL;
-    }
-
-    default:
-    {
-      ast_t* bound = matchtype_bound(element, limited, opt);
-
-      if(bound == NULL)
-        return NULL;
-
-      ast_t* result = type_union_members(bound);
-      ast_free_unattached(bound);
-      return result;
-    }
+    found->types = type_union_members(bound);
+    ast_free_unattached(bound);
   }
+
+  return found->limited || (found->types != NULL);
 }
 
 static capcheck_t captured_type_cap(pass_opt_t* opt, ast_t* type,
@@ -3257,49 +3503,37 @@ static capcheck_t captured_type_cap(pass_opt_t* opt, ast_t* type,
   return CAPCHECK_FAIL;
 }
 
-// Checks `tuple` with its elements, from `index` on, replaced by the types that
-// they can be. `whole` is the result for `tuple` itself, which didn't pass. An
-// element that can't change the result isn't replaced (see
-// matchtype_element_can_matter), and neither are those of a tuple that passes.
+// Checks `tuple` with its elements, and those of tuples in it, replaced by the
+// types that they can be. `whole` is the result for `tuple` itself, which
+// didn't pass. An element that can't change the result isn't replaced (see
+// matchtype_leaf_to_split), and neither are those of a tuple that passes. The
+// caller owns `tuple`, and this changes it.
 //
 // `left` limits the work. A tuple counts against it unless it's split into two
 // or more others. When none is left, the result is CAPCHECK_INDET.
 static capcheck_t split_tuple_ephemeral_cap(pass_opt_t* opt, ast_t* tuple,
-  size_t index, ast_t* captures, capcheck_t whole, bool is_as, ast_t** failed,
-  size_t* left)
+  ast_t* captures, capcheck_t whole, bool is_as, ast_t** failed, size_t* left)
 {
-  size_t arity = ast_childcount(tuple);
-  ast_t* alternatives = NULL;
+  leaf_types_t found = {NULL, false};
+  ast_t* leaf = matchtype_leaf_to_split(tuple, captures, find_leaf_types,
+    &found, opt);
 
-  for(; (index < arity) && (alternatives == NULL); index++)
+  if(found.limited)
   {
-    if(!matchtype_element_can_matter(tuple, index, captures, opt))
-      continue;
-
-    bool limited = false;
-    alternatives = element_alternatives(ast_childidx(tuple, index), &limited,
-      opt);
-
-    if(limited)
-    {
-      ast_free_unattached(alternatives);
-      return CAPCHECK_INDET;
-    }
+    ast_free_unattached(found.types);
+    return CAPCHECK_INDET;
   }
 
-  if((alternatives == NULL) || (ast_childcount(alternatives) == 1))
+  if((leaf == NULL) || (ast_childcount(found.types) == 1))
     (*left)--;
 
-  if(alternatives == NULL)
+  if(leaf == NULL)
     return whole;
 
-  // An alternative can have others itself, so look at this element again.
-  index--;
   capcheck_t acc = CAPCHECK_PASS;
 
-  for(ast_t* alternative = ast_child(alternatives);
-    (alternative != NULL) && (acc != CAPCHECK_FAIL);
-    alternative = ast_sibling(alternative))
+  for(ast_t* type = ast_child(found.types);
+    (type != NULL) && (acc != CAPCHECK_FAIL); type = ast_sibling(type))
   {
     if(*left == 0)
     {
@@ -3307,22 +3541,21 @@ static capcheck_t split_tuple_ephemeral_cap(pass_opt_t* opt, ast_t* tuple,
       break;
     }
 
+    ast_replace(&leaf, ast_dup(type));
     ast_t* part = ast_dup(tuple);
-    ast_t* element = ast_childidx(part, index);
-    ast_replace(&element, ast_dup(alternative));
     capcheck_t result = captured_type_cap(opt, part, captures, is_as, failed);
 
     if(result == CAPCHECK_PASS)
       (*left)--;
     else
-      result = split_tuple_ephemeral_cap(opt, part, index, captures, result,
-        is_as, failed, left);
+      result = split_tuple_ephemeral_cap(opt, part, captures, result, is_as,
+        failed, left);
 
     acc = capcheck_all(acc, result);
     ast_free_unattached(part);
   }
 
-  ast_free_unattached(alternatives);
+  ast_free_unattached(found.types);
   return acc;
 }
 
@@ -3382,8 +3615,11 @@ static capcheck_t union_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
     return bound_ephemeral_cap(opt, match_type, captures, result, is_as);
 
   size_t left = MAX_CAPTURED_TUPLES;
-  return split_tuple_ephemeral_cap(opt, match_type, 0, captures, result, is_as,
+  ast_t* tuple = ast_dup(match_type);
+  result = split_tuple_ephemeral_cap(opt, tuple, captures, result, is_as,
     failed, &left);
+  ast_free_unattached(tuple);
+  return result;
 }
 
 static capcheck_t capture_ephemeral_cap(pass_opt_t* opt, ast_t* match_type,
@@ -4267,5 +4503,6 @@ bool match_is_exhaustive_query(pass_opt_t* opt, ast_t* match)
       return false;
   }
 
-  return is_match_exhaustive(opt, expr_type, cases) != NULL;
+  bool undecided;
+  return is_match_exhaustive(opt, expr_type, cases, &undecided) != NULL;
 }

@@ -197,15 +197,58 @@ typedef member_check_t (*member_check_fn)(ast_t* operand, ast_t* member,
   void* arg, pass_opt_t* opt);
 
 /**
- * Whether splitting the element `index` of `tuple` can change the result of a
- * check of the tuple against the union `pattern`. It can't if every member of
- * `pattern` that can match the tuple is a tuple that holds the whole element:
- * then each type that the element can be fits there too. The caller writes out
- * the aliases in `pattern`. A member that is still an alias counts as one that
- * doesn't hold the element.
+ * Puts Bool in place of each of its two values, TK_BOOL_TRUE and TK_BOOL_FALSE,
+ * in `type`.
  */
-bool matchtype_element_can_matter(ast_t* tuple, size_t index, ast_t* pattern,
-  pass_opt_t* opt);
+void matchtype_restore_bool(ast_t* type);
+
+/**
+ * Returns false only if the compiler can show that no value has the type
+ * `type`, such as (A & Tr) for a class A that isn't a Tr. The alternatives of a
+ * type parameter can be like that. `type` can have the two values of Bool as
+ * separate types.
+ */
+bool matchtype_may_have_values(ast_t* type, pass_opt_t* opt);
+
+typedef enum
+{
+  TAKES_NONE,
+  TAKES_SOME, // Maybe some. The check can't rule out none or all of them.
+  TAKES_ALL
+} takes_t;
+
+/**
+ * How many of the values of the type `tuple` the type `member` matches.
+ * `member` isn't a union or an alias of one. Either type can have the two
+ * values of Bool as separate types. An element without values doesn't rule out
+ * `member`, but another element still can.
+ */
+takes_t matchtype_takes(ast_t* tuple, ast_t* member, pass_opt_t* opt);
+
+/**
+ * Whether the caller of matchtype_leaf_to_split can split `leaf`. `arg` is the
+ * argument given to that function. The search ends at the first leaf for which
+ * this returns true.
+ */
+typedef bool (*can_split_fn)(ast_t* leaf, void* arg, pass_opt_t* opt);
+
+/**
+ * Finds the part of `tuple` to split next in a check against the union
+ * `pattern`. A leaf is an element of `tuple`, or of a tuple in it, that isn't a
+ * tuple itself. Returns the first leaf that `can_split` accepts and whose split
+ * can change the result, or NULL if there is none. If `can_split` is NULL, only
+ * a union can be split. The leaf is a node in `tuple`, so the caller can
+ * replace it there.
+ *
+ * A split can't change the result if every member of `pattern` that can match
+ * the tuple is a tuple that has all values of the leaf in the same place: then
+ * each type that the leaf can be fits there too.
+ *
+ * This changes `tuple`: it replaces an alias by the type that it stands for. So
+ * pass a copy. `pattern` can have aliases.
+ */
+ast_t* matchtype_leaf_to_split(ast_t* tuple, ast_t* pattern,
+  can_split_fn can_split, void* arg, pass_opt_t* opt);
 
 /**
  * Checks `operand`, which isn't a union or an alias of one, against each member
