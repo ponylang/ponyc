@@ -899,13 +899,14 @@ static callable_t* union_callable(callable_t** members, size_t count,
 // The methods that a call on `type` can be checked against, in the order of the
 // members. For an intersection, those are the methods of each member. For a
 // union, a member's method counts only if every member has a method that is a
-// subtype of it, and equal signatures are listed once. If no method
-// counts, the list has one method that combines the members'. The call can
-// have been checked against a supertype of the union, or for another receiver
-// capability. The method of an object that satisfies `type` is a subtype of all
-// the methods in the list, except that a combined method's parameters can have
-// weaker capabilities. The list has only bare methods when `cap` is TK_AT,
-// and only ordinary ones otherwise.
+// subtype of it, and equal signatures are listed once. If a method doesn't
+// count, the list starts with a method that combines those of all members, or
+// is empty if a member has none. The call can have been checked against a
+// supertype of the union, or for another receiver capability. The method of an
+// object that satisfies `type` is a subtype of all the methods in the list,
+// except that a combined method's parameters can have weaker capabilities. The
+// list has only bare methods when `cap` is TK_AT, and only ordinary ones
+// otherwise.
 static callable_t* callable_methods(ast_t* type, ast_t* scope, token_id cap,
   const char* name, ast_t* typeargs, bool specialize, pass_opt_t* opt)
 {
@@ -951,20 +952,26 @@ static callable_t* callable_methods(ast_t* type, ast_t* scope, token_id cap,
   // moving any.
   if(ast_id(type) == TK_UNIONTYPE)
   {
-    bool any = false;
+    bool all = true;
 
     for(size_t i = 0; i < count; i++)
     {
       for(callable_t* c = members[i]; c != NULL; c = c->next)
       {
-        c->use = !is_repeated(members, i, c, opt) &&
+        // If no object can have a method, its signature is arbitrary.
+        c->use = !c->conflict && !is_repeated(members, i, c, opt) &&
           every_member_has_subtype(members, count, c, opt);
-        any = any || c->use;
+        all = all && (c->use || c->repeated);
       }
     }
 
-    if(!any)
+    if(!all)
+    {
       list = union_callable(members, count, opt);
+
+      if(list != NULL)
+        end = &list->next;
+    }
   }
 
   for(size_t i = 0; i < count; i++)

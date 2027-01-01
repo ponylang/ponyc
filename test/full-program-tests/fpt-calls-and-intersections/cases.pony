@@ -1315,3 +1315,156 @@ primitive CI31Run
       | (let a: CI31A, let n: U8) => "tuple " + n.string()
       | let n: U16 => "number " + n.string()
       end)
+
+class CI32C
+  let n: U32
+  new create(n': U32) => n = n'
+
+interface CI32M0
+  fun f(p: (U16 | CI32C ref)): String
+  fun m0()
+interface CI32M1
+  fun f(p: (U16 | CI32C val)): String
+  fun m1()
+interface CI32M2
+  fun f(p: U8): String
+  fun m2()
+
+class CI32A
+  fun f(p: (U8 | U16 | CI32C box)): String =>
+    match p
+    | let u: U8 => "U8 " + u.string()
+    | let u: U16 => "U16 " + u.string()
+    | let c: CI32C box => "class " + c.n.string()
+    end
+  fun m0() => None
+  fun m1() => None
+  fun m2() => None
+
+// Both members of the union have CI32M2's method, which takes a U8. Their other
+// methods take a U16 or a CI32C instead, and CI32A's method must get that
+// argument unchanged.
+primitive CI32Run
+  fun apply(out: _SyncOut) =>
+    let x: ((CI32M0 box & CI32M2 box) | (CI32M1 box & CI32M2 box)) = CI32A
+    out.push("union-of-intersections-with-a-common-member", x.f(U16(300)))
+    out.push("union-of-intersections-with-a-common-member",
+      x.f(recover CI32C(42) end))
+    out.push("union-of-intersections-with-a-common-member", x.f(U8(7)))
+
+interface CI33M0
+  fun number(p: (U16 | U32)): String
+  fun result(p: (U16 | U32)): U16
+  fun tuple(): (U8, U8)
+  fun fails(p: (U16 | U32)): U16
+  fun default(p: U16, q: U8 = 2): String
+  fun m0()
+interface CI33M1
+  fun number(p: (U16 | U64)): String
+  fun result(p: (U16 | U64)): U16
+  fun tuple(): (U8, U8)
+  fun fails(p: (U16 | U64)): U16
+  fun default(p: U16, q: U16 = 3): String
+  fun m1()
+interface CI33M2
+  fun number(p: U8): String
+  fun result(p: U8): (U16 | None)
+  fun tuple(): ((U8, U8) | None)
+  fun fails(p: U8): U16 ?
+  fun default(p: U16): String
+  fun m2()
+
+type CI33Both is ((CI33M0 box & CI33M2 box) | (CI33M1 box & CI33M2 box))
+
+class CI33A
+  fun number(p: (U8 | U16 | U32 | U64)): String =>
+    match p
+    | let u: U8 => "U8 " + u.string()
+    | let u: U16 => "U16 " + u.string()
+    else "other"
+    end
+  fun result(p: (U8 | U16 | U32 | U64)): U16 => 301
+  fun tuple(): (U8, U8) => (1, 7)
+  fun fails(p: (U8 | U16 | U32 | U64)): U16 => 302
+  fun default(p: U16, q: (U8 | U16) = U8(1)): String =>
+    p.string() + " " + match q | let u: U8 => "U8 " + u.string()
+    | let u: U16 => "U16 " + u.string() end
+  fun m0() => None
+  fun m1() => None
+  fun m2() => None
+
+// The common member has a narrower parameter, a wider result, a `?` or fewer
+// parameters.
+primitive CI33Run
+  fun apply(out: _SyncOut) =>
+    let x: CI33Both = CI33A
+    let k = "common-member-with-another-signature"
+    out.push(k, x.number(U16(300)))
+    out.push(k, through_typeparam[CI33Both](x))
+    out.push(k, x.result(U16(300)).string())
+    (let a, let b) = x.tuple()
+    out.push(k, a.string() + " " + b.string())
+    out.push(k, x.fails(U16(300)).string())
+    out.push(k, x.default(5))
+
+  fun through_typeparam[T: CI33Both](x: T): String =>
+    x.number(U16(300))
+
+interface val CI34M0
+  fun f(): U8
+  fun m0()
+interface val CI34M1
+  fun f(): U16
+  fun m1()
+interface val CI34M2
+  fun f(): String
+  fun m2()
+interface val CI34M3
+  fun f(): Bool
+  fun m3()
+interface val CI34Any
+  fun f(): Any val
+
+primitive CI34D
+  fun f(): U16 => 77
+
+// No object has the methods of an intersection in these unions, because no
+// value is a U8 and a String. So the type of such a method doesn't matter for a
+// call on a CI34D.
+primitive CI34Run
+  fun apply(out: _SyncOut) =>
+    go[((CI34M0 & CI34M2) | (CI34M1 & CI34M2) | CI34D)](CI34D, out)
+    go[(((CI34M0 & CI34M2) | (CI34M1 & CI34M3)) | CI34D)](CI34D, out)
+    go[(CI34Nested | CI34D)](CI34D, out)
+
+  fun go[T: CI34Any](x: T, out: _SyncOut) =>
+    out.push("union-with-members-that-no-object-has",
+      match x.f() | let u: U16 => "U16 " + u.string() else "other" end)
+
+type CI34Nested is ((CI34M0 & CI34M2) | (CI34M1 & CI34M2))
+
+interface tag CI35M0
+  be f(p: (U16 | String), out: OutStream)
+  fun tag m0()
+interface tag CI35M1
+  be f(p: (U16 | Bool), out: OutStream)
+  fun tag m1()
+interface tag CI35M2
+  be f(p: U8, out: OutStream)
+  fun tag m2()
+
+actor CI35A
+  new create() => None
+  be f(p: (U8 | U16 | String | Bool), out: OutStream) =>
+    out.print("behavior-of-a-common-member: " + p.string())
+  fun tag m0() => None
+  fun tag m1() => None
+  fun tag m2() => None
+
+// Run this after the other lines are printed. Then its lines come last, because
+// messages arrive in causal order.
+primitive CI35Run
+  fun apply(out: OutStream) =>
+    let x: ((CI35M0 & CI35M2) | (CI35M1 & CI35M2)) = CI35A
+    x.f(U16(300), out)
+    x.f(U8(7), out)
