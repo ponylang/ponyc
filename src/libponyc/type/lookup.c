@@ -4182,9 +4182,10 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
 deferred_reification_t* lookup_call_member(pass_opt_t* opt, ast_t* from,
   ast_t* receiver, ast_t* member, const char* name, ast_t* typeargs)
 {
-  pony_assert((ast_id(member) != TK_UNIONTYPE) &&
-    (ast_id(member) != TK_ISECTTYPE) && (ast_id(member) != TK_TYPEALIASREF) &&
-    (ast_id(member) != TK_TYPEPARAMREF) && (ast_id(member) != TK_ARROW));
+  token_id kind = ast_id(viewpoint_right_end(member));
+  pony_assert((kind != TK_UNIONTYPE) && (kind != TK_ISECTTYPE) &&
+    (kind != TK_TYPEALIASREF) && (kind != TK_TYPEPARAMREF));
+  (void)kind;
   dispatch_this_ref_t dt = dispatch_this_ref_init(receiver, from);
   lookup_memo_t memo = {.receiver = member, .dispatch_this = &dt,
     .typeargs = typeargs, .written = written_for_lookup(typeargs)};
