@@ -1184,7 +1184,7 @@ TEST_F(DefaultArgsTest, PartialApplicationOmitsArgumentThatEachMemberCan)
     SCOPED_TRACE(type);
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     TEST_COMPILE(partial_program(type, "g()").c_str());
   }
 }
@@ -1200,7 +1200,7 @@ TEST_F(DefaultArgsTest, PartialApplicationOfUnionThatNeedsTheArgument)
     SCOPED_TRACE(type);
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     TEST_ERRORS_1(partial_program(type, "g()").c_str(), "not enough arguments");
 
     // The error points to the parameter that has no default argument.
@@ -1209,13 +1209,13 @@ TEST_F(DefaultArgsTest, PartialApplicationOfUnionThatNeedsTheArgument)
 
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     TEST_ERRORS_1(partial_program(type, "let o: CanOmit = g").c_str(),
       "right side must be a subtype of left side");
 
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     TEST_COMPILE(partial_program(type, "g(L.loc())").c_str());
   }
 }
@@ -1235,7 +1235,7 @@ TEST_F(DefaultArgsTest, PartialApplicationOfIntersectionWithTwoKindsOfDefault)
       SCOPED_TRACE(std::string(type) + " " + call);
       TearDown();
       SetUp();
-      set_builtin(NULL);
+      add_source_loc_to_builtin();
       TEST_ERRORS_1(partial_program(type, call).c_str(),
         "can't partially apply 'f' without an argument for 'l': its default is "
         "__loc in some members of the receiver's type, and a different default "
@@ -1247,7 +1247,7 @@ TEST_F(DefaultArgsTest, PartialApplicationOfIntersectionWithTwoKindsOfDefault)
   // With the argument bound, the lambda has no parameter for it.
   TearDown();
   SetUp();
-  set_builtin(NULL);
+  add_source_loc_to_builtin();
   std::string src = partial_program("(T & V)", "u~f(L.loc())()");
   src.replace(src.find("    let g = u~f()\n"), 18, "");
   TEST_COMPILE(src.c_str());
@@ -1266,7 +1266,7 @@ TEST_F(DefaultArgsTest, PartialApplicationWithLocationOfAnotherType)
     SCOPED_TRACE(std::string(c.type) + " g(" + c.arg + ")");
     TearDown();
     SetUp();
-    set_builtin(NULL);
+    add_source_loc_to_builtin();
     std::string src =
       "trait T\n"
       "  fun f(x: String, y: U8 = 0): None\n"

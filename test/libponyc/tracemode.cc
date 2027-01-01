@@ -9,6 +9,7 @@
 #include <../libponyrt/pony.h>
 #include "util.h"
 #include <algorithm>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -852,6 +853,19 @@ TEST_F(TraceModeHarnessTest, RuleAgreesWithChecker)
   size_t readable_pairs = 0;
   size_t writable_pairs = 0;
 
+  // type_of walks the program until it finds the name, so look up the types of
+  // the classes once and not for each shape.
+  std::map<std::string, ast_t*> class_types;
+
+  for(const std::string& k : classes)
+  {
+    for(const char* c : readable_caps)
+    {
+      std::string name = "p" + k + "_" + c;
+      class_types[name] = type_of(name.c_str());
+    }
+  }
+
   for(const shape_t& s : shapes)
   {
     ast_t* holder = type_of(s.name.c_str());
@@ -869,7 +883,7 @@ TEST_F(TraceModeHarnessTest, RuleAgreesWithChecker)
 
     for(const std::string& k : classes)
     {
-      ast_t* k_ref = type_of(("p" + k + "_ref").c_str());
+      ast_t* k_ref = class_types["p" + k + "_ref"];
       std::vector<ast_t*> live;
 
       for(ast_t* m : members)
@@ -882,7 +896,7 @@ TEST_F(TraceModeHarnessTest, RuleAgreesWithChecker)
 
       for(const char* c : readable_caps)
       {
-        ast_t* pattern = type_of(("p" + k + "_" + c).c_str());
+        ast_t* pattern = class_types["p" + k + "_" + c];
 
         // Assigning H to a part reads only a value that H holds, so this path
         // counts only when K has a live member.

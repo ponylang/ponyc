@@ -239,7 +239,7 @@ TEST_F(TraitsTest, MultiInheritNoLocalParamDefaultValue)
       SCOPED_TRACE(src);
       TearDown();
       SetUp();
-      set_builtin(NULL);
+      add_source_loc_to_builtin();
 
       if(c.agree)
       {
