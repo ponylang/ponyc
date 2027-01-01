@@ -1348,3 +1348,55 @@ TEST_F(AddressofTest, DefaultTypeArgumentsOfIntersectionsInAUnion)
 }
 
 
+#define PLACEMENT \
+  "addressof can only be the last expression of an FFI argument, and can't " \
+  "be inside parentheses or another expression"
+
+static std::string in_main(const char* body)
+{
+  return std::string("use @sink[None](...)\n"
+    "class H\n"
+    "  var x: U32 = 0\n"
+    "  fun ref m() => None\n"
+    "  fun @f() => None\n"
+    "  fun take(a: Any tag) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = H\n"
+    "    var v: U32 = 0\n"
+    "    ") + body + "\n";
+}
+
+
+TEST_F(AddressofTest, DiscardedInFFIArgument)
+{
+  DO(fails(in_main("@sink(addressof h.m; None)"), PLACEMENT));
+  DO(fails(in_main("@sink(addressof h.f; None)"), PLACEMENT));
+  DO(fails(in_main("@sink(addressof h.x; None)"), PLACEMENT));
+  DO(fails(in_main("@sink(addressof v; None)"), PLACEMENT));
+  DO(fails(in_main("@sink(None, addressof v; None)"), PLACEMENT));
+
+  // The only error is for the place, although a let has no address either.
+  DO(fails(in_main("@sink(addressof h; None)"), PLACEMENT));
+
+  // Only the first one is discarded.
+  DO(fails(in_main("@sink(addressof v; addressof h.x)"), PLACEMENT));
+  DO(check_error_at(0, 11, 11));
+}
+
+
+TEST_F(AddressofTest, LastInFFIArgument)
+{
+  DO(compiles(in_main("@sink(addressof h.m)")));
+  DO(compiles(in_main("@sink(None; addressof h.x)")));
+  DO(compiles(in_main("@sink(var y: U32 = 0; addressof y)")));
+}
+
+
+TEST_F(AddressofTest, NotDirectlyAnFFIArgument)
+{
+  DO(fails(in_main("@sink((addressof v))"), PLACEMENT));
+  DO(fails(in_main("@sink(h.take(addressof v))"), PLACEMENT));
+  DO(fails(in_main("h.take(addressof v)"), PLACEMENT));
+  DO(fails(in_main("addressof v; None"), PLACEMENT));
+}
