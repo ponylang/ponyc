@@ -477,12 +477,16 @@ static bool condition_never_holds(pass_opt_t* opt,
   return r;
 }
 
-static bool all_exact(instance_t* in, ast_t* types);
+static bool all_exact(instance_t* in, ast_t* types, alias_memo_t** seen);
 
 // Whether a condition with `type` on one side has the same result for each type
 // that `type` can stand for in `in`. A lost viewpoint can have changed any
 // capability other than `val` and `tag`.
-static bool is_exact(instance_t* in, ast_t* type)
+//
+// `seen` has the aliases that this search has already looked into, because an
+// alias can mention itself in a type argument. The result for a repeat is true:
+// the search ends at the first part that isn't exact.
+static bool is_exact_rec(instance_t* in, ast_t* type, alias_memo_t** seen)
 {
   switch(ast_id(type))
   {
@@ -527,8 +531,14 @@ static bool is_exact(instance_t* in, ast_t* type)
 
     case TK_TYPEALIASREF:
     {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return true;
+
+      alias_memo_add(seen, type, NULL);
       ast_t* unfolded = typealias_unfold(type);
-      bool ok = (unfolded != NULL) && is_exact(in, unfolded);
+      bool ok = (unfolded != NULL) && is_exact_rec(in, unfolded, seen);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -537,18 +547,26 @@ static bool is_exact(instance_t* in, ast_t* type)
       return false;
   }
 
-  return all_exact(in, type);
+  return all_exact(in, type, seen);
 }
 
-static bool all_exact(instance_t* in, ast_t* types)
+static bool all_exact(instance_t* in, ast_t* types, alias_memo_t** seen)
 {
   for(ast_t* t = ast_child(types); t != NULL; t = ast_sibling(t))
   {
-    if(!is_exact(in, t))
+    if(!is_exact_rec(in, t, seen))
       return false;
   }
 
   return true;
+}
+
+static bool is_exact(instance_t* in, ast_t* type)
+{
+  alias_memo_t* seen = NULL;
+  bool ok = is_exact_rec(in, type, &seen);
+  alias_memo_free(seen);
+  return ok;
 }
 
 // Whether the condition with the sides `sub` and `super` holds with the type
