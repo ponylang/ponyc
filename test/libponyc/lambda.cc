@@ -1798,6 +1798,59 @@ TEST_F(LambdaTest, BareBranchesThatFitNoneOfTheTypesInTheTuples)
 }
 
 
+// A viewpoint on a tuple is one on each of its elements, so the lambda gets its
+// types from the second element.
+TEST_F(LambdaTest, InferFromViewpointOfATuple)
+{
+  TEST_COMPILE(
+    "type T is (U8, {(U8): U8} ref)\n"
+    "type R is (None | (U8, {(U8): U8} ref, Array[R]))\n"
+
+    "class K\n"
+    "  fun f(n: U8) =>\n"
+    "    let a: val->T = (n, {(x) => x})\n"
+    "    let b: this->T = (n, {(x) => x})\n"
+    "    let c: val->R = (n, {(x) => x}, recover Array[R] end)");
+}
+
+
+// The tuples have the same type for the element, so it's the only type that the
+// value can go to.
+TEST_F(LambdaTest, BareBranchesThatDontFitTheOneTypeInTheTuples)
+{
+  struct { const char* type; const char* expected; } cases[] = {
+    {"((U8, @{(U8): U8}) | (None, @{(U8): U8}))",
+      "don't all fit @{(U8): U8} val, the type that"},
+    {"((U8, @{(U8): U8}) | (None, F))",
+      "don't all fit @{(U8): U8} val, the type that"},
+    {"((U8, (U8 | None)) | (None, (None | U8)))",
+      "don't all fit (U8 val | None val), the type that"},
+    // The types are the same only without the C val, which is redundant.
+    {"((U8, (C val | C box)) | (None, C box))",
+      "don't all fit C box, the type that"},
+    {"((U8, C box) | (None, (C val | C box)))",
+      "don't all fit C box, the type that"}};
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class C\n"
+      "type F is @{(U8): U8}\n"
+      "primitive P\n"
+      "  fun f(c: Bool, n: U8) =>\n"
+      "    let t: " + std::string(c.type) + " =\n"
+      "      (n, if c then @{(x: U32): U8 => 0} else\n"
+      "        @{(x: Bool): U8 => 0} end)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "the branches of this expression have different bare lambda types");
+    DO(check_frame_contains(0, c.expected));
+  }
+}
+
+
 TEST_F(LambdaTest, BareBranchesThatFitSeveralOfTheTypesInTheTuples)
 {
   // A is U8 in both branches, so each branch fits both types. Where the value
