@@ -6405,7 +6405,8 @@ static ast_t* nested_view_bound(ast_t* arrow, ast_t* bound, bool upper,
 
 // Remove from `members`, the capabilities in the set that `typeparamref` starts
 // from, those that its constraint (and, unless `declared_only` is true, each
-// enclosing iftype) rules out, and return how many are left.
+// enclosing iftype) rules out, and return how many are left. If that is 0,
+// `members` doesn't change.
 static int only_allowed_caps(ast_t* typeparamref, cap_member_t* members,
   int count, bool declared_only)
 {
@@ -6453,17 +6454,9 @@ static int only_allowed_caps(ast_t* typeparamref, cap_member_t* members,
 static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
   int count, bool declared_only)
 {
-  cap_member_t allowed[CAP_MEMBERS_MAX];
-  pony_assert(count <= CAP_MEMBERS_MAX);
-  memcpy(allowed, members, (size_t)count * sizeof(cap_member_t));
-  int allowed_count = only_allowed_caps(typeparamref, allowed, count,
+  int allowed_count = only_allowed_caps(typeparamref, members, count,
     declared_only);
-
-  if(allowed_count == 0)
-    return count;
-
-  memcpy(members, allowed, (size_t)allowed_count * sizeof(cap_member_t));
-  return allowed_count;
+  return (allowed_count == 0) ? count : allowed_count;
 }
 
 bool viewpoint_no_typearg_fits(ast_t* type)
