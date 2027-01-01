@@ -26714,7 +26714,7 @@ primitive Calls
 
 `k` is always a `Box` here, so `Keeper` never runs, and no object needs the heap. But the compiler reported that `go` performs a heap allocation. Without `--thin-lto`, the compiler accepted the method if `go` made only one `Box` to match on. The problem also affected objects that a loop makes, string literals, and branches that make objects of different types.
 
-The compiler now accepts this method in the default release build. It can still reject a method if the branches make objects of different types, or an object and a number, and a case that can run for only one of them depends on its type again, for example to call a method of a trait. With `--thin-lto`, the compiler still rejects this method, because the case that never runs keeps an object. It does so even if `go` makes only one `Box` to match on.
+The compiler now accepts this method in the default release build. With `--thin-lto`, the compiler still rejects this method, because the case that never runs keeps an object. It does so even if `go` makes only one `Box` to match on.
 
 ## Fix compiler crash when a recursive type alias passes itself through several aliases
 
