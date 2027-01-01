@@ -894,6 +894,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Use fresh random draws to mutate PonyTest samples ([PR #9739](https://github.com/ponylang/ponyc/pull/9739))
 - Keep failures when PonyTest cannot replay a saved input ([PR #9736](https://github.com/ponylang/ponyc/pull/9736))
 - Fix false errors for lambda types that need an `iftype` ([PR #9747](https://github.com/ponylang/ponyc/pull/9747))
+- Fix valid `\noalloc\` methods rejected when they match on a new object ([PR #9748](https://github.com/ponylang/ponyc/pull/9748))
 
 ### Added
 
