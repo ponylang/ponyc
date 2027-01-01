@@ -55,8 +55,9 @@ typedef struct access_t
   ast_t* type;
   ast_t* node;
   access_kind_t kind;
-  // Exposed by a guard that references it, or by passing it to eq(), while
-  // the case can still fall through.
+  // A guard or a value pattern references it, or a value pattern passes it to
+  // eq(). takes_shared_values finds whether the case can fall through after
+  // that.
   bool exposed;
   // The type a value must have for the case to make this access: see
   // required_type.
@@ -220,8 +221,6 @@ static bool references_node(ast_t* ast, ast_t* def)
   return false;
 }
 
-static bool is_bool_literal(ast_t* pattern, token_id* which);
-
 static void push_access(access_list_t* list, path_t* cap_path,
   path_t* reach_path, ast_t* type, ast_t* node, access_kind_t kind,
   bool exposed)
@@ -317,83 +316,6 @@ static void collect_accesses(ast_t* pattern, ast_t* type, path_t* path,
   }
 }
 
-// Whether every element of `pattern` after `path` is `_`.
-static bool ignores_rest(ast_t* pattern, path_t* path)
-{
-  // At the path cut, siblings share a path.
-  if(path->len >= PATH_MAX_DEPTH)
-    return false;
-
-  for(size_t i = 0; i < path->len; i++)
-  {
-    pattern = unwrap_pattern(pattern);
-    pony_assert(is_multi_tuple(pattern));
-    pattern = ast_childidx(pattern, path->idx[i]);
-
-    for(ast_t* rest = ast_sibling(pattern); rest != NULL;
-      rest = ast_sibling(rest))
-    {
-      if(ast_id(unwrap_pattern(rest)) != TK_DONTCAREREF)
-        return false;
-    }
-  }
-
-  return true;
-}
-
-// Whether a case without a guard always runs once it has passed a value that
-// matches the type of `access`, a value pattern, to its eq(). That's so for a
-// primitive whose eq() compares the identity, if the type is that primitive and
-// the case ignores everything after it. A Bool isn't such a primitive.
-static bool always_matches(access_t* access, ast_t* pattern, pass_opt_t* opt)
-{
-  pony_assert(access->kind == ACCESS_VALUE);
-  token_id literal;
-
-  return !is_bool_literal(access->node, &literal) &&
-    case_expr_matches_type_alone(opt, access->node) &&
-    is_subtype_ignore_cap(access->type, ast_type(access->node), NULL, opt) &&
-    ignores_rest(pattern, &access->reach_path);
-}
-
-// Drop the exposures of a case without a guard that the case can't fall through
-// after. A value pattern exposes the captures that it names to every value that
-// it's compared with. So that ends only if the case always runs for each
-// alternative of what the eq() takes.
-static void drop_final_exposures(access_list_t* list, ast_t* pattern,
-  pass_opt_t* opt)
-{
-  for(size_t i = 0; i < list->count; i++)
-  {
-    access_t* access = &list->items[i];
-
-    if(access->kind != ACCESS_VALUE_CAPTURE)
-      continue;
-
-    bool always = true;
-
-    for(size_t j = 0; always && (j < list->count); j++)
-    {
-      access_t* value = &list->items[j];
-
-      if((value->kind == ACCESS_VALUE) &&
-        (value->reach_path.len == access->reach_path.len) &&
-        path_is_prefix(&value->reach_path, &access->reach_path))
-        always = always_matches(value, pattern, opt);
-    }
-
-    access->exposed = !always;
-  }
-
-  for(size_t i = 0; i < list->count; i++)
-  {
-    access_t* access = &list->items[i];
-
-    if((access->kind == ACCESS_VALUE) && always_matches(access, pattern, opt))
-      access->exposed = false;
-  }
-}
-
 // `type` is the type of the case's pattern, from held_case_type.
 static void case_accesses(ast_t* the_case, ast_t* type, access_list_t* list,
   ast_t* owned, pass_opt_t* opt)
@@ -404,10 +326,7 @@ static void case_accesses(ast_t* the_case, ast_t* type, access_list_t* list,
   collect_accesses(pattern, type, &root, list, owned, opt);
 
   if(ast_id(guard) == TK_NONE)
-  {
-    drop_final_exposures(list, pattern, opt);
     return;
-  }
 
   for(size_t i = 0; i < list->count; i++)
   {
@@ -1224,8 +1143,9 @@ static bool bool_literals_differ(access_t* a1, ast_t* p1, access_t* a2,
 }
 
 // The error for a conflict between what `exposure` exposes and what `use`
-// uses. With `indet`, the check of whether one value can reach both cases
-// stopped before it decided, so the error says the conflict may happen.
+// uses. With `indet`, a check of whether a value can fall through from one to
+// the other stopped before it decided, so the error says the conflict may
+// happen.
 static errorframe_t conflict_frame(access_t* exposure, leaf_t* e_leaf,
   access_t* use, leaf_t* u_leaf, bool indet, pass_opt_t* opt)
 {
@@ -1295,8 +1215,8 @@ static errorframe_t conflict_frame(access_t* exposure, leaf_t* e_leaf,
   if(indet)
   {
     ast_error_frame(&frame, use->node,
-      "the check of whether one value can reach both cases stopped before it "
-      "decided");
+      "the check of whether a value can fall through from the earlier case to "
+      "this one stopped before it decided");
     matchtype_note_stopped(&frame, use->node, STOPPED_FALLTHROUGH,
       e_leaf->type, u_leaf->type, opt);
   }
@@ -1413,7 +1333,7 @@ static overlap_t accesses_overlap(pair_overlap_t* pair, ast_t* c1,
   return pair->overlap;
 }
 
-// The three types that split_conflict compares at one position of the operand.
+// The three types that a check compares at one position of the operand.
 typedef enum
 {
   SIDE_OPERAND,
@@ -1574,6 +1494,24 @@ static bool side_is_tuple(side_t* side, path_t* path)
   return (side->path.len == path->len) && (ast_id(side->type) == TK_TUPLETYPE);
 }
 
+// Sets `children` to the sides at element `e` of the tuple at `path`, which has
+// `count` elements. A side that isn't such a tuple stays as it is.
+static void child_sides(side_t* sides, path_t* path, size_t count, size_t e,
+  side_t* children)
+{
+  for(int i = 0; i < SIDE_COUNT; i++)
+  {
+    children[i] = sides[i];
+
+    if(side_is_tuple(&sides[i], path) &&
+      (ast_childcount(sides[i].type) == count))
+    {
+      children[i].type = ast_childidx(sides[i].type, e);
+      children[i].path = path_child(path, e);
+    }
+  }
+}
+
 // The overlap of `type` with each side that is a tuple at `path`.
 static overlap_t overlap_with_tuples(ast_t* type, side_t* sides, path_t* path,
   pass_opt_t* opt)
@@ -1659,18 +1597,7 @@ static void add_positions(position_list_t* list, side_t* sides, path_t* path,
   {
     path_t child = path_child(path, e);
     side_t children[SIDE_COUNT];
-
-    for(int i = 0; i < SIDE_COUNT; i++)
-    {
-      children[i] = sides[i];
-
-      if(side_is_tuple(&sides[i], path))
-      {
-        children[i].type = ast_childidx(sides[i].type, e);
-        children[i].path = child;
-      }
-    }
-
+    child_sides(sides, path, arity, e, children);
     add_positions(list, children, &child, opt);
   }
 }
@@ -1909,17 +1836,251 @@ static overlap_t split_conflict(ast_t* operand, access_t* exposure,
   return result;
 }
 
+typedef enum
+{
+  TAKEN_NO,
+  TAKEN_UNDECIDED, // A check stopped before it decided.
+  TAKEN_ALL
+} taken_t;
+
+// Whether `type` has a type parameter in it, outside the type arguments of a
+// type and the left side of a viewpoint.
+static bool has_typeparam_outside_args(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_ARROW:
+      return has_typeparam_outside_args(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool r = (unfolded == NULL) || has_typeparam_outside_args(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_typeparam_outside_args(child))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+// Whether `pattern`, a part of a case that isn't a tuple, matches every value
+// that has all the types of `sides` at `path`. `type` is the same part of the
+// type that the whole case requires.
+static taken_t leaf_takes(ast_t* pattern, ast_t* type, side_t* sides,
+  path_t* path, pass_opt_t* opt)
+{
+  // A runtime type check ignores capabilities. But is_subtype_ignore_cap
+  // compares a type parameter by its constraint, and a type argument doesn't
+  // have to take what the constraint takes.
+  bool ignore_cap = !has_typeparam_outside_args(type);
+
+  // Of the value patterns, only a qualifying primitive takes every value of its
+  // type.
+  if((ast_id(pattern) != TK_MATCH_CAPTURE) &&
+    (ast_id(pattern) != TK_MATCH_DONTCARE) &&
+    !case_expr_matches_type_alone(opt, pattern))
+    return TAKEN_NO;
+
+  taken_t result = TAKEN_NO;
+
+  // One side that fits is enough, because the value has the types of all. A `_`
+  // in a side is only a subtype of a `_`, and `type` has none.
+  for(int i = 0; i < SIDE_COUNT; i++)
+  {
+    if(sides[i].path.len != path->len)
+      continue;
+
+    bool stopped = false;
+
+    if(ignore_cap ?
+      is_subtype_ignore_cap_noting_guard(sides[i].type, type, &stopped, opt) :
+      is_subtype_noting_guard(sides[i].type, type, &stopped, opt))
+      return TAKEN_ALL;
+
+    if(stopped)
+      result = TAKEN_UNDECIDED;
+  }
+
+  return result;
+}
+
+// Whether every value of `type` is a tuple with `count` elements.
+static bool is_always_tuple(ast_t* type, size_t count)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return ast_childcount(type) == count;
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!is_always_tuple(child, count))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool r = (unfolded != NULL) && is_always_tuple(unfolded, count);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether a case without a guard takes every value that reaches both an
+// exposure in it and a use in a later case. Then no such value falls through.
+//
+// `pattern` is the part of the case at `path`, and `type` is the same part of
+// the type that the whole case requires. `sides` has the types that the value
+// has there: in the operand, and for reaching the exposure and the use. Where
+// one of those isn't a tuple, its side has the type of the enclosing part, and
+// that part's shorter path. `use_pattern` is the part of the later case at
+// `path`, or NULL.
+static taken_t takes_shared_values(ast_t* pattern, ast_t* type, side_t* sides,
+  path_t* path, access_t* exposure, access_t* use, ast_t* use_pattern,
+  pass_opt_t* opt)
+{
+  // The value has passed what comes before the exposure.
+  if(path_is_before(path, &exposure->reach_path))
+    return TAKEN_ALL;
+
+  pattern = unwrap_pattern(pattern);
+
+  if((ast_id(pattern) == TK_DONTCAREREF) || (ast_id(pattern) == TK_NONE))
+    return TAKEN_ALL;
+
+  // At the path cut, siblings share a path, and required_type gives a `_`.
+  if(path->len >= PATH_MAX_DEPTH)
+    return TAKEN_NO;
+
+  if(use_pattern != NULL)
+    use_pattern = unwrap_pattern(use_pattern);
+
+  token_id literal;
+
+  if(is_bool_literal(pattern, &literal))
+  {
+    // This case tests its literal after the exposure. So the later case must
+    // have tested the same literal before the use.
+    token_id use_literal;
+    return ((use_pattern != NULL) &&
+      (access_constraint(use, path) == CONSTRAINT_FULL) &&
+      is_bool_literal(use_pattern, &use_literal) && (literal == use_literal)) ?
+      TAKEN_ALL : TAKEN_NO;
+  }
+
+  if(!is_multi_tuple(pattern))
+    return leaf_takes(pattern, type, sides, path, opt);
+
+  pony_assert(ast_id(type) == TK_TUPLETYPE);
+  size_t count = ast_childcount(pattern);
+
+  // The value has to be a tuple of this size, even if every element is a `_`.
+  ast_t* owned = ast_from(type, TK_TUPLETYPE);
+  side_t unfolded[SIDE_COUNT];
+  bool is_tuple = false;
+
+  for(int i = 0; i < SIDE_COUNT; i++)
+  {
+    unfolded[i] = sides[i];
+
+    if(ast_id(sides[i].type) == TK_TYPEALIASREF)
+    {
+      ast_t* alias = typealias_unfold(sides[i].type);
+
+      if(alias != NULL)
+      {
+        ast_append(owned, alias);
+        unfolded[i].type = alias;
+      }
+    }
+
+    if((unfolded[i].path.len == path->len) &&
+      is_always_tuple(unfolded[i].type, count))
+      is_tuple = true;
+  }
+
+  if((use_pattern != NULL) && (!is_multi_tuple(use_pattern) ||
+    (ast_childcount(use_pattern) != count)))
+    use_pattern = NULL;
+
+  taken_t result = is_tuple ? TAKEN_ALL : TAKEN_NO;
+
+  for(size_t e = 0; (e < count) && (result != TAKEN_NO); e++)
+  {
+    path_t child = path_child(path, e);
+    side_t children[SIDE_COUNT];
+    child_sides(unfolded, path, count, e, children);
+    taken_t r = takes_shared_values(ast_childidx(pattern, e),
+      ast_childidx(type, e), children, &child, exposure, use,
+      (use_pattern != NULL) ? ast_childidx(use_pattern, e) : NULL, opt);
+
+    if(r < result)
+      result = r;
+  }
+
+  ast_free_unattached(owned);
+  return result;
+}
+
+// The type that a case without a guard requires of a value that it takes, or
+// NULL if it has a guard. `type` is the type of its pattern, from
+// held_case_type. Returns a new tree.
+static ast_t* whole_requirement(ast_t* the_case, ast_t* type, path_t* root,
+  pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(the_case, pattern, guard);
+
+  if(ast_id(guard) != TK_NONE)
+    return NULL;
+
+  access_t whole;
+  memset(&whole, 0, sizeof(access_t));
+  whole.cap_path = *root;
+  whole.reach_path = *root;
+  whole.type = type;
+  whole.kind = ACCESS_CAPTURE;
+  return required_type(&whole, pattern, type, root, opt);
+}
+
 // Checks every exposure of `c1` against every use of `c2`. Reports the first
 // definite conflict and returns false. There's no conflict if a check proves
-// that one value can't reach both, if the capabilities can alias one object, or
-// if split_conflict returns OVERLAP_NO. A conflict isn't definite if a
-// reachability check stopped before it decided, or if a bound is too large to
-// split. The first such conflict goes to `*pending` if that is NULL, and the
-// check goes on. `shared` has an entry for each access of `c1` with each access
-// of `c2`, and every call for one pair of cases takes the same array.
+// that one value can't reach both, if the capabilities can alias one object, if
+// split_conflict returns OVERLAP_NO, or if `c1` takes every value that reaches
+// both. `full` is the type that `c1` requires of a value that it takes, or NULL
+// if it has a guard. A conflict isn't definite if one of these checks stopped
+// before it decided, or if a bound is too large to split. The first such
+// conflict goes to `*pending` if that is NULL, and the check goes on. `shared`
+// has an entry for each access of `c1` with each access of `c2`, and every call
+// for one pair of cases takes the same array.
 static bool check_cases(ast_t* operand, leaf_list_t* positions, ast_t* c1,
-  access_list_t* a1, ast_t* c2, access_list_t* a2, pair_overlap_t* shared,
-  errorframe_t* pending, pass_opt_t* opt)
+  ast_t* full, access_list_t* a1, ast_t* c2, access_list_t* a2,
+  pair_overlap_t* shared, errorframe_t* pending, pass_opt_t* opt)
 {
   for(size_t i = 0; i < a1->count; i++)
   {
@@ -1951,7 +2112,26 @@ static bool check_cases(ast_t* operand, leaf_list_t* positions, ast_t* c1,
 
       if(pair_conflicts(positions, exposure, use, owned, &e_leaf, &u_leaf,
         opt))
-        conflict = split_conflict(operand, exposure, use, reach, opt);
+      {
+        taken_t taken = TAKEN_NO;
+
+        if(full != NULL)
+        {
+          path_t root;
+          root.len = 0;
+          side_t sides[SIDE_COUNT] = {{operand, root},
+            {exposure->required, root}, {use->required, root}};
+          taken = takes_shared_values(ast_child(c1), full, sides, &root,
+            exposure, use, ast_child(c2), opt);
+        }
+
+        // split_conflict is much slower, so it's last.
+        if(taken != TAKEN_ALL)
+          conflict = split_conflict(operand, exposure, use, reach, opt);
+
+        if(taken == TAKEN_UNDECIDED)
+          conflict = overlap_all(conflict, OVERLAP_INDETERMINATE);
+      }
 
       if(conflict == OVERLAP_MAYBE)
       {
@@ -2074,6 +2254,8 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
 
     path_t root;
     root.len = 0;
+    ast_t** full = (ast_t**)ponyint_pool_alloc_size(
+      case_count * sizeof(ast_t*));
     i = 0;
 
     for(ast_t* the_case = ast_child(cases); the_case != NULL;
@@ -2086,6 +2268,11 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
           &root, opt);
         ast_append(owned, access->required);
       }
+
+      full[i] = whole_requirement(the_case, types[i], &root, opt);
+
+      if(full[i] != NULL)
+        ast_append(owned, full[i]);
     }
 
     // A definite conflict ends the check. A conflict that rests on a check
@@ -2136,13 +2323,15 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
             memset(*pair, 0, size);
           }
 
-          ok = check_cases(alt, &positions, c1, &accesses[i1], c2,
+          ok = check_cases(alt, &positions, c1, full[i1], &accesses[i1], c2,
             &accesses[i2], *pair, &pending, opt);
         }
       }
 
       leaf_list_free(&positions);
     }
+
+    ponyint_pool_free_size(case_count * sizeof(ast_t*), full);
 
     for(size_t p = 0; p < shared_len; p++)
     {
