@@ -680,7 +680,8 @@ static bool type_access(pass_opt_t* opt, ast_t** astp)
       {
         ast_error(opt->check.errors, right,
           "create is not a constructor on this type");
-        return false;
+        ret = false;
+        break;
       }
 
       ast_t* dot = ast_from(ast, TK_DOT);
@@ -695,13 +696,8 @@ static bool type_access(pass_opt_t* opt, ast_t** astp)
       ast_add(call, ast_from(ast, TK_NONE)); // positional
       ast_add(call, dot);
 
-      if(!expr_implicit_create(opt, &dot))
-        return false;
-
-      if(!expr_call(opt, &call))
-        return false;
-
-      ret = expr_dot(opt, astp);
+      ret = expr_implicit_create(opt, &dot) && expr_call(opt, &call) &&
+        expr_dot(opt, astp);
       break;
     }
 

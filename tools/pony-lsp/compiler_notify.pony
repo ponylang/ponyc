@@ -135,6 +135,9 @@ actor PonyCompiler is LspCompiler
         end
         consume tmp
       end
+    // Keep `limit` the same as `--pass` in the front-end-leaks tests, in
+    // CMakeLists.txt and cmake/RunFrontEndLeaks.cmake. If `limit` is a later
+    // pass, those tests miss leaks that make pony-lsp grow.
     let result =
       Compiler.compile(
         module,

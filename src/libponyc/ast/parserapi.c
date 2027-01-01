@@ -705,6 +705,10 @@ bool parse(ast_t* module, source_t* source, rule_t start, const char* expected,
   }
 
   lexer_close(lexer);
+
+  if(parser->free_last_token)
+    token_free(parser->last_token);
+
   token_free(parser->token);
   POOL_FREE(parser_t, parser);
 

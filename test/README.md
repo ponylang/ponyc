@@ -10,6 +10,11 @@ Choose the lowest test layer that verifies the behavior:
 4. **Runnable compiler or language tests without special process, linker, or reachability isolation:** Add a case to an existing program for the same area under `test/frontend-programs/` (target-independent) or `test/full-program-tests/` (codegen, GC, FFI, or ABI) instead of creating a new directory per case. Give each case distinct nominal traits or classes so reachability does not cross between cases. Follow `test/full-program-tests/call-union-any-method-of-intersection`, `test/frontend-programs/capability-set-iftype-conditions`, or `test/full-program-tests/codegen-trace-gc-object-beside-bare-lambda-in-union-stored-in-place`.
 5. **Process, OS, linker, or whole-program reachability isolation:** Create a standalone directory under `test/full-program-tests/` only when the test requires `stdin`, OS signals, `SIGABRT`, custom `program-args.txt`, C linker symbol traps, or whole-program reachability isolation (such as `takes_fallback` or tracing walks over `Any` subtypes). When testing more than one abort, exit-code, or flag case, use one self-spawning program modeled on `test/full-program-tests/array-length-too-large`.
 
+## front-end-leaks
+
+Programs with compile errors. The `front-end-leaks-*` tests compile them to check
+that `ponyc` loses no memory when a compile fails.
+
 ## frontend-programs
 
 Pony programs whose result doesn't change with the target. See its README for
