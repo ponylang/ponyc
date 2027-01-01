@@ -5661,36 +5661,183 @@ static void set_missing_caps(ast_t* type)
 
 static bool can_be_read(ast_t* type, pass_opt_t* opt);
 
-// Whether the type arguments `typeargs` meet the constraints `typeparams`.
-static bool typeargs_meet(ast_t* typeparams, ast_t* typeargs,
-  pass_opt_t* opt)
+// How much a fault counts next to another one. A definite failure counts more
+// than something that ponyc can't decide, because checks that all have to hold
+// fail if one of them does. A limit is in between: it doesn't matter if the
+// type isn't valid anyway, and the type isn't known whatever the other answers
+// are.
+typedef enum
+{
+  RANK_NONE,
+  RANK_UNDECIDED,
+  RANK_LIMIT,
+  RANK_DEFINITE
+} fault_rank_t;
+
+static fault_rank_t fault_rank(const leaving_fault_t* fault)
+{
+  switch(fault->reason)
+  {
+    case LEAVING_NONE:
+      return RANK_NONE;
+
+    case LEAVING_INVALID:
+      return RANK_DEFINITE;
+
+    case LEAVING_CAP:
+      return (fault->refused.reason == REFUSED_ALLOWS_BARE) ? RANK_DEFINITE :
+        RANK_UNDECIDED;
+
+    case LEAVING_TOO_LARGE:
+      return RANK_LIMIT;
+
+    case LEAVING_TYPEARG:
+    case LEAVING_OVERLAP:
+    case LEAVING_SUBTYPE:
+    case LEAVING_CONSTRAINT:
+    case LEAVING_CAPS:
+    case LEAVING_VIEW:
+      return RANK_UNDECIDED;
+  }
+
+  pony_assert(0);
+  return RANK_NONE;
+}
+
+// Adds `fault` to what is known in `to`. The first one of a rank stays.
+static void fault_add(leaving_fault_t* to, const leaving_fault_t* fault)
+{
+  if(fault_rank(fault) > fault_rank(to))
+    *to = *fault;
+}
+
+// What is known about a type that has more than one part. One kind of fault
+// doesn't replace another, because a part can be written in another way, and
+// then only some of its faults still count.
+typedef struct faults_t
+{
+  leaving_fault_t definite;
+  leaving_fault_t limit;
+  leaving_fault_t undecided;
+} faults_t;
+
+static void faults_add(faults_t* to, const leaving_fault_t* fault)
+{
+  switch(fault_rank(fault))
+  {
+    case RANK_NONE:
+      return;
+
+    case RANK_UNDECIDED:
+      fault_add(&to->undecided, fault);
+      return;
+
+    case RANK_LIMIT:
+      fault_add(&to->limit, fault);
+      return;
+
+    case RANK_DEFINITE:
+      fault_add(&to->definite, fault);
+      return;
+  }
+}
+
+static void faults_join(faults_t* to, const faults_t* from)
+{
+  faults_add(to, &from->definite);
+  faults_add(to, &from->limit);
+  faults_add(to, &from->undecided);
+}
+
+// The one that counts, or one with LEAVING_NONE.
+static const leaving_fault_t* faults_result(const faults_t* faults)
+{
+  if(faults->definite.reason != LEAVING_NONE)
+    return &faults->definite;
+
+  return (faults->limit.reason != LEAVING_NONE) ? &faults->limit :
+    &faults->undecided;
+}
+
+#define ALIAS_TOO_LARGE "an alias in it stands for too many types"
+
+static void fault_add_limit(leaving_fault_t* to, const char* limit)
+{
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  fault.reason = LEAVING_TOO_LARGE;
+  fault.limit = limit;
+  fault_add(to, &fault);
+}
+
+static void faults_add_limit(faults_t* to, const char* limit)
+{
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  fault_add_limit(&fault, limit);
+  faults_add(to, &fault);
+}
+
+static void fault_add_types(leaving_fault_t* to, leaving_reason_t reason,
+  const char* type, const char* other)
+{
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  fault.reason = reason;
+  fault.type = type;
+  fault.other = other;
+  fault_add(to, &fault);
+}
+
+// typeargs_meet, own_constraints_hold and constraints_hold return false only if
+// something definitely isn't valid. If they return true, they add to
+// `undecided` what ponyc can't decide, or a limit. If they return false,
+// `undecided` says nothing.
+
+// Whether the type arguments `typeargs` of `type` meet the constraints
+// `typeparams`.
+static bool typeargs_meet(ast_t* type, ast_t* typeparams, ast_t* typeargs,
+  leaving_fault_t* undecided, pass_opt_t* opt)
 {
   ast_t* capped = ast_dup(typeargs);
   set_missing_caps(capped);
   bool ok = check_constraints(NULL, typeparams, capped, false, opt);
+
+  if(!ok && (typeargs_fault(typeparams, capped, opt) == TYPEARG_UNDECIDED))
+  {
+    fault_add_types(undecided, LEAVING_TYPEARG,
+      ast_print_type(type, opt->strtab), NULL);
+    ok = true;
+  }
+
   ast_free_unattached(capped);
   return ok;
 }
 
 // Whether the type arguments of the nominal type `type` itself meet the
 // constraints of its definition.
-static bool own_constraints_hold(ast_t* type, pass_opt_t* opt)
+static bool own_constraints_hold(ast_t* type, leaving_fault_t* undecided,
+  pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(type);
   ast_t* typeargs = ast_childidx(type, 2);
 
   return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
-    typeargs_meet(ast_childidx(def, 1), typeargs, opt);
+    typeargs_meet(type, ast_childidx(def, 1), typeargs, undecided, opt);
 }
 
-// An alias_descendant_fn. Whether `node`, a part of a lambda type, is valid:
+typedef struct part_check_t
+{
+  leaving_fault_t* undecided;
+
+  // A part isn't valid. walk_alias_descendants also returns false if the type
+  // is too large.
+  bool invalid;
+} part_check_t;
+
+// Whether `node`, a part of a lambda type, is valid:
 // the type arguments meet the constraints, something can be read through a
 // viewpoint, and a parameter can have its type.
-static bool lambda_part_valid(ast_t* node, alias_part_t part,
-  pass_opt_t* opt, void* ctx)
+static bool is_lambda_part_valid(ast_t* node, alias_part_t part,
+  leaving_fault_t* undecided, pass_opt_t* opt)
 {
-  (void)ctx;
-
   if(part == ALIAS_PART_VIEWPOINT)
     return can_be_read(node, opt);
 
@@ -5708,14 +5855,14 @@ static bool lambda_part_valid(ast_t* node, alias_part_t part,
   switch(ast_id(node))
   {
     case TK_NOMINAL:
-      return own_constraints_hold(node, opt);
+      return own_constraints_hold(node, undecided, opt);
 
     case TK_TYPEALIASREF:
     {
       ast_t* def = (ast_t*)ast_data(node);
       ast_t* typeargs = ast_childidx(node, 1);
       return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
-        typeargs_meet(ast_childidx(def, 1), typeargs, opt);
+        typeargs_meet(node, ast_childidx(def, 1), typeargs, undecided, opt);
     }
 
     default:
@@ -5723,31 +5870,58 @@ static bool lambda_part_valid(ast_t* node, alias_part_t part,
   }
 }
 
+// An alias_descendant_fn, with a part_check_t as `ctx`.
+static bool lambda_part_valid(ast_t* node, alias_part_t part,
+  pass_opt_t* opt, void* ctx)
+{
+  part_check_t* check = (part_check_t*)ctx;
+  check->invalid = !is_lambda_part_valid(node, part, check->undecided, opt);
+  return !check->invalid;
+}
+
+// is_lambda_part_valid for each part of `type`.
+static bool lambda_parts_valid(ast_t* type, leaving_fault_t* undecided,
+  pass_opt_t* opt)
+{
+  part_check_t check = { undecided, false };
+
+  if(walk_alias_descendants(type, NULL, opt, lambda_part_valid, &check))
+    return true;
+
+  if(check.invalid)
+    return false;
+
+  fault_add_limit(undecided, ALIAS_TOO_LARGE);
+  return true;
+}
+
 // Whether each nominal type in `type`, at any depth, has type arguments that
 // meet its definition's constraints. The types in a lambda type have to be
 // valid in every way, because they're checked only where the program writes
 // them.
-static bool constraints_hold(ast_t* type, pass_opt_t* opt)
+static bool constraints_hold(ast_t* type, leaving_fault_t* undecided,
+  pass_opt_t* opt)
 {
   if((ast_id(type) == TK_NOMINAL) &&
     is_generic_lambda_type_def((ast_t*)ast_data(type)))
-    return walk_alias_descendants(type, NULL, opt, lambda_part_valid, NULL) &&
+    return lambda_parts_valid(type, undecided, opt) &&
       isect_types_valid(type, opt);
 
   // What the alias stands for can have a viewpoint that needs the condition.
   if((ast_id(type) == TK_TYPEALIASREF) &&
     (typealias_body_has_arrow((ast_t*)ast_data(type)) ||
       typealias_has_open_lambda((ast_t*)ast_data(type), opt)) &&
-    !walk_alias_descendants(type, NULL, opt, lambda_part_valid, NULL))
+    !lambda_parts_valid(type, undecided, opt))
     return false;
 
-  if((ast_id(type) == TK_NOMINAL) && !own_constraints_hold(type, opt))
+  if((ast_id(type) == TK_NOMINAL) &&
+    !own_constraints_hold(type, undecided, opt))
     return false;
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(!constraints_hold(child, opt))
+    if(!constraints_hold(child, undecided, opt))
       return false;
   }
 
@@ -5791,16 +5965,16 @@ static ast_t* with_end_cap(ast_t* type, token_id cap, token_id eph,
 // the narrowing in `settled`. A view doesn't keep the order of capabilities: a
 // value seen through an iso^ and then aliased is a tag if it was a trn, and a
 // val if it was a box.
-static bool fits_other_cap_at_end(ast_t* original, ast_t* settled,
+static guard_rel_t fits_other_cap_at_end(ast_t* original, ast_t* settled,
   ast_t* super, eph_map_t change, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int n = start_caps(viewpoint_right_end(original), caps, ephs, opt);
   capset_t params = super_params_capset(super);
-  bool ok = true;
+  guard_rel_t fits = GUARD_REL_YES;
 
-  for(int i = 0; ok && (i < n); i++)
+  for(int i = 0; (fits != GUARD_REL_NO) && (i < n); i++)
   {
     token_id cap = caps[i];
     token_id eph = eph_map_apply(cap, ephs[i], change);
@@ -5812,12 +5986,13 @@ static bool fits_other_cap_at_end(ast_t* original, ast_t* settled,
 
     ast_t* from = with_end_cap(original, caps[i], ephs[i], opt);
     ast_t* to = with_end_cap(settled, cap, eph, opt);
-    ok = (from != NULL) && (to != NULL) && is_subtype(from, to, NULL, opt);
+    fits = guard_rel_and(fits, ((from != NULL) && (to != NULL)) ?
+      guard_is_subtype_3val(from, to, opt) : GUARD_REL_NO);
     ast_free_unattached(from);
     ast_free_unattached(to);
   }
 
-  return ok;
+  return fits;
 }
 
 // `type` with the one capability that covers each one that a value of `ref` can
@@ -5847,9 +6022,11 @@ static ast_t* with_fixed_cap(ast_t* type, ast_t* ref, pass_opt_t* opt)
 // type parameter is written as reification writes it for `ref`: it keeps its
 // own start capability and gets `ref`'s recorded capability changes and `!` or
 // `^`. If the result isn't a supertype of `ref` for some start capability, it
-// gets one fixed capability instead (with_fixed_cap). A nominal type gets
-// `ref`'s capability, a set made concrete, and `ref`'s ephemerality.
-static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref, pass_opt_t* opt)
+// gets one fixed capability instead (with_fixed_cap). If ponyc can't decide
+// that, adds it to `undecided`, which can be NULL. A nominal type gets `ref`'s
+// capability, a set made concrete, and `ref`'s ephemerality.
+static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref,
+  leaving_fault_t* undecided, pass_opt_t* opt)
 {
   pony_assert(ast_id(ref) == TK_TYPEPARAMREF);
 
@@ -5867,8 +6044,15 @@ static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref, pass_opt_t* opt)
       eph_map_t change;
       ast_t* super = narrowing_condition((ast_t*)ast_data(ref), &change);
 
-      if(!cap_series_empty(ref) && super_has_other_cap(change) &&
-        !fits_other_cap_at_end(ref, ref, super, change, opt))
+      guard_rel_t fits = (!cap_series_empty(ref) &&
+        super_has_other_cap(change)) ?
+        fits_other_cap_at_end(ref, ref, super, change, opt) : GUARD_REL_YES;
+
+      if((fits == GUARD_REL_INDETERMINATE) && (undecided != NULL))
+        fault_add_types(undecided, LEAVING_SUBTYPE,
+          ast_print_type(ref, opt->strtab), ast_print_type(type, opt->strtab));
+
+      if(fits == GUARD_REL_NO)
       {
         ast_t* fixed = with_fixed_cap(arg, ref, opt);
         ast_free_unattached(arg);
@@ -5929,6 +6113,9 @@ typedef struct value_t
 
   // The capabilities that a value of this type can start from.
   capset_t starts;
+
+  // What ponyc can't decide about whether a value can have this type.
+  leaving_fault_t undecided;
 
   struct value_t* next;
 } value_t;
@@ -6025,8 +6212,12 @@ static ast_t* next_member(ast_t* type, ast_t* member)
 // One type. Takes `type`.
 static values_t values_one(ast_t* type, capset_t starts)
 {
+  static const leaving_fault_t none = LEAVING_FAULT_NONE;
   value_t* value = POOL_ALLOC(value_t);
-  *value = (value_t){type, starts, NULL};
+  value->type = type;
+  value->starts = starts;
+  value->undecided = none;
+  value->next = NULL;
   return (values_t){VALUES_OF, value, 1};
 }
 
@@ -6090,8 +6281,10 @@ static value_t* merge_values(value_t* first, pass_opt_t* opt)
 
       if(covers_member(kept->type, value->type, opt))
       {
+        fault_add(&kept->undecided, &value->undecided);
         covered = true;
       } else if(covers_member(value->type, kept->type, opt)) {
+        fault_add(&value->undecided, &kept->undecided);
         *place = kept->next;
         value_free(kept);
       } else {
@@ -6230,12 +6423,24 @@ static values_t values_both(values_t l, values_t r, pass_opt_t* opt)
       {
         capset_t starts = (capset_t)(a->starts & b->starts);
 
-        if((starts == CAPSET_NONE) ||
-          (could_overlap(a->type, b->type, opt) == OVERLAP_NO))
+        if(starts == CAPSET_NONE)
           continue;
 
-        result = values_either(result,
-          values_one(both_types(a->type, b->type, opt), starts));
+        overlap_t overlap = could_overlap(a->type, b->type, opt);
+
+        if(overlap == OVERLAP_NO)
+          continue;
+
+        values_t both = values_one(both_types(a->type, b->type, opt), starts);
+        both.first->undecided = a->undecided;
+        fault_add(&both.first->undecided, &b->undecided);
+
+        if(overlap == OVERLAP_INDETERMINATE)
+          fault_add_types(&both.first->undecided, LEAVING_OVERLAP,
+            ast_print_type(a->type, opt->strtab),
+            ast_print_type(b->type, opt->strtab));
+
+        result = values_either(result, both);
       }
     }
 
@@ -6274,9 +6479,11 @@ static value_t* merge_starts(leaving_t* leaving, value_t* first, bool join)
       {
         place = &kept->next;
       } else if(both == value->starts) {
+        fault_add(&kept->undecided, &value->undecided);
         value_free(value);
         value = NULL;
       } else {
+        fault_add(&value->undecided, &kept->undecided);
         value->starts = (capset_t)(value->starts | kept->starts);
         *place = kept->next;
         value_free(kept);
@@ -6375,11 +6582,15 @@ static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
           alias(m, leaving->opt) : m;
         capset_t leaf_starts = (unfold || !leaving->use_starts) ? starts :
           (capset_t)(starts & starts_for(leaving, m, leaving->change));
+        leaving_fault_t open = LEAVING_FAULT_NONE;
         ast_t* narrowed = (leaf_starts != CAPSET_NONE) ?
-          write_narrowed_leaf(leaf, leaving->ref, leaving->opt) : NULL;
+          write_narrowed_leaf(leaf, leaving->ref, &open, leaving->opt) : NULL;
 
         if(narrowed != NULL)
+        {
           member = values_one(narrowed, leaf_starts);
+          member.first->undecided = open;
+        }
 
         if(leaf != m)
           ast_free_unattached(leaf);
@@ -6433,7 +6644,29 @@ static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
 typedef struct starts_alts_t
 {
   uint64_t bits[4];
+
+  // A type in the condition or the constraint for which ponyc can't decide
+  // whether the value can have it too, or NULL. One of the sets depends on it.
+  const char* undecided;
 } starts_alts_t;
+
+static bool alts_empty(const starts_alts_t* alts)
+{
+  return (alts->bits[0] | alts->bits[1] | alts->bits[2] | alts->bits[3]) == 0;
+}
+
+// `type` only counts if `alts` has a set.
+static void alts_set_undecided(starts_alts_t* alts, const char* type)
+{
+  if((alts->undecided == NULL) && !alts_empty(alts))
+    alts->undecided = type;
+}
+
+static void alts_add_undecided(starts_alts_t* alts, const starts_alts_t* from)
+{
+  if(!alts_empty(from))
+    alts_set_undecided(alts, from->undecided);
+}
 
 static bool alts_has(const starts_alts_t* alts, unsigned set)
 {
@@ -6464,15 +6697,35 @@ static void alts_add(starts_alts_t* alts, capset_t set)
 
 static starts_alts_t alts_one(capset_t set)
 {
-  starts_alts_t alts = {{0, 0, 0, 0}};
+  starts_alts_t alts = {{0, 0, 0, 0}, NULL};
   alts_add(&alts, set);
   return alts;
+}
+
+// Adds what `from` allows to `alts`.
+static void alts_join(starts_alts_t* alts, const starts_alts_t* from)
+{
+  for(unsigned set = 1; set <= UINT8_MAX; set++)
+  {
+    if(alts_has(from, set))
+      alts_add(alts, (capset_t)set);
+  }
+
+  alts_add_undecided(alts, from);
+}
+
+// Whether each set in `b` is part of one in `a`.
+static bool alts_cover(const starts_alts_t* a, const starts_alts_t* b)
+{
+  starts_alts_t both = *a;
+  alts_join(&both, b);
+  return memcmp(both.bits, a->bits, sizeof(both.bits)) == 0;
 }
 
 // What two sides of an `&` allow together.
 static starts_alts_t alts_both(const starts_alts_t* a, const starts_alts_t* b)
 {
-  starts_alts_t both = {{0, 0, 0, 0}};
+  starts_alts_t both = {{0, 0, 0, 0}, NULL};
 
   for(unsigned l = 1; l <= UINT8_MAX; l++)
   {
@@ -6485,6 +6738,9 @@ static starts_alts_t alts_both(const starts_alts_t* a, const starts_alts_t* b)
         alts_add(&both, (capset_t)(l & r));
     }
   }
+
+  alts_add_undecided(&both, a);
+  alts_add_undecided(&both, b);
 
   return both;
 }
@@ -6505,6 +6761,11 @@ typedef struct starts_search_t
 
   // As in leaving_t for the condition. For a constraint, nothing changes.
   eph_map_t change;
+
+  // True for the condition, and false for a constraint. `type` is one of the
+  // types in the condition. So another member of a union there only matters if
+  // it allows more capabilities.
+  bool condition;
 
   // The type parameters that the search is inside of. With `A: E, E: A`, it has
   // to stop. A constraint like that has no type in it, or it's an error.
@@ -6574,7 +6835,9 @@ static starts_alts_t starts_from(starts_search_t* search, ast_t* super)
     {
       // The members of a union with AST_FLAG_EACH_CAP are one type.
       bool one_type = ast_checkflag(super, AST_FLAG_EACH_CAP) != 0;
-      starts_alts_t alts = {{0, 0, 0, 0}};
+      starts_alts_t alts = {{0, 0, 0, 0}, NULL};
+      starts_alts_t decided = alts;
+      starts_alts_t open = alts;
       capset_t all = CAPSET_NONE;
 
       for(ast_t* c = ast_child(super); c != NULL; c = ast_sibling(c))
@@ -6591,9 +6854,26 @@ static starts_alts_t starts_from(starts_search_t* search, ast_t* super)
           else
             alts_add(&alts, (capset_t)set);
         }
+
+        alts_join((member.undecided != NULL) ? &open : &decided, &member);
       }
 
-      return one_type ? alts_one(all) : alts;
+      bool matters = !search->condition || !alts_cover(&decided, &open);
+
+      if(one_type)
+      {
+        starts_alts_t joined = alts_one(all);
+
+        if(matters)
+          alts_add_undecided(&joined, &open);
+
+        return joined;
+      }
+
+      if(matters)
+        alts_add_undecided(&alts, &open);
+
+      return alts;
     }
 
     case TK_ISECTTYPE:
@@ -6637,14 +6917,20 @@ static starts_alts_t starts_from(starts_search_t* search, ast_t* super)
       // Both types get the same capability, so that only the types count. A
       // struct meets a constraint like `Any`, but could_overlap says that no
       // value is both.
-      ast_t* member = write_narrowed_leaf(super, leaving->ref, leaving->opt);
-      bool overlap = (member == NULL) ||
+      ast_t* member = write_narrowed_leaf(super, leaving->ref, NULL,
+        leaving->opt);
+      overlap_t overlap = ((member == NULL) ||
         is_top_type(super, true, leaving->opt) ||
-        is_top_type(search->type, true, leaving->opt) ||
-        (could_overlap(member, search->type, leaving->opt) != OVERLAP_NO);
+        is_top_type(search->type, true, leaving->opt)) ? OVERLAP_MAYBE :
+        could_overlap(member, search->type, leaving->opt);
+      starts_alts_t alts = alts_one((overlap != OVERLAP_NO) ?
+        starts_for(leaving, super, search->change) : CAPSET_NONE);
+
+      if(overlap == OVERLAP_INDETERMINATE)
+        alts_set_undecided(&alts, ast_print_type(member, leaving->opt->strtab));
+
       ast_free_unattached(member);
-      return alts_one(overlap ? starts_for(leaving, super, search->change) :
-        CAPSET_NONE);
+      return alts;
     }
 
     default:
@@ -6655,9 +6941,10 @@ static starts_alts_t starts_from(starts_search_t* search, ast_t* super)
 // starts_from for a value of the type `type`. `change` is as in leaving_t for
 // the condition. For a constraint, it changes nothing.
 static starts_alts_t starts_of_type(leaving_t* leaving, ast_t* type,
-  ast_t* super, eph_map_t change)
+  ast_t* super, eph_map_t change, bool condition)
 {
-  starts_search_t search = {leaving, type, change, NULL, NULL, NULL};
+  starts_search_t search = {leaving, type, change, condition, NULL, NULL,
+    NULL};
   starts_alts_t alts = starts_from(&search, super);
   alias_memo_free(search.known);
 
@@ -6669,6 +6956,84 @@ static starts_alts_t starts_of_type(leaving_t* leaving, ast_t* type,
   }
 
   return alts;
+}
+
+// The capabilities for which ponyc can't decide if the constraint of `tp`
+// allows them. None if the constraint is too large to know that for each one.
+// `tp` is the type parameter that the program declares, or a narrowing of it.
+static capset_t open_caps_of(ast_t* tp, pass_opt_t* opt)
+{
+  capset_status_t status = capset_status_decided();
+  capset_t caps = CAPSET_NONE;
+
+  if(typeparam_origin(tp) != NULL)
+  {
+    // The functions for the capabilities of a type parameter go to the one that
+    // is declared. So this needs one that isn't part of the program.
+    ast_t* alone = ast_from(tp, TK_TYPEPARAM);
+    ast_append(alone, ast_dup(ast_child(tp)));
+    ast_append(alone, ast_dup(ast_childidx(tp, 1)));
+    ast_append(alone, ast_from(tp, TK_NONE));
+    ast_setdata(alone, alone);
+    guard_constraint_exact_capset(alone, opt, false, &status);
+    ast_free_unattached(alone);
+  }
+  else if(program_get_typeparam_canon(tp, &caps))
+  {
+    status = program_typeparam_canon_status(tp);
+  } else {
+    guard_constraint_exact_capset(tp, opt, false, &status);
+  }
+
+  return (status.open == CAPSET_ANY_STAR) ? CAPSET_NONE : status.open;
+}
+
+// Adds to `undecided` if ponyc can't decide that the constraint of `tp` allows
+// one of the capabilities in `caps`. If an iftype or a guard narrows `tp`, that
+// constraint has the condition too.
+static void add_open_caps(ast_t* tp, capset_t caps,
+  leaving_fault_t* undecided, pass_opt_t* opt)
+{
+  bool narrowed = typeparam_origin(tp) != NULL;
+  ast_t* def = narrowed ? tp : typeparam_root(tp);
+
+  if((def == NULL) || ((open_caps_of(def, opt) & caps) == 0))
+    return;
+
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  fault.reason = LEAVING_CAPS;
+  fault.type = ast_name(ast_child(def));
+  fault.constraint = narrowed ? ast_childidx(def, 1) :
+    typeparam_declared_constraint(def);
+  fault_add(undecided, &fault);
+}
+
+// add_open_caps for the type parameter that the iftype narrows, and for each
+// one that `value` has as its type. One in a type argument doesn't count,
+// because its capability isn't that of the value.
+static void add_value_open_caps(leaving_t* leaving, value_t* value)
+{
+  add_open_caps(typeparam_parent((ast_t*)ast_data(leaving->ref)),
+    value->starts, &value->undecided, leaving->opt);
+
+  // These have the capability after the `!` or `^` on the subject.
+  capset_t after = CAPSET_NONE;
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = capset_members(value->starts, members);
+
+  for(int i = 0; i < count; i++)
+    after = (capset_t)(after | capset_of(members[i].cap,
+      eph_map_apply(members[i].cap, members[i].eph, leaving->change)));
+
+  bool isect = ast_id(value->type) == TK_ISECTTYPE;
+
+  for(ast_t* m = isect ? ast_child(value->type) : value->type; m != NULL;
+    m = isect ? ast_sibling(m) : NULL)
+  {
+    if(ast_id(m) == TK_TYPEPARAMREF)
+      add_open_caps((ast_t*)ast_data(m), after, &value->undecided,
+        leaving->opt);
+  }
 }
 
 // Takes the capabilities from each value that `super`, the condition, or
@@ -6692,10 +7057,10 @@ static value_t* limit_starts(leaving_t* leaving, value_t* first, ast_t* super,
 
     starts_alts_t alts = alts_one(value->starts);
     starts_alts_t allowed = starts_of_type(leaving, value->type, super,
-      leaving->change);
+      leaving->change, true);
     alts = alts_both(&alts, &allowed);
     allowed = starts_of_type(leaving, value->type, constraint,
-      eph_map_identity());
+      eph_map_identity(), false);
     alts = alts_both(&alts, &allowed);
 
     for(unsigned set = 1; set <= UINT8_MAX; set++)
@@ -6704,6 +7069,15 @@ static value_t* limit_starts(leaving_t* leaving, value_t* first, ast_t* super,
         continue;
 
       *end = values_one(ast_dup(value->type), (capset_t)set).first;
+      (*end)->undecided = value->undecided;
+
+      // This comes first, because it has a constraint to point to.
+      add_value_open_caps(leaving, *end);
+
+      if(alts.undecided != NULL)
+        fault_add_types(&(*end)->undecided, LEAVING_OVERLAP,
+          ast_print_type(value->type, leaving->opt->strtab), alts.undecided);
+
       end = &(*end)->next;
     }
 
@@ -6754,6 +7128,31 @@ static void write_value_cap(leaving_t* leaving, value_t* value)
   }
 }
 
+// Adds to `undecided` if ponyc can't decide that a type parameter in the
+// intersection `type` fits another member. If it does, that member isn't
+// needed. If not, the constraint of the type parameter takes its place.
+static void add_undecided_members(ast_t* type, leaving_fault_t* undecided,
+  pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_ISECTTYPE)
+    return;
+
+  for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) != TK_TYPEPARAMREF)
+      continue;
+
+    for(ast_t* other = ast_child(type); other != NULL;
+      other = ast_sibling(other))
+    {
+      if((other != m) &&
+        (guard_is_subtype_3val(m, other, opt) == GUARD_REL_INDETERMINATE))
+        fault_add_types(undecided, LEAVING_SUBTYPE,
+          ast_print_type(m, opt->strtab), ast_print_type(other, opt->strtab));
+    }
+  }
+}
+
 // `super`, the condition's supertype of an iftype, written as the type that a
 // value of `leaving->ref` has outside the then branch. An `&` in `super` can
 // combine constraints that no intersection type can, so it is applied to each
@@ -6762,9 +7161,11 @@ static void write_value_cap(leaving_t* leaving, value_t* value)
 // member. `constraint` is the one that the narrowed type parameter has outside
 // the iftype. NULL if no value can have the type, if the condition doesn't
 // limit the values, if the result isn't a valid type, or if there are more than
-// VALUES_SIZE_MAX combinations. Sets `*too_large` in the last case.
+// VALUES_SIZE_MAX combinations. Sets `*too_large` in the last case. Adds to
+// `undecided` what ponyc can't decide about the result. That can also be why it
+// is NULL.
 static ast_t* write_narrowed_value(leaving_t* leaving, ast_t* super,
-  ast_t* constraint, const char** too_large)
+  ast_t* constraint, const char** too_large, leaving_fault_t* undecided)
 {
   pass_opt_t* opt = leaving->opt;
   values_t written = values_of(leaving, super, false, leaving->starts,
@@ -6783,6 +7184,7 @@ static ast_t* write_narrowed_value(leaving_t* leaving, ast_t* super,
     return NULL;
 
   values_t result = {VALUES_NONE, NULL, 0};
+  leaving_fault_t open = LEAVING_FAULT_NONE;
   bool joined = written.first->next != NULL;
   bool grew = false;
 
@@ -6796,6 +7198,8 @@ static ast_t* write_narrowed_value(leaving_t* leaving, ast_t* super,
 
     if((result.kind != VALUES_TOO_MANY) && !isect_types_valid(v->type, opt))
     {
+      fault_add(&open, &v->undecided);
+      add_undecided_members(v->type, &open, opt);
       member = values_of(leaving, v->type, true, v->starts, NULL);
       value_free(v);
       grew = grew || (member.size > 1);
@@ -6825,9 +7229,27 @@ static ast_t* write_narrowed_value(leaving_t* leaving, ast_t* super,
   }
 
   if(result.kind != VALUES_OF)
+  {
+    fault_add(undecided, &open);
     return NULL;
+  }
+
+  bool decided_invalid = false;
+
+  for(value_t* v = result.first; v != NULL; v = v->next)
+  {
+    fault_add(&open, &v->undecided);
+    decided_invalid = decided_invalid ||
+      ((v->undecided.reason == LEAVING_NONE) &&
+      !isect_types_valid(v->type, opt));
+  }
 
   ast_t* type = values_type(merge_values(result.first, opt));
+
+  // If a value certainly can have a type that isn't valid, the result isn't
+  // valid either way. Otherwise it depends on what ponyc can't decide.
+  if(!decided_invalid)
+    fault_add(undecided, &open);
 
   if(!isect_types_valid(type, opt))
   {
@@ -7300,15 +7722,16 @@ static bool is_refused_union(ast_t* type, pass_opt_t* opt)
 // the iftype's own narrowings replaced by their parents, written by
 // write_narrowed_value. `in_val_view` is as for super_is_aliased_for. NULL if:
 // - the type is over a limit (VALUES_SIZE_MAX, or for a dependent narrowing
-//   DEPENDENT_WORK_MAX and DEPENDENT_SIZE_MAX). Sets `*too_large` then, to a
-//   text that says which;
+//   DEPENDENT_WORK_MAX and DEPENDENT_SIZE_MAX). Adds that to `faults`;
 // - the condition gives no supertype;
 // - the supertype breaks a constraint once the narrowings are replaced;
 // - the supertype has no valid type to write;
 // - a dependent narrowing would leave as its own type parameter, or as a union
 //   with that in it, which is wider than the type parameter.
+// Adds to `faults` what ponyc can't decide about the type. The result is the
+// type if each of those checks succeeds.
 static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
-  bool in_val_view, const char** too_large, pass_opt_t* opt)
+  bool in_val_view, faults_t* faults, pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(ref);
   bool dependent = typeparam_is_dependent_narrowing(def);
@@ -7329,7 +7752,7 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
     if(super == NULL)
     {
       if(ctx.gave_up)
-        *too_large = DEPENDENT_TOO_MUCH_WORK;
+        faults_add_limit(faults, DEPENDENT_TOO_MUCH_WORK);
 
       return NULL;
     }
@@ -7344,35 +7767,92 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
 
   narrowings_to_parents(&super, owner);
 
-  if(!constraints_hold(super, opt))
+  const char* too_large = NULL;
+  leaving_fault_t of_super = LEAVING_FAULT_NONE;
+
+  // This only looks for what definitely isn't valid. What ponyc can't decide
+  // about a type argument only counts for a type that a value can have.
+  if(!constraints_hold(super, &of_super, opt))
   {
     ast_free_unattached(super);
     return NULL;
   }
 
+  // Which types the value can have depends on each constraint that is connected
+  // to the type parameter, or to one in the condition.
+  leaving_fault_t undecided = LEAVING_FAULT_NONE;
+  ast_t* open = NULL;
+  guard_rel_t unsat = guard_component_unsatisfiable(def, super, owner, &open,
+    opt);
+
+  if(unsat == GUARD_REL_INDETERMINATE)
+  {
+    undecided.reason = LEAVING_CONSTRAINT;
+    undecided.type = ast_name(ast_child(def));
+    undecided.constraint = open;
+  }
+
   pony_assert(ast_id(ast_childidx(ref, 1)) != TK_NONE);
   leaving_find_caps(&leaving);
-  ast_t* typed = write_narrowed_value(&leaving, super, constraint, too_large);
+  leaving_fault_t of_type = LEAVING_FAULT_NONE;
+  bool no_value = unsat == GUARD_REL_YES;
+  ast_t* typed = write_narrowed_value(&leaving, super, constraint, &too_large,
+    &of_type);
 
   // The value needs a type even if no type argument meets the condition. So try
   // again without the limits on capabilities.
-  if((typed == NULL) && (*too_large == NULL))
+  if((typed == NULL) && (too_large == NULL) &&
+    ((of_type.reason == LEAVING_NONE) || no_value))
   {
     leaving.use_starts = false;
-    typed = write_narrowed_value(&leaving, super, constraint, too_large);
+    typed = write_narrowed_value(&leaving, super, constraint, &too_large,
+      &of_type);
   }
 
   ast_free_unattached(super);
 
-  if(typed == NULL)
-    return NULL;
+  if(too_large != NULL)
+    faults_add_limit(faults, too_large);
 
-  bool usable = !is_refused_union(typed, opt) &&
-    (!dependent || !is_or_has_member_of(typed, def));
+  // Without a type, only what ponyc can't decide about the type itself can be
+  // the reason.
+  if(typed == NULL)
+  {
+    if(!no_value)
+      faults_add(faults, &of_type);
+
+    return NULL;
+  }
+
+  // If no value can leave the branch, there is nothing to decide about it.
+  if(!no_value)
+  {
+    leaving_fault_t typeargs = LEAVING_FAULT_NONE;
+
+    if(!constraints_hold(typed, &typeargs, opt))
+    {
+      ast_free_unattached(typed);
+      return NULL;
+    }
+
+    // The error is about the first one, so this one comes last. The others say
+    // more about the type.
+    faults_add(faults, &of_type);
+    faults_add(faults, &typeargs);
+    faults_add(faults, &undecided);
+  }
+
+  if(dependent && is_or_has_member_of(typed, def))
+  {
+    ast_free_unattached(typed);
+    return NULL;
+  }
+
+  bool usable = !is_refused_union(typed, opt);
 
   if(usable && dependent && is_too_large(typed, &ctx))
   {
-    *too_large = DEPENDENT_TOO_LARGE;
+    faults_add_limit(faults, DEPENDENT_TOO_LARGE);
     usable = false;
   }
 
@@ -7391,7 +7871,8 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
 // breaks a constraint is replaced by what it provides in turn, and is left
 // out if nothing valid remains. NULL if nothing valid remains at all, or if
 // `type` is a struct, which isn't a subtype of what it provides.
-static ast_t* provided_type(ast_t* type, pass_opt_t* opt)
+static ast_t* provided_type(ast_t* type, leaving_fault_t* undecided,
+  pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(type);
 
@@ -7410,11 +7891,15 @@ static ast_t* provided_type(ast_t* type, pass_opt_t* opt)
       continue;
 
     ast_t* w = NULL;
+    leaving_fault_t open = LEAVING_FAULT_NONE;
 
-    if(constraints_hold(r, opt))
+    if(constraints_hold(r, &open, opt))
+    {
+      fault_add(undecided, &open);
       w = r;
-    else if(ast_id(r) == TK_NOMINAL)
-      w = provided_type(r, opt);
+    } else if(ast_id(r) == TK_NOMINAL) {
+      w = provided_type(r, undecided, opt);
+    }
 
     if(w != r)
       ast_free_unattached(r);
@@ -7447,7 +7932,6 @@ typedef struct write_ctx_t
   ast_t* owner;
   bool provide;
   pass_opt_t* opt;
-  bool ok;
 
   // Leave the left side and the view context of an arrow as they are.
   bool keep_views;
@@ -7459,11 +7943,28 @@ typedef struct write_ctx_t
   // supertype.
   bool only_parents;
 
-  // If `ok` is false because the type is over a limit, the text that says so.
-  const char* too_large;
+  // The reasons found so far why there is no type.
+  faults_t faults;
 } write_ctx_t;
 
 static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top);
+
+static leaving_fault_t written_cap_fault(ast_t* type, pass_opt_t* opt);
+
+static void write_invalid(write_ctx_t* ctx)
+{
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  fault.reason = LEAVING_INVALID;
+  faults_add(&ctx->faults, &fault);
+}
+
+// Whether the type isn't valid or is over a limit. If ponyc only can't decide
+// something, the rest is still written, because another part can be invalid.
+static bool write_failed(const write_ctx_t* ctx)
+{
+  return (ctx->faults.definite.reason != LEAVING_NONE) ||
+    (ctx->faults.limit.reason != LEAVING_NONE);
+}
 
 // Nothing in a view context is the type of a value.
 static void write_ctx_type(ast_t** typep, void* env)
@@ -7486,8 +7987,7 @@ static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
 // each narrowing replaced by its parent (typeparam_parent). Returns whether
 // they meet the constraints of `ast`'s own definition and, for a lambda type,
 // whether the types in it are valid. A type argument is part of the runtime
-// type, so a type in one that breaks its own constraint sets `ctx->ok` to
-// false.
+// type, so there is no type if one in it breaks its own constraint.
 static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
 {
   for(ast_t* child = ast_child(typeargs); child != NULL;
@@ -7496,19 +7996,30 @@ static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
     ast_t* c = child;
     write_outside(&c, ctx, false);
     child = c;
+    leaving_fault_t open = LEAVING_FAULT_NONE;
 
-    if(!constraints_hold(c, ctx->opt))
-      ctx->ok = false;
+    if(constraints_hold(c, &open, ctx->opt))
+      faults_add(&ctx->faults, &open);
+    else
+      write_invalid(ctx);
   }
 
   ast_t* def = (ast_t*)ast_data(ast);
+  leaving_fault_t open = LEAVING_FAULT_NONE;
+  bool ok;
 
   if(ast_id(ast) == TK_NOMINAL)
-    return is_generic_lambda_type_def(def) ?
-      constraints_hold(ast, ctx->opt) : own_constraints_hold(ast, ctx->opt);
+    ok = is_generic_lambda_type_def(def) ?
+      constraints_hold(ast, &open, ctx->opt) :
+      own_constraints_hold(ast, &open, ctx->opt);
+  else
+    ok = (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
+      typeargs_meet(ast, ast_childidx(def, 1), typeargs, &open, ctx->opt);
 
-  return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
-    typeargs_meet(ast_childidx(def, 1), typeargs, ctx->opt);
+  if(ok)
+    faults_add(&ctx->faults, &open);
+
+  return ok;
 }
 
 typedef struct dispatch_tuple_ctx_t
@@ -7653,14 +8164,14 @@ static void write_arrow(ast_t** astp, write_ctx_t* ctx, bool top)
   // breaks a constraint outside the branch does no harm.
   if(!ctx->keep_views)
   {
-    bool ok = ctx->ok;
+    faults_t faults = ctx->faults;
     write_outside(&left, ctx, false);
     viewpoint_ctx_each_type(ast, write_ctx_type, ctx);
-    ctx->ok = ok;
+    ctx->faults = faults;
 
     if(dispatch_has_tuple_receiver(left, ctx->opt) ||
       dispatch_arrow_ctx_has_tuple_receiver(ast, ctx->opt))
-      ctx->ok = false;
+      write_invalid(ctx);
   }
 
   bool in_val_view = ctx->in_val_view;
@@ -7688,7 +8199,7 @@ static void write_arrow(ast_t** astp, write_ctx_t* ctx, bool top)
 
     if(viewed == NULL)
     {
-      ctx->ok = false;
+      write_invalid(ctx);
       return;
     }
 
@@ -7713,9 +8224,14 @@ static bool end_gets_supertype(ast_t* arrow, write_ctx_t* ctx)
     !typeparam_narrowed_by((ast_t*)ast_data(end), ctx->owner))
     return false;
 
-  const char* too_large = NULL;
+  faults_t faults;
+  memset(&faults, 0, sizeof(faults_t));
   ast_t* written = ctx->only_parents ? NULL :
-    narrowing_written_type(end, ctx->owner, false, &too_large, ctx->opt);
+    narrowing_written_type(end, ctx->owner, false, &faults, ctx->opt);
+
+  // The type can also come from the upper bound of the arrow, and then it isn't
+  // written from the narrowing again.
+  faults_add(&ctx->faults, &faults.undecided);
   bool super = written != NULL;
   ast_free_unattached(written);
   return super;
@@ -7762,26 +8278,26 @@ static void find_right_ends(ast_t* type, right_ends_t* ends)
 // Whether each value of `original`, an arrow that names a narrowing, has the
 // type that `settled` is written as outside the branch. `supertype` says
 // whether a supertype replaces the type at the right end.
-static bool fits_when_written(ast_t* original, ast_t* settled, bool supertype,
-  write_ctx_t* ctx)
+static guard_rel_t fits_when_written(ast_t* original, ast_t* settled,
+  bool supertype, write_ctx_t* ctx)
 {
   // Everything else is written as the type parameter that it narrows, which
   // has the same type argument.
   if(!supertype)
-    return is_subtype(original, settled, NULL, ctx->opt);
+    return guard_is_subtype_3val(original, settled, ctx->opt);
 
   // Only the right end is written here. A view keeps its capability.
   write_ctx_t inside = *ctx;
   inside.keep_views = true;
-  inside.ok = true;
+  memset(&inside.faults, 0, sizeof(faults_t));
   ast_t* written = ast_dup(settled);
   write_settled(&written, &inside);
-  bool fits;
+  guard_rel_t fits;
 
   // When there is nothing to write, `written` can be left partly written.
-  if(!inside.ok)
+  if(write_failed(&inside))
   {
-    fits = false;
+    fits = GUARD_REL_NO;
   } else {
     eph_map_t change;
     ast_t* super = narrowing_condition(
@@ -7796,15 +8312,57 @@ static bool fits_when_written(ast_t* original, ast_t* settled, bool supertype,
     bool only_params = ends.has_typeparam && !ends.has_other;
 
     if(!super_has_other_cap(change) || !ends.has_typeparam)
-      fits = is_subtype(original, only_params ? settled : written, NULL,
+      fits = guard_is_subtype_3val(original, only_params ? settled : written,
         ctx->opt);
     else
-      fits = (only_params || is_subtype(original, written, NULL, ctx->opt)) &&
-        fits_other_cap_at_end(original, settled, super, change, ctx->opt);
+      fits = guard_rel_and(only_params ? GUARD_REL_YES :
+        guard_is_subtype_3val(original, written, ctx->opt),
+        fits_other_cap_at_end(original, settled, super, change, ctx->opt));
   }
 
   ast_free_unattached(written);
   return fits;
+}
+
+// guard_rel_t for viewpoint_erases_declared_unsat_origin, which is also true if
+// ponyc can't decide whether a type parameter can have a type argument.
+static guard_rel_t erases_unsat_origin(ast_t* before, ast_t* after,
+  pass_opt_t* opt)
+{
+  if(!viewpoint_erases_declared_unsat_origin(before, after, opt))
+    return GUARD_REL_NO;
+
+  bool indet;
+  return (viewpoint_type_has_declared_unsat_ex(before, true, &indet, opt) ||
+    !indet) ? GUARD_REL_YES : GUARD_REL_INDETERMINATE;
+}
+
+// Whether `rel` is GUARD_REL_YES. If ponyc can't decide it, adds `reason` with
+// `type` and `other` to what is undecided, and returns `otherwise`.
+static bool rel_holds(write_ctx_t* ctx, guard_rel_t rel, bool otherwise,
+  leaving_reason_t reason, ast_t* type, ast_t* other)
+{
+  if(rel != GUARD_REL_INDETERMINATE)
+    return rel == GUARD_REL_YES;
+
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  fault_add_types(&fault, reason, ast_print_type(type, ctx->opt->strtab),
+    (other != NULL) ? ast_print_type(other, ctx->opt->strtab) : NULL);
+  faults_add(&ctx->faults, &fault);
+  return otherwise;
+}
+
+static bool erases_origin_noting(write_ctx_t* ctx, ast_t* before, ast_t* after)
+{
+  return rel_holds(ctx, erases_unsat_origin(before, after, ctx->opt), false,
+    LEAVING_VIEW, before, NULL);
+}
+
+static bool fits_when_written_noting(write_ctx_t* ctx, ast_t* original,
+  ast_t* type, bool supertype)
+{
+  return rel_holds(ctx, fits_when_written(original, type, supertype, ctx),
+    true, LEAVING_SUBTYPE, original, type);
 }
 
 // Replaces each narrowing of the iftype `owner` that is in the left side of an
@@ -7909,7 +8467,7 @@ static ast_t* leaving_type(ast_t* original, write_ctx_t* ctx)
   ast_t* type = viewpoint_settle(original, open, &changed, ctx->opt);
 
   if((type != NULL) && (supertype || changed) &&
-    !fits_when_written(original, type, supertype, ctx))
+    !fits_when_written_noting(ctx, original, type, supertype))
   {
     ast_t* wider = NULL;
     bool rejected_unsat = false;
@@ -7924,10 +8482,9 @@ static ast_t* leaving_type(ast_t* original, write_ctx_t* ctx)
 
     if(wider != NULL)
     {
-      bool erases = viewpoint_erases_declared_unsat_origin(original, wider,
-        ctx->opt);
+      bool erases = erases_origin_noting(ctx, original, wider);
 
-      if(erases || !fits_when_written(original, wider, supertype, ctx))
+      if(erases || !fits_when_written_noting(ctx, original, wider, supertype))
       {
         if(erases)
           rejected_unsat = true;
@@ -7942,7 +8499,7 @@ static ast_t* leaving_type(ast_t* original, write_ctx_t* ctx)
       wider = viewpoint_upper(original, ctx->opt);
 
       if((wider != NULL) &&
-        viewpoint_erases_declared_unsat_origin(original, wider, ctx->opt))
+        erases_origin_noting(ctx, original, wider))
       {
         rejected_unsat = true;
         ast_free_unattached(wider);
@@ -7973,18 +8530,18 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
 
   ast_t* original = ast_dup(*astp);
   write_ctx_t attempt = *ctx;
-  attempt.ok = true;
+  memset(&attempt.faults, 0, sizeof(faults_t));
   ast_t* type = leaving_type(original, &attempt);
 
   // Outside, a view by a type parameter can be one that nothing can be read
   // through: T is an iso in the branch and can be a tag outside. The value then
   // leaves with the capability that the view has in the branch.
-  if((type != NULL) && !(attempt.ok && can_be_read(type, ctx->opt)) &&
+  if((type != NULL) && (write_failed(&attempt) ||
+    !can_be_read(type, ctx->opt)) &&
     can_be_read(original, ctx->opt))
   {
     ast_free_unattached(type);
-    attempt.ok = true;
-    attempt.too_large = NULL;
+    memset(&attempt.faults, 0, sizeof(faults_t));
     ast_t* fixed = ast_dup(original);
     fix_views(fixed, false, &attempt);
 
@@ -7992,12 +8549,13 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
     // bound. An outer view and a `!` don't keep the order of capabilities, so
     // that can give a type that isn't a supertype: for a ref, `(iso^->T)!` is a
     // tag, and `(iso^->box)!` is a val.
-    if(is_subtype(original, fixed, NULL, ctx->opt))
+    if(rel_holds(&attempt, guard_is_subtype_3val(original, fixed, ctx->opt),
+      true, LEAVING_SUBTYPE, original, fixed))
     {
       type = leaving_type(fixed, &attempt);
 
       if((type != NULL) &&
-        viewpoint_erases_declared_unsat_origin(original, type, ctx->opt))
+        erases_origin_noting(&attempt, original, type))
       {
         ast_free_unattached(type);
         type = NULL;
@@ -8006,7 +8564,7 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
       type = viewpoint_upper(original, ctx->opt);
 
       if((type != NULL) &&
-        viewpoint_erases_declared_unsat_origin(original, type, ctx->opt))
+        erases_origin_noting(&attempt, original, type))
       {
         ast_free_unattached(type);
         type = NULL;
@@ -8020,14 +8578,14 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
 
   ast_free_unattached(original);
 
-  if((type == NULL) || !attempt.ok)
+  if((type == NULL) && !write_failed(&attempt))
+    write_invalid(&attempt);
+
+  faults_join(&ctx->faults, &attempt.faults);
+
+  if(write_failed(&attempt))
   {
     ast_free_unattached(type);
-    ctx->ok = false;
-
-    if(ctx->too_large == NULL)
-      ctx->too_large = attempt.too_large;
-
     return;
   }
 
@@ -8047,39 +8605,34 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       if(!typeparam_narrowed_by((ast_t*)ast_data(ast), ctx->owner))
         return;
 
-      const char* too_large = NULL;
+      faults_t faults;
+      memset(&faults, 0, sizeof(faults_t));
       ast_t* written = (top && !ctx->only_parents) ?
-        narrowing_written_type(ast, ctx->owner, ctx->in_val_view, &too_large,
+        narrowing_written_type(ast, ctx->owner, ctx->in_val_view, &faults,
           ctx->opt) : NULL;
+      faults_join(&ctx->faults, &faults);
 
-      if(too_large != NULL)
+      if(faults.limit.reason != LEAVING_NONE)
       {
-        ctx->ok = false;
-
-        if(ctx->too_large == NULL)
-          ctx->too_large = too_large;
-
+        ast_free_unattached(written);
         return;
       }
 
-      if((written != NULL) && type_has_refused_cap(written, ctx->opt))
-      {
-        ast_free_unattached(written);
-        written = NULL;
-      }
+      leaving_fault_t cap = LEAVING_FAULT_NONE;
 
       if(written != NULL)
+        cap = written_cap_fault(written, ctx->opt);
+
+      if((written != NULL) && (fault_rank(&cap) != RANK_DEFINITE))
       {
         ast_setflag_tree(written, AST_FLAG_SYNTHESIZED);
-      }
-      else
-      {
+      } else {
+        ast_free_unattached(written);
         written = parent_ref(ast);
-
-        if(type_has_refused_cap(written, ctx->opt))
-          ctx->ok = false;
+        cap = written_cap_fault(written, ctx->opt);
       }
 
+      faults_add(&ctx->faults, &cap);
       ast_replace(astp, written);
       return;
     }
@@ -8095,7 +8648,7 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       write_children(ast, ctx, false);
 
       if(dispatch_has_tuple_receiver(ast, ctx->opt))
-        ctx->ok = false;
+        write_invalid(ctx);
 
       return;
 
@@ -8129,7 +8682,7 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       }
 
       if(!write_typeargs(ast, ast_childidx(ast, 1), ctx))
-        ctx->ok = false;
+        write_invalid(ctx);
 
       return;
     }
@@ -8139,20 +8692,33 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       if(!names_narrowing_of(ast, ctx->owner))
         return;
 
-      if(write_typeargs(ast, ast_childidx(ast, 2), ctx) ||
-        !ctx->ok)
+      // Only the faults of this type say if something else can replace it, and
+      // not those of the parts before it.
+      write_ctx_t own = *ctx;
+      memset(&own.faults, 0, sizeof(faults_t));
+
+      if(write_typeargs(ast, ast_childidx(ast, 2), &own) || write_failed(&own))
+      {
+        faults_join(&ctx->faults, &own.faults);
         return;
+      }
 
       // The type arguments meet the constraints only where the condition
       // holds. A value of the type exists only where the branch ran, so it
       // can be written as what its type provides, if it is a subtype of that.
+      leaving_fault_t open = LEAVING_FAULT_NONE;
       ast_t* provided = (top && ctx->provide) ?
-        provided_type(ast, ctx->opt) : NULL;
+        provided_type(ast, &open, ctx->opt) : NULL;
 
       if(provided == NULL)
-        ctx->ok = false;
-      else
+      {
+        write_invalid(&own);
+      } else {
+        faults_add(&own.faults, &open);
         ast_replace(astp, provided);
+      }
+
+      faults_join(&ctx->faults, &own.faults);
 
       return;
     }
@@ -8165,8 +8731,8 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 
 // Writes the type at `astp` for use outside the then branch of the iftype
 // `ctx->owner`. `top` says whether the type is at the top level of a value's
-// type. Sets `ctx->ok` to false if a type the rewrite produces breaks a
-// constraint and can't be replaced.
+// type. Adds to `ctx->faults` each reason why there is no type: it isn't valid,
+// it's over a limit, or ponyc can't decide something.
 static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 {
   if(!top || ctx->only_parents || !names_narrowing_of(*astp, ctx->owner))
@@ -8178,7 +8744,6 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
   ast_t* original = ast_dup(*astp);
   write_ctx_t parents = *ctx;
   parents.only_parents = true;
-  const char* too_large = ctx->too_large;
   write_parts_outside(astp, ctx, true);
 
   // A struct or a bare type can be the whole type, but not in a union. The
@@ -8187,8 +8752,13 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
   {
     ast_replace(astp, original);
     write_parts_outside(astp, &parents, true);
-    ctx->ok = parents.ok;
-    ctx->too_large = too_large;
+
+    // The supertypes don't count any more, so it doesn't matter if one isn't
+    // valid or is over a limit. But whether they put a struct or a bare type
+    // there can depend on what ponyc can't decide.
+    faults_add(&parents.faults, &ctx->faults.undecided);
+    ctx->faults = parents.faults;
+
     return;
   }
 
@@ -8219,21 +8789,45 @@ ast_t* typeparam_write_parents(ast_t* type, ast_t* owner)
 }
 
 static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool provide,
-  const char** too_large, pass_opt_t* opt)
+  leaving_fault_t* fault, pass_opt_t* opt)
 {
-  write_ctx_t ctx = {owner, provide, opt, true, false, false, false, NULL};
+  write_ctx_t ctx;
+  memset(&ctx, 0, sizeof(write_ctx_t));
+  ctx.owner = owner;
+  ctx.provide = provide;
+  ctx.opt = opt;
   ast_t* r = ast_dup(type);
 
   // The search for a builtin type starts at `r`. A type that is made for a
   // short time can still have the scope of one that has been freed.
   ast_set_scope(r, owner);
+
+  // A `break` or a captured value is checked inside the iftype that it leaves.
+  // Outside, neither the condition of `owner` nor one in its branch holds.
+  typecheck_frame_t* frame = opt->check.frame;
+  ast_t* iftype_body = (frame != NULL) ? frame->iftype_body : NULL;
+
+  if(iftype_body != NULL)
+    frame->iftype_body = owner;
+
   write_outside(&r, &ctx, true);
 
-  if(!ctx.ok || type_has_refused_cap(r, opt))
+  if(!write_failed(&ctx))
   {
-    if(too_large != NULL)
-      *too_large = ctx.too_large;
+    leaving_fault_t cap = written_cap_fault(r, opt);
+    faults_add(&ctx.faults, &cap);
+  }
 
+  if(iftype_body != NULL)
+    frame->iftype_body = iftype_body;
+
+  leaving_fault_t result = *faults_result(&ctx.faults);
+
+  if(fault != NULL)
+    *fault = result;
+
+  if(result.reason != LEAVING_NONE)
+  {
     ast_free_unattached(r);
     return NULL;
   }
@@ -8242,9 +8836,79 @@ static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool provide,
 }
 
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner,
-  const char** too_large, pass_opt_t* opt)
+  leaving_fault_t* fault, pass_opt_t* opt)
 {
-  return write_outside_from(type, owner, true, too_large, opt);
+  return write_outside_from(type, owner, true, fault, opt);
+}
+
+bool leaving_type_unknown(const leaving_fault_t* fault)
+{
+  return (fault->reason == LEAVING_TOO_LARGE) || leaving_type_undecided(fault);
+}
+
+bool leaving_type_undecided(const leaving_fault_t* fault)
+{
+  return fault_rank(fault) == RANK_UNDECIDED;
+}
+
+void leaving_error_undecided(pass_opt_t* opt, errorframe_t* frame, ast_t* pos,
+  const leaving_fault_t* fault)
+{
+  pony_assert(leaving_type_undecided(fault));
+
+  switch(fault->reason)
+  {
+    case LEAVING_CAP:
+      typeparam_error_refused_cap(opt, frame, pos, pos, "apply capability",
+        "to", &fault->refused, NULL);
+      return;
+
+    case LEAVING_TYPEARG:
+      ast_error_frame(frame, pos,
+        "ponyc can't tell if the type arguments of %s meet their constraints "
+        "outside the iftype", fault->type);
+      return;
+
+    case LEAVING_OVERLAP:
+      ast_error_frame(frame, pos,
+        "ponyc can't tell if a value can be both %s and %s", fault->type,
+        fault->other);
+      return;
+
+    case LEAVING_SUBTYPE:
+      ast_error_frame(frame, pos,
+        "ponyc can't tell if %s is a subtype of %s", fault->type,
+        fault->other);
+      return;
+
+    case LEAVING_CONSTRAINT:
+      ast_error_frame(frame, pos,
+        "ponyc can't tell if any type argument for '%s' can meet the "
+        "constraints here", fault->type);
+      ast_error_frame(frame, fault->constraint,
+        "ponyc can't tell if this constraint can be met");
+      return;
+
+    case LEAVING_CAPS:
+      ast_error_frame(frame, pos,
+        "ponyc can't tell which capabilities type parameter '%s' can have",
+        fault->type);
+      ast_error_frame(frame, fault->constraint,
+        "ponyc can't tell which capabilities this constraint allows");
+      return;
+
+    case LEAVING_VIEW:
+      ast_error_frame(frame, pos,
+        "ponyc can't tell if the constraints of the type parameters in %s can "
+        "be met", fault->type);
+      return;
+
+    case LEAVING_NONE:
+    case LEAVING_INVALID:
+    case LEAVING_TOO_LARGE: {}
+  }
+
+  pony_assert(0);
 }
 
 int typeparam_root_index(ast_t* typeparams, ast_t* root)
@@ -9789,31 +10453,30 @@ static bool cap_checked_elsewhere(ast_t* def)
   return false;
 }
 
-// Whether a type argument for `def` can have a bare type in it. `pos` is where a
-// type names `def`.
-static bool typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
-  pass_opt_t* opt)
+// Whether a type argument for `def` can have a bare type in it. A constraint
+// check that can't tell counts as one that keeps bare types out if
+// `indet_excludes` is true, and as one that allows them if not. `*undecided`
+// gets the first constraint with such a check.
+static bool bare_leaves_allowed(ast_t* def, ast_t* pos, bool indet_excludes,
+  ast_t** undecided, pass_opt_t* opt)
 {
-  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM) ||
-    ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM))
-    return false;
-
-  ast_t* root = typeparam_root(unwrap_narrowed_typeparam(def));
-  capset_t cs = CAPSET_NONE;
-
-  if((root != NULL) && program_get_typeparam_canon(root, &cs) &&
-    (cs == CAPSET_NONE))
-    return false;
-
-  unfold_scope_begin();
   bare_search_t search;
   bare_fp_init(&search);
   bare_fp_lookup_or_add(&search, def);
   bare_fp_solve(&search);
 
-  if(search.tps[0].allows && (opt != NULL) &&
-    guard_constraint_unsatisfiable(ast_childidx(def, 1), opt))
-    search.tps[0].allows = false;
+  if(search.tps[0].allows && (opt != NULL))
+  {
+    guard_rel_t unsat =
+      guard_constraint_unsatisfiable_rel(ast_childidx(def, 1), opt);
+
+    if((unsat == GUARD_REL_INDETERMINATE) && (*undecided == NULL))
+      *undecided = ast_childidx(def, 1);
+
+    if((unsat == GUARD_REL_YES) ||
+      (indet_excludes && (unsat == GUARD_REL_INDETERMINATE)))
+      search.tps[0].allows = false;
+  }
 
   // The constraint of a connected type parameter can keep bare types out of this
   // one. That can then keep them out of others.
@@ -9826,8 +10489,14 @@ static bool typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
 
     for(size_t i = 0; (i < search.count) && search.tps[0].allows; i++)
     {
-      if(search.tps[i].allows &&
-        guard_component_excludes_bare(search.tps[i].def, pos, &search, opt))
+      if(!search.tps[i].allows)
+        continue;
+
+      guard_rel_t excludes = guard_component_excludes_bare(search.tps[i].def,
+        pos, &search, undecided, opt);
+
+      if((excludes == GUARD_REL_YES) ||
+        (indet_excludes && (excludes == GUARD_REL_INDETERMINATE)))
       {
         search.tps[i].allows = false;
         changed = true;
@@ -9841,8 +10510,40 @@ static bool typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
 
   bool allows = search.tps[0].allows;
   bare_fp_free(&search);
-  unfold_scope_end();
   return allows;
+}
+
+// Whether a type argument for `def` can have a bare type in it. `pos` is where
+// a type names `def`. If the result is GUARD_REL_INDETERMINATE, `*undecided` is
+// a constraint that ponyc can't decide about.
+static guard_rel_t typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
+  ast_t** undecided, pass_opt_t* opt)
+{
+  *undecided = NULL;
+
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM) ||
+    ast_checkflag(def, AST_FLAG_ALIAS_TYPEPARAM))
+    return GUARD_REL_NO;
+
+  ast_t* root = typeparam_root(unwrap_narrowed_typeparam(def));
+  capset_t cs = CAPSET_NONE;
+
+  if((root != NULL) && program_get_typeparam_canon(root, &cs) &&
+    (cs == CAPSET_NONE))
+    return GUARD_REL_NO;
+
+  // If a constraint check can't tell, the answer is only known if it's the same
+  // for both of the results that the check could have had.
+  unfold_scope_begin();
+  bool allows = bare_leaves_allowed(def, pos, false, undecided, opt);
+  bool sure = !allows || (*undecided == NULL) ||
+    bare_leaves_allowed(def, pos, true, undecided, opt);
+  unfold_scope_end();
+
+  if(!allows)
+    return GUARD_REL_NO;
+
+  return sure ? GUARD_REL_YES : GUARD_REL_INDETERMINATE;
 }
 
 void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
@@ -9853,11 +10554,19 @@ void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
   errorframe_t* target = (frame != NULL) ? frame : &local;
   const char* name = refused->name;
 
-  if(refused->undecided)
+  bool undecided_caps = refused->reason == REFUSED_UNDECIDED_CAPS;
+
+  if(undecided_caps)
   {
     ast_error_frame(target, pos,
       "can't %s '%s%s' %s type parameter '%s' because ponyc can't tell which "
       "capabilities its constraint allows",
+      op, cap_print(refused->cap), cap_print(refused->eph), prep, name);
+  } else if(refused->reason == REFUSED_UNDECIDED_BARE) {
+    ast_error_frame(target, pos,
+      "can't %s '%s%s' %s type parameter '%s' because ponyc can't tell if the "
+      "constraints on it allow bare types; if they do, only 'val' is allowed "
+      "here",
       op, cap_print(refused->cap), cap_print(refused->eph), prep, name);
   } else {
     ast_error_frame(target, pos,
@@ -9866,7 +10575,7 @@ void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
       op, cap_print(refused->cap), cap_print(refused->eph), prep, name);
   }
 
-  if(refused->undecided)
+  if(undecided_caps)
   {
     if(expr_type != NULL)
       ast_error_frame(target, note_pos, "expression type is %s",
@@ -9885,6 +10594,11 @@ void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
       "(for example, '%s: Any #any')",
       name, name);
   }
+
+  if((refused->reason == REFUSED_UNDECIDED_BARE) &&
+    (refused->constraint != NULL))
+    ast_error_frame(target, refused->constraint,
+      "ponyc can't tell if this constraint excludes bare types");
 
   if(refused->literal != NULL)
     ast_error_frame(target, refused->literal,
@@ -9911,6 +10625,7 @@ bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
   pass_opt_t* opt)
 {
   refused->name = NULL;
+  refused->undecided_union = false;
 
   if((ref == NULL) || (ast_id(ref) != TK_TYPEPARAMREF) ||
     cap_series_empty(ref) || !cap_series_has_conversion(ref) ||
@@ -9945,7 +10660,7 @@ bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
       (typeparam_canon_root(ref) != NULL))
     {
       refused->name = ast_name(ast_child(ref));
-      refused->undecided = true;
+      refused->reason = REFUSED_UNDECIDED_CAPS;
       refused->constraint = typeparam_declared_constraint(root);
       return true;
     }
@@ -9955,13 +10670,19 @@ bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
       return false;
   }
 
-  if(((refused->cap == TK_VAL) && (refused->eph == TK_NONE)) ||
-    !typeparam_allows_bare_leaves(def, pos, opt))
+  if((refused->cap == TK_VAL) && (refused->eph == TK_NONE))
+    return false;
+
+  ast_t* undecided;
+  guard_rel_t bare = typeparam_allows_bare_leaves(def, pos, &undecided, opt);
+
+  if(bare == GUARD_REL_NO)
     return false;
 
   refused->name = ast_name(ast_child(ref));
-  refused->undecided = false;
-  refused->constraint = NULL;
+  refused->reason = (bare == GUARD_REL_INDETERMINATE) ?
+    REFUSED_UNDECIDED_BARE : REFUSED_ALLOWS_BARE;
+  refused->constraint = (bare == GUARD_REL_INDETERMINATE) ? undecided : NULL;
   return true;
 }
 
@@ -9969,8 +10690,17 @@ bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
 typedef struct refused_cap_ctx_t
 {
   ast_t* pos;
-  bool undecided_only;
+
+  // Only look for REFUSED_UNDECIDED_CAPS.
+  bool undecided_caps_only;
   bool found;
+
+  // If this isn't NULL, a capability that ponyc can't decide about doesn't
+  // count. The first one is kept here.
+  refused_cap_t* undecided;
+
+  // What was found, if this isn't NULL.
+  refused_cap_t* refused;
 } refused_cap_ctx_t;
 
 static bool check_refused_cap(ast_t* ref, refused_cap_ctx_t* ctx,
@@ -9982,8 +10712,19 @@ static bool check_refused_cap(ast_t* ref, refused_cap_ctx_t* ctx,
   ast_t* pos = (ctx->pos != NULL) ? ctx->pos : ref;
 
   if(!typeparam_cap_refused(ref, pos, &refused, opt) ||
-    (ctx->undecided_only && !refused.undecided))
+    (ctx->undecided_caps_only && (refused.reason != REFUSED_UNDECIDED_CAPS)))
     return false;
+
+  if((ctx->undecided != NULL) && (refused.reason != REFUSED_ALLOWS_BARE))
+  {
+    if(ctx->undecided->name == NULL)
+      *ctx->undecided = refused;
+
+    return false;
+  }
+
+  if(ctx->refused != NULL)
+    *ctx->refused = refused;
 
   if((opt != NULL) && (ctx->pos != NULL))
     typeparam_error_refused_cap(opt, NULL, ctx->pos, ref,
@@ -10083,7 +10824,7 @@ static bool find_refused_cap(ast_t* type, refused_cap_ctx_t* ctx,
 
 bool type_report_refused_cap(pass_opt_t* opt, ast_t* pos, ast_t* type)
 {
-  refused_cap_ctx_t ctx = { pos, false, false };
+  refused_cap_ctx_t ctx = { pos, false, false, NULL, NULL };
   return find_refused_cap(type, &ctx, opt);
 }
 
@@ -10092,12 +10833,36 @@ bool type_has_refused_cap(ast_t* type, pass_opt_t* opt)
   return type_report_refused_cap(opt, NULL, type);
 }
 
+// A capability that a type parameter in `type` can't take. If there is none,
+// the first one that ponyc can't decide about. A limit if an alias in `type` is
+// too large to look through.
+static leaving_fault_t written_cap_fault(ast_t* type, pass_opt_t* opt)
+{
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  refused_cap_t refused = REFUSED_CAP_NONE;
+  refused_cap_t undecided = REFUSED_CAP_NONE;
+  refused_cap_ctx_t search = { NULL, false, false, &undecided, &refused };
+
+  if(find_refused_cap(type, &search, opt) && (refused.name == NULL))
+  {
+    fault_add_limit(&fault, ALIAS_TOO_LARGE);
+    return fault;
+  }
+
+  fault.refused = (refused.name != NULL) ? refused : undecided;
+
+  if(fault.refused.name != NULL)
+    fault.reason = LEAVING_CAP;
+
+  return fault;
+}
+
 bool type_report_undecided_cap(pass_opt_t* opt, ast_t* pos, ast_t* type)
 {
   if(!opt->check.undecided_caps || (type == NULL))
     return false;
 
-  refused_cap_ctx_t ctx = { pos, true, false };
+  refused_cap_ctx_t ctx = { pos, true, false, NULL, NULL };
 
   if(ast_id(type) != TK_FUNTYPE)
     return find_refused_cap(type, &ctx, opt);
@@ -10419,10 +11184,10 @@ ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at)
 }
 
 static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  bool provide, const char** too_large);
+  bool provide, leaving_fault_t* fault);
 
 ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
-  ast_t* scope, const char** too_large)
+  ast_t* scope, leaving_fault_t* fault)
 {
   ast_t* current = typeparam_current(opt, type, scope);
 
@@ -10439,7 +11204,7 @@ ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
     }
   }
 
-  ast_t* r = write_for_literal(opt, current, scope, true, too_large);
+  ast_t* r = write_for_literal(opt, current, scope, true, fault);
 
   if(current != type)
     ast_free_unattached(current);
@@ -10448,20 +11213,20 @@ ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
 }
 
 ast_t* typeparam_write_receiver(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  const char** too_large)
+  leaving_fault_t* fault)
 {
-  return write_for_literal(opt, type, scope, false, too_large);
+  return write_for_literal(opt, type, scope, false, fault);
 }
 
 static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  bool provide, const char** too_large)
+  bool provide, leaving_fault_t* fault)
 {
   ast_t* r = ast_dup(type);
 
   for(ast_t* p = typeparam_then_iftype(scope, NULL); p != NULL;
     p = typeparam_then_iftype(p, NULL))
   {
-    ast_t* outer = write_outside_from(r, p, provide, too_large, opt);
+    ast_t* outer = write_outside_from(r, p, provide, fault, opt);
     ast_free_unattached(r);
 
     if(outer == NULL)

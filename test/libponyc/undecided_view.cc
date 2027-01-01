@@ -63,8 +63,8 @@ protected:
       "    end\n";
   }
 
-  // `src` has one error at each E, and no other.
-  void errors_at_marks(const std::string& src)
+  // `src` has one error at each E, which starts with `message`, and no other.
+  void errors_at_marks(const std::string& src, const char* message = UNDECIDED)
   {
     TearDown();
     SetUp();
@@ -95,7 +95,7 @@ protected:
     for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
       e = e->next)
     {
-      EXPECT_EQ(0, strncmp(e->msg, UNDECIDED, strlen(UNDECIDED))) << e->msg;
+      EXPECT_EQ(0, strncmp(e->msg, message, strlen(message))) << e->msg;
       found.push_back(std::to_string(e->line) + ":" + std::to_string(e->pos));
     }
 
@@ -470,10 +470,20 @@ TEST_F(UndecidedViewTest, Lambdas)
     "    end\n"));
 
   // A capture is a read.
+  DO(errors_at_marks(std::string(prelude) +
+    "class C[T: (Boxed[Grow1[U8]] val & Boxed[Grow2[U8]] val)]\n"
+    "  let _t: T\n"
+    "  new create(t: T) => _t = t\n"
+    "  fun g() =>\n"
+    "    let f = {()(" E "_t): None => None}\n"));
+
+  // A captured value leaves the iftype, because the lambda's class is outside.
+  const char* leaves = "ponyc can't tell if a value can be both "
+    "Boxed[Grow2[U8 val] val] val and Boxed[Grow1[U8 val] val] val";
   DO(errors_at_marks(in_branch("let f = {()(" E "x): None => None}",
-    "x: this->T")));
+    "x: this->T"), leaves));
   DO(errors_at_marks(in_branch("let f = {()(" E "_t): None => None}", "",
-    "  let _t: T\n  new create(t: T) => _t = t\n")));
+    "  let _t: T\n  new create(t: T) => _t = t\n"), leaves));
 }
 
 

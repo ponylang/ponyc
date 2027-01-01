@@ -3417,14 +3417,13 @@ bool control_finish_arg(pass_opt_t* opt, ast_t* arg)
 // matching part of `target`, if it fits that in the branch. `value` is NULL for
 // a part of the branch's value. The caller frees the result. NULL if a part has
 // no type and doesn't fit. If `errorf` isn't NULL, it says why then, unless the
-// matching part of `target` has no declared type. `*too_large` is then as for
+// matching part of `target` has no declared type. `*fault` is then as for
 // typeparam_write_outside of the part of `type` that has no type.
 static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
   ast_t* value, ast_t* target, control_fit_t fit, bool try_only,
-  bool* had_error, errorframe_t* errorf, const char** too_large)
+  bool* had_error, errorframe_t* errorf, leaving_fault_t* fault)
 {
-  *too_large = NULL;
-  ast_t* written = typeparam_write_outside(type, owner, too_large, opt);
+  ast_t* written = typeparam_write_outside(type, owner, fault, opt);
 
   if((written != NULL) || (ast_id(target) == TK_DONTCARETYPE))
     return written;
@@ -3437,7 +3436,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
       return NULL;
 
     written = write_as_declared(opt, type, owner, value, unfolded, fit,
-      try_only, had_error, errorf, too_large);
+      try_only, had_error, errorf, fault);
     ast_free_unattached(unfolded);
     return written;
   }
@@ -3451,7 +3450,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
       return NULL;
 
     written = write_as_declared(opt, unfolded, owner, value, target, fit,
-      try_only, had_error, errorf, too_large);
+      try_only, had_error, errorf, fault);
     ast_free_unattached(unfolded);
     return written;
   }
@@ -3462,7 +3461,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
       child = ast_sibling(child))
     {
       ast_t* part = write_as_declared(opt, child, owner, NULL, target, fit,
-        try_only, had_error, errorf, too_large);
+        try_only, had_error, errorf, fault);
 
       if(part == NULL)
       {
@@ -3479,13 +3478,13 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
   if((ast_id(type) == TK_TUPLETYPE) && (ast_id(target) == TK_UNIONTYPE))
   {
     // Why the tuple doesn't fit one member isn't why it has no type.
-    const char* member_too_large = NULL;
+    leaving_fault_t member_fault = LEAVING_FAULT_NONE;
 
     for(ast_t* child = ast_child(target); child != NULL;
       child = ast_sibling(child))
     {
       written = write_as_declared(opt, type, owner, value, child, fit, true,
-        NULL, NULL, &member_too_large);
+        NULL, NULL, &member_fault);
 
       if(written != NULL)
         return written;
@@ -3501,7 +3500,7 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
     for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
     {
       ast_t* part = write_as_declared(opt, elem, owner, NULL, elem_target, fit,
-        try_only, had_error, errorf, too_large);
+        try_only, had_error, errorf, fault);
 
       if(part == NULL)
       {
@@ -3536,12 +3535,23 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
 #define TOO_LARGE_VALUE \
   "the type of this value outside the iftype is too large to work out: %s"
 
+// Why a value isn't known to fit the declared type.
+typedef enum
+{
+  DECL_FIT_NO,
+  DECL_FIT_UNDECIDED,
+  DECL_FIT_TOO_LARGE
+} decl_fit_t;
+
 static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
   ast_t* owner, ast_t* value, ast_t* result, bool allow_declared, bool report,
   bool* used_declared)
 {
-  const char* too_large = NULL;
-  ast_t* written = typeparam_write_outside(type, owner, &too_large, opt);
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  ast_t* written = typeparam_write_outside(type, owner, &fault, opt);
+
+  // write_as_declared changes `fault` to that of a part.
+  bool unknown = leaving_type_unknown(&fault);
 
   if(written != NULL)
     return written;
@@ -3551,7 +3561,7 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
 
   // A `break` value goes to a loop, not to where the iftype's value goes.
   errorframe_t why = NULL;
-  bool compare_stopped = false;
+  decl_fit_t fit = DECL_FIT_NO;
   ast_t* call = NULL;
   ast_t* members = NULL;
   antecedent_call_target_t call_target = ANTECEDENT_TARGET_NONE;
@@ -3559,12 +3569,12 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
     control_declared_target(opt, ast_parent(owner), true, false, &call,
       &call_target, &members, NULL) : NULL;
 
-  // Two kinds of parameters don't replace a type over the limit:
+  // Two kinds of parameters don't replace a type that isn't known:
   // - One whose type argument the call still has to infer. In a call of the
   //   current method, that type parameter can even be the one that the iftype
   //   narrows, so that every value fits.
   // - One of a partial application, because the bound value keeps its own type.
-  if((too_large != NULL) && (call != NULL) &&
+  if(unknown && (call != NULL) &&
     ((call_target >= ANTECEDENT_TARGET_UNINFERRED) ||
       call_is_partial_app(opt, call)))
   {
@@ -3616,7 +3626,7 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
     bool had_error = false;
     written = write_as_declared(opt, type, owner, branch_value(value), target,
       fit_for_taker(opt, call), try_only, &had_error, report ? &why : NULL,
-      &too_large);
+      &fault);
 
     if(had_error)
     {
@@ -3625,13 +3635,57 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
       return NULL;
     }
 
-    if((written == NULL) && (too_large != NULL) && (why != NULL))
+    // The constraints can make the value fit, for example if they leave only
+    // one type for a type parameter. For a control expression,
+    // write_as_declared checks each branch by itself, without that. For another
+    // value, this only finds out if ponyc can't tell.
+    bool is_control = control_of_value(value, opt) != NULL;
+
+    if((written == NULL) && leaving_type_undecided(&fault) &&
+      !has_undeclared_part(target) && (is_control || report))
+    {
+      ast_t* narrowed = branch_target(target, typeparam_narrowing_store(owner),
+        NULL);
+
+      errorframe_t by_constraints = NULL;
+
+      if(value_fits_by_constraints(opt, branch_value(value), type, narrowed,
+        report ? &by_constraints : NULL))
+      {
+        written = ast_dup(target);
+        errorframe_discard(&why);
+      }
+      else if(by_constraints != NULL)
+      {
+        // For a control expression, `why` only has the result for each branch.
+        if(is_control || (why == NULL))
+        {
+          errorframe_discard(&why);
+          why = by_constraints;
+        } else {
+          errorframe_discard(&by_constraints);
+        }
+
+        fit = DECL_FIT_UNDECIDED;
+      }
+
+      if(narrowed != target)
+        ast_free_unattached(narrowed);
+    }
+
+    if((written == NULL) && leaving_type_unknown(&fault) && (why != NULL) &&
+      (fit == DECL_FIT_NO))
     {
       // The condition holds in the branch, so the target has its narrowings
       // there.
       ast_t* narrowed = branch_target(target, typeparam_narrowing_store(owner),
         NULL);
-      is_subtype_noting_guard(type, narrowed, &compare_stopped, opt);
+      bool expansive = false;
+      bool other = false;
+
+      if(!is_subtype_noting_stops(type, narrowed, &expansive, &other, opt))
+        fit = expansive ? DECL_FIT_UNDECIDED :
+          other ? DECL_FIT_TOO_LARGE : DECL_FIT_NO;
 
       if(narrowed != target)
         ast_free_unattached(narrowed);
@@ -3650,7 +3704,7 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
 
   // The call has no type argument for the parameter yet. Once it has one, the
   // value can still fit the parameter's type.
-  if((too_large == NULL) && (used_declared != NULL) &&
+  if(!unknown && (used_declared != NULL) &&
     (call_target >= ANTECEDENT_TARGET_UNINFERRED))
   {
     errorframe_discard(&why);
@@ -3663,24 +3717,33 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
   if(!report)
     return NULL;
 
-  if(too_large != NULL)
+  if(leaving_type_unknown(&fault))
   {
     errorframe_t frame = NULL;
 
-    // The value was compared with the declared type, so the limit on its type
-    // outside isn't what to report. The comparison has a limit too.
+    // The value was compared with the declared type, so report that, and not
+    // why the type outside isn't known. The comparison has a limit too.
     if(why != NULL)
     {
-      ast_error_frame(&frame, value, compare_stopped ? "the type of this "
-        "value is too large to compare with the declared type" :
+      ast_error_frame(&frame, value, (fit == DECL_FIT_UNDECIDED) ?
+        "ponyc can't tell if this value fits the declared type" :
+        (fit == DECL_FIT_TOO_LARGE) ? "the type of this value is too large to "
+        "compare with the declared type" :
         "this value doesn't fit the declared type");
       errorframe_append(&frame, &why);
       errorframe_report(&frame, opt->check.errors);
       return NULL;
     }
 
-    ast_error_frame(&frame, value, TOO_LARGE_VALUE, too_large);
-    ast_error_frame(&frame, owner, "the type comes from this condition");
+    if(leaving_type_undecided(&fault))
+    {
+      leaving_error_undecided(opt, &frame, value, &fault);
+      ast_error_frame(&frame, owner,
+        "so ponyc can't tell which type the value has outside this iftype");
+    } else {
+      ast_error_frame(&frame, value, TOO_LARGE_VALUE, fault.limit);
+      ast_error_frame(&frame, owner, "the type comes from this condition");
+    }
 
     if(ast_id(result) == TK_IFTYPE_SET)
     {
@@ -3689,22 +3752,22 @@ static ast_t* iftype_write_branch_type_impl(pass_opt_t* opt, ast_t* type,
         "iftype ...`. The type of an expression around the iftype, such as an "
         "`if` or a tuple, doesn't count");
     } else {
-      ast_error_frame(&frame, value, TOO_LARGE_TYPE_HELP);
+      ast_error_frame(&frame, value, UNKNOWN_TYPE_HELP);
     }
 
     errorframe_report(&frame, opt->check.errors);
     return NULL;
   }
 
-  written = typeparam_write_parents(type, owner);
-
-  if(type_report_refused_cap(opt, value, written))
+  if(fault.reason == LEAVING_CAP)
   {
+    typeparam_error_refused_cap(opt, NULL, value, value, "apply capability",
+      "to", &fault.refused, NULL);
     errorframe_discard(&why);
-    ast_free_unattached(written);
     return NULL;
   }
 
+  written = typeparam_write_parents(type, owner);
   errorframe_t frame = NULL;
   ast_error_frame(&frame, value,
     "this value is used outside the iftype, but its type is valid only "
@@ -3776,25 +3839,25 @@ static bool branch_not_too_large_cb(pass_opt_t* opt, ast_t* branch,
   if(is_type_literal(type))
     type = ast_type(type);
 
-  const char* too_large = NULL;
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
   ast_t* written = (type != NULL) ? ast_dup(type) : NULL;
 
   for(ast_t* p = typeparam_then_iftype(branch, c->control);
     (written != NULL) && (p != NULL);
     p = typeparam_then_iftype(p, c->control))
   {
-    ast_t* outer = typeparam_write_outside(written, p, &too_large, opt);
+    ast_t* outer = typeparam_write_outside(written, p, &fault, opt);
     ast_free_unattached(written);
     written = outer;
 
-    if(too_large == NULL)
+    if(fault.reason != LEAVING_TOO_LARGE)
       continue;
 
     if(c->report)
     {
       ast_t* value = branch_value(branch);
       errorframe_t frame = NULL;
-      ast_error_frame(&frame, value, TOO_LARGE_VALUE, too_large);
+      ast_error_frame(&frame, value, TOO_LARGE_VALUE, fault.limit);
       ast_error_frame(&frame, p, "the type comes from this condition");
       ast_error_frame(&frame, c->control, "a number literal in this expression "
         "gets its type from the other values. You can give the literal a type, "
@@ -3844,13 +3907,30 @@ bool iftype_is_elseif(ast_t* ast)
     (ast_id(parent) == TK_IFTYPE_SET);
 }
 
+// Why ponyc can't decide a part of the type of a value that leaves the iftype
+// `owner`.
+typedef struct part_fault_t
+{
+  ast_t* owner;
+  leaving_fault_t fault;
+  struct part_fault_t* next;
+} part_fault_t;
+
 // `type`, the type of a value in the then branch of the iftype `owner`, written
 // for use outside the branch as far as possible. A tuple element that has no
-// type outside becomes a `_`. NULL if nothing of the type is left. The caller
-// frees the result.
-static ast_t* write_parts_outside(pass_opt_t* opt, ast_t* type, ast_t* owner)
+// type outside becomes a `_`. A type or an element that ponyc can't decide
+// about becomes a TK_NONE. If `undecided` isn't NULL, this adds why to it, and
+// the data of the TK_NONE is that entry. NULL if nothing of the type is left.
+// The caller frees the result.
+static ast_t* write_parts_outside(pass_opt_t* opt, ast_t* type, ast_t* owner,
+  part_fault_t** undecided)
 {
-  ast_t* written = typeparam_write_outside(type, owner, NULL, opt);
+  // An outer iftype can't change that.
+  if(ast_id(type) == TK_NONE)
+    return ast_dup(type);
+
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  ast_t* written = typeparam_write_outside(type, owner, &fault, opt);
 
   if(written != NULL)
     return written;
@@ -3860,21 +3940,45 @@ static ast_t* write_parts_outside(pass_opt_t* opt, ast_t* type, ast_t* owner)
     ast_t* unfolded = typealias_unfold(type);
 
     if((unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE))
-      written = write_parts_outside(opt, unfolded, owner);
+    {
+      written = write_parts_outside(opt, unfolded, owner, undecided);
+      ast_free_unattached(unfolded);
+      return written;
+    }
 
     ast_free_unattached(unfolded);
-    return written;
   }
 
   if(ast_id(type) != TK_TUPLETYPE)
-    return NULL;
+  {
+    if(!leaving_type_undecided(&fault))
+      return NULL;
+
+    ast_t* mark = ast_from(type, TK_NONE);
+
+    if(undecided != NULL)
+    {
+      part_fault_t* part = POOL_ALLOC(part_fault_t);
+      part->owner = owner;
+      part->fault = fault;
+      part->next = NULL;
+      ast_setdata(mark, part);
+
+      while(*undecided != NULL)
+        undecided = &(*undecided)->next;
+
+      *undecided = part;
+    }
+
+    return mark;
+  }
 
   written = ast_from(type, TK_TUPLETYPE);
 
   for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
   {
     ast_t* part = (ast_id(elem) == TK_DONTCARETYPE) ? NULL :
-      write_parts_outside(opt, elem, owner);
+      write_parts_outside(opt, elem, owner, undecided);
     ast_append(written,
       (part != NULL) ? part : ast_from(elem, TK_DONTCARETYPE));
   }
@@ -3969,7 +4073,7 @@ static void add_branch_types(pass_opt_t* opt, ast_t* iftype, ast_t* set,
     for(ast_t* p = typeparam_then_iftype(branches[i], iftype);
       (p != NULL) && (written != NULL); p = typeparam_then_iftype(p, iftype))
     {
-      ast_t* outer = write_parts_outside(opt, written, p);
+      ast_t* outer = write_parts_outside(opt, written, p, NULL);
       ast_free_unattached(written);
       written = outer;
     }
@@ -3994,6 +4098,177 @@ ast_t* iftype_sibling_types(pass_opt_t* opt, ast_t* iftype)
 
   ast_free_unattached(types);
   return NULL;
+}
+
+typedef struct undecided_parts_t
+{
+  ast_t* control;
+
+  // The types of the branches that have a part that ponyc can't decide, as
+  // write_parts_outside writes them, or NULL.
+  ast_t* types;
+
+  // The first value with such a part, the iftype that it leaves, and why ponyc
+  // can't decide it. `value` is NULL if there is none.
+  ast_t* value;
+  ast_t* owner;
+  leaving_fault_t fault;
+
+  // If this isn't NULL, only a value for whose type it returns true counts.
+  undecided_part_fn needs;
+  void* env;
+} undecided_parts_t;
+
+// Replaces each undecided part of `*type`, from write_parts_outside, by a `_`,
+// except the one for `keep`.
+static void keep_undecided_part(ast_t** type, const part_fault_t* keep)
+{
+  if((ast_id(*type) == TK_NONE) && (ast_data(*type) != keep))
+  {
+    ast_replace(type, ast_from(*type, TK_DONTCARETYPE));
+    return;
+  }
+
+  if(ast_id(*type) != TK_TUPLETYPE)
+    return;
+
+  for(ast_t* elem = ast_child(*type); elem != NULL; elem = ast_sibling(elem))
+    keep_undecided_part(&elem, keep);
+}
+
+// The entries that the undecided parts of `type` have as their data don't live
+// as long as the type.
+static void clear_undecided_parts(ast_t* type)
+{
+  if(ast_id(type) == TK_NONE)
+    ast_setdata(type, NULL);
+
+  if(ast_id(type) != TK_TUPLETYPE)
+    return;
+
+  for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
+    clear_undecided_parts(elem);
+}
+
+static bool add_undecided_parts(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* ctx)
+{
+  (void)narrowing_store;
+  undecided_parts_t* parts = (undecided_parts_t*)ctx;
+  ast_t* type = ast_type(branch);
+
+  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) || is_typecheck_error(type))
+    return true;
+
+  ast_t* inner = control_of_value(branch, opt);
+
+  if(inner != NULL)
+  {
+    for_each_control_branch(opt, inner, add_undecided_parts, parts);
+    return true;
+  }
+
+  if(is_type_literal(type))
+    return true;
+
+  ast_t* written = ast_dup(type);
+  part_fault_t* faults = NULL;
+
+  for(ast_t* p = typeparam_then_iftype(branch, parts->control);
+    (written != NULL) && (p != NULL);
+    p = typeparam_then_iftype(p, parts->control))
+  {
+    ast_t* outer = write_parts_outside(opt, written, p, &faults);
+    ast_free_unattached(written);
+    written = outer;
+  }
+
+  part_fault_t* found = (written != NULL) ? faults : NULL;
+
+  while((found != NULL) && (parts->needs != NULL))
+  {
+    ast_t* alone = ast_dup(written);
+    keep_undecided_part(&alone, found);
+    bool needed = parts->needs(opt, alone, parts->env);
+    ast_free_unattached(alone);
+
+    if(needed)
+      break;
+
+    found = found->next;
+  }
+
+  if((found != NULL) && (parts->value == NULL))
+  {
+    parts->value = branch_value(branch);
+    parts->owner = found->owner;
+    parts->fault = found->fault;
+  }
+
+  if(found != NULL)
+  {
+    if(parts->types == NULL)
+      parts->types = ast_from(parts->control, TK_UNIONTYPE);
+
+    clear_undecided_parts(written);
+    ast_append(parts->types, written);
+  } else {
+    ast_free_unattached(written);
+  }
+
+  while(faults != NULL)
+  {
+    part_fault_t* next = faults->next;
+    POOL_FREE(part_fault_t, faults);
+    faults = next;
+  }
+
+  return true;
+}
+
+static undecided_parts_t find_undecided_parts(pass_opt_t* opt, ast_t* control,
+  undecided_part_fn needs, void* env)
+{
+  undecided_parts_t parts;
+  memset(&parts, 0, sizeof(undecided_parts_t));
+  parts.control = control;
+  parts.needs = needs;
+  parts.env = env;
+  for_each_control_branch(opt, control, add_undecided_parts, &parts);
+  return parts;
+}
+
+ast_t* control_undecided_types(pass_opt_t* opt, ast_t* control)
+{
+  return find_undecided_parts(opt, control, NULL, NULL).types;
+}
+
+bool control_report_undecided(pass_opt_t* opt, ast_t* control, ast_t* literal,
+  undecided_part_fn needs, void* env)
+{
+  undecided_parts_t parts = find_undecided_parts(opt, control, needs, env);
+  ast_free_unattached(parts.types);
+
+  if(parts.value == NULL)
+    return false;
+
+  // The value of a `break` has that error already, unless nothing uses it.
+  for(ast_t* p = ast_parent(parts.value); (p != NULL) && (p != control);
+    p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_BREAK) && is_result_needed(ast_child(p), opt))
+      return true;
+  }
+
+  errorframe_t frame = NULL;
+  leaving_error_undecided(opt, &frame, parts.value, &parts.fault);
+  ast_error_frame(&frame, parts.owner,
+    "so ponyc can't tell which type the value has outside this iftype");
+  ast_error_frame(&frame, literal, "the type of this number literal depends on "
+    "that, because it comes from the other values. You can give the literal a "
+    "type, as in `U8(1)`");
+  errorframe_report(&frame, opt->check.errors);
+  return true;
 }
 
 bool iftype_has_peer(ast_t* ast)
@@ -4400,8 +4675,7 @@ bool expr_recover(pass_opt_t* opt, ast_t* ast)
     return true;
   }
 
-  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL,
-    false };
+  refused_cap_t refused = REFUSED_CAP_NONE;
   ast_t* r_type = recover_type_checked(type, ast_id(cap), ast, opt, &refused);
 
   if(r_type == NULL)

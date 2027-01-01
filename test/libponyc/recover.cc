@@ -11371,7 +11371,7 @@ TEST_F(RecoverTest, CantAutoRecover_IndeterminateTypeParamTarget)
     "    c: Bool, a: A, b: B)\n"
     "  =>\n"
     "    iftype A <: Impl ref then\n"
-    "      this~take[A](iftype B <: A then b else\n"
+    "      this~take[A](iftype B <: A then a else\n"
     "        if c then A.create() else a end\n"
     "      end)\n"
     "    end\n",
@@ -11566,6 +11566,24 @@ TEST_F(RecoverTest, CantAutoRecover_IndeterminateTypeParamTarget)
     TEST_ERRORS_1(call_if_src.c_str(),
       "can't determine whether this constructor call recovers");
   }
+
+  // The value of the first branch leaves as an A, and ponyc can't decide which
+  // types A can have. That error comes first.
+  TearDown();
+  SetUp();
+  std::string leaves = std::string(preamble) +
+    "primitive P\n"
+    "  fun take[A: Any #any](x: A) => None\n"
+    "  fun f[A: (Impl #read & GrowTwo[U8] #read), B: Any #any](\n"
+    "    c: Bool, a: A, b: B)\n"
+    "  =>\n"
+    "    iftype A <: Impl ref then\n"
+    "      this~take[A](iftype B <: A then b else\n"
+    "        if c then A.create() else a end\n"
+    "      end)\n"
+    "    end\n";
+  TEST_ERRORS_1(leaves.c_str(), "ponyc can't tell if a value can be both A ref "
+    "and Impl ref");
 }
 
 TEST_F(RecoverTest, CanAutoRecover_ReverseSiblingTypeParamTarget)

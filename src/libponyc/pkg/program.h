@@ -725,6 +725,12 @@ capset_status_t program_typeparam_canon_status(ast_t* tp);
 void program_set_typeparam_canon(ast_t* tp, uint8_t capset,
   capset_status_t status);
 
+/**
+ * The answers that guard.c keeps for constraints in the same program as
+ * `constraint`, or NULL if that isn't in a program.
+ */
+alias_memo_t** program_constraint_answers(ast_t* constraint);
+
 /** Remove any cached capset_t entry for `tp` on its enclosing program. */
 void program_clear_typeparam_canon(ast_t* tp);
 

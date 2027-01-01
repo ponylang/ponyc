@@ -5437,19 +5437,20 @@ ast_t* unisolated(ast_t* type, ast_t* pos, pass_opt_t* opt)
 
 capset_status_t capset_status_decided()
 {
-  capset_status_t status = {false, CAPSET_NONE};
+  capset_status_t status = {false, CAPSET_NONE, CAPSET_NONE};
   return status;
 }
 
 capset_status_t capset_status_undecided()
 {
-  capset_status_t status = {true, CAPSET_ANY_STAR};
+  capset_status_t status = {true, CAPSET_ANY_STAR, CAPSET_ANY_STAR};
   return status;
 }
 
 bool capset_status_is_decided(capset_status_t status)
 {
-  return !status.sat_undecided && (status.maybe_only == CAPSET_NONE);
+  return !status.sat_undecided && (status.maybe_only == CAPSET_NONE) &&
+    (status.open == CAPSET_NONE);
 }
 
 capset_t capset_reaching(token_id cap)

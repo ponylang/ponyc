@@ -1968,8 +1968,7 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
   ast_t* extracted = NULL;
   ast_t* c_type = NULL;
 
-  refused_cap_t refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL,
-    false };
+  refused_cap_t refused = REFUSED_CAP_NONE;
 
   if(ast_id(term) == TK_FVARREF)
   {
