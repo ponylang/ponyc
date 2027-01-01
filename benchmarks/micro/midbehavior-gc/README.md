@@ -7,7 +7,7 @@ Standalone Pony programs that measure the time and the peak memory of loops in a
 - `loop-garbage/` -- Measures the peak memory of a behavior that drops garbage before loops in which nothing can allocate. The program's docstring describes the modes and the arguments, and says which runs to compare.
 - `poll-cost/` -- Times loops that poll. The modes differ in what the loop does, in whether a pointer is live across the loop, and in whether a collection is due on entry to the loop. The program's docstring describes the modes and the arguments, and says which runs to compare. In an optimized build, a loop that polls can run a copy without its poll when no collection is due on entry to the loop. A loop entered when a collection is due runs with its poll on every iteration, so `tight-due` gets no speedup.
 
-In each program, `Main` parses the arguments and reads the clock, and a worker actor runs only the measured code and replies to `Main`. Some of the calls that `Main` makes, such as `String.usize`, turn off the calling actor's mid-behavior collections for the rest of its life. Each program prints the time from the call of the worker's behavior to the reply as `ns=...`.
+In each program, `Main` parses the arguments and reads the clock, and a worker actor runs only the measured code and replies to `Main`. Each program prints the time from the call of the worker's behavior to the reply as `ns=...`.
 
 ## Building and running
 

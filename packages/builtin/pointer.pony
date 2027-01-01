@@ -140,7 +140,10 @@ struct Pointer[A]
 
   fun tag usize(): USize =>
     """
-    Convert the pointer into an integer.
+    Convert the pointer into an integer. After this call, the actor collects
+    garbage only between behaviors, for the rest of its life. `digestof` gives
+    the same integer without that effect. Neither integer keeps the memory
+    alive, so use one only while something else does.
     """
     compile_intrinsic
 
@@ -171,10 +174,10 @@ struct Pointer[A]
     """
     Returns a hash of the address.
     """
-    usize().hash()
+    (digestof this).hash()
 
   fun tag hash64(): U64 =>
     """
     Returns a 64-bit hash of the address.
     """
-    usize().hash64()
+    (digestof this).hash64()

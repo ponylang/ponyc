@@ -11,9 +11,10 @@ In deep recursion, in an optimized build: that a recursion whose ordinary calls
 can become loops or jumps doesn't overflow the stack, and that the actor
 collects during it. Each level allocates. After its recursive call, it does
 nothing, returns a value that it already has, or does something that the
-optimizer can do in a loop. Also that an object that
-only such a recursion refers to stays alive, and an array that only a `then`
-clause reads after a call or a loop in a `return` expression.
+optimizer can do in a loop. Also that an object that only such a recursion
+refers to stays alive, a buffer that only a returned `Pointer[U8]` refers to,
+and an array that only a `then` clause reads after a call or a loop in a
+`return` expression.
 
 In loops, where an optimized build keeps the referring object on the stack: an
 array that only a loop's iterator refers to; and an array that only an object

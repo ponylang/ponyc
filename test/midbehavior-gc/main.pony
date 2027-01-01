@@ -67,8 +67,6 @@ actor \nodoc\ Main
         .> return_this_in_turns(1_000_000)
         .> return_this_often(200_000)
         .> return_this_or_another(200_000)
-        // This is the last one, because an actor that has had a Pointer doesn't
-        // collect during its behaviors.
         .> return_pointer(1_000_000)
     | "wide-recursion" => _WideRecurser
     | "unwind" => _Unwinder

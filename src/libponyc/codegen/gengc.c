@@ -19,6 +19,7 @@
 #include "../type/cap.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../pass/expr.h"
 #include "../pkg/ifdef.h"
 
@@ -50,26 +51,126 @@ void gengc_native_store(compile_t* c, LLVMTypeRef type, LLVMValueRef dest)
     gencall_runtime(c, PONY_GC_NATIVE_STORE_NAME, &dest, 1, "");
 }
 
+typedef enum
+{
+  ON_ALL,
+  ON_POSIX,
+  ON_MACOS,
+  ON_FREEBSD,
+  ON_WINDOWS
+} ffi_platform_t;
+
+// The foreign functions that an actor can call and still collect during its
+// behaviors. Add a function only after reading what it does, in its source or
+// in its specification:
+// - After it returns, nothing outside of Pony holds a pointer that it got, or
+//   memory that it allocated on the Pony heap.
+// - It runs no Pony code. C can get an object from that code and keep it. So a
+//   function that takes no pointer needs a place in this table too.
+// - It doesn't store one of its pointer arguments through another one, as
+//   strtod does.
+// - If it returns one of its pointer arguments, that argument points at
+//   numbers. A trace of the result doesn't keep what the memory refers to.
+// Give the platform if the function isn't on all of them. On another one, the
+// name can belong to a function that someone else wrote. The `use` declaration
+// must match the function: if it declares an integer result for a function that
+// returns Pony memory, nothing keeps that memory alive.
+static const struct
+{
+  const char* name;
+  ffi_platform_t platform;
+} noncapturing_ffi[] =
+{
+  {"memcmp", ON_ALL}, {"acos", ON_ALL}, {"acosf", ON_ALL}, {"acosh", ON_ALL},
+  {"acoshf", ON_ALL}, {"asin", ON_ALL}, {"asinf", ON_ALL}, {"asinh", ON_ALL},
+  {"asinhf", ON_ALL}, {"atan", ON_ALL}, {"atan2", ON_ALL}, {"atan2f", ON_ALL},
+  {"atanf", ON_ALL}, {"atanh", ON_ALL}, {"atanhf", ON_ALL}, {"cbrt", ON_ALL},
+  {"cbrtf", ON_ALL}, {"cosh", ON_ALL}, {"coshf", ON_ALL}, {"frexp", ON_ALL},
+  {"ldexp", ON_ALL}, {"logb", ON_ALL}, {"logbf", ON_ALL}, {"sinh", ON_ALL},
+  {"sinhf", ON_ALL}, {"tan", ON_ALL}, {"tanf", ON_ALL}, {"tanh", ON_ALL},
+  {"tanhf", ON_ALL}, {"rename", ON_ALL}, {"pony_actor_set_pinned", ON_ALL},
+  {"pony_actor_stats", ON_ALL}, {"pony_actor_unset_pinned", ON_ALL},
+  {"pony_ctx", ON_ALL}, {"pony_exitcode", ON_ALL},
+  {"pony_get_exitcode", ON_ALL}, {"pony_scheduler_stats", ON_ALL},
+  {"pony_tracing_disable_categories", ON_ALL},
+  {"pony_tracing_enable_categories", ON_ALL},
+  {"pony_tracing_set_categories", ON_ALL}, {"pony_triggergc", ON_ALL},
+  {"pony_schedulers", ON_ALL}, {"pony_active_schedulers", ON_ALL},
+  {"pony_min_schedulers", ON_ALL}, {"pony_scheduler_index", ON_ALL},
+  {"pony_scheduler_yield", ON_ALL},
+  {"pony_os_clear_errno", ON_ALL},
+  {"pony_os_cwd", ON_ALL}, {"pony_os_eexist", ON_ALL},
+  {"pony_os_errno", ON_ALL}, {"pony_os_fstat", ON_ALL},
+  {"pony_os_fstatat", ON_ALL}, {"pony_os_ftruncate", ON_ALL},
+  {"pony_os_lseek", ON_ALL}, {"pony_os_realpath", ON_ALL},
+  {"pony_os_stat", ON_ALL}, {"pony_os_std_flush", ON_ALL},
+  {"pony_os_std_print", ON_ALL}, {"pony_os_std_write", ON_ALL},
+  {"pony_os_stderr", ON_ALL}, {"pony_os_stdin_setup", ON_ALL},
+  {"pony_os_stdout", ON_ALL}, {"pony_os_stdout_setup", ON_ALL},
+  {"pony_os_writev_max", ON_ALL}, {"ponyint_at_fdcwd", ON_POSIX},
+  {"ponyint_at_removedir", ON_POSIX}, {"ponyint_cpu_tick", ON_ALL},
+  {"ponyint_cpu_time", ON_ALL}, {"ponyint_formattime", ON_ALL},
+  {"ponyint_gmtime", ON_ALL}, {"ponyint_hash_block", ON_ALL},
+  {"ponyint_hash_block64", ON_ALL}, {"ponyint_o_cloexec", ON_ALL},
+  {"ponyint_o_creat", ON_ALL}, {"ponyint_o_directory", ON_POSIX},
+  {"ponyint_o_nofollow", ON_POSIX}, {"ponyint_o_nonblock", ON_POSIX},
+  {"ponyint_o_rdonly", ON_ALL}, {"ponyint_o_rdwr", ON_ALL},
+  {"ponyint_strtod", ON_ALL}, {"ponyint_strtof", ON_ALL},
+  {"ponyint_timegm", ON_ALL}, {"internal.x86.cpuid", ON_ALL},
+  {"internal.x86.rdtscp", ON_ALL},
+  {"chmod", ON_POSIX}, {"chown", ON_POSIX}, {"close", ON_POSIX},
+  {"closedir", ON_POSIX}, {"fchmod", ON_POSIX}, {"fchmodat", ON_POSIX},
+  {"fchown", ON_POSIX}, {"fchownat", ON_POSIX}, {"fcntl", ON_POSIX},
+  {"fdatasync", ON_POSIX}, {"fsync", ON_POSIX}, {"gettimeofday", ON_POSIX},
+  {"ldexpf", ON_POSIX}, {"mkdir", ON_POSIX}, {"mkdirat", ON_POSIX},
+  {"open", ON_POSIX}, {"openat", ON_POSIX}, {"read", ON_POSIX},
+  {"renameat", ON_POSIX}, {"snprintf", ON_POSIX}, {"symlink", ON_POSIX},
+  {"symlinkat", ON_POSIX}, {"unlinkat", ON_POSIX}, {"writev", ON_POSIX},
+  {"ponyint_clock_gettime", ON_POSIX}, {"ponyint_futimes", ON_POSIX},
+  {"ponyint_unix_fdopendir", ON_POSIX}, {"ponyint_unix_opendir", ON_POSIX},
+  {"ponyint_unix_readdir", ON_POSIX}, {"ponyint_utimensat", ON_POSIX},
+  {"ponyint_utimes", ON_POSIX},
+  {"clock_gettime_nsec_np", ON_MACOS},
+  {"__cap_rights_clear", ON_FREEBSD}, {"__cap_rights_get", ON_FREEBSD},
+  {"__cap_rights_init", ON_FREEBSD}, {"__cap_rights_set", ON_FREEBSD},
+  {"cap_enter", ON_FREEBSD}, {"cap_rights_contains", ON_FREEBSD},
+  {"cap_rights_limit", ON_FREEBSD}, {"cap_rights_merge", ON_FREEBSD},
+  {"cap_rights_remove", ON_FREEBSD},
+  {"AdjustTokenPrivileges", ON_WINDOWS}, {"CloseHandle", ON_WINDOWS},
+  {"CreateSymbolicLinkA", ON_WINDOWS}, {"FindClose", ON_WINDOWS},
+  {"FindFirstFileA", ON_WINDOWS}, {"FindNextFileA", ON_WINDOWS},
+  {"FlushFileBuffers", ON_WINDOWS}, {"GetCurrentProcess", ON_WINDOWS},
+  {"GetLastError", ON_WINDOWS}, {"GetSystemTimeAsFileTime", ON_WINDOWS},
+  {"LookupPrivilegeValueA", ON_WINDOWS}, {"OpenProcessToken", ON_WINDOWS},
+  {"QueryPerformanceCounter", ON_WINDOWS},
+  {"QueryPerformanceFrequency", ON_WINDOWS}, {"_chmod", ON_WINDOWS},
+  {"_close", ON_WINDOWS}, {"_get_osfhandle", ON_WINDOWS},
+  {"_mkdir", ON_WINDOWS}, {"_open", ON_WINDOWS}, {"_read", ON_WINDOWS},
+  {"_rmdir", ON_WINDOWS}, {"_scprintf", ON_WINDOWS},
+  {"_snprintf", ON_WINDOWS}, {"_unlink", ON_WINDOWS},
+  {"_utime64", ON_WINDOWS}, {"_write", ON_WINDOWS}, {"scalbnf", ON_WINDOWS},
+  {"pony_os_abs_path", ON_WINDOWS},
+  {"ponyint_windows_find_data", ON_WINDOWS},
+  {"ponyint_windows_find_data_free", ON_WINDOWS},
+  {"ponyint_windows_readdir", ON_WINDOWS}
+};
+
 bool gengc_noncapturing_ffi(compile_t* c, const char* name)
 {
-  static const char* const names[] = {
-    "memcmp", "pony_actor_stats", "pony_scheduler_stats",
-    "pony_ctx", "pony_os_errno", "pony_os_fstat", "pony_os_lseek",
-    "pony_os_stat",
-    "pony_os_stdin_setup", "pony_os_stdout_setup", "pony_triggergc",
-    "ponyint_cpu_tick", "ponyint_hash_block",
-    "ponyint_hash_block64", "ponyint_o_cloexec", "ponyint_o_rdonly"
-  };
-  if(strcmp(name, "open") == 0 || strcmp(name, "read") == 0 ||
-    strcmp(name, "close") == 0 || strcmp(name, "ponyint_clock_gettime") == 0)
-    return !target_is_windows(c->opt->triple);
-  if(strcmp(name, "_open") == 0 || strcmp(name, "_read") == 0 ||
-    strcmp(name, "_close") == 0)
-    return target_is_windows(c->opt->triple);
-  for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+  for(size_t i = 0; i < sizeof(noncapturing_ffi) / sizeof(noncapturing_ffi[0]);
+    i++)
   {
-    if(strcmp(name, names[i]) == 0)
-      return true;
+    if(strcmp(name, noncapturing_ffi[i].name) != 0)
+      continue;
+
+    switch(noncapturing_ffi[i].platform)
+    {
+      case ON_ALL: return true;
+      case ON_POSIX: return !target_is_windows(c->opt->triple);
+      case ON_MACOS: return target_is_macosx(c->opt->triple);
+      case ON_FREEBSD: return target_is_freebsd(c->opt->triple);
+      case ON_WINDOWS: return target_is_windows(c->opt->triple);
+    }
   }
   return false;
 }
@@ -87,11 +188,43 @@ static bool borrowed_ffi_argument(compile_t* c, ast_t* expr)
     gengc_noncapturing_ffi(c, ast_name(ast_child(ffi)) + 1);
 }
 
+// True if a Pointer of this type, which must be reified, refers to memory that
+// holds no reference. A trace of such a Pointer then keeps everything that the
+// program can reach through it. A Pointer[None] can refer to anything.
+static bool points_to_plain_data(compile_t* c, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    if(unfolded == NULL)
+      return false;
+    bool plain = points_to_plain_data(c, unfolded);
+    ast_free_unattached(unfolded);
+    return plain;
+  }
+
+  if(!is_pointer(type))
+    return false;
+
+  ast_t* arg = ast_child(ast_childidx(type, 2));
+  ast_t* opened = viewpoint_open_members(arg, NULL);
+  ast_t* element = (opened != NULL) ? opened : arg;
+  bool plain = !is_none(element) && !gentrace_needed(c, element);
+  ast_free_unattached(opened);
+  return plain;
+}
+
 bool gengc_borrowed_address(compile_t* c, ast_t* expr)
 {
-  ast_t* ref = ast_child(expr);
-  return ast_id(ref) == TK_VARREF && borrowed_ffi_argument(c, expr) &&
-    is_machine_word(ast_type(ref));
+  token_id operand = ast_id(ast_child(expr));
+  if(((operand != TK_VARREF) && (operand != TK_FVARREF)) ||
+    !borrowed_ffi_argument(c, expr))
+    return false;
+
+  ast_t* type = deferred_reify(c->frame->reify, ast_type(expr), c->opt);
+  bool plain = points_to_plain_data(c, type);
+  ast_free_unattached(type);
+  return plain;
 }
 
 static bool borrowed_pointer(compile_t* c, ast_t* expr)
@@ -106,20 +239,7 @@ static bool borrowed_pointer(compile_t* c, ast_t* expr)
     return strcmp(method, "is_null") == 0 &&
       (is_pointer(ast_type(expr)) || is_nullable_pointer(ast_type(expr)));
   }
-  if(ast_id(use) != TK_SEQ || ast_childlast(use) != expr)
-    return false;
-  ast_t* args = ast_parent(use);
-  if(ast_id(args) != TK_POSITIONALARGS || ast_id(ast_parent(args)) != TK_CALL)
-    return false;
-  ast_t* ctor = ast_child(ast_parent(args));
-  if(ast_id(ctor) != TK_NEWREF)
-    return false;
-  ast_t* receiver = ast_type(ast_child(ctor));
-  if(receiver == NULL || ast_id(receiver) != TK_NOMINAL)
-    return false;
-  AST_GET_CHILDREN(receiver, pkg, id);
-  return ast_name(pkg) == c->str_builtin && ast_name(id) == c->str_String &&
-    strcmp(ast_name(ast_childidx(ctor, 1)), "copy_cstring") == 0;
+  return false;
 }
 
 static bool local_only_borrowed(compile_t* c, ast_t* decl);
@@ -157,16 +277,14 @@ void gengc_pointer_result(compile_t* c, ast_t* expr, LLVMValueRef value)
       return;
   }
   ast_t* type = ast_type(expr);
-  bool raw;
-  if(ast_id(type) == TK_NOMINAL)
-  {
-    raw = is_pointer(type) || is_nullable_pointer(type);
-  } else {
-    ast_t* reified = deferred_reify(c->frame->reify, type, c->opt);
-    raw = is_pointer(reified) || is_nullable_pointer(reified);
-    ast_free_unattached(reified);
-  }
-  if(raw && !LLVMIsNull(value) && !borrowed_result(c, expr))
+  if(LLVMIsNull(value) || ((ast_id(type) == TK_NOMINAL) && !is_pointer(type) &&
+    !is_nullable_pointer(type)))
+    return;
+  type = deferred_reify(c->frame->reify, type, c->opt);
+  bool raw = (is_pointer(type) && !points_to_plain_data(c, type)) ||
+    is_nullable_pointer(type);
+  ast_free_unattached(type);
+  if(raw && !borrowed_result(c, expr))
     gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
 }
 
@@ -273,7 +391,7 @@ static LLVMValueRef load_root(compile_t* c, gc_root_t* root)
     root->value;
 }
 
-static bool traceable_slot(ast_t* type)
+static bool traceable_slot(compile_t* c, ast_t* type)
 {
   switch(ast_id(type))
   {
@@ -282,19 +400,21 @@ static bool traceable_slot(ast_t* type)
       ast_t* unfolded = typealias_unfold(type);
       if(unfolded == NULL)
         return false;
-      bool traceable = traceable_slot(unfolded);
+      bool traceable = traceable_slot(c, unfolded);
       ast_free_unattached(unfolded);
       return traceable;
     }
     case TK_NOMINAL:
-      return !is_pointer(type) && !is_nullable_pointer(type) &&
+      if(is_pointer(type))
+        return points_to_plain_data(c, type);
+      return !is_nullable_pointer(type) &&
         ast_id((ast_t*)ast_data(type)) != TK_STRUCT;
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
       for(ast_t* t = ast_child(type); t != NULL; t = ast_sibling(t))
       {
-        if(!traceable_slot(t))
+        if(!traceable_slot(c, t))
           return false;
       }
       return true;
@@ -313,7 +433,7 @@ typedef enum
 // Whether a value of this type must be a root when a poll can collect.
 static root_need_t root_need(compile_t* c, ast_t* type)
 {
-  if(!traceable_slot(type))
+  if(!traceable_slot(c, type))
     return ROOT_UNTRACEABLE;
   bool actor = ast_id(type) == TK_NOMINAL &&
     ast_id((ast_t*)ast_data(type)) == TK_ACTOR;

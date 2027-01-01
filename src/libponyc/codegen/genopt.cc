@@ -13,6 +13,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
+#include <llvm/IR/IntrinsicsX86.h>
 #include <llvm/ADT/StringSet.h>
 
 #include <llvm/IR/PassManager.h>
@@ -39,16 +40,30 @@
 
 using namespace llvm;
 
-bool is_pure_scalar_intrinsic(LLVMValueRef func)
+bool intrinsic_keeps_no_pointer(LLVMValueRef func)
 {
   auto* f = cast<Function>(unwrap(func));
-  if(f->getIntrinsicID() == Intrinsic::not_intrinsic)
-    return false;
+  switch(f->getIntrinsicID())
+  {
+    case Intrinsic::not_intrinsic:
+      return false;
+
+    // LLVM declares that these access memory, but they only read a counter.
+    case Intrinsic::readcyclecounter:
+    case Intrinsic::x86_rdtsc:
+      return true;
+
+    default: {}
+  }
+
   auto scalar = [](Type* t) {
     return t->isIntegerTy() || t->isFloatingPointTy();
   };
   FunctionType* ft = f->getFunctionType();
-  if(!scalar(ft->getReturnType()) || !llvm::all_of(ft->params(), scalar))
+  auto* results = dyn_cast<StructType>(ft->getReturnType());
+  bool scalar_result = (results != nullptr) ?
+    llvm::all_of(results->elements(), scalar) : scalar(ft->getReturnType());
+  if(!scalar_result || !llvm::all_of(ft->params(), scalar))
     return false;
   return Intrinsic::getAttributes(f->getContext(), f->getIntrinsicID(), ft)
     .getMemoryEffects().doesNotAccessMemory();

@@ -1,4 +1,3 @@
-use @strtod[F64](nptr: Pointer[U8] tag, endptr: Pointer[Pointer[U8] box] ref)
 use @snprintf[I32](str: Pointer[U8] tag, size: USize, fmt: Pointer[U8] tag, ...)
   if not windows
 use @_snprintf[I32](str: Pointer[U8] tag, count: USize, fmt: Pointer[U8] tag,
@@ -257,13 +256,13 @@ primitive _JSONPrint
     formats with C's `%g` at six significant digits, which drops precision, so
     the package could not round-trip its own floats. An IEEE double needs at
     most 17 significant digits to round-trip; format with `%g` at 15 digits,
-    then 16, then 17, and keep the first whose value, read back with `strtod`,
-    equals `n`. `%g` strips trailing zeros, so values that need fewer digits
-    (0.1, 100) still print short. This is not the globally shortest such
-    decimal — it is the shortest of the 15-, 16-, and 17-digit `%g` forms that
-    round-trips — but it is compact for typical values and always correct. The
-    caller has already excluded non-finite `n`, so the loop always stops with a
-    string equal to `n`.
+    then 16, then 17, and keep the first whose value, read back with
+    `String.f64`, equals `n`. `%g` strips trailing zeros, so values that need
+    fewer digits (0.1, 100) still print short. This is not the globally shortest
+    such decimal — it is the shortest of the 15-, 16-, and 17-digit `%g` forms
+    that round-trips — but it is compact for typical values and always correct.
+    The caller has already excluded non-finite `n`, so the loop always stops
+    with a string equal to `n`.
     """
     recover
       // 32 bytes holds the longest possible output with room to spare: a sign,
@@ -290,8 +289,7 @@ primitive _JSONPrint
         end
         scratch.recalc()
         if precision == 17 then break end
-        var endp: Pointer[U8] box = Pointer[U8]
-        if @strtod(scratch.cstring(), addressof endp) == n then break end
+        if (try scratch.f64()? == n else false end) then break end
         precision = precision + 1
       end
       scratch

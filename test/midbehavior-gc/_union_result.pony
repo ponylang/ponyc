@@ -26,13 +26,13 @@ class \nodoc\ _UnionWalker
     var i = n
     var t = k
     // Codegen emits a collecting copy that never polls and doesn't use its
-    // parent parameter, because the collector can't trace the Pointer, which
-    // the method reads after the loop. OptimizeGcCalls redirects calls to that
-    // copy to the ordinary method under optimization, so the copy runs only in
-    // debug builds. UnionResultFixtureCopyNeverPolls in
+    // parent parameter, because the collector can't trace the Pointer[None],
+    // which the method reads after the loop. OptimizeGcCalls redirects calls to
+    // that copy to the ordinary method under optimization, so the copy runs
+    // only in debug builds. UnionResultFixtureCopyNeverPolls in
     // test/libponyc/codegen_optimisation.cc has the same shape, using U64
     // for USize and a constant for s.size(). Change both together.
-    let p = Pointer[U8]
+    let p = Pointer[None]
     while i > 0 do
       t = t + s.size()
       i = i - 1

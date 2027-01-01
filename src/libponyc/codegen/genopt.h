@@ -17,9 +17,11 @@
 
 PONY_EXTERN_C_BEGIN
 
-// True if func is an LLVM intrinsic whose arguments and result are all
-// integers or floats and that doesn't access memory.
-bool is_pure_scalar_intrinsic(LLVMValueRef func);
+// True if func is an LLVM intrinsic that is known to keep no pointer: it has
+// only numbers as arguments and results, and LLVM declares that it doesn't
+// access memory, or it is llvm.readcyclecounter or llvm.x86.rdtsc. False for
+// any other function, even if it keeps none.
+bool intrinsic_keeps_no_pointer(LLVMValueRef func);
 
 bool pony_specific_opt(compile_t* c);
 bool target_is_linux(char* triple);
