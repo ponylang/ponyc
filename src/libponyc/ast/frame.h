@@ -69,8 +69,8 @@ typedef struct typecheck_t
   // uses {ref, val, box} regardless of the enclosing entity.
   bool in_isect_norm;
 
-  /// True once the compiler couldn't decide which capabilities a type
-  /// parameter's constraint allows (see CAPSET_CAP_UNDECIDED).
+  /// True once the compiler couldn't decide whether a type parameter's
+  /// constraint allows only one capability (see capset_status_t).
   bool undecided_caps;
 
   /// Set while a copy of a type is checked only to compare it. An undecided

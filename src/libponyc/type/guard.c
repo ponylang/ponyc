@@ -20778,7 +20778,7 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
   pass_opt_t* opt)
 {
   capset_t cached = CAPSET_NONE;
-  *status = CAPSET_DECIDED;
+  *status = capset_status_decided();
   bool is_temp = typeparam_is_temporary(root);
 
   if(!is_temp && program_get_typeparam_canon(root, &cached))
@@ -20812,7 +20812,7 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;
 
-    *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
+    *status = capset_status_undecided();
     return CAPSET_ANY_STAR;
   }
 
@@ -20880,7 +20880,7 @@ static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
         break;
       }
 
-      if((program_typeparam_canon_status(cur) & CAPSET_SAT_UNDECIDED) != 0)
+      if(program_typeparam_canon_status(cur).sat_undecided)
         *out_indet = true;
 
       continue;
@@ -20898,7 +20898,7 @@ static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
         break;
       }
 
-      if((status & CAPSET_SAT_UNDECIDED) != 0)
+      if(status.sat_undecided)
         *out_indet = true;
 
       continue;
@@ -21046,7 +21046,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   capset_t* out_exact_bits, capset_t* out_undecided_bits, bool witness_only,
   pass_opt_t* opt)
 {
-  *status = CAPSET_DECIDED;
+  *status = capset_status_decided();
 
   if(out_exact_bits != NULL)
     *out_exact_bits = CAPSET_ANY;
@@ -21067,7 +21067,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;
 
-    *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
+    *status = capset_status_undecided();
 
     if(out_exact_bits != NULL)
       *out_exact_bits = CAPSET_NONE;
@@ -21133,7 +21133,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       if(min_cycle_depth != NULL)
         *min_cycle_depth = 0;
 
-      *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
+      *status = capset_status_undecided();
       exact = CAPSET_NONE;
       undecided = CAPSET_ANY_STAR;
       sat_undecided = true;
@@ -21180,7 +21180,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;
 
-    *status = CAPSET_SAT_UNDECIDED | CAPSET_CAP_UNDECIDED;
+    *status = capset_status_undecided();
     exact = CAPSET_NONE;
     undecided = CAPSET_ANY_STAR;
     sat_undecided = true;
@@ -21193,7 +21193,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     bool target_temp = (target_root != NULL) &&
       typeparam_is_temporary(target_root);
     capset_t cached = CAPSET_NONE;
-    capset_status_t target_status = CAPSET_DECIDED;
+    capset_status_t target_status = capset_status_decided();
     size_t memo_min = SIZE_MAX;
     bool known = false;
 
@@ -21208,7 +21208,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     }
 
     if(known && ((out_exact_bits == NULL) ||
-      (target_status == CAPSET_DECIDED)))
+      capset_status_is_decided(target_status)))
     {
       if((min_cycle_depth != NULL) && (memo_min < *min_cycle_depth))
         *min_cycle_depth = memo_min;
@@ -21233,7 +21233,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
       if(min_cycle_depth != NULL)
         *min_cycle_depth = 0;
 
-      *status = CAPSET_CAP_UNDECIDED | CAPSET_SAT_UNDECIDED;
+      *status = capset_status_undecided();
       exact = CAPSET_NONE;
       undecided = CAPSET_ANY_STAR;
     } else if(complete && (count == 0)) {
@@ -21297,12 +21297,13 @@ done:
       *min_cycle_depth = 0;
 
     if(sat_undecided || (exact == CAPSET_NONE))
-      *status |= CAPSET_SAT_UNDECIDED;
+      status->sat_undecided = true;
 
     // With two capabilities that a type argument can have, there is no single
-    // one, whatever the undecided ones are.
+    // one, whatever the undecided ones are. With one, no other can be the only
+    // one.
     if((exact & (capset_t)(exact - 1)) == 0)
-      *status |= CAPSET_CAP_UNDECIDED;
+      status->maybe_only = (exact != CAPSET_NONE) ? exact : undecided;
 
     exact = CAPSET_ANY_STAR;
   }
@@ -21349,7 +21350,7 @@ static void guard_tp_capset_bounds_ex(ast_t* tp, bool witness_only,
 
   if(!typeparam_is_temporary(target) &&
     program_get_typeparam_canon(target, &cached) &&
-    (program_typeparam_canon_status(target) == CAPSET_DECIDED))
+    capset_status_is_decided(program_typeparam_canon_status(target)))
   {
     *out_certain = cached;
     *out_possible = cached;
@@ -21369,7 +21370,7 @@ static void guard_tp_capset_bounds_ex(ast_t* tp, bool witness_only,
   exact_capset_ctx_t ctx;
   exact_capset_ctx_init(&ctx, false);
   size_t min_cycle_depth = SIZE_MAX;
-  capset_status_t status = CAPSET_DECIDED;
+  capset_status_t status = capset_status_decided();
   capset_t exact_bits = CAPSET_NONE;
   capset_t undecided_bits = CAPSET_NONE;
   capset_solve_depth++;
@@ -21384,7 +21385,7 @@ static void guard_tp_capset_bounds_ex(ast_t* tp, bool witness_only,
 
   *out_certain = exact_bits;
   *out_possible = exact_bits | undecided_bits;
-  *out_sat_indet = (status & CAPSET_SAT_UNDECIDED) != 0;
+  *out_sat_indet = status.sat_undecided;
 }
 
 void guard_constraint_capset_bounds(ast_t* tp, capset_t* out_certain,
@@ -21404,7 +21405,7 @@ guard_rel_t guard_constraint_capset_unsat(ast_t* tp, pass_opt_t* opt)
     if((target != NULL) && !typeparam_is_temporary(target) &&
       program_get_typeparam_canon(target, &cached))
     {
-      if((program_typeparam_canon_status(target) & CAPSET_SAT_UNDECIDED) != 0)
+      if(program_typeparam_canon_status(target).sat_undecided)
         return GUARD_REL_INDETERMINATE;
 
       return (cached == CAPSET_NONE) ? GUARD_REL_YES : GUARD_REL_NO;
@@ -21437,7 +21438,7 @@ capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
     &ctx, status, NULL, NULL, false, opt);
   capset_solve_depth--;
 
-  if((opt != NULL) && ((*status & CAPSET_CAP_UNDECIDED) != 0))
+  if((opt != NULL) && (status->maybe_only != CAPSET_NONE))
     opt->check.undecided_caps = true;
 
   exact_capset_ctx_free(&ctx);

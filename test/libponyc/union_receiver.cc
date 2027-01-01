@@ -4456,7 +4456,7 @@ TEST_F(UnionReceiverTest, OpenDispatchedThisInConstraint)
   capset_status_t status;
   EXPECT_EQ(CAPSET_READ, guard_constraint_exact_capset(def, &opt, false,
     &status));
-  EXPECT_EQ(CAPSET_DECIDED, status);
+  EXPECT_TRUE(capset_status_is_decided(status));
 
   // `S` and `T` have ref and val in common, so only those are listed for
   // `ref->(S & T)`. But if `S` is tag and `T` is box, it is box. The union next

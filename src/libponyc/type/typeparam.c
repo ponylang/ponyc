@@ -9344,48 +9344,30 @@ bool typeparam_explicit_cap_canon_plan(ast_t* typeparamref, capset_t cs,
   if(!decode_single_capset(cs, &c0, &e0))
     return false;
 
+  if((cs & capset_reaching(c_cap)) == CAPSET_NONE)
+    return false;
+
   int aliases = 0;
   bool eph = false;
-  bool base_eph = false;
+  bool base_eph = e0 == TK_EPHEMERAL;
 
-  if((c_cap == c0) && (c_eph == e0))
+  if((c_cap != c0) || (c_eph != e0))
   {
-    aliases = 0;
-    eph = false;
-    base_eph = (e0 == TK_EPHEMERAL);
-  } else if((e0 == TK_NONE) && ((c0 == TK_ISO) || (c0 == TK_TRN))) {
-    if((c_cap == c0) && (c_eph == TK_EPHEMERAL))
-    {
-      aliases = 0;
-      eph = true;
-      base_eph = false;
-    } else if(((c0 == TK_ISO) && (c_cap == TK_TAG) && (c_eph == TK_NONE)) ||
-      ((c0 == TK_TRN) && (c_cap == TK_BOX) && (c_eph == TK_NONE))) {
-      aliases = 1;
-      eph = false;
-      base_eph = false;
-    } else {
-      return false;
-    }
-  } else if((e0 == TK_EPHEMERAL) && ((c0 == TK_ISO) || (c0 == TK_TRN))) {
-    if(!is_cap_star(type_start_cap(typeparamref)))
+    if(base_eph && !is_cap_star(type_start_cap(typeparamref)))
       return false;
 
-    if((c_cap == c0) && (c_eph == TK_NONE))
+    if(c_eph == TK_EPHEMERAL)
     {
-      aliases = 1;
-      eph = false;
-      base_eph = true;
-    } else if(((c0 == TK_ISO) && (c_cap == TK_TAG) && (c_eph == TK_NONE)) ||
-      ((c0 == TK_TRN) && (c_cap == TK_BOX) && (c_eph == TK_NONE))) {
-      aliases = 2;
-      eph = false;
-      base_eph = true;
+      // A `^` only changes an `iso` and a `trn`.
+      if((c_cap != c0) || ((c0 != TK_ISO) && (c0 != TK_TRN)))
+        return false;
+
+      eph = true;
     } else {
-      return false;
+      // One `!` takes away the `^`, and one makes the `iso` a `tag` or the
+      // `trn` a `box`.
+      aliases = (base_eph ? 1 : 0) + ((c_cap != c0) ? 1 : 0);
     }
-  } else {
-    return false;
   }
 
   if(out_aliases != NULL)
@@ -9950,14 +9932,16 @@ bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
   if((root != NULL) && !cap_series_ends_in_view(ref))
   {
     capset_t cs = CAPSET_ANY_STAR;
-    capset_status_t status = CAPSET_DECIDED;
+    capset_status_t status = capset_status_decided();
 
     if(program_get_typeparam_canon(root, &cs))
       status = program_typeparam_canon_status(root);
     else if(opt != NULL)
       cs = guard_constraint_exact_capset(root, opt, false, &status);
 
-    if(((status & CAPSET_CAP_UNDECIDED) != 0) &&
+    // Only a capability that leads to the written one can make this the same
+    // type as the type parameter.
+    if(((status.maybe_only & capset_reaching(refused->cap)) != CAPSET_NONE) &&
       (typeparam_canon_root(ref) != NULL))
     {
       refused->name = ast_name(ast_child(ref));

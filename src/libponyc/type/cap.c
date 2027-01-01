@@ -5434,3 +5434,37 @@ ast_t* unisolated(ast_t* type, ast_t* pos, pass_opt_t* opt)
 {
   return modified_cap(type, unisolated_mod, pos, opt);
 }
+
+capset_status_t capset_status_decided()
+{
+  capset_status_t status = {false, CAPSET_NONE};
+  return status;
+}
+
+capset_status_t capset_status_undecided()
+{
+  capset_status_t status = {true, CAPSET_ANY_STAR};
+  return status;
+}
+
+bool capset_status_is_decided(capset_status_t status)
+{
+  return !status.sat_undecided && (status.maybe_only == CAPSET_NONE);
+}
+
+capset_t capset_reaching(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_ISO: return CAPSET_ISO | CAPSET_ISO_EPH;
+    case TK_TRN: return CAPSET_TRN | CAPSET_TRN_EPH;
+    case TK_REF: return CAPSET_REF;
+    case TK_VAL: return CAPSET_VAL;
+    case TK_BOX: return CAPSET_BOX | CAPSET_TRN | CAPSET_TRN_EPH;
+    case TK_TAG: return CAPSET_TAG | CAPSET_ISO | CAPSET_ISO_EPH;
+    default: {}
+  }
+
+  pony_assert(0);
+  return CAPSET_NONE;
+}

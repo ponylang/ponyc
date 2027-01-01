@@ -27,20 +27,6 @@ typedef struct cap_member_t
  */
 typedef uint8_t capset_t;
 
-/// What the compiler couldn't decide about the capabilities that a type
-/// parameter's declared constraint allows, because a check stopped before it
-/// had an answer.
-typedef uint8_t capset_status_t;
-
-enum
-{
-  CAPSET_DECIDED = 0,
-  /// Whether any type argument is possible.
-  CAPSET_SAT_UNDECIDED = 1 << 0,
-  /// Whether every possible type argument has the same capability.
-  CAPSET_CAP_UNDECIDED = 1 << 1
-};
-
 enum
 {
   CAPSET_NONE = 0,
@@ -61,6 +47,38 @@ enum
   CAPSET_SEND_STAR = CAPSET_SEND | CAPSET_ISO_EPH,
   CAPSET_ANY_STAR = CAPSET_ANY | CAPSET_ISO_EPH | CAPSET_TRN_EPH
 };
+
+/**
+ * What the compiler couldn't decide about the capabilities that a type
+ * parameter's declared constraint allows, because a check stopped before it had
+ * an answer.
+ */
+typedef struct capset_status_t
+{
+  // Whether any type argument is possible.
+  bool sat_undecided;
+
+  // The capabilities that could be the only one that a type argument can have.
+  // CAPSET_NONE if the compiler knows whether there is only one.
+  capset_t maybe_only;
+} capset_status_t;
+
+/** The status if the compiler decided everything. */
+capset_status_t capset_status_decided();
+
+/** The status if the compiler decided nothing. */
+capset_status_t capset_status_undecided();
+
+/** Whether the compiler decided everything. */
+bool capset_status_is_decided(capset_status_t status);
+
+/**
+ * The capabilities that lead to `cap`. If a type parameter only allows one of
+ * them, writing `cap` or `cap^` on it gives the same type as using it as it is,
+ * with a `^`, with a `!` or with a `!` twice. On any other type parameter, it
+ * gives a new type.
+ */
+capset_t capset_reaching(token_id cap);
 
 /**
  * Normalizes the capability and alias modifier to apply aliasing

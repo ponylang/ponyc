@@ -22947,7 +22947,7 @@ class C[A: (Impl val & GrowTwo[U8] val)]
   fun f(x: A val): A val => x
 ```
 
-This used to compile. It's now an error to give such a type parameter a capability, as in `A val`, `consume val x` or `recover val x end`. If the constraint already gives the type parameter that capability, leave the capability out:
+This used to compile. It's now an error to give such a type parameter a capability, as in `A val`, `consume val x` or `recover val x end`, if `ponyc` can't tell whether every type that fits has that capability. Another capability, such as `A ref` here, compiles. If every type that fits could be an `iso`, `A tag` is an error too, because a `!` turns an `iso` into a `tag`. The same goes for a `trn` and `A box`. If the constraint already gives the type parameter that capability, leave the capability out:
 
 ```pony
 class C[A: (Impl val & GrowTwo[U8] val)]

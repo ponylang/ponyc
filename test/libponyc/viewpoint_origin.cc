@@ -7985,28 +7985,28 @@ TEST_F(ViewpointOriginTest, GuardConstraintCapsetUnsatAndUndecidedStatus)
   EXPECT_EQ(GUARD_REL_INDETERMINATE, guard_constraint_capset_unsat(tp_b, &opt));
   EXPECT_EQ(GUARD_REL_NO, guard_constraint_capset_unsat(tp_c, &opt));
 
-  capset_status_t st_u = CAPSET_DECIDED;
-  capset_status_t st_t = CAPSET_DECIDED;
-  capset_status_t st_a = CAPSET_DECIDED;
-  capset_status_t st_b = CAPSET_DECIDED;
-  capset_status_t st_c = CAPSET_DECIDED;
+  capset_status_t st_u = capset_status_decided();
+  capset_status_t st_t = capset_status_decided();
+  capset_status_t st_a = capset_status_decided();
+  capset_status_t st_b = capset_status_decided();
+  capset_status_t st_c = capset_status_decided();
   EXPECT_EQ(CAPSET_NONE,
     guard_constraint_exact_capset(tp_u, &opt, false, &st_u));
-  EXPECT_EQ(0u, (unsigned)(st_u & CAPSET_SAT_UNDECIDED));
+  EXPECT_FALSE(st_u.sat_undecided);
 
   EXPECT_NE(CAPSET_NONE,
     guard_constraint_exact_capset(tp_t, &opt, false, &st_t));
-  EXPECT_EQ(0u, (unsigned)(st_t & CAPSET_SAT_UNDECIDED));
+  EXPECT_FALSE(st_t.sat_undecided);
 
   guard_constraint_exact_capset(tp_a, &opt, false, &st_a);
-  EXPECT_NE(0u, (unsigned)(st_a & CAPSET_SAT_UNDECIDED));
+  EXPECT_TRUE(st_a.sat_undecided);
 
   guard_constraint_exact_capset(tp_b, &opt, false, &st_b);
-  EXPECT_NE(0u, (unsigned)(st_b & CAPSET_SAT_UNDECIDED));
+  EXPECT_TRUE(st_b.sat_undecided);
 
   guard_constraint_exact_capset(tp_c, &opt, false, &st_c);
-  EXPECT_NE(0u, (unsigned)(st_c & CAPSET_CAP_UNDECIDED));
-  EXPECT_EQ(0u, (unsigned)(st_c & CAPSET_SAT_UNDECIDED));
+  EXPECT_NE(CAPSET_NONE, st_c.maybe_only);
+  EXPECT_FALSE(st_c.sat_undecided);
 }
 
 TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
@@ -9551,10 +9551,10 @@ TEST_F(ViewpointOriginTest, CapsetOverLimitSetsSatUndecidedAndBlocksSimplify)
 
   ast_t* d_tp = type_of("d_tp");
   ASSERT_ID(TK_TYPEPARAMREF, d_tp);
-  capset_status_t st = CAPSET_DECIDED;
+  capset_status_t st = capset_status_decided();
   (void)guard_constraint_exact_capset((ast_t*)ast_data(d_tp), &opt, false,
     &st);
-  EXPECT_NE(0u, (unsigned)(st & CAPSET_SAT_UNDECIDED));
+  EXPECT_TRUE(st.sat_undecided);
   EXPECT_EQ(GUARD_REL_INDETERMINATE,
     guard_constraint_capset_unsat((ast_t*)ast_data(d_tp), &opt));
   EXPECT_EQ(TK_ARROW, ast_id(type_of("d_view")));
