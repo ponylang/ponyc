@@ -72,8 +72,8 @@ static bool remove_polls(Function& f, FunctionAnalysisManager& analyses)
 // only run a collection that was due before the call. That collection then
 // waits for the caller's next poll, or for the end of the behavior. The copy
 // adds nothing to the garbage that waits. A loop around the call has a poll of
-// its own, so garbage that the loop makes doesn't wait for the end of the
-// behavior. gengc_call (src/libponyc/codegen/gengc.c) asserts that.
+// its own, unless the collector can't run there. The garbage of a loop without
+// a poll can wait for the end of the behavior.
 //
 // The last OptimizeGcCalls can send a call to such a copy to the ordinary
 // method, which doesn't poll. But no inliner processes the call after that. The

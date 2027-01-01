@@ -20,8 +20,8 @@ namespace pony {
 bool isGcRootBorrow(const llvm::CallBase& call);
 
 // Whether `call` is a GC frame record call: the non-side-effecting identity
-// inline asm that caller_frame (src/libponyc/codegen/gengc.c) wraps a GC frame
-// pointer in, marked with PONY_ATTR_GC_RECORD.
+// inline asm that add_frame_record (src/libponyc/codegen/gengc.c) wraps a GC
+// frame pointer in, marked with PONY_ATTR_GC_RECORD.
 bool isGcRecord(const llvm::CallBase& call);
 
 // Erases dead GC frame records and related dead IR in `module`, starting from

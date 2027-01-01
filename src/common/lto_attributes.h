@@ -70,9 +70,9 @@
 #define PONY_ATTR_GC_NEVER_DUE "pony.gc.never_due"
 
 // Call-site attribute. Marks a GC frame record call: the non-side-effecting
-// identity inline asm that caller_frame (src/libponyc/codegen/gengc.c) wraps a
-// GC frame pointer in. A call-site attribute rather than metadata because LLVM
-// strips unknown metadata when SimplifyCFG hoists identical calls.
+// identity inline asm that add_frame_record (src/libponyc/codegen/gengc.c)
+// wraps a GC frame pointer in. A call-site attribute rather than metadata
+// because LLVM strips unknown metadata when SimplifyCFG hoists identical calls.
 #define PONY_ATTR_GC_RECORD "pony.gc.record"
 
 // Marks a call to a recursive collecting copy, or to a dispatch that calls at

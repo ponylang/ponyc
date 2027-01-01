@@ -1,4 +1,5 @@
 #include "genreference.h"
+#include "gengc.h"
 #include "genbox.h"
 #include "gencall.h"
 #include "gendesc.h"
@@ -46,7 +47,7 @@ DEFINE_HASHMAP(genned_strings, genned_strings_t, genned_string_t,
 LLVMValueRef gen_this(compile_t* c, ast_t* ast)
 {
   (void)ast;
-  return LLVMGetParam(codegen_fun(c), 0);
+  return gengc_param(c, c->str_this, 0);
 }
 
 LLVMValueRef gen_param(compile_t* c, ast_t* ast)
@@ -58,7 +59,7 @@ LLVMValueRef gen_param(compile_t* c, ast_t* ast)
   if(!c->frame->bare_function)
     index++;
 
-  LLVMValueRef value = LLVMGetParam(codegen_fun(c), index);
+  LLVMValueRef value = gengc_param(c, ast_name(ast_child(def)), index);
   return gen_expr_cast(c, ast, value, ast_type(def));
 }
 
@@ -172,6 +173,30 @@ LLVMValueRef gen_tupleelemptr(compile_t* c, ast_t* ast)
   return gen_assign_cast(c, c_t->use_type, value, t->ast_cap);
 }
 
+// Generates the elements of a tuple into `values`. Returns false if one of them
+// has no usable value, with *result set to what gen_tuple returns.
+static bool gen_tuple_elements(compile_t* c, ast_t* ast, LLVMValueRef* values,
+  LLVMValueRef* result)
+{
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    LLVMValueRef value = gen_expr(c, child);
+
+    // We'll have an undefined element if one of our source elements is a
+    // variable declaration. This is ok, since the tuple value will never be
+    // used.
+    if((value == NULL) || (value == GEN_NOVALUE) || (value == GEN_NOTNEEDED))
+    {
+      *result = value;
+      return false;
+    }
+
+    *values++ = value;
+  }
+
+  return true;
+}
+
 LLVMValueRef gen_tuple(compile_t* c, ast_t* ast)
 {
   ast_t* child = ast_child(ast);
@@ -198,35 +223,25 @@ LLVMValueRef gen_tuple(compile_t* c, ast_t* ast)
   LLVMTypeRef* elements = (LLVMTypeRef*)ponyint_pool_alloc_size(buf_size);
   LLVMGetStructElementTypes(c_t->primitive, elements);
 
+  size_t values_size = count * sizeof(LLVMValueRef);
+  LLVMValueRef* values = (LLVMValueRef*)ponyint_pool_alloc_size(values_size);
   LLVMValueRef tuple = LLVMGetUndef(c_t->primitive);
-  int i = 0;
 
-  while(child != NULL)
+  // The collector can run during a later element, and a cast can box a value.
+  // The box has no static type, so no cast comes before the last element.
+  if(gen_tuple_elements(c, ast, values, &tuple))
   {
-    LLVMValueRef value = gen_expr(c, child);
-
-    if(value == NULL)
+    for(int i = 0; child != NULL; child = ast_sibling(child), i++)
     {
-      ponyint_pool_free_size(buf_size, elements);
-      return NULL;
+      ast_t* child_type = deferred_reify(reify, ast_type(child), c->opt);
+      LLVMValueRef value = gen_assign_cast(c, elements[i], values[i],
+        child_type);
+      ast_free_unattached(child_type);
+      tuple = LLVMBuildInsertValue(c->builder, tuple, value, i, "");
     }
-
-    // We'll have an undefined element if one of our source elements is a
-    // variable declaration. This is ok, since the tuple value will never be
-    // used.
-    if(value == GEN_NOVALUE || value == GEN_NOTNEEDED)
-    {
-      ponyint_pool_free_size(buf_size, elements);
-      return value;
-    }
-
-    ast_t* child_type = deferred_reify(reify, ast_type(child), c->opt);
-    value = gen_assign_cast(c, elements[i], value, child_type);
-    ast_free_unattached(child_type);
-    tuple = LLVMBuildInsertValue(c->builder, tuple, value, i++, "");
-    child = ast_sibling(child);
   }
 
+  ponyint_pool_free_size(values_size, values);
   ponyint_pool_free_size(buf_size, elements);
   return tuple;
 }
@@ -263,6 +278,7 @@ LLVMValueRef gen_localdecl(compile_t* c, ast_t* ast)
 
   // Store the alloca to use when we reference this local.
   codegen_setlocal(c, name, alloc, ast);
+  gengc_local(c, ast, alloc);
 
   LLVMMetadataRef file = codegen_difile(c);
   LLVMMetadataRef scope = codegen_discope(c);
@@ -315,7 +331,7 @@ LLVMValueRef gen_addressof(compile_t* c, ast_t* ast)
   switch(ast_id(expr))
   {
     case TK_VARREF:
-      return gen_localptr(c, expr);
+      return gengc_take_address(c, gen_localptr(c, expr));
 
     case TK_FVARREF:
       return gen_fieldptr(c, expr, NULL);

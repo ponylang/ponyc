@@ -11,10 +11,18 @@
 
 PONY_EXTERN_C_BEGIN
 
-static gc_frame_t* trace_records(pony_ctx_t* ctx, gc_frame_t* frame)
+// What a frame adds to the cost of a walk, in bytes of allocation. Allocating
+// that much takes about as long as visiting the frame. Unwinding a frame takes
+// much longer than following a record.
+#define PONY_GC_RECORD_COST 64
+#define PONY_GC_UNWIND_COST 1024
+
+static gc_frame_t* trace_records(pony_ctx_t* ctx, gc_frame_t* frame,
+  size_t* cost)
 {
   while(frame != NULL && ((uintptr_t)frame & PONY_GC_RETURN_SLOT_TAG) == 0)
   {
+    *cost += PONY_GC_RECORD_COST;
     frame->trace(ctx, frame);
     frame = frame->parent;
   }
@@ -108,6 +116,7 @@ typedef struct frame_walk_t
   gc_frame_t* token;
   const gc_map_site_t* site;
   uintptr_t sp;
+  size_t* cost;
   uintptr_t registers[16];
 } frame_walk_t;
 
@@ -163,13 +172,14 @@ static bool trace_site(frame_walk_t* walk, uintptr_t slot)
       return false;
   record[1] = (uintptr_t)&site->trace + (uintptr_t)site->trace;
   ((pony_trace_fn)record[1])(walk->ctx, record);
-  walk->token = trace_records(walk->ctx, (gc_frame_t*)record[0]);
+  walk->token = trace_records(walk->ctx, (gc_frame_t*)record[0], walk->cost);
   return true;
 }
 
 static _Unwind_Reason_Code visit(struct _Unwind_Context* unwind, void* arg)
 {
   frame_walk_t* walk = (frame_walk_t*)arg;
+  *walk->cost += PONY_GC_UNWIND_COST;
   uintptr_t sp = _Unwind_GetCFA(unwind);
   uintptr_t slot = (uintptr_t)walk->token - PONY_GC_RETURN_SLOT_TAG;
   if(sp > slot)
@@ -198,13 +208,15 @@ void ponyint_gc_maps_init(void) {}
 void ponyint_gc_maps_destroy(void) {}
 #endif
 
-bool ponyint_gc_trace_frames(pony_ctx_t* ctx, gc_frame_t* frame)
+bool ponyint_gc_trace_frames(pony_ctx_t* ctx, gc_frame_t* frame,
+  size_t* cost)
 {
-  frame = trace_records(ctx, frame);
+  *cost = 0;
+  frame = trace_records(ctx, frame, cost);
 #ifdef PONY_NATIVE_GC_MAPS
   if(frame != NULL && index_count != 0)
   {
-    frame_walk_t walk = {ctx, frame, NULL, 0, {0}};
+    frame_walk_t walk = {ctx, frame, NULL, 0, cost, {0}};
     _Unwind_Backtrace(visit, &walk);
     frame = walk.token;
   }

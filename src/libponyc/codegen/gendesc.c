@@ -1,4 +1,5 @@
 #include "gendesc.h"
+#include "gengc.h"
 #include "../../common/lto_metadata.h"
 #include "../../libponyrt/gc/embedflags.h"
 #include "genbox.h"
@@ -476,6 +477,7 @@ static LLVMValueRef desc_field(compile_t* c, LLVMValueRef desc, int index)
   LLVMValueRef ptr = LLVMBuildStructGEP2(c->builder, c->descriptor_type, desc,
     index, "");
   LLVMValueRef field = LLVMBuildLoad2(c->builder, field_type, ptr, "");
+  gengc_not_root(c, field);
   return field;
 }
 
@@ -484,6 +486,7 @@ LLVMValueRef gendesc_fetch(compile_t* c, LLVMValueRef object)
   LLVMValueRef ptr = LLVMBuildStructGEP2(c->builder, c->object_type, object,
     0, "");
   LLVMValueRef desc = LLVMBuildLoad2(c->builder, c->ptr, ptr, "");
+  gengc_not_root(c, desc);
   return desc;
 }
 
@@ -522,6 +525,7 @@ LLVMValueRef gendesc_vtable(compile_t* c, LLVMValueRef desc, size_t colour)
   LLVMValueRef func_ptr = LLVMBuildInBoundsGEP2(c->builder,
     LLVMArrayType(c->ptr, 0), vtable, gep, 2, "");
   LLVMValueRef fun = LLVMBuildLoad2(c->builder, c->ptr, func_ptr, "");
+  gengc_not_root(c, fun);
   return fun;
 }
 

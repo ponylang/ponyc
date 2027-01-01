@@ -7,9 +7,6 @@ use @printf[I32](fmt: Pointer[U8] tag, ...)
 // collector runs the next time it can. The receiver is the value of the call,
 // so it's still in use, and `chain` has the only reference to it. If the
 // collector frees it, a new object gets its address.
-//
-// Keep each call to `chain` in a statement of its own. The collector can't run
-// during a call in the condition of an `if`, or in an argument after the first.
 
 interface tag Runs
   be run()

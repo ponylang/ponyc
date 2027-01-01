@@ -1395,7 +1395,7 @@ bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
 static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
   ast_t* type)
 {
-  bool result = is_method_result(&opt->check, ast);
+  bool result = is_method_result(opt->check.frame->method_body, ast);
   bool auto_consume = false;
 
   if(result && (ast_id(opt->check.frame->method) == TK_FUN))

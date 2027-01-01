@@ -284,36 +284,11 @@ LLVMValueRef gencall_default_arg(compile_t* c, reach_type_t* t,
     codegen_resolve_function(c, c_m->func), &receiver, 1, true);
 }
 
-bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
-  pass_opt_t* opt)
+bool gencall_gc_routable(reach_type_t* t, reach_method_t* m)
 {
   if((m == NULL) || (m->fun == NULL) || (m->cap == TK_AT) ||
     (ast_id(m->fun->ast) != TK_FUN))
     return false;
-
-  // The value of a chained call is its receiver. If the value is used, the
-  // receiver is in use after the call. A collecting call's roots are only the
-  // caller's receiver, parameters and local variables, so the collector could
-  // free a receiver that isn't one of those.
-  switch(ast_id(ast_child(call)))
-  {
-    case TK_FUNCHAIN:
-      // This isn't a collecting call even if the value isn't used. A collecting
-      // call that has roots and isn't in tail position gets an address in the
-      // caller's frame. LLVM can't make it a tail call, so a deep recursion
-      // through chains could overflow the stack. This check doesn't look at the
-      // position of the call.
-      return false;
-
-    case TK_BECHAIN:
-      // m is a function that provides the behavior that the call was checked
-      // against.
-      if(is_result_needed(call, opt))
-        return false;
-      break;
-
-    default: {}
-  }
 
   switch(t->underlying)
   {
@@ -884,13 +859,31 @@ static LLVMValueRef call_with_defaults(compile_t* c, reach_type_t* sub,
   return call;
 }
 
+reach_method_t* gencall_gc_target(compile_t* c, reach_type_t* sub,
+  reach_method_t* m)
+{
+  reach_method_t* concrete = gencall_gc_concrete(c, sub, m);
+  return ((concrete != NULL) && gengc_method_has_copy(c, sub, concrete)) ?
+    concrete : NULL;
+}
+
+// Ends an arm of a collecting dispatch that made an ordinary call.
+static void return_ordinary_call(compile_t* c, LLVMValueRef call,
+  LLVMValueRef parent, reach_method_t* m, bool tail)
+{
+  if(tail)
+    gengc_dispatch_poll(c, parent, call, m);
+  return_call(c, call);
+}
+
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   reach_method_t* m, bool loop_polls, bool tail)
 {
   // A loop with its own poll can collect between virtual calls. Keep the
   // ordinary vtable call when selecting collecting targets needs more
   // branches than guarded devirtualization allows.
-  if(loop_polls && devirt_count(t) > GUARDED_DEVIRT_MAX)
+  bool few = devirt_count(t) <= GUARDED_DEVIRT_MAX;
+  if(loop_polls && !few)
     return NULL;
   const char* name = genname_program_fn(m->full_name,
     tail ? ".gc.tail_dispatch" : ".gc.dispatch", c->opt->strtab);
@@ -903,14 +896,16 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   size_t bytes = (n + 1) * sizeof(LLVMValueRef);
   LLVMValueRef* args = NULL;
   LLVMValueRef dispatch = NULL;
+  LLVMValueRef desc = NULL;
+  LLVMBasicBlockRef fallback = NULL;
   LLVMBasicBlockRef caller = LLVMGetInsertBlock(c->builder);
   LLVMMetadataRef location = LLVMGetCurrentDebugLocation2(c->builder);
   size_t i = HASHMAP_BEGIN;
   reach_type_t* sub;
   while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
   {
-    reach_method_t* concrete = gencall_gc_concrete(c, sub, m);
-    if(concrete == NULL || !gengc_method_has_copy(c, sub, concrete))
+    reach_method_t* concrete = gencall_gc_target(c, sub, m);
+    if(concrete == NULL)
       continue;
     LLVMValueRef target = genfun_gc_target(c, sub, concrete);
     LLVMTypeRef type = LLVMGlobalGetValueType(target);
@@ -939,19 +934,10 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
       LLVMSetCurrentDebugLocation2(c->builder, NULL);
       codegen_startfun(c, fun, NULL, NULL, NULL, false);
       LLVMGetParams(fun, args);
-      LLVMValueRef desc = gentagged_fetch_desc_or_heap(c, args[0], t,
-        "gc_dispatch");
-      LLVMBasicBlockRef fallback = codegen_block(c, "ordinary");
+      desc = gentagged_fetch_desc_or_heap(c, args[0], t, "gc_dispatch");
+      fallback = codegen_block(c, "ordinary");
       dispatch = LLVMBuildSwitch(c->builder, gendesc_typeid(c, desc),
         fallback, 0);
-      LLVMPositionBuilderAtEnd(c->builder, fallback);
-      LLVMValueRef fn = gendesc_vtable(c, desc, m->vtable_index);
-      LLVMValueRef call = codegen_call(c, ordinary, fn, args, n, true);
-      mark_virtual_call(c, t, m, ast_name(ast_childidx(m->fun->ast, 1)), fn,
-        call);
-      if(tail)
-        gengc_dispatch_poll(c, args[n], call, m);
-      return_call(c, call);
     }
     LLVMBasicBlockRef branch = codegen_block(c, "collecting");
     LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
@@ -972,6 +958,45 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   }
   if(fun != NULL)
   {
+    // A direct call names the function that it runs, so LLVM can use that
+    // function's attributes. A call through the vtable doesn't name it. If this
+    // dispatch has a vtable call, RemoveIdlePolls
+    // (src/libponylto/idle_polls.cc) keeps the polls of every copy that calls
+    // the dispatch.
+    const char* method_name = ast_name(ast_childidx(m->fun->ast, 1));
+    // With few subtypes, no type outside t->subtypes can get here.
+    // gen_guarded_devirt_call relies on that too. With more, ordinary calls use
+    // the vtable, so here it stays the default.
+    bool needs_vtable = !few;
+    i = HASHMAP_BEGIN;
+    while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+    {
+      if(!gencall_is_concrete(sub) || (gencall_gc_target(c, sub, m) != NULL))
+        continue;
+      LLVMValueRef target = few ?
+        devirt_candidate_func(c, sub, m, method_name) : NULL;
+      if(target == NULL)
+      {
+        needs_vtable = true;
+        continue;
+      }
+      LLVMBasicBlockRef branch = codegen_block(c, "direct");
+      LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
+      LLVMPositionBuilderAtEnd(c->builder, branch);
+      return_ordinary_call(c, codegen_call(c, ordinary, target, args, n, true),
+        args[n], m, tail);
+    }
+
+    LLVMPositionBuilderAtEnd(c->builder, fallback);
+    if(needs_vtable)
+    {
+      LLVMValueRef fn = gendesc_vtable(c, desc, m->vtable_index);
+      LLVMValueRef call = codegen_call(c, ordinary, fn, args, n, true);
+      mark_virtual_call(c, t, m, method_name, fn, call);
+      return_ordinary_call(c, call, args[n], m, tail);
+    } else {
+      LLVMBuildUnreachable(c->builder);
+    }
     codegen_finishfun(c);
     ponyint_pool_free_size(bytes, args);
     LLVMPositionBuilderAtEnd(c->builder, caller);
@@ -1585,6 +1610,40 @@ static LLVMValueRef dispatch_function(compile_t* c, reach_type_t* t,
   return NULL;
 }
 
+LLVMValueRef gencall_ordinary(compile_t* c, reach_type_t* t, reach_method_t* m,
+  const char* method_name, LLVMValueRef* args, unsigned n)
+{
+  LLVMTypeRef func_type = ((compile_method_t*)m->c_method)->func_type;
+
+  switch(t->underlying)
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_INTERFACE:
+    case TK_TRAIT:
+    {
+      LLVMValueRef r = gen_guarded_devirt_call(c, t, m, args[0], method_name,
+        func_type, args, n, true);
+
+      if(r != NULL)
+        return r;
+
+      break;
+    }
+
+    default: {}
+  }
+
+  LLVMMetadataRef location = LLVMGetCurrentDebugLocation2(c->builder);
+  LLVMSetCurrentDebugLocation2(c->builder, NULL);
+  LLVMValueRef func = dispatch_function(c, t, m, args[0], method_name);
+  LLVMSetCurrentDebugLocation2(c->builder, location);
+
+  LLVMValueRef r = codegen_call(c, func_type, func, args, n, true);
+  mark_virtual_call(c, t, m, method_name, func, r);
+  return r;
+}
+
 static bool constructor_needs_receiver(reach_type_t* t)
 {
   // No receiver if a new primitive.
@@ -1907,15 +1966,8 @@ static bool can_inline_message_send(reach_type_t* t, reach_method_t* m,
   return true;
 }
 
-LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg,
-  bool is_first)
+LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg)
 {
-  // The ordinary calling sequence evaluates the first argument before the
-  // receiver or any other argument can leave a temporary live.
-  gc_argument_t first = {arg, c->gc_arguments};
-  if(is_first)
-    c->gc_arguments = &first;
-
   // A default argument is written where the method is declared, which can
   // be in a different file from the call.
   bool other_source = ast_source(arg) != ast_source(call);
@@ -1927,7 +1979,6 @@ LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg,
   if(other_source)
     codegen_popscope(c);
 
-  c->gc_arguments = first.previous;
   return value;
 }
 
@@ -1955,11 +2006,8 @@ static call_eval_t gen_call_receiver(compile_t* c, ast_t* postfix,
 }
 
 static call_eval_t gen_call_provided_args(compile_t* c, ast_t* ast,
-  ast_t** arg_nodes, size_t param_count, LLVMValueRef* args,
-  bool allow_gc_first)
+  ast_t** arg_nodes, size_t param_count, LLVMValueRef* args)
 {
-  bool is_first_arg = allow_gc_first;
-
   // Omitted `= __loc` defaults lower to a fieldless constant primitive
   // singleton without COPIED_DEFAULT_ANNOTATION, so evaluating them here
   // has no observable side effects or allocations.
@@ -1968,8 +2016,7 @@ static call_eval_t gen_call_provided_args(compile_t* c, ast_t* ast,
     if(arg_is_omitted(arg_nodes[idx], c->opt->strtab))
       continue;
 
-    LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], is_first_arg);
-    is_first_arg = false;
+    LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx]);
 
     if(value == NULL)
       return CALL_EVAL_ERR;
@@ -2186,6 +2233,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   bool bare;
   LLVMValueRef r;
   call_eval_t status;
+  LLVMValueRef chained = NULL;
 
   // Call evaluation order must match verify/shortcircuit.c (sc_walk_call) and
   // special_case_operator above:
@@ -2203,9 +2251,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     if(status != CALL_EVAL_OK)
       goto abort_call;
 
-    // Never push c->gc_arguments here: the receiver is already live.
-    status = gen_call_provided_args(c, ast, arg_nodes, given_count, args,
-      false);
+    status = gen_call_provided_args(c, ast, arg_nodes, given_count, args);
     if(status != CALL_EVAL_OK)
       goto abort_call;
   }
@@ -2213,8 +2259,6 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   {
     if(ast_id(named) == TK_ARGORDER)
     {
-      bool is_first_arg = true;
-
       for(ast_t* ord = ast_child(named); ord != NULL; ord = ast_sibling(ord))
       {
         size_t idx = (size_t)ast_int(ord)->low;
@@ -2222,8 +2266,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
         pony_assert(args[idx + 1] == NULL);
         pony_assert(!arg_is_omitted(arg_nodes[idx], c->opt->strtab));
 
-        LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], is_first_arg);
-        is_first_arg = false;
+        LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx]);
 
         if(value == NULL)
         {
@@ -2244,8 +2287,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     {
       pony_assert(ast_id(named) == TK_NONE);
 
-      status = gen_call_provided_args(c, ast, arg_nodes, given_count, args,
-        true);
+      status = gen_call_provided_args(c, ast, arg_nodes, given_count, args);
       if(status != CALL_EVAL_OK)
         goto abort_call;
     }
@@ -2300,7 +2342,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       continue;
     }
 
-    LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], false);
+    LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx]);
 
     if(value == NULL)
     {
@@ -2351,6 +2393,9 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       args[0] = LLVMConstNull(((compile_type_t*)t->c_type)->use_type);
     }
   }
+
+  if(is_chain)
+    chained = gengc_chain_result(c, args[0]);
 
   func_type = ((compile_method_t*)m->c_method)->func_type;
 
@@ -2446,74 +2491,36 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       i--;
     }
 
-    if(!bare)
+    codegen_debugloc(c, ast);
+
+    if(bare)
     {
-      pony_assert(!gencall_gc_routable(ast, t, m, c->opt) ||
-        gengc_call_recorded(c, t, m));
-      codegen_debugloc(c, ast);
-      r = gengc_call(c, ast, t, m, args, (unsigned)i);
-      if(r == NULL)
-        codegen_debugloc(c, NULL);
-    }
-
-    if(!bare && r == NULL)
-    {
-      switch(t->underlying)
-      {
-        case TK_UNIONTYPE:
-        case TK_ISECTTYPE:
-        case TK_INTERFACE:
-        case TK_TRAIT:
-        {
-          codegen_debugloc(c, ast);
-          r = gen_guarded_devirt_call(c, t, m, args[0], method_name,
-            func_type, args + arg_offset, i, true);
-
-          if(r == NULL)
-            codegen_debugloc(c, NULL);
-
-          break;
-        }
-
-        default:
-          break;
-      }
-    }
-
-    if(r != NULL)
-    {
-      r = handle_partial_call(c, m, func_type, r, final_object);
-      codegen_debugloc(c, NULL);
-      ponyint_pool_free_size(buf_size, params);
-    }
-    else
-    {
-      // Normal dispatch path (static, single-subtype devirt, or vtable).
       LLVMValueRef func = dispatch_function(c, t, m, args[0], method_name);
 
-      if(func != NULL)
+      if(t->bare_method == m && (LLVMIsAFunction(func) == NULL ||
+        !LLVMHasMetadataStr(func, PONY_MD_ABI)))
+        gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
+
+      r = codegen_call(c, func_type, func, args + arg_offset, i, false);
+      mark_virtual_call(c, t, m, method_name, func, r);
+      extend_bare_args(c, r, m);
+    } else {
+      pony_assert(!gencall_gc_routable(t, m) || gengc_call_recorded(c, t, m));
+      r = gengc_call(c, ast, t, m, method_name, args, (unsigned)i);
+
+      if(r == NULL)
+        r = gencall_ordinary(c, t, m, method_name, args, (unsigned)i);
+
+      if(is_new_call)
       {
-        codegen_debugloc(c, ast);
-        if(t->bare_method == m && (LLVMIsAFunction(func) == NULL ||
-          !LLVMHasMetadataStr(func, PONY_MD_ABI)))
-          gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
-        r = codegen_call(c, func_type, func, args + arg_offset, i, !bare);
-        mark_virtual_call(c, t, m, method_name, func, r);
-
-        if(bare)
-          extend_bare_args(c, r, m);
-
-        if(is_new_call)
-        {
-          LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
-          LLVMSetMetadataStr(r, PONY_MD_NEWCALL, md);
-        }
-
-        r = handle_partial_call(c, m, func_type, r, final_object);
-        codegen_debugloc(c, NULL);
-        ponyint_pool_free_size(buf_size, params);
+        LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
+        LLVMSetMetadataStr(r, PONY_MD_NEWCALL, md);
       }
     }
+
+    r = handle_partial_call(c, m, func_type, r, final_object);
+    codegen_debugloc(c, NULL);
+    ponyint_pool_free_size(buf_size, params);
   }
 
   // Bare methods with None return type return void, special case a None return
@@ -2537,8 +2544,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   }
 
   // Chained methods forward their receiver.
-  if((ast_id(postfix) == TK_BECHAIN) || (ast_id(postfix) == TK_FUNCHAIN))
-    r = args[0];
+  if(is_chain)
+    r = chained;
 
   // The call was type-checked with the result type its receiver's type
   // declares. The method reached can have a narrower one (an override, a type
@@ -2997,20 +3004,16 @@ bool gencall_ffi_arg_ok(compile_t* c, ast_t* arg, ast_t* type)
   return false;
 }
 
-// Generates an argument of an FFI call and converts it to the parameter's type.
-// d_param is the declared parameter: NULL or TK_ELLIPSIS for an argument after
-// the declared ones. param is the parameter's LLVM type: NULL if the LLVM
-// function has no parameter at this position. The two can differ, because the
-// LLVM function can come from another declaration. C's conversions don't apply
-// to an intrinsic.
-static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
-  ast_t* arg, ast_t* d_param, LLVMTypeRef param, bool intrinsic)
+// Converts value, which is the argument arg of an FFI call, to the parameter's
+// type. d_param is the declared parameter: NULL or TK_ELLIPSIS for an argument
+// after the declared ones. param is the parameter's LLVM type: NULL if the
+// LLVM function has no parameter at this position. The two can differ, because
+// the LLVM function can come from another declaration. C's conversions don't
+// apply to an intrinsic.
+static LLVMValueRef convert_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl,
+  ast_t* ast, ast_t* arg, LLVMValueRef value, ast_t* d_param, LLVMTypeRef param,
+  bool intrinsic)
 {
-  LLVMValueRef value = gen_expr(c, arg);
-
-  if((value == NULL) || (value == GEN_NOVALUE))
-    return value;
-
   deferred_reification_t* reify = c->frame->reify;
   bool declared = (d_param != NULL) && (ast_id(d_param) != TK_ELLIPSIS);
   ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
@@ -3046,6 +3049,46 @@ static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
     return value;
 
   return cast_ffi_arg(c, ffi_decl, ast, value, param, "parameters");
+}
+
+// Generates the arguments of an FFI call into values, with the types of the
+// param_count parameters in params. d_param is the first declared parameter.
+// Returns false if there's an error or if an argument jumps away. *result is
+// then what the call has to return.
+static bool gen_ffi_args(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
+  ast_t* d_param, LLVMTypeRef* params, int param_count, bool intrinsic,
+  LLVMValueRef* values, LLVMValueRef* result)
+{
+  ast_t* args = ast_childidx(ast, 2);
+  int i = 0;
+  for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg))
+  {
+    values[i] = gen_expr(c, arg);
+    if((values[i] == NULL) || (values[i] == GEN_NOVALUE))
+    {
+      *result = values[i];
+      return false;
+    }
+    i++;
+  }
+
+  // The collector can run during a later argument, and a conversion can make an
+  // integer of a pointer. So no conversion comes before the last argument.
+  i = 0;
+  for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg))
+  {
+    values[i] = convert_ffi_arg(c, ffi_decl, ast, arg, values[i], d_param,
+      (i < param_count) ? params[i] : NULL, intrinsic);
+    if(values[i] == NULL)
+    {
+      *result = NULL;
+      return false;
+    }
+    i++;
+    if(d_param != NULL)
+      d_param = ast_sibling(d_param);
+  }
+  return true;
 }
 
 LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
@@ -3124,30 +3167,19 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
     int arg_offset = ret_is_struct ? 1 : 0;
 
-    ast_t* arg = ast_child(args);
-    ast_t* d_param = ast_child(decl_params2);
-
     LLVMTypeRef thunk_type = LLVMGlobalGetValueType(thunk_func);
     size_t params_size = (size_t)thunk_count * sizeof(LLVMTypeRef);
     LLVMTypeRef* f_params =
       (LLVMTypeRef*)ponyint_pool_alloc_size(params_size);
     LLVMGetParamTypes(thunk_type, f_params);
 
-    for(int i = 0; i < count; i++)
+    LLVMValueRef failed = NULL;
+    if(!gen_ffi_args(c, NULL, ast, ast_child(decl_params2),
+      f_params + arg_offset, count, false, f_args + arg_offset, &failed))
     {
-      LLVMValueRef val = gen_ffi_arg(c, NULL, ast, arg, d_param,
-        f_params[i + arg_offset], false);
-
-      if((val == NULL) || (val == GEN_NOVALUE))
-      {
-        ponyint_pool_free_size(params_size, f_params);
-        ponyint_pool_free_size(buf_size, f_args);
-        return val;
-      }
-
-      f_args[i + arg_offset] = val;
-      arg = ast_sibling(arg);
-      d_param = ast_sibling(d_param);
+      ponyint_pool_free_size(params_size, f_params);
+      ponyint_pool_free_size(buf_size, f_args);
+      return failed;
     }
 
     LLVMValueRef ret_ptr = NULL;
@@ -3324,29 +3356,16 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   LLVMTypeRef* f_params = (LLVMTypeRef*)ponyint_pool_alloc_size(params_size);
   LLVMGetParamTypes(f_type, f_params);
 
-  ast_t* arg = ast_child(args);
-  ast_t* d_param = ast_child(ast_childidx(decl, 2));
-
-  for(int i = 0; i < count; i++)
-  {
-    LLVMValueRef val = gen_ffi_arg(c, ffi_decl, ast, arg, d_param,
-      (i < param_count) ? f_params[i] : NULL, intrinsic);
-
-    if((val == NULL) || (val == GEN_NOVALUE))
-    {
-      ponyint_pool_free_size(buf_size, f_args);
-      ponyint_pool_free_size(params_size, f_params);
-      return val;
-    }
-
-    f_args[i] = val;
-    arg = ast_sibling(arg);
-
-    if(d_param != NULL)
-      d_param = ast_sibling(d_param);
-  }
-
+  LLVMValueRef failed = NULL;
+  bool ok = gen_ffi_args(c, ffi_decl, ast, ast_child(ast_childidx(decl, 2)),
+    f_params, param_count, intrinsic, f_args, &failed);
   ponyint_pool_free_size(params_size, f_params);
+
+  if(!ok)
+  {
+    ponyint_pool_free_size(buf_size, f_args);
+    return failed;
+  }
 
   if(!is_pure_scalar_intrinsic(func) &&
     !gengc_noncapturing_ffi(c, f_name))
@@ -3358,8 +3377,8 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
   if(!intrinsic)
   {
-    arg = ast_child(args);
-    d_param = ast_child(ast_childidx(decl, 2));
+    ast_t* arg = ast_child(args);
+    ast_t* d_param = ast_child(ast_childidx(decl, 2));
 
     for(int i = 0; i < count; i++)
     {

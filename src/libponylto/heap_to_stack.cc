@@ -988,7 +988,7 @@ static bool isGcCollectingCall(const CallBase &call)
 }
 
 // Whether `root_frame` is a write-only local GC frame alloca built by
-// caller_frame (src/libponyc/codegen/gengc.c) and passed only to GC polls,
+// add_frame_record (src/libponyc/codegen/gengc.c) and passed only to GC polls,
 // trailing parent-frame arguments of collecting calls, or as the parent
 // pointer of an inner local GC frame after inlining.
 //

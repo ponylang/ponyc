@@ -25,11 +25,17 @@ bool gencall_creates_primitive(pass_opt_t* opt, ast_t* call);
 LLVMValueRef gencall_default_arg(compile_t* c, reach_type_t* t,
   reach_method_t* m, size_t index);
 
-// True if this call, which resolves to method m on a receiver of type t, is
-// of a kind gen_call can route to a collecting copy or a collecting dispatch.
-// Doesn't exclude calls gen_call compiles inline; see gencall_is_inline.
-bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
-  pass_opt_t* opt);
+// True if gen_call can route a call of method m on a receiver of type t to a
+// collecting copy or a collecting dispatch. Doesn't exclude calls gen_call
+// compiles inline; see gencall_is_inline.
+bool gencall_gc_routable(reach_type_t* t, reach_method_t* m);
+
+// Calls the ordinary method m on a receiver of type t, directly or through the
+// vtable. method_name is the name that the call uses. args holds n values with
+// the types that m takes: the receiver, then the arguments. m isn't a bare
+// method. Returns what the function returns, before a check for an error.
+LLVMValueRef gencall_ordinary(compile_t* c, reach_type_t* t, reach_method_t* m,
+  const char* method_name, LLVMValueRef* args, unsigned n);
 
 // True if t is a class, actor or primitive.
 bool gencall_is_concrete(reach_type_t* t);
@@ -42,12 +48,18 @@ bool gencall_is_concrete(reach_type_t* t);
 reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
   reach_method_t* m);
 
+// The same as gencall_gc_concrete, but NULL if that method has no collecting
+// copy.
+reach_method_t* gencall_gc_target(compile_t* c, reach_type_t* sub,
+  reach_method_t* m);
+
 // The function that runs the collecting copy of the abstract method m that fits
 // the receiver, or the ordinary method if there is none. Returns NULL if no
-// receiver has a copy. loop_polls is true if the call is in a loop that polls.
-// Then it also returns NULL if t has too many concrete subtypes. tail is true
-// if the caller doesn't poll after the call. The dispatch then polls after each
-// target that isn't a recursive copy, which polls itself.
+// receiver has a copy. loop_polls is true if gengc_poll returned true for a
+// loop around the call. Then it also returns NULL if t has too many concrete
+// subtypes. tail is true if the caller doesn't poll after the call. The
+// dispatch then polls after each target that isn't a recursive copy, which
+// polls itself.
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   reach_method_t* m, bool loop_polls, bool tail);
 
@@ -56,7 +68,7 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
 bool gencall_linked_actors_handle_message(compile_t* c, reach_type_t* t,
   reach_method_t* m, const char* method_name);
 
-LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg, bool is_first);
+LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg);
 
 LLVMValueRef gen_call(compile_t* c, ast_t* ast);
 

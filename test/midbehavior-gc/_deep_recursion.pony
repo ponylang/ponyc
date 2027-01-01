@@ -1,13 +1,10 @@
 actor \nodoc\ _DeepRecursion
   """
   Most of these behaviors recurse deeper than the stack allows if each level
-  keeps a stack frame. After its recursive call, each method does nothing, or
-  only returns a value that it already has. `return_this_often` and
-  `return_this_or_another` recurse a few levels many times, and check that the
-  object that comes back stays alive.
-
-  Each call from a behavior is a statement of its own: the actor can't collect
-  during a call in the condition of an `if`.
+  keeps a stack frame. After its recursive call, each method does nothing,
+  returns a value that it already has, or does something that the optimizer can
+  do in a loop. `return_this_often` and `return_this_or_another` recurse a few
+  levels many times, and check that the object that comes back stays alive.
   """
   embed _chains: Array[_Chain] = Array[_Chain]
   embed _links: Array[_LastReturnsAnother] = Array[_LastReturnsAnother]
@@ -140,11 +137,34 @@ actor \nodoc\ _DeepRecursion
       @pony_exitcode(126)
     end
 
-  be pass_the_result_on(depth: USize) =>
+  be pass_on_counted(depth: USize) =>
     let levels = _CannotJump.counted(depth)
     if levels != depth then @pony_exitcode(132) end
+
+  be pass_on_matched(depth: USize) =>
     let last = _CannotJump.matched(depth)
     if last != 42 then @pony_exitcode(133) end
+
+  be pass_on_chosen(depth: USize) =>
+    let first = _CannotJump.chosen(depth)
+    if first != 42 then @pony_exitcode(175) end
+
+  be pass_on_converted(depth: USize) =>
+    let converted = _CannotJump.converted(depth)
+    if converted != 42 then @pony_exitcode(176) end
+
+  be pass_on_matched_bool(depth: USize) =>
+    if not _CannotJump.matched_bool(depth) then @pony_exitcode(177) end
+
+  be pass_on_guarded(depth: USize) =>
+    if not _CannotJump.guarded(depth) then @pony_exitcode(178) end
+
+  be pass_on_counted_in_turns(depth: USize) =>
+    let levels = _CannotJump.counted_in_turns(depth)
+    if levels != depth then @pony_exitcode(179) end
+
+  be pass_on_matched_in_turns(depth: USize) =>
+    if not _CannotJump.matched_in_turns(depth) then @pony_exitcode(180) end
 
   be return_this_in_turns(depth: USize) =>
     let turns: _ThisInTurns ref = _ThisInTurns
@@ -300,8 +320,9 @@ primitive \nodoc\ _HasNoName
 
 primitive \nodoc\ _CannotJump
   """
-  A recursive call that collects would need a stack frame in these methods, so
-  the actor doesn't collect during the recursion.
+  A recursive call that collects needs a stack frame in these methods. So the
+  recursion collects until about a quarter of the stack is used, and then goes
+  on with ordinary calls. The optimizer makes loops or jumps of those.
   """
   fun in_loop_else(n: USize): USize =>
     Array[U8].init(0, (n % 8) + 64)
@@ -338,6 +359,56 @@ primitive \nodoc\ _CannotJump
     if n > 0 then _plus_one(counted(n - 1)) else 0 end
 
   fun _plus_one(n: USize): USize => n + 1
+
+  fun counted_in_turns(n: USize): USize =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n > 0 then _count_the_other(n - 1) + 1 else 0 end
+
+  fun _count_the_other(n: USize): USize =>
+    Array[U8].init(1, (n % 8) + 64)
+    if n > 0 then counted_in_turns(n - 1) + 1 else 0 end
+
+  fun matched_in_turns(n: USize): Bool =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n == 0 then return true end
+    match \exhaustive\ _match_the_other(n - 1)
+    | true => true
+    | false => false
+    end
+
+  fun _match_the_other(n: USize): Bool =>
+    Array[U8].init(1, (n % 8) + 64)
+    if n == 0 then return true end
+    match \exhaustive\ matched_in_turns(n - 1)
+    | true => true
+    | false => false
+    end
+
+  fun chosen(n: USize): USize =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n == 0 then 42 else _first(chosen(n - 1), n) end
+
+  fun _first(a: USize, b: USize): USize => a
+
+  fun converted(n: USize): USize =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n == 0 then 42 else converted(n - 1).u8().usize() end
+
+  fun matched_bool(n: USize): Bool =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n == 0 then return true end
+    match \exhaustive\ matched_bool(n - 1)
+    | true => true
+    | false => false
+    end
+
+  fun guarded(n: USize): Bool =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n == 0 then return true end
+    match n
+    | let level: USize if guarded(level - 1) => true
+    else false
+    end
 
   fun matched(n: USize): USize =>
     Array[U8].init(0, (n % 8) + 64)

@@ -42,6 +42,16 @@
 #  define PONY_NOINLINE __attribute__((noinline))
 #endif
 
+/** An address in the stack frame of the current function, or of the function
+ * that it's inlined into. Unlike the address of a local, it's in the thread's
+ * own stack under AddressSanitizer too.
+ */
+#if defined(_MSC_VER) && !defined(__clang__)
+#  define PONY_FRAME_ADDRESS() _AddressOfReturnAddress()
+#else
+#  define PONY_FRAME_ADDRESS() __builtin_frame_address(0)
+#endif
+
 /** Determines the operating system.
  *
  */

@@ -39,6 +39,8 @@ typedef struct local_mark_t
   size_t capacity;
   bool refused;
   bool private_finalisers;
+  // What tracing the frames cost. See ponyint_gc_trace_frames.
+  size_t frames_cost;
   int saved_errno;
   pony_ctx_t* scheduler_ctx;
 #ifdef PLATFORM_IS_WINDOWS
@@ -268,7 +270,7 @@ static PONY_NOINLINE pony_ctx_t* ponyint_gc_begin_mark(
   // needs no separate function.
   mark->ctx.trace_routed = trace_object;
 
-  if(!ponyint_gc_trace_frames(&mark->ctx, frame))
+  if(!ponyint_gc_trace_frames(&mark->ctx, frame, &mark->frames_cost))
   {
     mark->refused = true;
     return &mark->ctx;
@@ -289,6 +291,14 @@ PONY_API pony_actor_t* ponyint_gc_actor(pony_ctx_t* scheduler_ctx)
   pony_assert(scheduler_ctx != NULL);
   pony_assert(scheduler_ctx->current != NULL);
   return scheduler_ctx->current;
+}
+
+// True if the calling thread's stack hasn't reached
+// scheduler_ctx->gc_stack_limit. scheduler_ctx must be the calling thread's
+// scheduler context.
+PONY_API bool ponyint_gc_has_stack(pony_ctx_t* scheduler_ctx)
+{
+  return (uintptr_t)PONY_FRAME_ADDRESS() > scheduler_ctx->gc_stack_limit;
 }
 
 // scheduler_ctx must be the calling thread's scheduler context, the value
@@ -438,6 +448,13 @@ PONY_API PONY_NOINLINE bool ponyint_gc_finish(pony_ctx_t* trace_ctx)
       , actor
 #endif
       );
+    // Every collection walks all frames. In a deep recursion that keeps
+    // little memory, the size of the heap alone would let the actor collect
+    // again after a few calls, and the time would be quadratic in the depth.
+    heap_t* heap = &actor->heap;
+    if(heap->next_gc != 0)
+      heap->next_gc = (heap->next_gc < SIZE_MAX - mark->frames_cost) ?
+        heap->next_gc + mark->frames_cost : SIZE_MAX;
     TRACING_ACTOR_GC_THRESHOLD_CHANGED(actor, held);
     TRACING_ACTOR_GC_HEAP_SWEEP_END(actor);
     TRACING_ACTOR_GC_SWEEP_END(actor);

@@ -12419,7 +12419,7 @@ TEST_F(CodegenTest, GcHelpersShareIdenticalRootsAndSeparateDistinctOnes)
       "  var x: U64 = 0\n"
       "  fun ref work(n: U64): U64 =>\n"
       "    var i: U64 = 0\n"
-      "    while i < n do i = i + 1 end\n"
+      "    while i < n do Bar; i = i + 1 end\n"
       "    x\n"
       "class Bar\n"
       "  var y: U64 = 0\n"
@@ -12469,9 +12469,10 @@ TEST_F(CodegenTest, GcHelpersShareIdenticalRootsAndSeparateDistinctOnes)
     SCOPED_TRACE("distinct_order_caps_tuples_stored_and_element_order");
     const char* src =
       "primitive Work\n"
+      "  fun next(i: U64): U64 => i + 1\n"
       "  fun spin(n: U64): U64 =>\n"
       "    var i: U64 = 0\n"
-      "    while i < n do i = i + 1 end\n"
+      "    while i < n do i = next(i) end\n"
       "    i\n"
       "class Foo\n"
       "  var x: U64 = 0\n"
@@ -12690,9 +12691,10 @@ TEST_F(CodegenTest, GcHelpersShareIdenticalRootsAndSeparateDistinctOnes)
     SCOPED_TRACE("more_than_16_roots_pool_buffer");
     const char* src =
       "primitive Work\n"
+      "  fun next(i: U64): U64 => i + 1\n"
       "  fun spin(n: U64): U64 =>\n"
       "    var i: U64 = 0\n"
-      "    while i < n do i = i + 1 end\n"
+      "    while i < n do i = next(i) end\n"
       "    i\n"
       "class Foo\n"
       "  var x: U64 = 1\n"
@@ -12743,9 +12745,10 @@ TEST_F(CodegenTest, GcHelpersShareIdenticalRootsAndSeparateDistinctOnes)
     const char* other =
       "class Shared\n"
       "  var x: U64 = 0\n"
+      "  fun next(i: U64): U64 => i + 1\n"
       "  fun ref work(n: U64): U64 =>\n"
       "    var i: U64 = 0\n"
-      "    while i < n do i = i + 1 end\n"
+      "    while i < n do i = next(i) end\n"
       "    x\n"
       "actor Other\n"
       "  var out: U64 = 0\n"

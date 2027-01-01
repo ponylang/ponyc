@@ -52,6 +52,7 @@ static const char* const codegen_non_alloc_names[] = {
   "pony_ctx",
   "ponyint_assert_fail",
   PONY_GC_ACTOR_NAME,
+  PONY_GC_HAS_STACK_NAME,
   PONY_GC_NATIVE_STORE_NAME,
   "ponyint_gc_native_alias",
   "ponyint_pagemap_get_chunk",

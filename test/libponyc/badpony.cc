@@ -2459,6 +2459,34 @@ TEST_F(BadPonyTest, DigestofOperandFailsInCodegen)
   DO(test_expected_errors(src, "ir", errs));
 }
 
+// Both branches of the ifdef jump away, so it has no value. The compiler makes
+// it an `if` before code generation.
+TEST_F(BadPonyTest, BranchOfAnIfThatJumpsAwayFailsInCodegen)
+{
+  const char* before =
+    "actor Main\n"
+    "  new create(env: Env) => f()\n"
+    "  fun f(): U8 =>\n";
+  const char* errs[] = {"compile error: stop", NULL};
+
+  for(const char* body : {
+    "    ifdef not \"no_such_flag\" then\n"
+      "      compile_error \"stop\"\n"
+      "    else\n"
+      "      return 1\n"
+      "    end",
+    "    ifdef \"no_such_flag\" then\n"
+      "      return 1\n"
+      "    else\n"
+      "      compile_error \"stop\"\n"
+      "    end"})
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(before) + body;
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+  }
+}
+
 TEST_F(BadPonyTest, DigestofJumpsAway)
 {
   const char* src =

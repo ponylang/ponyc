@@ -22,6 +22,7 @@ add_library(libponyc STATIC
     ast/treecheck.c
     codegen/codegen.c
     codegen/genbox.c
+    codegen/gcroots.cc
     codegen/gencall.c
     codegen/gengc.c
     codegen/gencontrol.c

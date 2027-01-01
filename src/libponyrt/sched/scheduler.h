@@ -115,6 +115,9 @@ typedef struct pony_ctx_t
   // finalisers and ORCA releases for the collection at its boundary, so that
   // collection must run whatever the heap's size.
   bool collected_locally;
+  // The address in this thread's stack below which a recursive call that needs
+  // a stack frame doesn't collect. See ponyint_gc_has_stack.
+  uintptr_t gc_stack_limit;
 #ifdef USE_RUNTIMESTATS
   uint64_t last_tsc;
   schedulerstats_t schedulerstats;

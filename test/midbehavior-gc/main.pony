@@ -56,7 +56,14 @@ actor \nodoc\ Main
         .> call_in_loop_else(1_000_000)
         .> more_arguments(1_000_000)
         .> return_a_local(1_000_000)
-        .> pass_the_result_on(1_000_000)
+        .> pass_on_counted(1_000_000)
+        .> pass_on_matched(1_000_000)
+        .> pass_on_chosen(1_000_000)
+        .> pass_on_converted(1_000_000)
+        .> pass_on_matched_bool(1_000_000)
+        .> pass_on_guarded(1_000_000)
+        .> pass_on_counted_in_turns(1_000_000)
+        .> pass_on_matched_in_turns(1_000_000)
         .> return_this_in_turns(1_000_000)
         .> return_this_often(200_000)
         .> return_this_or_another(200_000)
@@ -98,6 +105,9 @@ actor \nodoc\ Main
     | "struct-package-local" => _PackageLocalStruct
     | "array-empty-clone" => _EmptyArrayClone
     | "fun-tag" => _FunTag
+    | "call-positions" => _CallPositions
+    | "replaced-local" => _ReplacedLocal
+    | "consumed-field" => _ConsumedField
     | "" | "check-finalizers" => _churn(43, true)
     else
       // An unknown mode fails instead of passing by running the default churn.

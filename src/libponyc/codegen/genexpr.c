@@ -114,6 +114,8 @@ LLVMValueRef gen_expr(compile_t* c, ast_t* ast)
           break;
         }
         case TK_FVARREF:
+          c->frame->function->gc_field_consumed = true;
+          break;
         case TK_THIS:
         case TK_PARAMREF:
           break;
@@ -192,6 +194,7 @@ LLVMValueRef gen_expr(compile_t* c, ast_t* ast)
       break;
 
     case TK_ADDRESS:
+      // gcroots_take_address (gcroots.h) says why this has to be first.
       if(!gengc_borrowed_address(c, ast))
         gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
       ret = gen_addressof(c, ast);
@@ -228,7 +231,7 @@ LLVMValueRef gen_expr(compile_t* c, ast_t* ast)
     codegen_popscope(c);
   }
 
-  return ret;
+  return gengc_value(c, ret, ast);
 }
 
 static LLVMValueRef assign_to_tuple(compile_t* c, LLVMTypeRef l_type,

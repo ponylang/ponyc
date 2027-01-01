@@ -26,14 +26,15 @@ class \nodoc\ _UnionWalker
     var i = n
     var t = k
     // Codegen emits a collecting copy that never polls and doesn't use its
-    // parent parameter; declaring a local (let j) in the loop condition keeps
-    // codegen from emitting a loop poll. OptimizeGcCalls redirects calls to it
-    // to the ordinary method under optimization, so the collecting copy runs
-    // only in debug builds. UnionResultFixtureCopyNeverPolls in
-    // test/libponyc/codegen_optimisation.cc has the same loop shape, using U64
+    // parent parameter, because the collector can't trace the Pointer, which
+    // the method reads after the loop. OptimizeGcCalls redirects calls to that
+    // copy to the ordinary method under optimization, so the copy runs only in
+    // debug builds. UnionResultFixtureCopyNeverPolls in
+    // test/libponyc/codegen_optimisation.cc has the same shape, using U64
     // for USize and a constant for s.size(). Change both together.
-    while (let j = i; j > 0) do
+    let p = Pointer[U8]
+    while i > 0 do
       t = t + s.size()
       i = i - 1
     end
-    if t == 0 then None else t end
+    if (t == 0) and p.is_null() then None else t end
