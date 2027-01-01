@@ -114,6 +114,21 @@ ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call);
 ast_t* newref_target_type(ast_t* dest_type, ast_t* pos, pass_opt_t* opt);
 
 /**
+ * Like newref_target_type, and sets `*out_indeterminate` to whether the result
+ * is NULL because the target can't be decided. It's false for a nominal target
+ * with an undecided viewpoint, although that gives NULL too.
+ * `out_indeterminate` can be NULL.
+ */
+ast_t* newref_target_type_ex(ast_t* dest_type, ast_t* pos,
+  bool* out_indeterminate, pass_opt_t* opt);
+
+/**
+ * Whether automatic constructor recovery makes an object with the capability
+ * `src_cap` a `dest_cap`.
+ */
+bool cap_lifts_to_target(token_id src_cap, token_id dest_cap);
+
+/**
  * Whether `target` can possibly normalize to a TK_TYPEPARAMREF without an
  * explicit concrete capability (and therefore produce an indeterminate
  * target-capability check).

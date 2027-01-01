@@ -542,9 +542,8 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
     token_id cap = ast_id(ast_child(owner));
 
     // The sugar pass hasn't filled in default capabilities yet. An unwritten
-    // capability means box on a fun, and defaults to box on a regular lambda
-    // unless expr_lambda infers a non-box capability from context (checked
-    // there).
+    // capability means box on a fun. On a regular lambda that names its own
+    // `this`, expr_lambda makes it box.
     if(((lambda == NULL) && (ast_id(method) != TK_FUN)) ||
       ((cap != TK_BOX) && (cap != TK_NONE)))
     {

@@ -403,15 +403,17 @@ TEST_F(LambdaTest, InferCapabilityFromViewpointAdaptedType)
     {"class", "fun box", "this->Fn", TK_TRN},
     {"class", "fun box", "this->({(U8): U8} ref | None)", TK_TRN},
     {"class", "fun box", "(this->Fn | None)", TK_TRN},
-    {"class", "fun box", "(this->Fn | Fn)", TK_REF},
-    {"class", "fun box", "(Fn | this->Fn)", TK_REF},
     {"class", "fun box", "(this->Fn | {(U8, U8): U8} box)", TK_TRN},
     {"class[A: Con #read]", "fun box", "A->Fn", TK_TRN},
     {"class[A: Con #read]", "fun box", "A->({(U8): U8} box)", TK_VAL},
-    {"class[A: Con #read]", "fun box", "(A->Fn | Fn)", TK_REF},
     {"class", "fun box", "this->({(U8): U8} box)", TK_VAL},
     {"class", "fun box", "this->({(U8): U8} val)", TK_VAL},
     {"class", "fun box", "this->({(U8): U8} tag)", TK_TAG},
+    {"primitive", "fun box", "this->({(U8): U8} ref)", TK_VAL},
+    // No type argument fits A, so the viewpoint gives no capability, and the
+    // lambda gets its default.
+    {"class[A: (C ref & Other ref)]", "fun box", "A->({(U8): U8} box)",
+      TK_REF},
     {"primitive", "fun box", "this->({(U8): U8} box)", TK_VAL},
     {"primitive", "fun box", "this->({(U8): U8} val)", TK_VAL},
     {"primitive", "fun box", "this->({(U8): U8} tag)", TK_TAG}};
@@ -426,6 +428,7 @@ TEST_F(LambdaTest, InferCapabilityFromViewpointAdaptedType)
       std::string src = std::string(
         "class C\n"
         "  fun tag id(x: U8): U8 => x\n"
+        "class Other\n"
         "type Fn is {(U8): U8} ref\n"
         "type ViewedFn is val->Fn\n") +
         entity.substr(0, bracket) + " Test" + entity.substr(bracket) + "\n"
@@ -443,6 +446,47 @@ TEST_F(LambdaTest, InferCapabilityFromViewpointAdaptedType)
       ASSERT_NE(nullptr, type);
       ASSERT_EQ(TK_NOMINAL, ast_id(type));
       EXPECT_STREQ(token_id_desc(c.cap), token_id_desc(type_cap(type)));
+    }
+  }
+}
+
+
+// `this->Fn` gives the capability trn, and Fn gives ref. So the lambda gets
+// nothing from them, unless it has one that only one of them takes, or that
+// both take. A partial application gets its default, which is ref here.
+TEST_F(LambdaTest, InferFromTypesThatGiveDifferentCapabilities)
+{
+  for(const char* type : {"(this->Fn | Fn)", "(Fn | this->Fn)", "(A->Fn | Fn)"})
+  {
+    static const struct { const char* value; const char* error; } cases[] =
+    {
+      {"{(x)(y = U8(1)) => x + y}",
+        "a lambda parameter must specify a type or be inferable from context"},
+      {"{(x)(y = U8(1)) => x + y} ref", NULL},
+      {"{(x)(y = U8(1)) => x + y} trn", NULL},
+      {"c~id()", NULL}
+    };
+
+    for(const auto& c : cases)
+    {
+      std::string src =
+        "class C\n"
+        "  fun tag id(x: U8): U8 => x\n"
+        "type Fn is {(U8): U8} ref\n"
+        "class T[A: Con #read]\n"
+        "  fun f(c: C tag) =>\n"
+        "    let l: " + std::string(type) + " = " + c.value + "\n";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), c.error);
+      }
     }
   }
 }
@@ -900,8 +944,8 @@ TEST_F(LambdaTest, InferForPartialLambdaFromPartialLambdaType)
     {"a lambda parameter must specify a type or be inferable from context",
       NULL};
   const char* frame[] = {
-    "this lambda interface is inferred, but it's not the only one",
-    "this lambda interface is inferred, but it's not the only one",
+    "the lambda can't be this type, because its method isn't partial",
+    "the lambda can't be this type, because its method isn't partial",
     NULL
   };
   const char** frames[] = {frame, NULL};
@@ -949,15 +993,14 @@ TEST_F(LambdaTest, InferFromUnionWithATypeThatTheLambdaCantBe)
     }
   }
 
-  // Only the one with another name is partial, so the lambda still gets its
-  // types from the other one.
+  // The one that is partial has another name, so the lambda can't be either.
   TearDown();
   SetUp();
   TEST_ERRORS_1(
     "primitive P\n"
     "  fun f() =>\n"
     "    let l: ({foo(U8): U8 ?} val | {(U8): U8} val) = {(x) ? => error}\n",
-    "right side must be a subtype of left side");
+    "a lambda parameter must specify a type or be inferable from context");
 }
 
 
@@ -1277,7 +1320,10 @@ TEST_F(LambdaTest, InferInATupleFromUnionOfTuples)
     {"(U8, @{(P box): U8})", "(U8, @{((P val | P box)): U16})",
       "(n, @{(x): U8 => U8(1)})", no_type},
     {"(U8, @{(P box): U8})", "(None, @{((P box | P box)): U8})",
-      "(n, @{(x) => U8(1)})", NULL},
+      "(n, @{(x) => U8(1)})", no_type},
+    {"(U8, @{(W): U8})", "(None, @{(H): U8})", "(n, @{(x) => U8(1)})",
+      no_type},
+    {"(U8, @{(W): U8})", "(None, @{(W): U8})", "(n, @{(x) => U8(1)})", NULL},
     {"(U8, {(P box): U8} val)", "(None, {((P val | P box)): U8} val)",
       "(n, {(x) => n})", NULL},
     // A type counts for a parameter without a name too.
@@ -1536,11 +1582,12 @@ TEST_F(LambdaTest, WrittenParameterTypeChoosesTheLambdaType)
       "{[X: Any val]({(U8)} val): U16} box",
       "{[Y: Any val](x: {(Y)} val) => None} val", false,
       "function body isn't the result type"},
-    // Nor from the other type.
+    // The viewpoint makes the lambda's method a box one, and that fits a ref
+    // one.
     {"{ref[X: Any val]({(X)} val): U8} val",
       "{[X: Any val]({(U8)} val): U8} val",
       "{[Y: Any val](x: {(Y)} val): U8 => let a: (this->K ref | None) = None; "
-      "1}", false, "can only use 'this' for a viewpoint in a box function"}
+      "1}", false, NULL}
   };
 
   for(const auto& c : cases)
@@ -1658,8 +1705,7 @@ TEST_F(LambdaTest, WrittenTypeOfUnusedParameterIsKept)
     // The type of `l` has fewer parameters than the lambda.
     {"{(U8): U8} val", "{(x, _: U8 = 1) => x}", NULL},
     {"{(U8): U8} val", "{(x, _: U8 = 1, _: U16 = 2) => x}", NULL},
-    {"{(U8): U8} val", "{(x, _: U8) => x}",
-      "right side must be a subtype of left side"},
+    {"{(U8): U8} val", "{(x, _: U8) => x}", "a lambda parameter must specify"},
     {"{(U8): U8} val", "{(x, _ = 1) => x}", "a lambda parameter must specify"},
 
     // A written type isn't replaced.
@@ -1667,6 +1713,12 @@ TEST_F(LambdaTest, WrittenTypeOfUnusedParameterIsKept)
     {"{(U8): U8} val", "{(_: String): U8 => 1}",
       "right side must be a subtype of left side"},
     {"@{(U8): U8}", "@{(_: U16): U8 => 1}",
+      "right side must be a subtype of left side"},
+
+    // None of these types gives the lambda anything.
+    {"Any val", "{(_: U16): U8 => 1}", NULL},
+    {"({(U8): U8} val | Any val)", "{(_: U16): U8 => 1}", NULL},
+    {"Pointer[None]", "@{(_: U16): U8 => 1}",
       "right side must be a subtype of left side"},
 
     // The lambda can be both types.
@@ -1928,22 +1980,563 @@ TEST_F(LambdaTest, InferInATupleFromAnAliasWithARedundantTuple)
 }
 
 
-// These lambdas can't be any of the lambda types, only an Any. They still get
-// the types of their parameters from the one that they come closest to.
-TEST_F(LambdaTest, InferForLambdaThatCantBeAnyOfTheLambdaTypes)
+// These lambdas can't be any of the lambda types, only an Any. So they get
+// nothing from the lambda types, and each parameter needs a written type.
+TEST_F(LambdaTest, InferNothingForLambdaThatCantBeAnyOfTheLambdaTypes)
 {
-  for(const char* decl : {
-    "(Any val | {(U16): U16} box | {(U8, U8): U8 ?} box) = "
-      "{(x) ? => error} val",
-    "(Any val | {(U8): U8} box | {(U8, U8): U8} box) = {foo(x) => x} val"})
+  static const struct { const char* type; const char* lambda; const char* typed;
+    } cases[] =
   {
-    std::string src = "primitive P\n"
+    {"(Any val | {(U16): U16} box | {(U8, U8): U8 ?} box)",
+      "{(x) ? => error} val", "{(x: U8) ? => error} val"},
+    {"(Any val | {(U8): U8} box | {(U8, U8): U8} box)",
+      "{foo(x) => x} val", "{foo(x: U8): U8 => x} val"},
+    {"({(U8, U8): U8} val | Any val)", "{(x) => x}", "{(x: U8): U8 => x}"},
+    {"({(U8, U8): U8} ref | Any val)", "{(x) => x}", "{(x: U8): U8 => x}"},
+    {"({(U8): U8} val | Any val)", "{(x) ? => error}",
+      "{(x: U8): U8 ? => error}"},
+    {"({[A: Any val](U8): U8} val | Any val)", "{(x) => x}",
+      "{(x: U8): U8 => x}"},
+    {"({ref(U8): U8} val | Any val)", "{val(x) => x}", "{val(x: U8): U8 => x}"},
+    {"(HasBare val | Any val)", "{(x) => x}", "{(x: U8): U8 => x}"},
+    {"(HasNew val | Any val)", "{(x) => x}", "{(x: U8): U8 => x}"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string start = "interface HasBare\n"
+      "  fun @apply(x: U8): U8\n"
+      "interface HasNew\n"
+      "  new val apply(x: U8)\n"
+      "primitive P\n"
       "  fun f() =>\n"
-      "    let l: " + std::string(decl) + "\n";
+      "    let l: " + std::string(c.type) + " = ";
+    std::string omitted = start + c.lambda;
+    SCOPED_TRACE(omitted);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(omitted.c_str(),
+      "a lambda parameter must specify a type or be inferable from context");
+
+    TearDown();
+    SetUp();
+    std::string typed = start + c.typed;
+    TEST_COMPILE(typed.c_str());
+  }
+}
+
+
+// The lambda gets nothing from a type that it can't be, also if that's the only
+// callable type. `a` and `b` are in the expected type in both orders.
+TEST_F(LambdaTest, InferOnlyFromTypesThatTheLambdaCanBe)
+{
+  static const struct { const char* a; const char* b; const char* value; }
+    cases[] =
+  {
+    // The result type and the capability don't come from the first type.
+    {"{(U8): U8} box", "Any val", "{(x: U16) => None}"},
+    {"{(U8): U8} ref", "Any val", "{(x: U8): U8 ? => error}"},
+    {"{(U8, U8): U8} ref", "Any val", "{(x: U8): U8 => x}"},
+    {"{foo(U8): U8} ref", "Any val", "{(x: U8): U8 => x}"},
+    {"{(U8): U8} ref", "Any val", "{[A: Any val](x: U8): U8 => x}"},
+    {"HasNew ref", "Any val", "{(x: U8): U8 => x}"},
+    // A bare method and a constructor don't count, and a behaviour does.
+    {"HasBare ref", "{(U8): U8} val", "{(x) => x}"},
+    {"HasNew ref", "{(U8): U8} val", "{(x) => x}"},
+    {"HasBe tag", "Any val", "{(x) => None}"},
+    // A capability that the lambda has after the recover.
+    {"{ref(U8): U8} iso", "{ref(U16): U16} iso",
+      "recover {ref(x: U8)(n = U8(1)) => n = x} ref end"},
+    {"{(U8): U8} val", "{(U8): U16} ref",
+      "recover val {(x)(n = U8(1)) => n} ref end"},
+    {"{(U8): U8} val", "{(U16): U8} iso",
+      "if c then recover val {(x)(n = U8(1)) => n} ref end else error end"},
+    // The type argument for the candidate's type parameter can't exist.
+    {"{[A: (U8 & String val)](A, U8): U8} val",
+      "{[A: Any val](A, U16): U16} val", "{[A: Any val](a: Any val, b) => b}"},
+    // A type parameter with a capability set gives no capability.
+    {"X", "Any val", "{(x) => x}"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string src = "interface HasBare\n"
+        "  fun @apply(x: U8): U8\n"
+        "interface HasNew\n"
+        "  new val apply(x: U8)\n"
+        "interface HasBe\n"
+        "  be apply(x: U8)\n"
+        "interface F\n"
+        "  fun apply(x: U8): U8\n"
+        "primitive P\n"
+        "  fun f[X: F #read](c: Bool) ? =>\n"
+        "    let l: (" + std::string(order ? c.b : c.a) + " | " +
+        (order ? c.a : c.b) + ") = " + c.value + "\n"
+        "    error\n";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+// The expected type can be that of an argument, a result or a default argument.
+// It can have a type parameter in it, and then its constraint counts. A partial
+// application gets its capability in the same way.
+TEST_F(LambdaTest, InferFromOneTypeThatTheLambdaCanBe)
+{
+  TEST_COMPILE(
+    "interface F\n"
+    "  fun apply(x: U8): U8\n"
+    "interface B\n"
+    "  be apply(x: U8)\n"
+    "class C\n"
+    "  fun tag id(x: U8): U8 => x\n"
+    "  fun tag two(x: U8, y: U8 = 1): U8 => x\n"
+    "primitive P\n"
+    "  fun take(l: ({(U8): U8} val | Any val)) => None\n"
+    "  fun gen[A](v: A, l: ({(A): A} val | None)) => None\n"
+    "  fun deflt(l: ({(U8): U8} val | None) = {(x) => x}) => None\n"
+    "  fun res(): ({(U8): U8} val | None) => {(x) => x}\n"
+    "  fun f[X: F val, Y: F ref](c: C tag) =>\n"
+    "    take({(x) => x})\n"
+    "    gen[U8](1, {(x) => x})\n"
+    "    let a: (X | Any val) = {(x) => x} val\n"
+    "    let b: (Y | Any ref) = {(x) => x}\n"
+    "    let d: (B tag | Any val) = {(x) => None}\n"
+    "    let e: ({(U8): U8} ref | Any ref) = c~id()\n"
+    "    let g: ({(U8): U8} val | Any val) = c~id()\n"
+    "    let h: ({(U8): U8} val | Any val) = c~two()\n"
+    "    let i: ({(U8, U8): U8} val | Any ref) = c~id()");
+}
+
+
+// In a tuple, a bare lambda gets its types only from bare lambda types, and
+// another lambda only from the others.
+TEST_F(LambdaTest, InferInATupleFromTypesOfTheSameKind)
+{
+  TEST_COMPILE(
+    "primitive P\n"
+    "  fun f(n: U8) =>\n"
+    "    let a: ((U8, @{(U8): U8}) | (None, {(U16): U16} val)) =\n"
+    "      (None, {(x) => x})\n"
+    "    let b: ((U8, @{(U8): U8}) | (None, {(U16): U16} val)) =\n"
+    "      (n, @{(x) => x})");
+}
+
+
+// The capability of a lambda changes in each `recover` that its value goes
+// through, and where ponyc recovers the lambda automatically. Each of these
+// lambdas gets the type of `x` from the expected type.
+TEST_F(LambdaTest, InferForARecoveredLambda)
+{
+  static const struct { const char* type; const char* value; } cases[] =
+  {
+    {"{(U8): U8} iso", "{(x)(n = U8(1)) => x + n} ref"},
+    {"{(U8): U8} trn", "{(x)(n = U8(1)) => x + n} ref"},
+    {"{(U8): U8} val", "{(x)(n = U8(1)) => x + n} ref"},
+    {"{(U8): U8} val", "{(x)(n = U8(1)) => x + n} box"},
+    {"{(U8): U8} iso", "{(x)(n = U8(1)) => x + n} trn"},
+    {"({(U8): U8} val | None)", "recover val\n"
+      "      if c then {(x)(n = U8(1)) => x + n} ref else None end\n"
+      "    end"},
+    {"({(U8): U8} val | None)",
+      "recover val try {(x)(n = U8(1)) => x + n} ref else None end end"},
+    {"({(U8): U8} val | None)", "while c do\n"
+      "      break recover val {(x)(n = U8(1)) => x + n} ref end\n"
+      "    else None end"},
+    {"(U8, {(U8): U8} val)",
+      "recover val (U8(1), {(x)(n = U8(1)) => x + n} ref) end"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "primitive P\n"
+      "  fun f(c: Bool) =>\n"
+      "    let l: " + std::string(c.type) + " = " + c.value + "\n";
+
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    DO(test_compile(src.c_str(), "expr"));
+    TEST_COMPILE(src.c_str());
+  }
+
+  // The argument of g isn't the value of the recover.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "primitive P\n"
+    "  fun g(l: {(U8): U8} ref): None => None\n"
+    "  fun f() =>\n"
+    "    recover val g({(x)(n = U8(1)) => x + n} ref) end");
+}
+
+
+// A type parameter gives what its constraint allows, with the capability that's
+// written on it. A capability set gives no capability.
+TEST_F(LambdaTest, InferFromATypeParameterWithACapability)
+{
+  static const char* const no_type =
+    "a lambda parameter must specify a type or be inferable from context";
+
+  static const struct { const char* type; const char* value;
+    const char* error; } cases[] =
+  {
+    {"(X ref | Any ref)", "{(x) => x}", NULL},
+    {"(X ref | {(U8): U8} ref)", "{(x) => x}", NULL},
+    {"(X val | Y val | Any val)", "{(x) => x}", NULL},
+    {"(X val | Any val)", "{(x)(n = U8(1)) => x + n}", NULL},
+    {"(R tag | Any val)", "{(x) => x} val", NULL},
+    {"(this->(X ref) | Any trn)", "{(x)(n = U8(1)) => x + n}", NULL},
+    {"(X val | Any ref)", "{(x)(n = U8(1)) => x + n} ref", no_type},
+    {"(X | Any val)", "{(x) => x} val", NULL},
+    {"(X | X | Any val)", "{(x) => x}", NULL},
+    {"(X | Z | Any val)", "{(x) => x}", no_type},
+    {"(FOrG | Any val)", "{(x) => x}", no_type}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "interface F\n"
+      "  fun apply(x: U8): U8\n"
+      "interface G\n"
+      "  fun apply(x: U8): U8\n"
+      "class C\n"
+      "  fun f[X: F #read, Y: G #read, Z: F #read, R: F ref,\n"
+      "    FOrG: (F #read | G #read)]() =>\n"
+      "    let l: " + std::string(c.type) + " = " + c.value + "\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), c.error);
+    }
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface F\n"
+    "  fun apply(x: U8): U8\n"
+    "primitive P\n"
+    "  fun f[X: F #read]() =>\n"
+    "    iftype X <: F val then\n"
+    "      let l: (X | Any val) = {(x) => x}\n"
+    "    end\n"
+    "    iftype X <: F ref then\n"
+    "      let l: (X | Any ref) = {(x) => x}\n"
+    "    end");
+
+  // In the iftype, X is an F val, and the lambda can't be that.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "interface F\n"
+    "  fun apply(x: U8): U8\n"
+    "primitive P\n"
+    "  fun f[X: F #read]() =>\n"
+    "    iftype X <: F val then\n"
+    "      let l: (X | Any ref) = {(x)(n = U8(1)) => x + n} ref\n"
+    "    end", no_type);
+}
+
+
+// In a primitive, `this` is a val or a box, and a val fits both.
+TEST_F(LambdaTest, WrittenCapabilityForAViewpointInAPrimitive)
+{
+  TEST_COMPILE(
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: this->({(U8): U8} ref) = {(x) => x} val");
+}
+
+
+// The lambda gets its receiver capability from the expected type. The `this->`
+// is that of the lambda or the object in it, so it doesn't make the outer
+// lambda's method a box one.
+TEST_F(LambdaTest, InferReceiverCapability)
+{
+  for(const char* body : {"n = x",
+    "let g = {(s: this->String ref): this->String ref => s}; n = x",
+    "let o = object fun m(s: this->String ref): this->String ref => s end; "
+      "n = x"})
+  {
+    std::string src =
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: {ref(U8): U8} ref = {(x)(n = U8(1)) => " + std::string(body) +
+      "}\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// In the iftype, W can have several capabilities, but it's still one type. So
+// the lambda gets its types from it, and its default capability.
+TEST_F(LambdaTest, InferFromATypeParameterInAnIftypeThatModifiesIt)
+{
+  static const struct { const char* condition; const char* type;
+    const char* value; } cases[] =
+  {
+    {"W^ <: F iso^", "(W | Any ref)", "{(x: U8): U8 => s.bb(x)}"},
+    {"W^ <: F trn^", "(W | Any ref)", "{(x: U8): U8 => s.bb(x)}"},
+    {"W^ <: F iso^", "(W | Any ref)", "{(x) => s.bb(x)}"},
+    {"W^ <: F iso^", "(W | Any ref)", "{(x) => s.bb(x)} ref"},
+    {"W^ <: F iso^", "(box->W | Any ref)", "{(x) => s.bb(x)}"},
+    {"W^ <: F iso^", "(W | Any ref)", "m~bb()"},
+    {"W! <: F box", "(W | Any val)", "{(x) => x}"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "interface F\n"
+      "  fun apply(x: U8): U8\n"
+      "class M\n"
+      "  fun bb(x: U8): U8 => x\n"
+      "class C\n"
+      "  fun f[W: F #any](s: M ref, m: M ref) =>\n"
+      "    iftype " + std::string(c.condition) + " then\n"
+      "      let l: " + c.type + " = " + c.value + "\n"
+      "    end\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// The type arguments of an interface decide which of its methods counts, and
+// what its type parameters are.
+TEST_F(LambdaTest, InferFromAnInterfaceWithTypeArguments)
+{
+  TEST_COMPILE(
+    "interface I[A]\n"
+    "  fun apply(x: A): (A | None)\n"
+    "  fun apply(x: A): A iftype A <: U8\n"
+    "class val K\n"
+    "trait val R\n"
+    "class val C[T: R]\n"
+    "type V[T: K val] is T->String ref\n"
+    "interface Q[B: K val]\n"
+    "  fun apply[A: B](k: V[A], n: U8): U8\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let a: (I[U8] val | None) = {(x) => x + 1}\n"
+    "    let b: (I[U16] val | None) = {(x) => None}\n"
+    "    let c: (Q[K val] val | Any val) = {[A: K val](k: V[A], n): U8 => n}\n"
+    // C[X] isn't valid for an X that is an Any val.
+    "    let d: ({[X: Any val](U8): U8} ref | Any val) =\n"
+    "      {[Y: R](x: C[Y]): U8 => 1}");
+}
+
+
+// ponyc can't tell whether the type parameters of the two methods take the same
+// types, or what a viewpoint allows. A capability that can't be recovered
+// doesn't depend on that.
+TEST_F(LambdaTest, InferFromTypesThatCantBeCompared)
+{
+  const char* header =
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: ({[Z: Grow1[U8]](U8): U8} val |\n"
+    "      {[Z: Grow2[U8]](U8): U8} val | Any val) =\n";
+
+  std::string omitted = std::string(header) +
+    "      {[Y: Any val](x: U8) => None}";
+  TEST_ERRORS_1(omitted.c_str(),
+    "can't determine the types that this lambda gets from its context");
+  DO(check_frame_contains(0,
+    "write the types of the lambda's parameters, its result type"));
+
+  TearDown();
+  SetUp();
+  std::string written = std::string(header) +
+    "      {[Y: Any val](x: U8): None => None}";
+  TEST_COMPILE(written.c_str());
+}
+
+
+// Nothing runs the branch, because no type argument is a String and a U8.
+// There, each check of A holds, and that doesn't make a lambda type fit.
+TEST_F(LambdaTest, InferInABranchThatNothingTakes)
+{
+  TEST_COMPILE(
+    "primitive P\n"
+    "  fun f[A: String val]() =>\n"
+    "    iftype A <: U8 then\n"
+    "      let l: ({(A, U8): U8} val | {(U16, U16): U16} val) =\n"
+    "        {(a: U16, b) => b}\n"
+    "    end");
+}
+
+
+// No type argument fits the type parameters here. So each check of them holds,
+// and that isn't a reason for the lambda to have the function type, or for two
+// function types to be the same.
+TEST_F(LambdaTest, InferNothingFromTypeParametersThatNothingFits)
+{
+  TEST_ERRORS_1(
+    "primitive P\n"
+    "  fun f[A: String val]() =>\n"
+    "    iftype A <: U8 then\n"
+    "      let l: {(A): U8} val = {(a: Any val) => 1}\n"
+    "    end",
+    "Cannot infer type of unused literal");
+  DO(check_frame_contains(0, "no type argument meets the constraints"));
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l: ({[A: (String val & U8)](A, U8): U8} val |\n"
+    "      {[A: (String val & U16)](A, U8): U8} val) =\n"
+    "      {[A: (String val & U8)](a: A, b) => b}",
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+
+// The note says why the lambda can't be the function type. It's there for the
+// errors that the lambda has without the types from it, too.
+TEST_F(LambdaTest, NoteForATypeThatTheLambdaCantBe)
+{
+  static const char* const no_type =
+    "a lambda parameter must specify a type or be inferable from context";
+
+  static const struct { const char* type; const char* value;
+    const char* error; const char* reason; } cases[] =
+  {
+    {"{foo(U8): U8} val", "{(x) => x}", no_type, "has another name"},
+    {"{[A: Any val](U8): U8} val", "{(x) => x}", no_type,
+      "has a different number of type parameters"},
+    {"{(U8, U8): U8} val", "{(x) => x}", no_type,
+      "has a different number of parameters"},
+    {"{(U8): U8} val", "{(x) ? => error}", no_type, "isn't partial"},
+    {"{ref(U8): U8} val", "{val(x) => x}", no_type,
+      "has another receiver capability"},
+    {"{(U8): U8} val", "{(x)(n = U8(1)) => x} tag", no_type,
+      "the lambda's capability doesn't fit"},
+    // recover can't make the box a ref.
+    {"{(U8): U8} ref", "recover ref {(x)(n = U8(1)) => x} box end", no_type,
+      "the lambda's capability doesn't fit"},
+    {"{(U8): U8} val", "{(x: U16) => 1}",
+      "Cannot infer type of unused literal", "takes other parameter types"},
+    {"{[A: Any val](A, U8): U8} val", "{[A: Any val](x: Need[A], y) => y}",
+      no_type, "isn't valid with the constraints"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Need[A: U8]\n"
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let l: " + std::string(c.type) + " = " + c.value + "\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.error);
+    DO(check_frame_contains(0, c.reason));
+  }
+}
+
+
+// A lambda in an iftype can use its condition. The lambda's class can't, so a
+// type that needs the condition to be valid is an error there.
+TEST_F(LambdaTest, WrittenParameterTypeInAnIftype)
+{
+  TEST_COMPILE(
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    iftype A <: U8 then\n"
+    "      let x: ({(U8): U8} val | {(String): U16} val) = {(a: A) => 1}\n"
+    "    end");
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "trait val T\n"
+    "class val C[A: T]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    iftype A <: T then\n"
+    "      let x: ({(C[A]): U8} val | {(U8): U16} val) = {(a: C[A]) => 1}\n"
+    "    end",
+    "type argument is outside its constraint");
+}
+
+
+// ponyc can't tell whether a Grow1[U8] is a Grow2[U8]. That only matters if the
+// lambda would get something else without the first type.
+TEST_F(LambdaTest, InferFromATypeThatTheLambdaMaybeCanBe)
+{
+  static const char* const own = "{(Grow1[U8]): U8} val";
+  static const struct { const char* a; const char* b; const char* value;
+    bool decided; }
+    cases[] =
+  {
+    {own, "{(U8): U16} val", "{(a: Grow2[U8]) => 1}", false},
+    {own, "Any val", "{(a: Grow2[U8]) => 1}", false},
+    {own, "{(Grow2[U8]): U8} val", "{(a: Grow2[U8]) => 1}", true},
+    {own, "{(Grow1[U8]): U16} val", "{(a: Grow2[U8]) => 1}", false},
+    {own, "Any val", "{(a: Grow2[U8]): U8 => 1}", true},
+    {own, "Any val", "{box(a: Grow2[U8]): U8 => 1} val", true},
+    // The capability and the receiver would be different.
+    {"{(Grow1[U8]): U8} ref", "Any val", "{(a: Grow2[U8]): U8 => 1}", false},
+    {"{ref(Grow1[U8]): U8} val", "Any val", "{(a: Grow2[U8]): U8 => 1}",
+      false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string a = c.a;
+      std::string src = "interface val Grow1[A]\n"
+        "  fun f(): Grow1[Array[A]]\n"
+        "interface val Grow2[A]\n"
+        "  fun f(): Grow2[Array[A]]\n"
+        "primitive P\n"
+        "  fun f() =>\n"
+        "    let l: (" + (order ? c.b : a) + " | " + (order ? a : c.b) +
+        ") = " + c.value + "\n";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.decided)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(),
+          "can't determine the types that this lambda gets from its context");
+      }
+    }
   }
 }
 
@@ -2012,14 +2605,7 @@ TEST_F(LambdaTest, InferFromGenericMethod)
       "{[X: Any val](x: X) => None}"},
     {"({[Z: Any val, Y: Any val](Z, Y): (Z | None)} val | "
       "{[Z: Any val, Y: Any val](Z, Y): (Y | None)} val)",
-      "{[Z: Any val, Y: Any val](z: Z, y: Y) => None}"},
-    // The only method has another number of type parameters. The lambda still
-    // gets the capability, and a type without the method's type parameters.
-    {"({[Z: Any val](Z, U8): U8} iso | Any val)",
-      "{ref(z: U8, n)(m = U8(0)) => m = n}"},
-    // The same, with a member that has another number of parameters.
-    {"({[Z: Any val](Z, U8): U8} iso | {(U8, U8, U8): U8} ref | Any val)",
-      "{(z: U8, n) => n}"}
+      "{[Z: Any val, Y: Any val](z: Z, y: Y) => None}"}
   };
 
   for(const auto& l : lambdas)
@@ -2049,10 +2635,8 @@ TEST_F(LambdaTest, InferFromGenericMethodWithNameOfEnclosingTypeParam)
 
 TEST_F(LambdaTest, CantInferFromMethodWithOtherNumberOfTypeParams)
 {
-  static const char* const other_count = "this lambda interface is inferred, "
-    "but its method has a different number of type parameters than the lambda";
-  static const char* const not_only_one =
-    "this lambda interface is inferred, but it's not the only one";
+  static const char* const other_count = "the lambda can't be this type, "
+    "because its method has a different number of type parameters";
 
   struct
   {
@@ -2073,11 +2657,13 @@ TEST_F(LambdaTest, CantInferFromMethodWithOtherNumberOfTypeParams)
       {other_count, NULL}},
     {"({[Z: Any val](Z): None} ref | Any val)", "{(_) => None} val",
       {other_count, NULL}},
-    // The method has no second parameter, so its type parameters don't matter.
-    {"{[Z: Any val](U8): U8} val", "{(n: U8, m): U8 => n}", {NULL}},
+    {"{[Z: Any val](U8): U8} val", "{(n: U8, m): U8 => n}",
+      {other_count, NULL}},
+    {"({[Z: Any val](Z, U8): U8} iso | Any val)",
+      "{ref(z: U8, n)(m = U8(0)) => m = n}", {other_count, NULL}},
     // No member has as many type parameters as the lambda.
     {"({[Z: Any val](Z): Z} val | {[Z: Any val](Array[Z] val): Z} val)",
-      "{(z) => z}", {not_only_one, not_only_one, NULL}}
+      "{(z) => z}", {other_count, other_count, NULL}}
   };
 
   for(const auto& l : lambdas)
@@ -19163,8 +19749,9 @@ TEST_F(LambdaTest, WrittenThisTypeInBoxLambdaInsideNonBoxContextsCompiles)
 TEST_F(LambdaTest, WrittenThisTypeInLambdaNegativeAndInferredControls)
 {
   // Written `this->` is rejected in an explicit non-`box` lambda, bare lambda,
-  // capture type, object-literal non-`box` method or field type inside a `box`
-  // lambda, and unwritten-cap lambda inferred as non-`box`.
+  // capture type, and object-literal non-`box` method or field type inside a
+  // `box` lambda. A lambda without a written receiver capability is `box` if it
+  // names its own `this->`.
   const struct
   {
     const char* name;
@@ -19212,28 +19799,30 @@ TEST_F(LambdaTest, WrittenThisTypeInLambdaNegativeAndInferredControls)
       "      end\n"
       "    }\n",
       "can't use 'this' for a viewpoint in the type of a field"},
-    {"inferred_ref_lambda_param",
+    // The lambda names its own `this->`, so its method is a box one and not the
+    // ref one of I. The values have to fit that.
+    {"own_this_makes_box_param",
       "interface I\n"
       "  fun ref apply(x: String ref): String ref\n"
       "class C\n"
       "  fun ref f() =>\n"
       "    let g: I ref = {(x: this->String ref): String ref => x}\n",
-      "can only use 'this' for a viewpoint in a box function"},
-    {"inferred_ref_lambda_ret_type",
+      "function body isn't the result type"},
+    {"own_this_makes_box_ret_type",
       "interface I\n"
       "  fun ref apply(x: String ref): String ref\n"
       "class C\n"
       "  fun ref f() =>\n"
       "    let g: I ref = {(x: String ref): this->String ref => x}\n",
-      "can only use 'this' for a viewpoint in a box function"},
-    {"inferred_ref_lambda_tparam_default",
+      "function body isn't the result type"},
+    {"own_this_makes_box_tparam_default",
       "interface I\n"
       "  fun ref apply[A: Any #read = String ref](x: A)\n"
       "class C\n"
       "  fun ref f() =>\n"
       "    let g: I ref = {[A: Any #read = this->String ref](x: A) => None}\n",
-      "can only use 'this' for a viewpoint in a box function"},
-    {"inferred_ref_lambda_nested_capture_value",
+      NULL},
+    {"own_this_makes_box_nested_capture_value",
       "interface I\n"
       "  fun ref apply(s: String ref)\n"
       "class C\n"
@@ -19242,8 +19831,8 @@ TEST_F(LambdaTest, WrittenThisTypeInLambdaNegativeAndInferredControls)
       "      let h = {()(x = (let a: this->String ref = s; a)) => None}\n"
       "      None\n"
       "    }\n",
-      "can only use 'this' for a viewpoint in a box function"},
-    {"inferred_ref_lambda_object_field_init",
+      "right side must be a subtype of left side"},
+    {"own_this_makes_box_object_field_init",
       "interface I\n"
       "  fun ref apply(s: String ref)\n"
       "class C\n"
@@ -19254,7 +19843,7 @@ TEST_F(LambdaTest, WrittenThisTypeInLambdaNegativeAndInferredControls)
       "      end\n"
       "      None\n"
       "    }\n",
-      "can only use 'this' for a viewpoint in a box function"},
+      "right side must be a subtype of left side"},
   };
 
   for(const auto& tc : cases)
@@ -19262,7 +19851,13 @@ TEST_F(LambdaTest, WrittenThisTypeInLambdaNegativeAndInferredControls)
     SCOPED_TRACE(tc.name);
     TearDown();
     SetUp();
-    TEST_ERRORS_1(tc.src, tc.err);
+
+    if(tc.err == NULL)
+    {
+      TEST_COMPILE(tc.src);
+    } else {
+      TEST_ERRORS_1(tc.src, tc.err);
+    }
   }
 
   // Positive controls: an unwritten-cap lambda inferred as `ref` compiles when
