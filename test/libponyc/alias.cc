@@ -2,6 +2,9 @@
 #include <platform.h>
 
 #include <algorithm>
+#include <random>
+#include <string>
+#include <vector>
 
 #include <type/alias.h>
 #include <type/assemble.h>
@@ -6708,6 +6711,447 @@ TEST_F(AliasTest, AdmitsOnlyConcreteOnRepeatedAliasesInBoundedTime)
   DO(test_compile(src.c_str(), "flatten"));
   ASSERT_FALSE(admits_only_concrete(type_of("traits"), &opt));
   ASSERT_TRUE(admits_only_concrete(type_of("concrete"), &opt));
+}
+
+// The type parameters P0 to P<links>. `end` is the constraint of the last one,
+// and can have more type parameters after it. The constraint of each Pi before
+// the last is P(i + 1) and P(i + step), joined by `op`. The last one takes the
+// place of any that are past it.
+static std::string typeparam_chain(int links, int step, const char* op,
+  const char* end)
+{
+  std::string last = "P" + std::to_string(links);
+  std::string params;
+
+  for(int i = 0; i < links; i++)
+  {
+    params += "P" + std::to_string(i) + ": (P" + std::to_string(i + 1) + op +
+      "P" + std::to_string(std::min(i + step, links)) + "), ";
+  }
+
+  return params + last + ": " + end;
+}
+
+TEST_F(AliasTest, AdmitsOnlyConcreteOnRepeatedTypeParamsInBoundedTime)
+{
+  // `Q` and the end of the chain name each other, so the search can't get past
+  // them.
+  const char* cycle = "Q, Q: P60";
+
+  struct
+  {
+    std::string params;
+    bool concrete;
+  } cases[] = {
+    {typeparam_chain(60, 1, " & ", cycle), false},
+    {typeparam_chain(60, 1, " | ", cycle), false},
+    {typeparam_chain(60, 2, " & ", cycle), false},
+    {typeparam_chain(60, 2, " | ", cycle), false},
+    {typeparam_chain(60, 1, " & ", "T1 val"), false},
+    {typeparam_chain(60, 1, " | ", "C val"), true},
+    {typeparam_chain(60, 2, " | ", "C val"), true}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.params);
+    std::string src = "trait T1\nclass C\ninterface Test\n  fun z[" + c.params +
+      "](first: P0)\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "flatten"));
+    ASSERT_EQ(c.concrete, admits_only_concrete(type_of("first"), &opt));
+  }
+}
+
+TEST_F(AliasTest, AdmitsOnlyConcreteOnNestedCyclesInBoundedTime)
+{
+  // Each type parameter leads back to itself and to `P0`. A later pass rejects
+  // these constraints, because a type parameter is directly in its own.
+  for(int step = 1; step <= 2; step++)
+  {
+    SCOPED_TRACE(step);
+    std::string params;
+
+    for(int i = 0; i < 60; i++)
+    {
+      std::string p = "P" + std::to_string(i);
+      params += p + ": (P" + std::to_string(i + 1) + " & P" +
+        std::to_string(std::min(i + step, 60)) + " & " + p + "), ";
+    }
+
+    std::string src = "trait T1\ninterface Test\n  fun z[" + params +
+      "P60: (P0 & T1 ref)](first: P0)\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "name"));
+    ASSERT_FALSE(admits_only_concrete(type_of("first"), &opt));
+  }
+}
+
+TEST_F(AliasTest, AdmitsOnlyConcreteOnRepeatedUnionAliasesInBoundedTime)
+{
+  std::string src = "class C\ntype A0[X] is (X | X)\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string below = "A" + std::to_string(i - 1) + "[X]";
+    src += "type A" + std::to_string(i) + "[X] is (" + below + " | " + below +
+      ")\n";
+  }
+
+  src += "interface Test\n  fun z(first: A40[C val])\n";
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ASSERT_TRUE(admits_only_concrete(type_of("first"), &opt));
+}
+
+TEST_F(AliasTest, ChainOfRepeatedTypeParamsInLambdaTypeInBoundedTime)
+{
+  std::string chains[] = {
+    typeparam_chain(60, 1, " & ", "Q, Q: P60"),
+    typeparam_chain(60, 1, " | ", "Q, Q: P60"),
+    typeparam_chain(60, 1, " | ", "C ref")
+  };
+
+  for(auto& chain : chains)
+  {
+    SCOPED_TRACE(chain);
+    std::string src = "class C\nprimitive P\n  fun f[" + chain +
+      "](x: {(): P0} val) => None\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(AliasTest, ChainOfRepeatedTypeParamsInIftypeInBoundedTime)
+{
+  // Inside the iftype, the constraint of `A` has the `P0` outside in it, and
+  // the chain from there ends at the `A` outside. Both are `A`, so a search
+  // that takes them for the same type parameter finds a cycle there.
+  struct
+  {
+    std::string chain;
+    const char* arg;
+  } cases[] = {
+    {typeparam_chain(60, 1, " & ", "(A & Any #any)"), "A"},
+    {typeparam_chain(60, 2, " & ", "(A & Any #any)"), "A"},
+    {typeparam_chain(60, 1, " | ", "(A | None)"), "P0"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.chain);
+    std::string arg = c.arg;
+    std::string src =
+      "interface I[X: Any #any]\n"
+      "  fun m[Y: X](y: Y) => None\n"
+      "class CI[X: Any #any]\n"
+      "  fun m[Y: X](y: Y) => None\n"
+      "primitive P\n"
+      "  fun f[A: Any #any, " + c.chain + "]() =>\n"
+      "    iftype A <: P0 then\n"
+      "      let g: I[" + arg + "] = CI[" + arg + "]\n"
+      "    end\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(AliasTest, ChainOfNarrowedTypeParamsInBoundedTime)
+{
+  // Inside the iftype, the constraint of each `Ei` from `E2` on has the two
+  // before it, and the `Ei` outside through `Oi`. `E0` leads to the last one
+  // outside through the `G` outside.
+  const int links = 60;
+  std::string params, subs, supers;
+
+  for(int i = 0; i <= links; i++)
+  {
+    std::string n = std::to_string(i);
+    params += "E" + n + ": Any #any, ";
+    subs = "E" + n + ((i == 0) ? "" : ", ") + subs;
+    std::string super = "G";
+
+    if(i == 1)
+      super = "(E0 & O1)";
+    else if(i > 1)
+      super = "(E" + std::to_string(i - 1) + " & E" + std::to_string(i - 2) +
+        " & O" + n + ")";
+
+    supers = super + ((i == 0) ? "" : ", ") + supers;
+  }
+
+  for(int i = 1; i <= links; i++)
+  {
+    std::string n = std::to_string(i);
+    params += "O" + n + ": (E" + n + " & Any #any), ";
+  }
+
+  std::string last = "E" + std::to_string(links);
+  std::string src =
+    "interface I[X: Any #any]\n"
+    "  fun m[Y: X](y: Y) => None\n"
+    "class CI[X: Any #any]\n"
+    "  fun m[Y: X](y: Y) => None\n"
+    "primitive P\n"
+    "  fun f[" + params + "G: (" + last + " & Any #any)]() =>\n"
+    "    iftype (" + subs + ") <: (" + supers + ") then\n"
+    "      let g: I[" + last + "] = CI[" + last + "]\n"
+    "    end\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(AliasTest, AdmitsOnlyConcreteAfterCycle)
+{
+  // `U` guarantees a concrete type, and `K` doesn't. Each type parameter in
+  // `names` leads to `U`, but some also lead back to themselves before that. A
+  // false answer found inside such a cycle can be wrong outside it.
+  //
+  // A later pass rejects these constraints, because a type parameter is
+  // directly in its own constraint.
+  struct
+  {
+    const char* params;
+    const char* names;
+  } cases[] = {
+    {"R: (Z & U), Z: R", "RZ"},
+    {"R: (Z & U), Z: (R & K)", "RZ"},
+    {"R: (Z & U), Z: (R | R)", "RZ"},
+    {"R: (Z & U), Z: Id[R]", "RZ"},
+    {"R: (Id[Z] & U), Z: R", "RZ"},
+    {"R: (Z & U), Z: (Y & K), Y: (R & Z)", "RZY"},
+    {"R: (Z & U), Z: (Y & K), Y: (Z & R)", "RZY"},
+    {"R: (S & U), Z: (S & K), S: (Z & R)", "RZS"},
+    {"A: (R & B), B: (A & U), R: ((B | K) & A)", "ABR"},
+    {"A: B, B: D, D: (F & E), E: (D & A & U), F: ((E | K) & A)", "ABDEF"},
+    {"A: (B & H), B: ((E | K) & A), D: ((H | K) & B), E: (A & U), "
+      "H: (G & U), G: B", "ABDEHG"}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.params);
+    std::string args;
+
+    // `(P | K)` is false for every P, so the search goes through P first.
+    for(const char* v = c.names; *v != '\0'; v++)
+    {
+      for(const char* n = c.names; *n != '\0'; n++)
+      {
+        args += std::string(args.empty() ? "" : ", ") + "x" + *v + *n + ": ((" +
+          *v + " | K) & " + *n + ")";
+      }
+    }
+
+    std::string src = "trait T1\nclass C\ntype Id[X] is X\ninterface Test\n"
+      "  fun z[W: C ref, U: (W | W), K: T1 ref, " + std::string(c.params) +
+      "](" + args + ")\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "name"));
+
+    for(const char* v = c.names; *v != '\0'; v++)
+    {
+      for(const char* n = c.names; *n != '\0'; n++)
+      {
+        std::string arg = std::string("x") + *v + *n;
+        ASSERT_TRUE(admits_only_concrete(type_of(arg.c_str()), &opt)) << arg;
+      }
+    }
+  }
+}
+
+TEST_F(AliasTest, AdmitsOnlyConcreteInManyRounds)
+{
+  // Each round of the search finds one more `Pi` that guarantees a concrete
+  // type, because it always gets to `Pi` before the one that makes it true. A
+  // later pass rejects these constraints, because a type parameter is directly
+  // in its own constraint.
+  const int links = 60;
+  std::string last = "P" + std::to_string(links);
+  std::string params, args;
+
+  for(int i = 0; i <= links; i++)
+  {
+    std::string p = "P" + std::to_string(i);
+    std::string before = (i == 0) ? "U" : "P" + std::to_string(i - 1);
+    std::string after = (i == links) ? "" : "P" + std::to_string(i + 1) + " & ";
+    params += ", " + p + ": (" + after + before + ")";
+    args += "(" + p + " | K) & ";
+  }
+
+  std::string src = "trait T1\nclass C\ninterface Test\n"
+    "  fun z[W: C ref, U: (W | W), K: T1 ref" + params + "](first: (" + args +
+    last + "), second: (" + args + "K))\n";
+
+  DO(test_compile(src.c_str(), "name"));
+  ASSERT_TRUE(admits_only_concrete(type_of("first"), &opt));
+  ASSERT_FALSE(admits_only_concrete(type_of("second"), &opt));
+}
+
+TEST_F(AliasTest, TypeParamConstructableAgreesAfterCycle)
+{
+  // In the first list, the search of `gives` gets to `Z` inside `R` first, and
+  // only a second round finds that `Z` guarantees a concrete type. A later pass
+  // rejects both lists, because a type parameter is directly in its own
+  // constraint.
+  struct
+  {
+    const char* params;
+    bool agrees;
+  } cases[] = {
+    {"R: (Z & U), Z: R", true},
+    {"R: (Z & K), Z: R", false}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.params);
+    std::string src = "trait T1\nclass C\ninterface Test\n"
+      "  fun z[W: C ref, U: (W | W), K: T1 ref, " + std::string(c.params) +
+      ", N: (C ref | C ref), G: ((R | K) & Z)](needs: N, gives: G)\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "name"));
+
+    ast_t* needs = (ast_t*)ast_data(type_of("needs"));
+    ast_t* gives = (ast_t*)ast_data(type_of("gives"));
+    ASSERT_EQ(c.agrees, typeparam_constructable_agrees(needs, gives,
+      ast_childidx(gives, 1), ast_parent(gives), &opt));
+  }
+}
+
+TEST_F(AliasTest, TypeArgumentConcreteThroughOuterConstraintOfNarrowed)
+{
+  // In the inner iftype, `Y` fits `X`, which fits `P`. The outer iftype makes
+  // `P` fit the `Y` outside, which fits `R`, which fits `U`. That isn't a
+  // cycle, even though it goes through `Y` twice. So `Y` is always one concrete
+  // type there, and `T` can take it. `H` makes `R` lead back to `Y`.
+  const char* src =
+    "class C\n"
+    "primitive Q\n"
+    "  fun g[T: (C ref | C ref)]() => None\n"
+    "  fun f[W: C ref, U: (W | W), Y: Any #any, R: Any #any, P: Any #any,\n"
+    "    X: Any #any, H: (Y & Any #any)]() =>\n"
+    "    iftype (Y, P, R) <: (R, Y, (H & U)) then\n"
+    "      iftype (Y, X) <: (X, P) then\n"
+    "        g[Y]()\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, AdmitsOnlyConcreteMatchesRepeatedEvaluation)
+{
+  // Each constraint is an intersection of type parameters, and maybe of `U`,
+  // which guarantees a concrete type. Any of the members is enough. A member
+  // can be in a union with itself, which changes nothing, or with `K`, which
+  // makes it false but still has to be searched.
+  //
+  // A later pass rejects most of these constraints, because a type parameter is
+  // directly in its own constraint.
+  std::mt19937 random(1);
+  const int count = 8;
+  const int lists = 200;
+  int concrete_checks = 0;
+
+  for(int list = 0; list < lists; list++)
+  {
+    std::vector<std::vector<int>> members(count);
+    std::string params;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string constraint;
+      int size = 3 + (random() % 2);
+
+      for(int j = 0; j < size; j++)
+      {
+        int member = random() % count;
+        std::string name = "P" + std::to_string(member);
+
+        // A plain `U` ends the search of the intersection, so it can only be
+        // the last member.
+        if((j == (size - 1)) && ((random() % 4) == 0))
+        {
+          member = count;
+          name = "U";
+        }
+
+        int form = random() % 8;
+
+        if(form == 0)
+          name = "(" + name + " | " + name + ")";
+        else if(form < 5)
+          name = "(" + name + " | K)";
+
+        if((form == 0) || (form >= 5))
+          members[i].push_back(member);
+
+        constraint += ((j == 0) ? "" : " & ") + name;
+      }
+
+      params += ", P" + std::to_string(i) + ": (" + constraint + ")";
+    }
+
+    std::vector<bool> concrete(count + 1, false);
+    concrete[count] = true;
+
+    // Each pass over the constraints makes at least one more type parameter
+    // true or changes nothing, so `count` passes are enough.
+    for(int pass = 0; pass < count; pass++)
+    {
+      for(int i = 0; i < count; i++)
+      {
+        for(int member : members[i])
+          concrete[i] = concrete[i] || concrete[member];
+      }
+    }
+
+    // The unions with `K` make the search go through other type parameters
+    // first.
+    std::string args;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string a = std::to_string(random() % count);
+      std::string b = std::to_string(random() % count);
+      args += ((i == 0) ? "x" : ", x") + n + ": ((P" + a + " | K) & (P" + b +
+        " | K) & P" + n + ")";
+    }
+
+    std::string src = "trait T1\nclass C\ninterface Test\n"
+      "  fun z[W: C ref, U: (W | W), K: T1 ref" + params + "](" + args + ")\n";
+    SCOPED_TRACE(src);
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "name"));
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string arg = "x" + std::to_string(i);
+      ASSERT_EQ(concrete[i], admits_only_concrete(type_of(arg.c_str()), &opt))
+        << arg;
+      concrete_checks += concrete[i] ? 1 : 0;
+    }
+  }
+
+  // Make sure that the constraints give both answers often.
+  ASSERT_GT(concrete_checks, (lists * count) / 5);
+  ASSERT_LT(concrete_checks, (lists * count * 4) / 5);
 }
 
 TEST_F(AliasTest, AliasesOfUnconstrainedTypeParamInConstraintInBoundedTime)
