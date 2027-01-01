@@ -49450,6 +49450,472 @@ static std::string bare_arg_while_consumed(const std::string& call, bool uses)
     "    a = (Sink(consume a); " + call + "; K)\n";
 }
 
+// Code in a called method, `m[A](c: Bool)`, that uses the consumed field.
+typedef struct skipped_code_t
+{
+  const char* name;
+  const char* code;
+} skipped_code_t;
+
+// Each has a jump in an iftype, for which U8 as A decides the branch. The use
+// never runs for U8, and can run for String.
+static const skipped_code_t code_skipped_for_u8[] = {
+  {"sequence after error",
+    "iftype A <: U8 then error else None end; touch()"},
+  {"sequence after return",
+    "iftype A <: U8 then return else None end; touch()"},
+  {"return value",
+    "dr((iftype A <: U8 then error else None end; touch()))"},
+  {"later argument",
+    "f2((iftype A <: U8 then error else U32(1) end), touch())"},
+  {"method after an argument",
+    "use_it((iftype A <: U8 then error else U32(1) end))"},
+  {"method after the receiver",
+    "(iftype A <: U8 then error else this end).touch()"},
+  {"receiver after an argument",
+    "(touch(); this).f2((iftype A <: U8 then error else U32(1) end), 1)"},
+  {"named arguments in written order",
+    "f2(where y = (iftype A <: U8 then error else U32(1) end), x = touch())"},
+  {"right operand",
+    "(iftype A <: U8 then error else this end) + touch()"},
+  {"right operand of and",
+    "(iftype A <: U8 then error else None end; c) and bt()"},
+  {"omitted default argument",
+    "def_arg((iftype A <: U8 then error else U32(1) end))"},
+  {"later tuple element",
+    "((iftype A <: U8 then error else U32(1) end), touch())"},
+  {"FFI argument",
+    "@two((iftype A <: U8 then error else U32(1) end), touch())"},
+  {"FFI callback",
+    "@cb2(@{() => C.touch()}, (iftype A <: U8 then error else U32(1) end))"},
+  {"addressof a method",
+    "@cb2(addressof this.cb_touch, (iftype A <: U8 then error else U32(1) "
+    "end))"},
+  {"addressof a field",
+    "@slot(addressof r, (iftype A <: U8 then error else U32(1) end))"},
+  {"field of an object",
+    "let q = (iftype A <: U8 then error else this end).r"},
+  {"assignment target",
+    "(touch(); this).n = (iftype A <: U8 then error else U32(1) end)"},
+  {"recover",
+    "recover val (iftype A <: U8 then error else U32(1) end) end; touch()"},
+  {"after the condition",
+    "if iftype A <: U8 then error else None end; c then touch() end"},
+  {"if with two jumps",
+    "if c then iftype A <: U8 then error else None end else iftype A <: U8 "
+    "then return else None end end; touch()"},
+  {"ifdef with two jumps",
+    "ifdef linux then iftype A <: U8 then error else None end else iftype "
+    "A <: U8 then return else None end end; touch()"},
+  {"nested iftype",
+    "iftype A <: U8 then iftype A <: String then touch() else error end "
+    "else None end; touch()"},
+  {"while condition",
+    "while iftype A <: U8 then error else None end; c do touch() end"},
+  {"while else",
+    "while iftype A <: U8 then error else None end; c do None else touch() "
+    "end"},
+  {"after while that only continues",
+    "while c do iftype A <: U8 then continue else None end else error end; "
+    "touch()"},
+  {"until after return",
+    "repeat iftype A <: U8 then return else None end until touch(); c end"},
+  {"until after break",
+    "repeat iftype A <: U8 then break else None end until touch(); c end"},
+  {"after repeat",
+    "repeat iftype A <: U8 then return else None end until c end; touch()"},
+  {"repeat else",
+    "repeat iftype A <: U8 then None else continue end until c else "
+    "touch() end"},
+  {"break in the else of an inner loop",
+    "while true do while c do iftype A <: U8 then error else None end else "
+    "iftype A <: U8 then break U32(1) else None end end; touch() end"},
+  {"after an until that jumps",
+    "repeat None until iftype A <: U8 then error else None end; c end; "
+    "touch()"},
+  {"repeat else after an until that jumps",
+    "repeat if c then continue end until iftype A <: U8 then error else "
+    "None end; c else touch() end"},
+  {"else of a call that never starts",
+    "try (iftype A <: U8 then return else this end).fails()? else touch() "
+    "end"},
+  {"try else",
+    "try iftype A <: U8 then None else error end else touch() end"},
+  {"else of an outer try",
+    "try try if c then error end end; iftype A <: U8 then None else error "
+    "end else touch() end"},
+  {"after try",
+    "try if c then error end; iftype A <: U8 then return else None end "
+    "else return end; touch()"},
+  {"after then",
+    "try if c then error end then iftype A <: U8 then error else None end "
+    "end; touch()"},
+  {"with",
+    "with d = D do iftype A <: U8 then error else None end end; touch()"},
+  {"match operand",
+    "match (iftype A <: U8 then error else U32(1) end) | 1 => touch() end"},
+  {"match guard",
+    "match n | let x: U32 if (iftype A <: U8 then error else None end; c) "
+    "=> touch() end"},
+  {"case after a guard that jumps",
+    "match n | 1 if (iftype A <: U8 then error else None end; c) => "
+    "touch() | let x: U32 if (iftype A <: U8 then return else None end; c) "
+    "=> touch() end"},
+  {"match pattern",
+    "match n | (iftype A <: U8 then error else U32(1) end) => touch() end"},
+  {"exhaustive match",
+    "match n | let x: U32 => iftype A <: U8 then error else None end end; "
+    "touch()"},
+  {"match with two jumps",
+    "match n | 1 => iftype A <: U8 then error else None end else iftype A "
+    "<: U8 then return else None end end; touch()"},
+  {"eq of a pattern",
+    "match E | (iftype A <: U8 then error else None end; E) => None end"},
+  {"eq of a later pattern element",
+    "match (n, E) | ((iftype A <: U8 then error else U32(1) end), E) => "
+    "None end"},
+  {"branch that C can't get a value from",
+    "@cb(if c then iftype A <: U8 then error else None end; @{() => "
+    "C.touch()} else @{() => None} end)"},
+  {"try else that C can't get a value from",
+    "@cb(try iftype A <: U8 then None else error end; @{() => None} else "
+    "@{() => C.touch()} end)"},
+  {"case that C can't get a value from",
+    "@cb(match n | 1 => @{() => None} | if (iftype A <: U8 then error else "
+    "None end; c) => @{() => None} | 2 => @{() => C.touch()} else @{() => "
+    "None} end)"},
+  {"case after a guard without a pattern",
+    "match n | if (iftype A <: U8 then error else None end; c) => None | 1 "
+    "=> touch() end"},
+  {"repeat value that C can't get",
+    "@cb(repeat @{() => C.touch()} until if c then break @{() => None} "
+    "end; iftype A <: U8 then error else None end; c end)"},
+  {"break value in an until that C can't get",
+    "@cb(repeat iftype A <: U8 then break @{() => None} else @{() => None} "
+    "end until if c then break @{() => C.touch()} end; c end)"},
+  {"break value that a then clause replaces",
+    "@cb(while c do try if c then error end; if c then break @{() => "
+    "C.touch()} end then iftype A <: U8 then error else None end end; @{() "
+    "=> None} else @{() => None} end)"},
+};
+
+// The use can run for U8 too.
+static const skipped_code_t code_that_runs_for_u8[] = {
+  {"before a jump",
+    "touch(); iftype A <: U8 then error else None end"},
+  {"earlier argument",
+    "f2(touch(), (iftype A <: U8 then error else U32(1) end))"},
+  {"earlier named argument",
+    "f2(where y = touch(), x = (iftype A <: U8 then error else U32(1) end))"},
+  {"left operand",
+    "(touch(); this) + (iftype A <: U8 then error else U32(1) end)"},
+  {"after and",
+    "if c and (iftype A <: U8 then error else None end; c) then None end; "
+    "touch()"},
+  {"after a caught error",
+    "try iftype A <: U8 then error else None end end; touch()"},
+  {"else after an error",
+    "try if c then error end; iftype A <: U8 then error else None end else "
+    "touch() end"},
+  {"else after a partial call",
+    "try fails()? else touch() end"},
+  {"then after an error",
+    "try iftype A <: U8 then error else None end then touch() end"},
+  {"then after return",
+    "try if c then error end; iftype A <: U8 then return else None end "
+    "else return then touch() end"},
+  {"dispose after return",
+    "with d = DT do iftype A <: U8 then return else None end end"},
+  {"after a loop that can skip its body",
+    "while c do iftype A <: U8 then error else None end end; touch()"},
+  {"after break",
+    "while c do iftype A <: U8 then break U32(1) else None end else error "
+    "end; touch()"},
+  {"else of a while whose body breaks",
+    "while true do iftype A <: U8 then break else None end else touch() end"},
+  {"else after continue in until",
+    "repeat None until if c then continue end; c else touch() end"},
+  {"else after break in the condition",
+    "while if c then break end; iftype A <: U8 then error else None end; c "
+    "do None else touch() end"},
+  {"after a break with a value in the condition",
+    "while if c then break U32(1) end; iftype A <: U8 then error else None "
+    "end; c do None else error end; touch()"},
+  {"until after continue",
+    "repeat iftype A <: U8 then continue else None end until touch(); c end"},
+  {"after a case that can be skipped",
+    "match n | 1 => iftype A <: U8 then error else None end end; touch()"},
+  {"case after a pattern that jumps",
+    "match n | (iftype A <: U8 then error else U32(1) end) => None | 2 => "
+    "touch() end"},
+  {"eq before the body",
+    "match E | E => iftype A <: U8 then error else None end end"},
+  {"eq before a later element",
+    "match (E, n) | (E, (iftype A <: U8 then error else U32(1) end)) => "
+    "None end"},
+  {"target before a later target",
+    "(n, (iftype A <: U8 then error else None end; this).n) = (touch(), 1)"},
+  {"after a break in the else of an inner loop",
+    "while true do while c do None else break U32(1) end; iftype A <: U8 "
+    "then error else None end; U32(1) else return end; touch()"},
+  {"after one branch of ifdef",
+    "ifdef \"flag\" then iftype A <: U8 then error else None end else None "
+    "end; touch()"},
+  {"after the other branch of ifdef",
+    "ifdef \"flag\" then None else iftype A <: U8 then error else None end "
+    "end; touch()"},
+  {"break in a then clause",
+    "@cb(while c do try if c then error end then if c then break @{() => "
+    "C.touch()} end; iftype A <: U8 then error else None end end; @{() => "
+    "None} else @{() => None} end)"},
+  {"method of another object",
+    "try iftype A <: U8 then error else None end end; C.touch()"},
+};
+
+// The use is in the else clause of a try. It can run for U8, because an error
+// leaves the code in the try. It never runs for String.
+static const skipped_code_t code_with_error_for_u8[] = {
+  {"match operand",
+    "try match (iftype A <: U8 then error else U32(1) end) | 1 => None end "
+    "else touch() end"},
+  {"match pattern",
+    "try match n | (iftype A <: U8 then error else U32(1) end) => None end "
+    "else touch() end"},
+  {"match guard",
+    "try match n | 1 if (iftype A <: U8 then error else None end; c) => "
+    "None end else touch() end"},
+  {"match case",
+    "try match n | 1 => iftype A <: U8 then error else None end end else "
+    "touch() end"},
+  {"match else",
+    "try match n | 1 => None else iftype A <: U8 then error else None end "
+    "end else touch() end"},
+  {"while condition",
+    "try while iftype A <: U8 then error else None end; c do None end else "
+    "touch() end"},
+  {"while body",
+    "try while c do iftype A <: U8 then error else None end end else "
+    "touch() end"},
+  {"while else",
+    "try while c do None else iftype A <: U8 then error else None end end "
+    "else touch() end"},
+  {"repeat body",
+    "try repeat iftype A <: U8 then error else None end until c end else "
+    "touch() end"},
+  {"until",
+    "try repeat None until iftype A <: U8 then error else None end; c end "
+    "else touch() end"},
+  {"if condition",
+    "try if iftype A <: U8 then error else None end; c then None end else "
+    "touch() end"},
+  {"if branch",
+    "try if c then iftype A <: U8 then error else None end end else "
+    "touch() end"},
+  {"with",
+    "try with d = D do iftype A <: U8 then error else None end end else "
+    "touch() end"},
+  {"argument",
+    "try dr((iftype A <: U8 then error else U32(1) end)) else touch() end"},
+  {"FFI argument",
+    "try @two((iftype A <: U8 then error else U32(1) end), 1) else touch() "
+    "end"},
+  {"assignment",
+    "try n = (iftype A <: U8 then error else U32(1) end) else touch() end"},
+  {"right operand of and",
+    "try c and (iftype A <: U8 then error else None end; c) else touch() "
+    "end"},
+  {"recover",
+    "try recover val (iftype A <: U8 then error else U32(1) end) end else "
+    "touch() end"},
+  {"else of a try",
+    "try try fails()? else iftype A <: U8 then error else None end end "
+    "else touch() end"},
+  {"then of a try",
+    "try try fails()? then iftype A <: U8 then error else None end end "
+    "else touch() end"},
+};
+
+// A call of `m[<typearg>]`, which has `code` in it, while `r` is consumed.
+static std::string call_m_while_consumed(const char* code, const char* typearg)
+{
+  return std::string(
+    "use @cb[None](f: @{()})\n"
+    "use @cb2[None](f: @{()}, x: U32)\n"
+    "use @slot[None](p: Pointer[Item ref] tag, x: U32)\n"
+    "use @two[None](x: U32, y: U32)\n"
+    "class Item\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun ref dispose() => None\n"
+    "class DT\n"
+    "  new create() => None\n"
+    "  fun ref dispose() => C.touch()\n"
+    "class E\n"
+    "  new create() => None\n"
+    "  fun eq(that: box->E): Bool => C.touch() == 1\n"
+    "class C\n"
+    "  var r: Item ref = Item\n"
+    "  var n: U32 = 0\n"
+    "  new create() => None\n"
+    "  fun ref touch(): U32 => let q = r; 1\n"
+    "  fun ref bt(): Bool => touch() == 1\n"
+    "  fun @cb_touch() => C.touch()\n"
+    "  fun ref use_it(x: U32) => touch()\n"
+    "  fun ref def_arg(x: U32, y: U32 = C.touch()) => None\n"
+    "  fun add(x: U32): U32 => x\n"
+    "  fun ref dr(x: U32) => None\n"
+    "  fun ref f2(x: U32, y: U32): U32 => x\n"
+    "  fun ref fails() ? => error\n"
+    "  fun ref m[A](c: Bool) ? =>\n"
+    "    if c then error end\n"
+    "    ") + code + "\n"
+    "  fun ref test(c: Bool) =>\n"
+    "    r = (consume r; try m[" + typearg + "](c)? end; Item)\n";
+}
+
+TEST_F(VerifyTest, CodeThatTypeArgumentsSkipWhileFieldConsumed)
+{
+  for(const skipped_code_t& t : code_skipped_for_u8)
+  {
+    SCOPED_TRACE(t.name);
+    std::string src = call_m_while_consumed(t.code, "U8");
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+
+    src = call_m_while_consumed(t.code, "String");
+    DO(test_expected_error_with_frame(src.c_str(), "verify",
+      CANT_CALL("m", "r"), INFO_USES_FIELD("r")));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, ErrorThatTypeArgumentsCauseWhileFieldConsumed)
+{
+  for(const skipped_code_t& t : code_with_error_for_u8)
+  {
+    SCOPED_TRACE(t.name);
+    std::string src = call_m_while_consumed(t.code, "U8");
+    DO(test_expected_error_with_frame(src.c_str(), "verify",
+      CANT_CALL("m", "r"), INFO_USES_FIELD("r")));
+    TearDown();
+    SetUp();
+
+    src = call_m_while_consumed(t.code, "String");
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CodeThatRunsForTypeArgumentsWhileFieldConsumed)
+{
+  for(const skipped_code_t& t : code_that_runs_for_u8)
+  {
+    SCOPED_TRACE(t.name);
+
+    for(const char* typearg : {"U8", "String"})
+    {
+      std::string src = call_m_while_consumed(t.code, typearg);
+      DO(test_expected_error_with_frame(src.c_str(), "verify",
+        CANT_CALL("m", "r"), INFO_USES_FIELD("r")));
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+TEST_F(VerifyTest, TypeArgumentsSkipWriteOfParentWhileFieldConsumed)
+{
+  struct
+  {
+    const char* code;
+    const char* info;
+    bool runs_for_u8;
+  } tests[] = {
+    {"(iftype A <: U8 then error else this end).mid = h",
+      INFO_ASSIGNS_PARENT("mid.r"), false},
+    {"mid = iftype A <: U8 then error else h end",
+      INFO_ASSIGNS_PARENT("mid.r"), false},
+    {"((iftype A <: U8 then error else this end).n, mid) = (1, h)",
+      INFO_ASSIGNS_PARENT("mid.r"), false},
+    {"(mid, (iftype A <: U8 then error else this end).n) = (h, 1)",
+      INFO_ASSIGNS_PARENT("mid.r"), true},
+    {"iftype A <: U8 then error else None end; mid = (consume mid; h)",
+      INFO_CONSUMES_PARENT("mid.r"), false},
+    {"mid = (consume mid; h); iftype A <: U8 then error else None end",
+      INFO_CONSUMES_PARENT("mid.r"), true}
+  };
+
+  for(const auto& t : tests)
+  {
+    SCOPED_TRACE(t.code);
+
+    for(bool is_u8 : {true, false})
+    {
+      std::string src = std::string(
+        "class Item\n"
+        "class H\n"
+        "  var r: Item ref = Item\n"
+        "class C\n"
+        "  var mid: H\n"
+        "  var n: U32 = 0\n"
+        "  new create(h: H) => mid = h\n"
+        "  fun ref m[A](h: H, c: Bool) ? =>\n"
+        "    if c then error end\n"
+        "    ") + t.code + "\n"
+        "  fun ref test(h: H, c: Bool) =>\n"
+        "    mid.r = (consume mid.r; try m[" + (is_u8 ? "U8" : "String") +
+        "](h, c)? end; Item)\n";
+
+      if(is_u8 && !t.runs_for_u8)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        DO(test_expected_error_with_frame(src.c_str(), "verify",
+          CANT_CALL("m", "mid.r"), t.info));
+      }
+
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+TEST_F(VerifyTest, SkippedCodeDependsOnTypeArgumentsOfEachCall)
+{
+  // `both` gives its own type parameter to `m`, in a method that C takes from a
+  // trait, and also calls `m` with a type argument.
+  const char* src =
+    "class Item\n"
+    "trait T\n"
+    "  fun ref touch(): U32\n"
+    "  fun ref m[A](c: Bool) ? =>\n"
+    "    if c then error end\n"
+    "    iftype A <: U8 then error else None end\n"
+    "    touch()\n"
+    "  fun ref both[B](c: Bool) ? =>\n"
+    "    m[U8](c)?\n"
+    "    m[B](c)?\n"
+    "class C is T\n"
+    "  var r: Item ref = Item\n"
+    "  new create() => None\n"
+    "  fun ref touch(): U32 => let q = r; 1\n"
+    "  fun ref good(c: Bool) =>\n"
+    "    r = (consume r; try both[U8](c)? end; Item)\n"
+    "  fun ref bad(c: Bool) =>\n"
+    "    r = (consume r; try both[String](c)? end; Item)\n"
+    "  fun ref open[D](c: Bool) =>\n"
+    "    r = (consume r; try both[D](c)? end; Item)\n";
+
+  DO(check_all_errors(src, {
+    {18, 29, CANT_CALL("both", "r"),
+      {{14, 35, INFO_USES_FIELD("r")}, {18, 10, "'r' is consumed here"}}},
+    {20, 29, CANT_CALL("both", "r"),
+      {{14, 35, INFO_USES_FIELD("r")}, {20, 10, "'r' is consumed here"}}}}));
+}
+
 TEST_F(VerifyTest, OpenFFIArgWhileFieldConsumed)
 {
   std::string builtin = builtin_with_array_methods(open_ffi_arg_method_source,

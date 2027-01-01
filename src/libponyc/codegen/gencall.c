@@ -378,11 +378,12 @@ static LLVMValueRef special_case_operator(compile_t* c, ast_t* ast,
   AST_GET_CHILDREN(postfix, left, method);
 
   ast_t* right = ast_child(positional);
-  // Call evaluation order must match verify/shortcircuit.c (sc_walk_call) and
-  // gen_call_maybe_narrow below: infix binary operators evaluate left before
-  // right; explicit calls evaluate provided right before left. If these
-  // disagree, codegen can read a variable before it is assigned or after it is
-  // consumed. No operator that is inlined has a default argument.
+  // Call evaluation order must match verify/shortcircuit.c (sc_walk_call),
+  // verify/exits.c (exits_call) and gen_call_maybe_narrow below: infix binary
+  // operators evaluate left before right; explicit calls evaluate provided
+  // right before left. If these disagree, codegen can read a variable before it
+  // is assigned or after it is consumed. No operator that is inlined has a
+  // default argument.
   pony_assert((right == NULL) || !arg_is_omitted(right, c->opt->strtab));
   bool left_first = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
     c->opt->strtab);
@@ -2189,7 +2190,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   if(c->opt->mutate && !is_constructor && !is_chain
     && !m->conflict && is_none(m->result->ast)
     && !mutate_subtree_has_definition(receiver, c->opt->strtab)
-    && !mutate_subtree_has_definition(positional, c->opt->strtab))
+    && !mutate_subtree_has_definition(positional, c->opt->strtab)
+    && mutate_call_can_complete(c, ast))
   {
     vcr_active = mutate_vcr_begin(c, ast, &vcr_skip, &vcr_merge);
   }
@@ -2235,8 +2237,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   call_eval_t status;
   LLVMValueRef chained = NULL;
 
-  // Call evaluation order must match verify/shortcircuit.c (sc_walk_call) and
-  // special_case_operator above:
+  // Call evaluation order must match verify/shortcircuit.c (sc_walk_call),
+  // verify/exits.c (exits_call) and special_case_operator above:
   // - Infix binary operators: receiver first, then provided right-operand
   //   arguments left-to-right, then omitted callee defaults in parameter order.
   // - All other calls: provided arguments in written order, then receiver,

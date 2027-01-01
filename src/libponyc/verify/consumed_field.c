@@ -1,4 +1,5 @@
 #include "consumed_field.h"
+#include "exits.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
 #include "../expr/match.h"
@@ -150,6 +151,9 @@ struct consumed_field_t
   checked_map_t checked_instances;
   instance_map_t instances;
   instance_t start;
+  // How the code that's being checked can end: one body, default argument or
+  // iftype, with one set of type arguments.
+  exits_memo_t* exits;
   // How many of the instances count for MAX_INSTANCES.
   size_t instance_count;
   size_t pass;
@@ -636,6 +640,65 @@ static bool specialization_never_runs(pass_opt_t* opt,
   }
 }
 
+// What code is checked for. Also the argument of the callbacks.
+typedef struct callee_ctx_t
+{
+  consumed_field_t* f;
+  pass_opt_t* opt;
+  instance_t* in;
+} callee_ctx_t;
+
+// Selects the branches of `iftype_set` that can run.
+static void pick_iftype_branches(ast_t* iftype_set, ast_t** first,
+  ast_t** second, void* arg)
+{
+  callee_ctx_t* c = (callee_ctx_t*)arg;
+
+  // With type arguments in place of the type parameters, only one branch runs.
+  // The types in the other one can make no sense.
+  *first = iftype_decided_branch(c->opt, iftype_set);
+  *second = NULL;
+
+  if(*first != NULL)
+    return;
+
+  AST_GET_CHILDREN(iftype_set, left_control, right);
+  AST_GET_CHILDREN(left_control, sub, super, left);
+
+  if((c->in != NULL) && condition_never_holds(c->opt, c->in->reify, sub,
+    super))
+  {
+    *first = right;
+    return;
+  }
+
+  *first = left;
+
+  if((c->in == NULL) || !condition_always_holds(c->opt, c->in, sub, super))
+    *second = right;
+}
+
+static exits_ctx_t exits_context(callee_ctx_t* c)
+{
+  exits_ctx_t ctx = {c->opt, &c->f->exits, pick_iftype_branches, c};
+  return ctx;
+}
+
+// Whether `part` can run if the expression around it does.
+static bool part_runs(ast_t* part, void* arg)
+{
+  exits_ctx_t ctx = exits_context((callee_ctx_t*)arg);
+  return exits_part_runs(&ctx, part);
+}
+
+// Whether `expr` can complete. A call only runs its method, and an FFI call
+// only calls C, if the call can complete.
+static bool can_complete(ast_t* expr, void* arg)
+{
+  exits_ctx_t ctx = exits_context((callee_ctx_t*)arg);
+  return (exits_of(&ctx, expr) & EXIT_COMPLETES) != 0;
+}
+
 static checked_t* get_checked(consumed_field_t* f, instance_t* in, ast_t* ast)
 {
   checked_map_t* map = &f->checked_instances;
@@ -671,6 +734,18 @@ typedef bool (*check_fn_t)(consumed_field_t* f, pass_opt_t* opt,
 
 static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* ast);
+
+// Runs `check` on `ast` with its own results for how code can end.
+static bool check_separately(consumed_field_t* f, pass_opt_t* opt,
+  instance_t* in, check_fn_t check, ast_t* ast)
+{
+  exits_memo_t* outer = f->exits;
+  f->exits = NULL;
+  bool ok = check(f, opt, in, ast);
+  exits_memo_free(&f->exits);
+  f->exits = outer;
+  return ok;
+}
 
 // Runs `check` on `ast` at most once in a pass for each `key` and `in`, and
 // returns its result.
@@ -709,7 +784,7 @@ static bool check_once(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   c->next = f->assumed;
   f->assumed = c;
 
-  bool ok = check(f, opt, in, ast);
+  bool ok = check_separately(f, opt, in, check, ast);
   c->open = false;
 
   if(!ok)
@@ -1220,52 +1295,28 @@ static bool check_pattern_eq(consumed_field_t* f, pass_opt_t* opt,
     stringtab(opt->strtab, "eq"), NULL, PATTERN_EQ_BODY);
 }
 
-typedef struct callee_ctx_t
-{
-  consumed_field_t* f;
-  pass_opt_t* opt;
-  instance_t* in;
-} callee_ctx_t;
-
 static bool check_callee_pattern(ast_t* pattern, void* arg)
 {
   callee_ctx_t* c = (callee_ctx_t*)arg;
-  return check_pattern_eq(c->f, c->opt, c->in, pattern);
-}
 
-typedef struct ffi_arg_ctx_t
-{
-  consumed_field_t* f;
-  pass_opt_t* opt;
-  instance_t* in;
-} ffi_arg_ctx_t;
+  // A match compares each value before it evaluates the next part of the
+  // pattern, so a later part that jumps away makes no difference.
+  if(!can_complete(pattern, c))
+    return true;
 
-static void pick_consumed_iftype_branches(ast_t* iftype_set, ast_t** first,
-  ast_t** second, void* ctx)
-{
-  ffi_arg_ctx_t* c = (ffi_arg_ctx_t*)ctx;
-  ast_t* taken = iftype_decided_branch(c->opt, iftype_set);
-
-  if(taken != NULL)
+  for(ast_t* part = pattern; ast_id(part) != TK_CASE; part = ast_parent(part))
   {
-    *first = taken;
-    *second = NULL;
-    return;
+    if(!part_runs(part, c))
+      return true;
   }
 
-  AST_GET_CHILDREN(iftype_set, left_control, right);
-  AST_GET_CHILDREN(left_control, sub, super, left);
-
-  *first = ((c->in != NULL) &&
-    condition_never_holds(c->opt, c->in->reify, sub, super)) ? NULL : left;
-  *second = ((c->in != NULL) &&
-    condition_always_holds(c->opt, c->in, sub, super)) ? NULL : right;
+  return check_pattern_eq(c->f, c->opt, c->in, pattern);
 }
 
 static bool check_consumed_ffi_lambda(ast_t* expr, ast_t* type,
   const char* method, bool substituted, void* ctx)
 {
-  ffi_arg_ctx_t* c = (ffi_arg_ctx_t*)ctx;
+  callee_ctx_t* c = (callee_ctx_t*)ctx;
 
   // The type arguments mustn't be applied to a type that already has them.
   if(substituted)
@@ -1283,7 +1334,7 @@ static bool check_consumed_ffi_lambda(ast_t* expr, ast_t* type,
 // for it there, and the value is accepted.
 static bool check_consumed_ffi_open_value(ast_t* expr, ast_t* type, void* ctx)
 {
-  ffi_arg_ctx_t* c = (ffi_arg_ctx_t*)ctx;
+  callee_ctx_t* c = (callee_ctx_t*)ctx;
 
   if((c->in == NULL) || c->in->as_written ||
     (ast_id(type) != TK_TYPEPARAMREF))
@@ -1301,10 +1352,10 @@ static bool check_consumed_ffi_open_value(ast_t* expr, ast_t* type, void* ctx)
 static bool check_ffi_arg(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* arg)
 {
-  ffi_arg_ctx_t ctx = {f, opt, in};
+  callee_ctx_t ctx = {f, opt, in};
   ffi_arg_visitor_t visitor = {(in != NULL) ? in->reify : NULL,
-    pick_consumed_iftype_branches, check_consumed_ffi_lambda,
-    check_consumed_ffi_open_value, &ctx};
+    pick_iftype_branches, check_consumed_ffi_lambda,
+    check_consumed_ffi_open_value, part_runs, can_complete, &ctx};
   return control_visit_ffi_arg_bare_lambdas(opt, arg, &visitor);
 }
 
@@ -1414,21 +1465,14 @@ static ast_t* written_iftype(pass_opt_t* opt, ast_t* iftype)
 static bool check_iftype(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* iftype)
 {
-  AST_GET_CHILDREN(iftype, left_control, right);
-  AST_GET_CHILDREN(left_control, sub, super, left);
+  callee_ctx_t ctx = {f, opt, in};
+  ast_t* first;
+  ast_t* second;
+  pick_iftype_branches(iftype, &first, &second, &ctx);
 
-  if(in != NULL)
-    return (condition_never_holds(opt, in->reify, sub, super) ||
-      check_callee_code(f, opt, in, left)) &&
-      (condition_always_holds(opt, in, sub, super) ||
-      check_callee_code(f, opt, in, right));
-
-  // With type arguments in place of the type parameters, only one branch runs.
-  // The types in the other one can make no sense.
-  ast_t* taken = iftype_decided_branch(opt, iftype);
-
-  if(taken != NULL)
-    return check_callee_code(f, opt, NULL, taken);
+  if((in != NULL) || (second == NULL))
+    return check_callee_code(f, opt, in, first) &&
+      ((second == NULL) || check_callee_code(f, opt, in, second));
 
   ast_t* written = written_iftype(opt, iftype);
 
@@ -1443,13 +1487,18 @@ static bool check_iftype(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   if(written != iftype)
     return check_once(f, opt, NULL, written, check_iftype, written);
 
-  return check_callee_code(f, opt, NULL, left) &&
-    check_callee_code(f, opt, NULL, right);
+  return check_callee_code(f, opt, NULL, first) &&
+    check_callee_code(f, opt, NULL, second);
 }
 
-// Checks the target or the tuple of targets `target`, in a called method.
-static bool check_callee_targets(consumed_field_t* f, ast_t* target)
+// Checks the target or the tuple of targets `target`, in a called method. An
+// assignment writes each target before it evaluates the next one, see
+// assign_tuple in codegen/genoperator.c.
+static bool check_callee_targets(callee_ctx_t* ctx, ast_t* target)
 {
+  if(!part_runs(target, ctx))
+    return true;
+
   target = unwrap_single_seq_expr(target);
 
   if(ast_id(target) == TK_TUPLE)
@@ -1457,33 +1506,62 @@ static bool check_callee_targets(consumed_field_t* f, ast_t* target)
     for(ast_t* child = ast_child(target); child != NULL;
       child = ast_sibling(child))
     {
-      if(!check_callee_targets(f, child))
+      if(!check_callee_targets(ctx, child))
         return false;
     }
 
     return true;
   }
 
-  if((ast_id(target) == TK_FVARREF) && is_parent_field(f, target))
-    return found_error(f, target, CONSUMED_FIELD_PARENT_WRITE);
+  if((ast_id(target) == TK_FVARREF) && is_parent_field(ctx->f, target) &&
+    can_complete(target, ctx))
+    return found_error(ctx->f, target, CONSUMED_FIELD_PARENT_WRITE);
 
   return true;
 }
 
-// Checks code in a called method or a default argument. The locals and the
-// `this` that it names aren't those of the method that consumed the field.
+// Whether the program gets to use `ref`, a reference to a method or a field: to
+// call the method, to read or write the field, or to give C its address. C uses
+// the operand of an `addressof` after the other arguments of the FFI call have
+// run.
+static bool reference_is_used(callee_ctx_t* ctx, ast_t* ref)
+{
+  ast_t* user = ast_parent(ref);
+
+  if(ast_id(user) == TK_ADDRESS)
+  {
+    while((user != NULL) && (ast_id(user) != TK_FFICALL))
+      user = ast_parent(user);
+
+    pony_assert(user != NULL);
+    return can_complete(user, ctx);
+  }
+
+  return can_complete((is_method_ref(ref) && (ast_id(user) == TK_CALL)) ?
+    user : ref, ctx);
+}
+
+// Checks code in a called method or a default argument. The caller has made sure
+// that the code can run. The locals and the `this` that it names aren't those of
+// the method that consumed the field.
 static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* ast)
 {
+  callee_ctx_t ctx = {f, opt, in};
+
   // The rest of a method reference is names and types.
   if(is_method_ref(ast))
-    return check_method_ref_body(f, opt, in, ast) &&
-      check_callee_code(f, opt, in, ast_child(method_ref_unqualified(ast)));
+  {
+    ast_t* receiver = ast_child(method_ref_unqualified(ast));
+    return (!reference_is_used(&ctx, ast) ||
+      check_method_ref_body(f, opt, in, ast)) &&
+      (!part_runs(receiver, &ctx) || check_callee_code(f, opt, in, receiver));
+  }
 
   switch(ast_id(ast))
   {
     case TK_FVARREF:
-      if(can_be_consumed(f, ast))
+      if(can_be_consumed(f, ast) && reference_is_used(&ctx, ast))
         return found_error(f, ast, CONSUMED_FIELD_USE);
       break;
 
@@ -1504,7 +1582,7 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(repeat_in_unreached_cond(ast, child))
+    if(repeat_in_unreached_cond(ast, child) || !part_runs(child, &ctx))
       continue;
 
     if(is_omitted_arg(opt, child) ? !check_default_arg(f, opt, in, child) :
@@ -1513,17 +1591,14 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
   }
 
   if(ast_id(ast) == TK_CASE)
-  {
-    callee_ctx_t ctx = {f, opt, in};
     return visit_value_patterns(ast_child(ast), check_callee_pattern, &ctx);
-  }
 
   // Check assignment targets after children so `parent = consume parent`
   // fails with the parent-consume error instead of the reassignment error.
   if(ast_id(ast) == TK_ASSIGN)
-    return check_callee_targets(f, ast_child(ast));
+    return check_callee_targets(&ctx, ast_child(ast));
 
-  if(ast_id(ast) == TK_FFICALL)
+  if((ast_id(ast) == TK_FFICALL) && can_complete(ast, &ctx))
   {
     for(ast_t* arg = ast_child(ast_childidx(ast, 2)); arg != NULL;
       arg = ast_sibling(arg))
@@ -1559,7 +1634,7 @@ static bool check_run(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
       f->pass++;
       f->assumed = NULL;
       f->wrong_assumption = false;
-      ok = check(f, opt, in, ast);
+      ok = check_separately(f, opt, in, check, ast);
     } while(ok && f->wrong_assumption);
 
     if(ok)

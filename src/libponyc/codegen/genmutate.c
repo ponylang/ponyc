@@ -1,6 +1,7 @@
 #include "genmutate.h"
 #include "../pass/traits.h"
 #include "codegen.h"
+#include "gencontrol.h"
 #include "genexpr.h"
 #include "genoperator.h"
 #include "genreference.h"
@@ -13,6 +14,7 @@
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
+#include "../verify/exits.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
@@ -1642,6 +1644,27 @@ bool mutate_subtree_has_definition(ast_t* ast, strtable_t* strtab)
   }
 
   return false;
+}
+
+static void pick_generated_branch(ast_t* iftype_set, ast_t** first,
+  ast_t** second, void* arg)
+{
+  *first = gen_iftype_branch((compile_t*)arg, iftype_set);
+  *second = NULL;
+
+  // This code isn't generated, for example because it's in an ifdef for another
+  // platform. Either branch will do.
+  if(*first == NULL)
+    *first = ast_childidx(iftype_set, 1);
+}
+
+bool mutate_call_can_complete(compile_t* c, ast_t* call)
+{
+  exits_memo_t* memo = NULL;
+  exits_ctx_t ctx = {c->opt, &memo, pick_generated_branch, c};
+  bool r = (exits_of(&ctx, call) & EXIT_COMPLETES) != 0;
+  exits_memo_free(&memo);
+  return r;
 }
 
 bool mutate_vcr_begin(compile_t* c, ast_t* ast,

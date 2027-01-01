@@ -664,7 +664,7 @@ static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
   ffi_send_ctx_t ctx = {opt, check, FINAL_NO_SEND};
   // `ast` already has the type arguments that this check uses.
   ffi_arg_visitor_t visitor = {NULL, pick_final_iftype_branches,
-    check_final_ffi_lambda, check_final_ffi_open_value, &ctx};
+    check_final_ffi_lambda, check_final_ffi_open_value, NULL, NULL, &ctx};
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
     control_visit_ffi_arg_bare_lambdas(opt, arg, &visitor);

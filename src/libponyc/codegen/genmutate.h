@@ -269,6 +269,12 @@ bool mutate_check_scopes(pass_opt_t* opt, ast_t* program);
 // this site.
 bool mutate_site_enabled(compile_t* c, const char* category, ast_t* ast);
 
+// Return true if `call`, a TK_CALL, can complete in the method instance that's
+// being generated. If it can't, because evaluating its receiver or an argument
+// always jumps away, a mutation mustn't skip it: the code after it would run,
+// and the checks of an earlier pass can have left that code out.
+bool mutate_call_can_complete(compile_t* c, ast_t* call);
+
 // Return true if ast or any descendant is a local declaration (TK_LET, TK_VAR)
 // or an assignment (TK_ASSIGN), skipping copied callee default arguments. Call
 // before emitting a mutation that can skip evaluating ast so declarations and
