@@ -9032,6 +9032,15 @@ void mark_enclosing_this(ast_t* type)
     mark_enclosing_this(child);
 }
 
+void clear_enclosing_this(ast_t* type)
+{
+  if(ast_id(type) == TK_THISTYPE)
+    ast_clearflag(type, AST_FLAG_ENCLOSING_THIS);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    clear_enclosing_this(child);
+}
+
 static ast_t* viewpoint_reifythis_impl(ast_t* type, bool match_binding,
   bool is_enclosing, pass_opt_t* opt)
 {

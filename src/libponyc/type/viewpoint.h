@@ -980,10 +980,13 @@ ast_t* viewpoint_simplify_in_type(ast_t* type, pass_opt_t* opt);
  */
 bool viewpoint_report_undecided(pass_opt_t* opt, ast_t* pos, ast_t* type);
 
-/** Mark each `this` viewpoint in `type`, which goes into the text of a literal,
- * as the `this` of the method around the literal.
+/** Mark each `this` viewpoint in `type` as the `this` of the method around a
+ * literal.
  */
 void mark_enclosing_this(ast_t* type);
+
+/** Remove the marks of mark_enclosing_this from `type`. */
+void clear_enclosing_this(ast_t* type);
 
 /**
  * Returns a tuple of `type` reified with each capability that `typeparamref`
