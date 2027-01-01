@@ -7683,15 +7683,15 @@ TEST_F(AliasTest, TupleArgumentWithViewpointInAliasInfersUpperBound)
     "    P.f(b, x)\n");
 }
 
-TEST_F(AliasTest, ViewpointInAliasOutsideTupleInfersOneCapability)
+TEST_F(AliasTest, ViewpointInAliasOutsideTupleInfersUpperBound)
 {
-  // `Q` is `(A box | None box)`, and not `(A box | None val)`.
+  // `Q` is `(A box | None val)`, the same as for an `x: (X->A | None)`.
   TEST_VERIFY(
     "class A\n"
     "type V[X: Any #read] is (X->A | None)\n"
     "primitive P\n"
     "  fun wrap[Q: (A box | None #read)](x: Q): Array[Q] => Array[Q]\n"
-    "  fun f[X: Con #read](x: V[X]): Array[(A box | None box)] =>\n"
+    "  fun f[X: Con #read](x: V[X]): Array[(A box | None val)] =>\n"
     "    wrap(x)\n");
 }
 

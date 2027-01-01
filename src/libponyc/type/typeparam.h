@@ -292,8 +292,9 @@ void leaving_error_undecided(pass_opt_t* opt, errorframe_t* frame, ast_t* pos,
 // reification writes it. An iftype on `A^ <: B` limits an `A` that isn't
 // consumed only to a `B!`, so `B` gets a `!` before those changes, except where
 // a `val` views it. A type alias in that supertype is written as what it stands
-// for. If that supertype breaks a constraint, or doesn't limit the values, as
-// in an iftype on `A <: #share`, the narrowing becomes typeparam_parent of it.
+// for. If that supertype breaks a constraint, can't have the capability that it
+// needs, or doesn't limit the values, as in an iftype on `A <: #share`, the
+// narrowing becomes typeparam_parent of it.
 // So does each narrowing in a union that would get a struct or a bare type in
 // it. Inside a type argument, a narrowing becomes typeparam_parent of it,
 // because the type argument is part of the runtime type. On the left of an
@@ -309,7 +310,9 @@ void leaving_error_undecided(pass_opt_t* opt, errorframe_t* frame, ast_t* pos,
 // vary if its right end is a type parameter that isn't written as a supertype.
 // If the result doesn't cover every value of the arrow, the arrow becomes
 // `box->T` for the type T at its right end, or else its upper bound in the
-// branch. NULL if that leaves nothing valid, or if a type inside a type
+// branch. If that isn't valid, or if there is no value because nothing meets
+// the constraints, each narrowing in the arrow becomes typeparam_parent of it.
+// NULL if that leaves nothing valid, or if a type inside a type
 // argument breaks its constraint, because then no type outside the branch
 // describes the value. NULL also if the type is over a limit, or if it depends
 // on something that ponyc can't decide. If the result is NULL, `*fault` says
@@ -610,14 +613,9 @@ void typeparam_canonicalize_leaves(ast_t* type, ast_t* pos);
 /**
  * Return true if `type` contains a TK_TYPEPARAMREF (directly, through a type
  * alias, or inside a lambda type that has type parameters) for which
- * typeparam_cap_refused is true. Fails closed (returns true without reporting
- * an error) if alias expansion exceeds the walk work limit.
- */
-bool type_has_refused_cap(ast_t* type, pass_opt_t* opt);
-
-/**
- * Like type_has_refused_cap, and reports the diagnostic at `pos` when
- * `opt != NULL` and `pos != NULL`.
+ * typeparam_cap_refused is true, and report that at `pos` when `opt != NULL`
+ * and `pos != NULL`. Fails closed (returns true without reporting an error) if
+ * alias expansion exceeds the walk work limit.
  */
 bool type_report_refused_cap(pass_opt_t* opt, ast_t* pos,
   ast_t* type);
@@ -638,6 +636,14 @@ bool type_report_undecided_cap(pass_opt_t* opt, ast_t* pos, ast_t* type);
  */
 bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
   pass_opt_t* opt);
+
+/**
+ * Add to `frame` what the user can do about a type parameter that can be a bare
+ * type, or for which the compiler can't decide that, and the constraint that it
+ * can't decide about. `refused` comes from typeparam_cap_refused.
+ */
+void typeparam_explain_refused_bare(errorframe_t* frame, ast_t* pos,
+  const refused_cap_t* refused);
 
 /**
  * Report a capability that a type parameter can't take, or that the compiler

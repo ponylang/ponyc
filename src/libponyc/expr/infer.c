@@ -1399,7 +1399,13 @@ typedef enum question_kind_t
 
   // Whether a constructor call, which is an argument, fits `other` once its
   // new object is recovered.
-  QUESTION_RECOVERY
+  QUESTION_RECOVERY,
+
+  // Whether the constraints on `type`, a type parameter with a capability,
+  // exclude bare types. If they don't, `val` is the only capability that it can
+  // have. So the answer is the same for every other capability, and they share
+  // one question.
+  QUESTION_NOT_BARE
 } question_kind_t;
 
 // How the types of the other branches count in the check of a literal (see
@@ -1433,10 +1439,12 @@ typedef struct question_t
   // For QUESTION_LITERAL and QUESTION_RECOVERY. All zero for the other kinds.
   expr_check_t check;
 
-  // NULL for the kinds that use `check`.
+  // For QUESTION_NOT_BARE, the type parameter with the first capability that
+  // needed the answer. NULL for the kinds that use `check`.
   ast_t* type;
 
-  // For QUESTION_CONCRETE, see one_concrete_members.
+  // NULL for QUESTION_NOT_BARE. For QUESTION_CONCRETE, see
+  // one_concrete_members.
   ast_t* other;
   bool answer;
 
@@ -1552,7 +1560,8 @@ static bool same_expr_check(const expr_check_t* a, const expr_check_t* b)
 // same question in either order. Whether a type is one concrete type only
 // depends on `other`. An argument is checked as an ephemeral value and as its
 // alias. That's one question if the types only differ in a `^` that has no
-// effect.
+// effect. For QUESTION_NOT_BARE, only the type parameter that `type` names
+// matters.
 static question_t* find_question(question_t* questions, question_kind_t kind,
   const expr_check_t* check, ast_t* type, ast_t* other)
 {
@@ -1565,8 +1574,11 @@ static question_t* find_question(question_t* questions, question_kind_t kind,
 
   while((q != NULL) && ((q->kind != kind) ||
     ((check != NULL) && !same_expr_check(&q->check, check)) ||
-    !(question_names(q, (kind == QUESTION_CONCRETE) ? q->type : type, other) ||
-    ((kind == QUESTION_AGREE) && question_names(q, other, type)))))
+    !((kind == QUESTION_NOT_BARE) ?
+      (ast_data(q->type) == ast_data(type)) :
+      (question_names(q, (kind == QUESTION_CONCRETE) ? q->type : type,
+        other) ||
+      ((kind == QUESTION_AGREE) && question_names(q, other, type))))))
     q = q->next;
 
   ast_free_unattached(type);
@@ -1613,6 +1625,41 @@ static bool ask(question_t** questions, question_kind_t kind,
   return q->answer;
 }
 
+// Whether ponyc can't tell if a type parameter in `type`, outside type
+// arguments, can have the capability that it has there, because it can't tell
+// if it can be a bare type. With `questions`, asks about each one, and returns
+// false if they can all have it.
+static bool caps_undecided(ast_t* type, ast_t* pos, question_t** questions,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      refused_cap_t refused;
+      return typeparam_cap_refused(type, pos, &refused, opt) &&
+        (refused.reason == REFUSED_UNDECIDED_BARE) &&
+        ((questions == NULL) ||
+        !ask(questions, QUESTION_NOT_BARE, NULL, type, NULL));
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(caps_undecided(c, pos, questions, opt))
+          return true;
+      }
+
+      return false;
+
+    default: {}
+  }
+
+  return false;
+}
+
 static void free_newest_question(question_t** questions)
 {
   question_t* q = *questions;
@@ -1648,7 +1695,7 @@ static bool next_answers(question_t** questions)
 // Adds to `frame` which check `question` is. The position is the constraint for
 // the check of a constraint, the expression for a question that uses `check`,
 // `call` for one about the result of the call, and otherwise `error_at`. For a
-// subtype or a constraint, also adds why it has no answer.
+// subtype, a constraint or bare types, also adds why it has no answer.
 static void explain_question(question_t* question, ast_t* error_at, ast_t* call,
   errorframe_t* frame, pass_opt_t* opt)
 {
@@ -1705,6 +1752,19 @@ static void explain_question(question_t* question, ast_t* error_at, ast_t* call,
         "ponyc can't tell whether this new object can be %s",
         ast_print_type(question->other, opt->strtab));
       break;
+
+    case QUESTION_NOT_BARE:
+    {
+      refused_cap_t refused;
+      const char* name = ast_name(ast_child(question->type));
+      ast_error_frame(frame, error_at,
+        "ponyc can't tell if the constraints on '%s' allow bare types", name);
+
+      if(typeparam_cap_refused(question->type, error_at, &refused, opt))
+        typeparam_explain_refused_bare(frame, error_at, &refused);
+
+      break;
+    }
   }
 }
 
@@ -1814,7 +1874,7 @@ typedef enum
 } wider_t;
 
 static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
-  bool look, bool* changed, alias_memo_t** plain, ast_t* pos, pass_opt_t* opt);
+  bool* changed, alias_memo_t** plain, ast_t* pos, pass_opt_t* opt);
 
 // The narrowest type in `list` that every argument fits, or NULL if there is
 // none. Sets accepts_all for each type in `list`.
@@ -1853,7 +1913,7 @@ static evidence_t* narrowest_wider_fit(infer_record_t* rec, wider_t wider,
   for(evidence_t* e = rec->direct; e != NULL; e = e->next)
   {
     bool changed = false;
-    ast_t* type = viewpoints_to_wider(e->type, wider, true, true, &changed,
+    ast_t* type = viewpoints_to_wider(e->type, wider, true, &changed,
       &plain, e->arg, opt);
 
     *end = create_evidence((type != NULL) ? type : ast_dup(e->type), e->arg);
@@ -1862,6 +1922,9 @@ static evidence_t* narrowest_wider_fit(infer_record_t* rec, wider_t wider,
 
   alias_memo_free(plain);
   evidence_t* best = narrowest_fit(list, questions, opt);
+
+  if((best != NULL) && caps_undecided(best->type, best->arg, questions, opt))
+    best = NULL;
 
   if(best != NULL)
   {
@@ -2466,9 +2529,10 @@ static ast_t* unwrap_union_of_one(ast_t* type)
   return only;
 }
 
-// `type` with capability `cap`, or NULL if it can't take one. A type
-// parameter reference records the change, so reification replays it on the
-// type argument; a start capability would be lost there.
+// `type` with capability `cap`, or NULL if it can't have that. If ponyc can't
+// tell, it's the type, and the caller has to check caps_undecided. A type
+// parameter reference records the change, so reification replays it on the type
+// argument; a start capability would be lost there.
 static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
   pass_opt_t* opt)
 {
@@ -2490,7 +2554,10 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
       type_set_eph(result, TK_NONE);
       typeparam_canonicalize_explicit_cap(result, pos);
 
-      if(type_has_refused_cap(result, opt))
+      refused_cap_t refused;
+
+      if(typeparam_cap_refused(result, pos, &refused, opt) &&
+        (refused.reason == REFUSED_ALLOWS_BARE))
       {
         ast_free_unattached(result);
         return NULL;
@@ -2623,6 +2690,18 @@ static ast_t* wider_viewpoint(ast_t* arrow, wider_t wider, ast_t* pos,
     !members_have_one_cap(typeparam_constraint(result), true)))))
   {
     ast_t* plain = widen_cap_to(result, type_cap(result), pos, opt);
+    refused_cap_t refused;
+
+    // If ponyc can't tell whether `plain` is the same type as the type
+    // parameter itself, `plain` can't be a type argument. The bound with its
+    // record (WIDER_SETTLED_RECORD, WIDER_BOUND_RECORD) still can.
+    if((plain != NULL) && typeparam_cap_refused(plain, pos, &refused, opt) &&
+      (refused.reason == REFUSED_UNDECIDED_CAPS))
+    {
+      ast_free_unattached(plain);
+      plain = NULL;
+    }
+
     ast_free_unattached(result);
     result = plain;
   }
@@ -2635,10 +2714,9 @@ static ast_t* wider_viewpoint(ast_t* arrow, wider_t wider, ast_t* pos,
 // Sets `changed` if it replaces one. The rest of the type keeps its
 // capabilities, so an optional field read as (this->String ref | None) becomes
 // (String box | None). An alias stays a reference if nothing in it is replaced,
-// and `plain` has those aliases. Unless `look`, an alias that isn't in a tuple
-// stays as it is too.
+// and `plain` has those aliases. The caller has to check caps_undecided.
 static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
-  bool look, bool* changed, alias_memo_t** plain, ast_t* pos, pass_opt_t* opt)
+  bool* changed, alias_memo_t** plain, ast_t* pos, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -2659,7 +2737,7 @@ static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
         child = ast_sibling(child))
       {
         ast_t* r_child = viewpoints_to_wider(child, wider, only_varying,
-          look || (ast_id(type) == TK_TUPLETYPE), changed, plain, pos, opt);
+          changed, plain, pos, opt);
 
         if(r_child == NULL)
         {
@@ -2677,7 +2755,7 @@ static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
     {
       const void* found;
 
-      if(!look || alias_memo_get(*plain, type, &found))
+      if(alias_memo_get(*plain, type, &found))
         break;
 
       unfold_scope_begin();
@@ -2690,7 +2768,7 @@ static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
       }
 
       bool in_alias = false;
-      ast_t* result = viewpoints_to_wider(unfolded, wider, only_varying, true,
+      ast_t* result = viewpoints_to_wider(unfolded, wider, only_varying,
         &in_alias, plain, pos, opt);
       ast_free_unattached(unfolded);
       unfold_scope_end();
@@ -2802,7 +2880,7 @@ static bool candidate_is_valid(ast_t* typeparam, ast_t* typearg,
 // Returns `type` with each viewpoint at a wider type (viewpoints_to_wider) if
 // `arg` can be passed as that and it can be the type argument for the type
 // parameter. Otherwise returns NULL.
-static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
+static ast_t* widen_viewpoints(ast_t* type, ast_t* typeparam,
   ast_t* typeparams, ast_t* typeargs, ast_t* arg, question_t** questions,
   pass_opt_t* opt)
 {
@@ -2815,7 +2893,7 @@ static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
   // is a val. So try the consumed viewpoint first.
   for(int i = 0; (i < WIDER_COUNT) && (result == NULL); i++)
   {
-    ast_t* wider = viewpoints_to_wider(type, (wider_t)i, false, look, &changed,
+    ast_t* wider = viewpoints_to_wider(type, (wider_t)i, false, &changed,
       &plain, arg, opt);
 
     if(wider == NULL)
@@ -2833,7 +2911,7 @@ static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
     if((wp != NULL) &&
       is_subtype_answered(ast_type(arg), wp, questions, opt) &&
       candidate_is_valid(typeparam, wider, typeparams, typeargs, questions,
-        opt))
+        opt) && !caps_undecided(wider, arg, questions, opt))
       result = wider;
     else
       ast_free_unattached(wider);
@@ -2845,13 +2923,40 @@ static ast_t* widen_viewpoints(ast_t* type, bool look, ast_t* typeparam,
   return result;
 }
 
-// Returns `type` with its capability widened so it can be the type argument
-// for the type parameter (candidate_is_valid), or NULL if `type` already can or
-// no widening applies. The result's capability is the unique most specific one
-// for which `arg` can be passed as the result and the result can be the type
-// argument. For example, `[A: String box]` called with a `String ref` infers
-// `A = String box`, and so does `[A: String #read]` called with a
-// `(String ref | String val)`, because A needs a concrete type.
+// The most specific one of `caps` that `fits`, or -1 if there is no single one.
+// Without `with_undecided`, those that are also in `undecided` don't count.
+static int most_specific_cap(const token_id* caps, size_t count,
+  ast_t* const* fits, const bool* undecided, bool with_undecided)
+{
+  for(size_t i = 0; i < count; i++)
+  {
+    if((fits[i] == NULL) || (undecided[i] && !with_undecided))
+      continue;
+
+    bool most_specific = true;
+
+    for(size_t j = 0; most_specific && (j < count); j++)
+    {
+      most_specific = (fits[j] == NULL) || (undecided[j] && !with_undecided) ||
+        is_cap_sub_cap(caps[i], TK_NONE, caps[j], TK_NONE);
+    }
+
+    if(most_specific)
+      return (int)i;
+  }
+
+  return -1;
+}
+
+// Returns `type` widened so it can be the type argument for the type parameter
+// (candidate_is_valid), or NULL if `type` already can or nothing wider fits. If
+// `type` has viewpoints, also inside an alias, the result is `type` with only
+// those at a wider type, if that fits (widen_viewpoints). Otherwise the result
+// has one capability: the unique most specific one for which `arg` can be
+// passed as the result and the result can be the type argument. For example,
+// `[A: String box]` called with a `String ref` infers `A = String box`, and so
+// does `[A: String #read]` called with a `(String ref | String val)`, because A
+// needs a concrete type.
 static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
   ast_t* typeparams, ast_t* typeargs, ast_t* arg, question_t** questions,
   pass_opt_t* opt)
@@ -2872,8 +2977,8 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
 
   // First try each viewpoint at a wider type, which keeps the capabilities of
   // the type's other members.
-  ast_t* upper = widen_viewpoints(type, false, typeparam, typeparams, typeargs,
-    arg, questions, opt);
+  ast_t* upper = widen_viewpoints(type, typeparam, typeparams, typeargs, arg,
+    questions, opt);
 
   if(upper != NULL)
     return upper;
@@ -2882,63 +2987,48 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
   const size_t cap_count = sizeof(caps) / sizeof(caps[0]);
   ast_t* fits[sizeof(caps) / sizeof(caps[0])];
-  token_id fit_caps[sizeof(caps) / sizeof(caps[0])];
-  size_t fit_count = 0;
+  bool undecided[sizeof(caps) / sizeof(caps[0])];
 
   for(size_t i = 0; i < cap_count; i++)
   {
-    ast_t* candidate = widen_cap_to(type, caps[i], arg, opt);
+    fits[i] = widen_cap_to(type, caps[i], arg, opt);
+    undecided[i] = false;
 
-    if(candidate == NULL)
+    if(fits[i] == NULL)
       continue;
 
     // The call checks an argument against the parameter's ephemeral form,
     // so an iso^ argument fits box, but a trn local doesn't fit trn.
-    ast_t* wp = consume_type(candidate, TK_NONE, false, NULL, opt);
-    bool fit = (wp != NULL) &&
-      is_subtype_answered(arg_type, wp, questions, opt) &&
-      candidate_is_valid(typeparam, candidate, typeparams, typeargs, questions,
-        opt);
+    ast_t* wp = consume_type(fits[i], TK_NONE, false, NULL, opt);
 
-    if(wp != NULL)
-      ast_free_unattached(wp);
-
-    if(fit)
+    if((wp == NULL) || !is_subtype_answered(arg_type, wp, questions, opt) ||
+      !candidate_is_valid(typeparam, fits[i], typeparams, typeargs, questions,
+        opt))
     {
-      fits[fit_count] = candidate;
-      fit_caps[fit_count] = caps[i];
-      fit_count++;
+      ast_free_unattached(fits[i]);
+      fits[i] = NULL;
     } else {
-      ast_free_unattached(candidate);
+      undecided[i] = caps_undecided(fits[i], arg, NULL, opt);
     }
+
+    ast_free_unattached(wp);
   }
 
-  // A union can have an alias with a viewpoint next to a tuple, and no
-  // capability applies to a tuple.
-  if(fit_count == 0)
-    return widen_viewpoints(type, true, typeparam, typeparams, typeargs, arg,
-      questions, opt);
+  // If `val` fits and nothing more specific does, for example, it doesn't
+  // matter if ponyc can't tell whether `box` is possible. Each undecided one
+  // depends on the same type parameters, so they are all possible or none is.
+  int best = most_specific_cap(caps, cap_count, fits, undecided, true);
+  int decided = most_specific_cap(caps, cap_count, fits, undecided, false);
 
-  ast_t* result = NULL;
-
-  for(size_t i = 0; (i < fit_count) && (result == NULL); i++)
+  for(size_t i = 0; (best != decided) && (i < cap_count); i++)
   {
-    bool most_specific = true;
-
-    for(size_t j = 0; j < fit_count; j++)
-    {
-      if(!is_cap_sub_cap(fit_caps[i], TK_NONE, fit_caps[j], TK_NONE))
-      {
-        most_specific = false;
-        break;
-      }
-    }
-
-    if(most_specific)
-      result = fits[i];
+    if(undecided[i] && caps_undecided(fits[i], arg, questions, opt))
+      best = decided;
   }
 
-  for(size_t i = 0; i < fit_count; i++)
+  ast_t* result = (best >= 0) ? fits[best] : NULL;
+
+  for(size_t i = 0; i < cap_count; i++)
   {
     if(fits[i] != result)
       ast_free_unattached(fits[i]);
