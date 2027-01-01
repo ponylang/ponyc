@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Write a null terminator in `String.unshift` ([PR #9819](https://github.com/ponylang/ponyc/pull/9819))
 - Show type names and link labels when pony-doc has no destination ([PR #9714](https://github.com/ponylang/ponyc/pull/9714))
 - Accept each type whose values are all `Bool` ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
 - Accept a union of one primitive where a primitive is needed ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
