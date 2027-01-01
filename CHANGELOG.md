@@ -903,6 +903,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Infer a lambda's types only from types that the lambda can have ([PR #9782](https://github.com/ponylang/ponyc/pull/9782))
 - Fix `pony-lsp` using more and more memory as you work ([PR #9784](https://github.com/ponylang/ponyc/pull/9784))
 - Fix valid `\noalloc\` methods rejected when they match an object against a number ([PR #9790](https://github.com/ponylang/ponyc/pull/9790))
+- Give a number literal its type from each of the other branches ([PR #9794](https://github.com/ponylang/ponyc/pull/9794))
 
 ### Added
 
@@ -1140,6 +1141,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Use both `apply` and `values` of an interface to infer an array literal's type ([PR #9779](https://github.com/ponylang/ponyc/pull/9779))
 - Reject calls on an intersection if viewpoints leave no single type for the result ([PR #9781](https://github.com/ponylang/ponyc/pull/9781))
 - Infer a lambda's types only from types that the lambda can have ([PR #9782](https://github.com/ponylang/ponyc/pull/9782))
+- Give a number literal its type from each of the other branches ([PR #9794](https://github.com/ponylang/ponyc/pull/9794))
 
 ## [0.78.2] - 2026-11-12
 
