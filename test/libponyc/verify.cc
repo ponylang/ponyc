@@ -48247,6 +48247,118 @@ TEST_F(VerifyTest, AddressOfParentInCalledMethodThatJumpsBeforeFFICall)
   TEST_COMPILE(src);
 }
 
+// A program that runs `call` while `mid.r` is consumed. `code` has the methods
+// that `call` needs. They go in the class C.
+static std::string parent_address_while_consumed(const char* code,
+  const char* call)
+{
+  return std::string(
+    "use @f[None](...)\n"
+    "use @get_c[C]()\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class H\n"
+    "  var r: K iso = K\n"
+    "class Other\n"
+    "  var mid: H = H\n"
+    "class C\n"
+    "  var mid: H = H\n"
+    "  var unrelated: H = H\n"
+    "  let fixed: Other = Other\n"
+    "  fun get(): C => @get_c()\n"
+    "  fun ref one() =>\n"
+    "    mid.r = (Sink(consume mid.r); ") + call + "; K)\n" + code;
+}
+
+TEST_F(VerifyTest, AddressOfParentInCalledCodeRejected)
+{
+  // C can write another object to the address, and then the consumed field
+  // never gets a new value.
+  struct
+  {
+    const char* call;
+    // The method that the error names, and where the error is in `call`.
+    const char* method;
+    size_t at;
+    const char* code;
+    size_t line;
+    size_t pos;
+  } tests[] = {
+    {"m()", "m", 0, "  fun ref m() => @f(addressof mid)\n", 17, 31},
+    {"m()", "m", 0, "  fun ref m() => @f(addressof this.mid)\n", 17, 35},
+    {"m()", "m", 0, "  fun ref m() => @f(None; addressof mid)\n", 17, 37},
+    {"m()", "m", 0, "  fun ref m() => @f(addressof mid, None)\n", 17, 31},
+    {"m()", "m", 0, "  fun ref m() => @f(addressof get().mid)\n", 17, 36},
+    {"m()", "m", 0, "  fun ref m() => inner()\n"
+      "  fun ref inner() => @f(addressof mid)\n", 18, 35},
+    {"m(this)", "m", 0, "  fun m(c: C) => @f(addressof c.mid)\n", 17, 32},
+    {"m()", "m", 0,
+      "  fun ref m(x: None = @f(addressof @get_c().mid)) => None\n", 17, 44},
+    {"m[String]()", "m", 1, "  fun ref m[A]() =>\n"
+      "    iftype A <: U8 then None else @f(addressof mid) end\n", 18, 48},
+    {"try m[String]()? end", "m", 5, "  fun ref m[A]() ? =>\n"
+      "    iftype A <: U8 then error end\n"
+      "    @f(addressof mid)\n", 19, 18},
+    {"try m[String]()? end", "m", 5, "  fun ref m[A]() ? =>\n"
+      "    @f(addressof mid, iftype A <: U8 then error else None end)\n",
+      18, 18},
+    {"Init", "create", 0, "class Init\n"
+      "  let x: None = @f(addressof @get_c().mid)\n", 18, 38},
+  };
+
+  for(const auto& t : tests)
+  {
+    SCOPED_TRACE(t.code);
+    std::string src = parent_address_while_consumed(t.code, t.call);
+    std::string msg = std::string("can't call '") + t.method +
+      "' while 'mid.r' is consumed";
+    DO(check_all_errors(src.c_str(), {
+      {16, 35 + t.at, msg.c_str(),
+        {{t.line, t.pos, INFO_PASSES_PARENT("mid.r")},
+          {16, 19, "'mid.r' is consumed here"}}}}));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, AddressOfParentInBareLambdaThatCCallsRejected)
+{
+  std::string src = parent_address_while_consumed("",
+    "@f(@{(c: C) => @f(addressof c.mid)})");
+  DO(check_all_errors(src.c_str(), {
+    {16, 38, "can't pass this bare lambda to C while 'mid.r' is consumed",
+      {{16, 64, INFO_PASSES_PARENT("mid.r")},
+        {16, 19, "'mid.r' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfFieldInCalledCodeAccepted)
+{
+  struct
+  {
+    const char* call;
+    const char* code;
+  } tests[] = {
+    {"m()", "  fun ref m() => @f(addressof unrelated)\n"},
+    {"m()", "  fun ref m() => @f(addressof fixed.mid)\n"},
+    {"m()", "  fun ref m() => let x = mid; @f(x)\n"},
+    {"m[U8]()", "  fun ref m[A]() =>\n"
+      "    iftype A <: U8 then None else @f(addressof mid) end\n"},
+    {"try m[U8]()? end", "  fun ref m[A]() ? =>\n"
+      "    iftype A <: U8 then error end\n"
+      "    @f(addressof mid)\n"},
+  };
+
+  for(const auto& t : tests)
+  {
+    SCOPED_TRACE(t.code);
+    std::string src = parent_address_while_consumed(t.code, t.call);
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+  }
+}
+
 TEST_F(VerifyTest, AddressOfWithValueWhereCGetsIt)
 {
   const char* src =

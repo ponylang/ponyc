@@ -26851,8 +26851,6 @@ Make the FFI call before or after the assignment instead:
     h.r = (consume h.r; "b".clone())
 ```
 
-`ponyc` doesn't check yet whether a method that you call while the field is consumed gives C such an address.
-
 ## Report an error if `ponyc` can't tell whether an `iso` or a `trn` can use a method
 
 An `iso` can use a `ref` or a `box` method, and a `trn` can use a `ref` method, if the arguments are safe to store in it and the result is safe to take out of it. For some types `ponyc` can't tell, because the check would never end. That's the case for an interface with a method whose result is a larger version of the interface. In this program, `ponyc` can't tell whether an `Item` is a `Nested[None]`:

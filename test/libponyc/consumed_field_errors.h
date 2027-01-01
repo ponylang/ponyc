@@ -98,6 +98,8 @@
   "from the consumed field"
 #define INFO_ASSIGNS_PARENT(field) \
   "this can assign to a field that '" field "' was consumed through"
+#define INFO_PASSES_PARENT(field) \
+  "this can give C the address of a field that '" field "' was consumed through"
 #define INFO_CONSUMES_PARENT(field) \
   "this can consume a field that '" field "' was consumed through"
 #define INFO_UNKNOWN_METHOD(method) \
