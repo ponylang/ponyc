@@ -71,8 +71,10 @@ private:
 // targets that it finds for indirect calls (PONY_MD_KNOWN_TARGET). It makes all
 // other changes only in user-noinline functions, because LLVM may stop inlining
 // any other function if it grows. There it applies the rules above, and it also
-// evaluates comparisons, branches and arithmetic on constants, and loads of a
-// new object's descriptor:
+// evaluates comparisons, branches and arithmetic on constants, and loads of the
+// descriptors of new objects and constant globals. If an address can belong to
+// several objects, it evaluates a test of their descriptors if the result is
+// the same for all of them:
 // - It releases and inlines a marked call that forwards a parameter, if the
 //   reachable targets in the callee then resolve. It keeps the hold if that
 //   could add a new object that HeapToStack has to leave on the heap. It leaves

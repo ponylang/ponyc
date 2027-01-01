@@ -66,6 +66,12 @@ primitive Calls
 
   fun \noalloc\ embedded(): U64 => _by_class(Outer(3).inner, Box(30))
 
+  fun \noalloc\ either(c: Bool): U64 =>
+    _by_last_case(if c then Box(3) else Box(4) end, Box(20))
+
+  fun \noalloc\ either_type(c: Bool): U64 =>
+    _by_class(if c then Box(3) else Outer(4).inner end, Box(30))
+
   fun _by_class(k: (String box | Outer box | Box box), arg: Box box): U64 =>
     let j: Job =
       match \exhaustive\ k
@@ -83,6 +89,11 @@ actor Main
     env.out.print("new_object " + Calls.new_object().string())
     env.out.print("last_case " + Calls.last_case().string())
     env.out.print("embedded " + Calls.embedded().string())
+    let no = env.args.size() > 100
+    env.out.print("either " + Calls.either(no).string() + " " +
+      Calls.either(not no).string())
+    env.out.print("either_type " + Calls.either_type(no).string() + " " +
+      Calls.either_type(not no).string())
     // Calls every implementer, so that no call has only one possible target.
     var sum: U64 = 0
     for j in [as Job: Job1; Job2; Job3; Job4; Job5].values() do

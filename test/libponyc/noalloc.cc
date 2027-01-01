@@ -10747,7 +10747,9 @@ static std::string block_chain(int count)
 
 TEST_F(NoAllocIRTest, FoldTagTestsFindsTarget)
 {
-  // The merge point of a tag test can be the operand of the next one.
+  // The merge point of a tag test can be the operand of the next one. The
+  // second test can't fold while %b, which might be a tagged number, is an
+  // input of %o. Folding the first test removes that input.
   const char* body =
     "define void @caller(ptr %b) {\n"
     "entry:\n"
@@ -10756,7 +10758,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsFindsTarget)
     "number:\n"
     "  br label %object\n"
     "object:\n"
-    "  %o = phi ptr [ @two_inst, %number ], [ @one_inst, %entry ]\n"
+    "  %o = phi ptr [ %b, %number ], [ @one_inst, %entry ]\n"
     "  %c2 = icmp slt ptr %o, null\n"
     "  %t = select i1 %c2, ptr @two_inst, ptr %o\n";
   parse((std::string(KNOWN_RECEIVER_IR) + body + call_method("t", "") +
@@ -10943,6 +10945,886 @@ TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherLoads)
   }
 }
 
+// A module with @f, for the tests of objects that reach a comparison through a
+// phi, a select or a freeze. Nothing is known about the arguments %p and %c.
+static std::string joined_objects_ir(const std::string& body)
+{
+  return "target datalayout = \"p:64:64\"\n"
+    "@desc = external constant ptr, !pony.descriptor !0\n"
+    "@other_desc = external constant ptr, !pony.descriptor !0\n"
+    "@number_desc = external constant ptr, !pony.descriptor !0\n"
+    // Two types with a field count and two words of bits for traits. Only the
+    // second type has bit 2 of the second word.
+    "@first_bits = constant [2 x i64] [i64 -1, i64 2]\n"
+    "@second_bits = constant [2 x i64] [i64 -1, i64 6]\n"
+    "@first_type = constant { i32, ptr } { i32 3, ptr @first_bits }, "
+      "!pony.descriptor !0\n"
+    "@second_type = constant { i32, ptr } { i32 3, ptr @second_bits }, "
+      "!pony.descriptor !0\n"
+    "@string = constant ptr @desc\n"
+    "@variable = global ptr @desc\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare i1 @more(ptr)\n"
+    "define i1 @f(ptr %p, i1 %c) {\n"
+    "entry:\n" + body +
+    "}\n"
+    "!0 = !{}\n";
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsOfJoinedObjects)
+{
+  struct
+  {
+    const char* name;
+    const char* body;
+    bool result;
+  } cases[] = {
+    {"objects of both branches",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n",
+      false},
+    {"embedded object in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %ye = getelementptr inbounds i8, ptr %y, i64 16\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %ye, %b ]\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n",
+      false},
+    {"global in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %b\n"
+      "b:\n"
+      "  %o = phi ptr [ %x, %a ], [ @string, %entry ]\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n",
+      false},
+    {"select",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n",
+      false},
+    {"freeze",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  %o = freeze ptr %x\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n",
+      false},
+    {"object of a loop",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %loop\n"
+      "loop:\n"
+      "  %o = phi ptr [ %x, %entry ], [ %n, %loop ]\n"
+      "  %again = call i1 @more(ptr %o)\n"
+      "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %n\n"
+      "  br i1 %again, label %loop, label %done\n"
+      "done:\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n",
+      false},
+    {"phi that is its own input",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %loop\n"
+      "loop:\n"
+      "  %o = phi ptr [ %x, %entry ], [ %o, %loop ]\n"
+      "  %again = call i1 @more(ptr %o)\n"
+      "  br i1 %again, label %loop, label %done\n"
+      "done:\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n",
+      false},
+    {"same type from both branches",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n",
+      true},
+    {"same type at different offsets",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %y\n"
+      "  %ye = getelementptr inbounds i8, ptr %y, i64 16\n"
+      "  store volatile ptr @desc, ptr %ye\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %ye, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n",
+      true},
+    {"embedded object of either object",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %x\n"
+      "  %xe = getelementptr inbounds i8, ptr %x, i64 16\n"
+      "  store volatile ptr @desc, ptr %xe\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %y\n"
+      "  %ye = getelementptr inbounds i8, ptr %y, i64 16\n"
+      "  store volatile ptr @desc, ptr %ye\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %outer = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %o = getelementptr inbounds i8, ptr %outer, i64 16\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n",
+      true},
+    {"phi of a phi",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  %c2 = call i1 @more(ptr null)\n"
+      "  br i1 %c2, label %again, label %inner\n"
+      "again:\n"
+      "  %z = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %z\n"
+      "  br label %inner\n"
+      "inner:\n"
+      "  %i = phi ptr [ %x, %a ], [ %z, %again ]\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %i, %inner ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n",
+      true},
+    {"trait of neither type",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %t = load ptr, ptr %f\n"
+      "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
+      "  %w = load i64, ptr %g\n"
+      "  %m = and i64 %w, 8\n"
+      "  %r = icmp ne i64 %m, 0\n"
+      "  ret i1 %r\n",
+      false},
+    {"trait of both types",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %t = load ptr, ptr %f\n"
+      "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
+      "  %w = load i64, ptr %g\n"
+      "  %m = and i64 %w, 2\n"
+      "  %r = icmp ne i64 %m, 0\n"
+      "  ret i1 %r\n",
+      true},
+    {"trait that uses the lowest bit",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %t = load ptr, ptr %f\n"
+      "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
+      "  %w = load i64, ptr %g\n"
+      "  %r = trunc i64 %w to i1\n"
+      "  ret i1 %r\n",
+      false},
+    {"field count of both types",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %n = load i32, ptr %d\n"
+      "  %r = icmp eq i32 %n, 3\n"
+      "  ret i1 %r\n",
+      true},
+    {"number in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %b\n"
+      "b:\n"
+      "  %o = phi ptr [ %x, %a ], [ inttoptr (i64 -9223372036854775804 to ptr), %entry ]\n"
+      "  %t = icmp slt ptr %o, null\n"
+      "  br i1 %t, label %number, label %object\n"
+      "number:\n"
+      "  ret i1 false\n"
+      "object:\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @number_desc\n"
+      "  ret i1 %r\n",
+      false},
+    {"argument on an edge that InstCombine finds dead",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  %t = icmp slt ptr %x, null\n"
+      "  %z = zext i1 %t to i64\n"
+      "  %n = icmp eq i64 %z, 0\n"
+      "  br i1 %n, label %object, label %join\n"
+      "object:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %y, %object ], [ %p, %entry ]\n"
+      "  %more = call i1 @more(ptr %o)\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n",
+      true},
+    {"phi at two offsets",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  %xe = getelementptr inbounds i8, ptr %x, i64 16\n"
+      "  store volatile ptr @other_desc, ptr %xe\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  %ye = getelementptr inbounds i8, ptr %y, i64 16\n"
+      "  store volatile ptr @other_desc, ptr %ye\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %i = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %e = getelementptr inbounds i8, ptr %i, i64 16\n"
+      "  %c2 = call i1 @more(ptr %e)\n"
+      "  br i1 %c2, label %k, label %l\n"
+      "k:\n"
+      "  br label %l\n"
+      "l:\n"
+      "  %o = phi ptr [ %i, %join ], [ %e, %k ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @number_desc\n"
+      "  ret i1 %r\n",
+      false},
+    {"same type of a select",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n",
+      true},
+    {"same type in a loop",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %loop\n"
+      "loop:\n"
+      "  %o = phi ptr [ %x, %entry ], [ %n, %loop ]\n"
+      "  %again = call i1 @more(ptr %o)\n"
+      "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %n\n"
+      "  br i1 %again, label %loop, label %done\n"
+      "done:\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n",
+      true},
+    {"string and object",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %b\n"
+      "b:\n"
+      "  %o = phi ptr [ %x, %a ], [ @string, %entry ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n",
+      true},
+    {"neither type",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @number_desc\n"
+      "  ret i1 %r\n",
+      false},
+    {"not equal to either type",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp ne ptr %d, @number_desc\n"
+      "  ret i1 %r\n",
+      true}
+  };
+
+  for(const auto& [name, body, result] : cases)
+  {
+    parse(joined_objects_ir(body).c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << name;
+    auto* ret = llvm::cast<llvm::ReturnInst>(
+      module->getFunction("f")->back().getTerminator());
+    EXPECT_EQ(llvm::ConstantInt::getBool(module->getContext(), result),
+      ret->getReturnValue()) << name;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherJoins)
+{
+  const std::pair<const char*, const char*> cases[] = {
+    {"argument in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  br label %join\n"
+      "b:\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %p, %b ]\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n"},
+    {"loaded pointer in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %l = load ptr, ptr %p\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %l, %b ]\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n"},
+    {"argument as the true value of a select",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  %o = select i1 %c, ptr %p, ptr %x\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n"},
+    {"argument as the false value of a select",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  %o = select i1 %c, ptr %x, ptr %p\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n"},
+    {"trait of one of two types",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %t = load ptr, ptr %f\n"
+      "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
+      "  %w = load i64, ptr %g\n"
+      "  %m = and i64 %w, 4\n"
+      "  %r = icmp ne i64 %m, 0\n"
+      "  ret i1 %r\n"},
+    {"tag of a number in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %b\n"
+      "b:\n"
+      "  %o = phi ptr [ %x, %a ], [ inttoptr (i64 -9223372036854775804 to ptr), %entry ]\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n"},
+    {"comparison with an unknown type",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %p, %d\n"
+      "  ret i1 %r\n"},
+    {"comparison of a type with an unknown one",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, %p\n"
+      "  ret i1 %r\n"},
+    {"floating-point arithmetic on the traits",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %t = load ptr, ptr %f\n"
+      "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
+      "  %w = load i64, ptr %g\n"
+      "  %h = uitofp i64 %w to double\n"
+      "  %i = fptoui double %h to i64\n"
+      "  %r = icmp eq i64 %i, 99\n"
+      "  ret i1 %r\n"},
+    {"trait of an unknown type",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %t = load ptr, ptr %f\n"
+      "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
+      "  %w = load i64, ptr %g\n"
+      "  %m = and i64 %w, 8\n"
+      "  %r = icmp ne i64 %m, 0\n"
+      "  ret i1 %r\n"},
+    {"volatile load of the traits",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %t = load ptr, ptr %f\n"
+      "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
+      "  %w = load volatile i64, ptr %g\n"
+      "  %m = and i64 %w, 8\n"
+      "  %r = icmp ne i64 %m, 0\n"
+      "  ret i1 %r\n"},
+    {"integer that is not a tagged number",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %b\n"
+      "b:\n"
+      "  %o = phi ptr [ %x, %a ], [ inttoptr (i64 4096 to ptr), %entry ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @number_desc\n"
+      "  ret i1 %r\n"},
+    {"offset that can leave the object",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %ye = getelementptr i8, ptr %y, i64 16\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %ye, %b ]\n"
+      "  %r = icmp slt ptr %o, null\n"
+      "  ret i1 %r\n"},
+    {"one of two types",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"},
+    {"other of two types",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @other_desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp ne ptr %d, @other_desc\n"
+      "  ret i1 %r\n"},
+    {"type of an argument in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %p, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @number_desc\n"
+      "  ret i1 %r\n"},
+    {"no type in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"},
+    {"type of a field in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  %ye = getelementptr inbounds i8, ptr %y, i64 16\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %ye, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"},
+    {"type stored on one path to the phi",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %c2 = call i1 @more(ptr null)\n"
+      "  br i1 %c2, label %typed, label %join\n"
+      "typed:\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ], [ %y, %typed ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"},
+    {"type stored after the phi",
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %b\n"
+      "b:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %entry ]\n"
+      "  %early = load ptr, ptr %o\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  %r = icmp eq ptr %early, @desc\n"
+      "  ret i1 %r\n"},
+    {"type stored only for the object of the last round",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %loop\n"
+      "loop:\n"
+      "  %o = phi ptr [ %x, %entry ], [ %n, %next ]\n"
+      "  %n = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %again = call i1 @more(ptr %o)\n"
+      "  br i1 %again, label %next, label %done\n"
+      "next:\n"
+      "  call i1 @more(ptr %n)\n"
+      "  br label %loop\n"
+      "done:\n"
+      "  store volatile ptr @desc, ptr %n\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"},
+    {"atomic load",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load atomic ptr, ptr %o acquire, align 8\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"},
+    {"offset that changes in a loop",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %loop\n"
+      "loop:\n"
+      "  %o = phi ptr [ %x, %entry ], [ %n, %loop ]\n"
+      "  %again = call i1 @more(ptr %o)\n"
+      "  %n = getelementptr inbounds i8, ptr %o, i64 8\n"
+      "  br i1 %again, label %loop, label %done\n"
+      "done:\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"},
+    {"variable global in one branch",
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %x\n"
+      "  br label %b\n"
+      "b:\n"
+      "  %o = phi ptr [ %x, %a ], [ @variable, %entry ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"}
+  };
+
+  for(const auto& [name, body] : cases)
+  {
+    parse(joined_objects_ir(body).c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    bool has_comparison = false;
+
+    for(llvm::Instruction& inst : llvm::instructions(module->getFunction("f")))
+      has_comparison |= llvm::isa<llvm::ICmpInst>(inst);
+
+    EXPECT_TRUE(has_comparison) << name;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsLimitsInputs)
+{
+  // A chain of freezes or selects. Each freeze has one input, each select two.
+  const std::tuple<const char*, int, bool> chains[] = {
+    {"freeze ptr %j", 256, true},
+    {"freeze ptr %j", 257, false},
+    {"select i1 %c, ptr %j0, ptr %j", 128, true},
+    {"select i1 %c, ptr %j0, ptr %j", 129, false},
+  };
+
+  for(const auto& [link, length, folds] : chains)
+  {
+    for(const char* result : {"  %r = icmp slt ptr %j, null\n",
+      "  %d = load ptr, ptr %j\n  %r = icmp eq ptr %d, @desc\n"})
+    {
+      std::string body =
+        "  %j0 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+        "  store volatile ptr @desc, ptr %j0\n";
+
+      for(int i = 1; i <= length; i++)
+        body += "  %j" + ((i == length) ? "" : std::to_string(i)) + " = " +
+          link + std::to_string(i - 1) + "\n";
+
+      parse(joined_objects_ir(body + result + "  ret i1 %r\n").c_str());
+      run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+      auto* ret = llvm::cast<llvm::ReturnInst>(
+        module->getFunction("f")->back().getTerminator());
+      EXPECT_EQ(folds, llvm::isa<llvm::Constant>(ret->getReturnValue()))
+        << length << " " << link << result;
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsLimitsDescriptorSteps)
+{
+  // The comparison, two loads, two address computations and this many xors.
+  for(int xors : {3, 4})
+  {
+    std::string body =
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+      "  %t = load ptr, ptr %f\n"
+      "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
+      "  %w0 = load i64, ptr %g\n";
+
+    for(int i = 1; i <= xors; i++)
+      body += "  %w" + std::to_string(i) + " = xor i64 %w" +
+        std::to_string(i - 1) + ", 1\n";
+
+    body += "  %r = icmp eq i64 %w" + std::to_string(xors) + ", 99\n"
+      "  ret i1 %r\n";
+    parse(joined_objects_ir(body).c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    auto* ret = llvm::cast<llvm::ReturnInst>(
+      module->getFunction("f")->back().getTerminator());
+    EXPECT_EQ(xors == 3, llvm::isa<llvm::Constant>(ret->getReturnValue()))
+      << xors;
+  }
+}
+
+// A call of a method of an object from either branch. Both have the same type.
+static std::string call_joined_object(const std::string& attrs,
+  const std::string& call_attrs)
+{
+  return std::string(KNOWN_RECEIVER_IR) +
+    "@new_desc = available_externally constant %Desc "
+      "{ ptr null, ptr @one_target }, !pony.descriptor !99\n"
+    "define internal void @caller(i1 %p) " + attrs + " {\n"
+    "entry:\n"
+    "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @new_desc, ptr %b\n"
+    "  br i1 %p, label %a, label %join\n"
+    "a:\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @new_desc, ptr %b2\n"
+    "  br label %join\n"
+    "join:\n"
+    "  %o = phi ptr [ %b2, %a ], [ %b, %entry ]\n" +
+    call_method("o", call_attrs) +
+    "  ret void\n"
+    "}\n"
+    "!99 = !{}\n";
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsFindsTargetOfJoinedObjects)
+{
+  parse(call_joined_object("", "").c_str());
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("caller", "one_target"));
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsTargetOfJoinedObjects)
+{
+  parse(call_joined_object("#1", "\"pony.noalloc\"").c_str());
+  run_second_stage();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("caller", "one_target"));
+}
+
 TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsPointerComparisons)
 {
   // The address of a global or a new object has a clear sign bit, and the
@@ -10952,6 +11834,9 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsPointerComparisons)
     {"slt ptr %b, null", "one_target"},
     {"slt ptr %a, null", "one_target"},
     {"slt ptr %l, null", nullptr},
+    {"slt ptr %either, null", "one_target"},
+    {"slt ptr %unknown, null", nullptr},
+    {"slt ptr %numbered, null", nullptr},
     {"eq ptr @one_inst, null", "one_target"},
     {"ne ptr @one_inst, null", "two_target"},
     {"ult ptr @one_inst, inttoptr (i64 4096 to ptr)", nullptr},
@@ -10969,6 +11854,11 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsPointerComparisons)
       "  %a = alloca ptr, align 8\n"
       "  %l = load ptr, ptr @other, align 8\n"
       "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %p = load i1, ptr @other, align 1\n"
+      "  %either = select i1 %p, ptr %a, ptr %b\n"
+      "  %unknown = select i1 %p, ptr %a, ptr %l\n"
+      "  %numbered = select i1 %p, ptr %a, "
+        "ptr inttoptr (i64 -9223372036854775804 to ptr)\n"
       "  %c = icmp " + comparison + "\n"
       "  %r = select i1 %c, ptr @two_inst, ptr @one_inst\n" +
       call_method("r", "\"pony.noalloc\"") +
@@ -11488,6 +12378,57 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsNewObjectsDescriptor)
     EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << stored;
     EXPECT_EQ(stored, has_call("caller", "one_target"));
     EXPECT_FALSE(has_call("caller", "two_target")) << stored;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsJoinedObjectsDescriptors)
+{
+  // The pass finds the target if the test has the same result for both
+  // objects.
+  const std::tuple<const char*, const char*, const char*> cases[] = {
+    // The descriptor of the second object, the test and the target.
+    {"@desc", "icmp eq ptr %desc, @desc", "one_target"},
+    {"@other_desc", "icmp eq ptr %desc, @number_desc", "two_target"},
+    {"@other_desc", "icmp eq ptr %desc, @desc", nullptr},
+    // The bits are 2 and 6.
+    {"@other_desc", "trunc i64 %bits to i1", "two_target"},
+    {"@other_desc", "icmp eq i64 %bit, 2", "one_target"},
+    {"@other_desc", "icmp ugt i64 %bits, 4", nullptr},
+  };
+
+  for(const auto& [second, test, target] : cases)
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@desc = constant i64 2, !pony.descriptor !99\n"
+      "@other_desc = constant i64 6, !pony.descriptor !99\n"
+      "@number_desc = external constant ptr, !pony.descriptor !99\n"
+      "define internal void @caller(i1 %p) #1 {\n"
+      "entry:\n"
+      "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %b\n"
+      "  br i1 %p, label %a, label %match\n"
+      "a:\n"
+      "  %b2 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr " + second + ", ptr %b2\n"
+      "  br label %match\n"
+      "match:\n"
+      "  %o = phi ptr [ %b2, %a ], [ %b, %entry ]\n"
+      "  %desc = load ptr, ptr %o\n"
+      "  %bits = load i64, ptr %desc\n"
+      "  %bit = and i64 %bits, 2\n"
+      "  %c = " + test + "\n"
+      "  %r = select i1 %c, ptr @one_inst, ptr @two_inst\n" +
+      call_method("r", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "!99 = !{}\n";
+    parse(ir.c_str());
+    run_second_stage();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+    for(const char* name : {"one_target", "two_target"})
+      EXPECT_EQ((target != nullptr) && (std::string(name) == target),
+        has_call("caller", name)) << second << " " << test << " " << name;
   }
 }
 
