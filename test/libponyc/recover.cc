@@ -15059,10 +15059,10 @@ TEST_F(RecoverTest, ValueWithNoTypeArgumentsFitsAnyTarget)
     "  new ref create() => None\n"
     "trait I1[U: (Key val & Boxed val)]\n"
     "  fun get(): U->Any ref\n"
-    "trait I2\n"
-    "  fun get(): Foo val\n"
+    "trait I2[U: (Key val & Boxed val)]\n"
+    "  fun get(): U->Foo ref\n"
     "primitive P\n"
-    "  fun bad[U: (Key val & Boxed val)](r: (I1[U] & I2)) =>\n"
+    "  fun bad[U: (Key val & Boxed val)](r: (I1[U] & I2[U])) =>\n"
     "    var x = r.get()\n"
     "    x = Foo\n",
 

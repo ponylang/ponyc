@@ -4908,3 +4908,283 @@ TEST_F(JoinedSignatureTest, PositionWithoutAValueEndsATuple)
   DO(check_types(decls, {"(M0 & M1 & M2)", "(M2 & M0 & M1)"},
     "let r: String = x.f()", NULL));
 }
+
+// Programs in which each of `types` is the type of a result, of a part of a
+// parameter or of a part of the parameter of an eq method. `use` is "ret",
+// "par" or "eq". With "array", it's the type of a whole parameter, and the
+// argument is an array literal. For a result, `gives` is a type that it has.
+// There is one program for each order of the types.
+static std::vector<std::string> each_order_below_views(const std::string& use,
+  const std::vector<std::string>& types, const std::string& gives,
+  const std::string& condition)
+{
+  std::string src = std::string(prelude) + combination_types +
+    "class Boxed\n"
+    "class Key\n"
+    "type AV[O: Any #read, X: Any #any] is O->X\n"
+    "interface HasStr\n  fun item(): String val\n"
+    "interface HasValues\n  fun values(): Iterator[U8]^\n"
+    "class Wrap[X: Any val]\n"
+    "  let _x: X\n"
+    "  new create(x: X) => _x = x\n"
+    "  fun item(): X => _x\n"
+    "class K is (I1 & I2 & I3)\n"
+    "  fun i1() => None\n  fun i2() => None\n  fun i3() => None\n"
+    "interface Tx1[Z: Any val]\n  fun nx(): Tx1[Array[Z] val] ?\n"
+    "interface Tx2[Z: Any val]\n  fun nx(): Tx2[Array[Z] val] ?\n"
+    "class Bx\n  fun nx(): Tx2[Array[U8] val] ? => error\n"
+    "primitive Get\n  fun apply[X: Any #any](): X ? => error\n";
+  std::string method = "  fun f(p: (U8 | X))\n";
+  std::string body = "x.f(1)";
+  std::vector<size_t> order;
+
+  if(use == "ret")
+  {
+    method = "  fun f(): X\n";
+    body = gives.empty() ? "x.f()" : ("let r: " + gives + " = x.f()");
+  } else if(use == "array") {
+    method = "  fun f(p: X)\n";
+    body = "x.f([1])";
+  } else if(use == "eq") {
+    method = "  fun eq(that: (U8 | X)): Bool\n";
+    body = "match U8(1) | x => None end";
+  }
+
+  for(size_t i = 0; i < types.size(); i++)
+  {
+    std::string n = std::to_string(i);
+    src += "interface val M" + n + "[X: Any #any]\n" + method + "  fun m" + n +
+      "()\n";
+    order.push_back(i);
+  }
+
+  std::vector<std::string> programs;
+
+  do
+  {
+    std::string type;
+
+    for(size_t i : order)
+      type += (type.empty() ? "M" : ((use == "ret") ? " & M" : " | M")) +
+        std::to_string(i) + "[" + types[i] + "] val";
+
+    programs.push_back(src + "primitive Q\n"
+      "  fun q[T: Boxed #read, U: T, V: Boxed #read, S: Boxed #any,\n"
+      "    Y: Any val, N: (Key val & Boxed val), E: (Bx val & Tx1[U8] val),\n"
+      "    Z: K #read]() =>\n"
+      "    iftype " + condition + " then\n"
+      "      try\n"
+      "        let x = Get[(" + type + ")]()?\n"
+      "        " + body + "\n"
+      "      end\n"
+      "    end\n");
+  } while(std::next_permutation(order.begin(), order.end()));
+
+  return programs;
+}
+
+// A viewpoint can give a type several capabilities. What the types are together
+// depends on all cases of the viewpoints.
+TEST_F(JoinedSignatureTest, CapabilitiesForEachCaseOfTheViewpoints)
+{
+  static const char* const any = "Y <: Any val";
+  static const char* const no = "that can't be combined into one type";
+  static const char* const unknown = ", but ponyc can't tell whether those "
+    "types can be combined into one type";
+
+  static const struct
+  {
+    std::vector<std::string> types;
+    const char* gives;
+    const char* ret;
+    const char* par;
+    const char* eq;
+    const char* condition;
+  } cases[] =
+  {
+    // It's a val in each case.
+    {{"T->I1 box", "I2 val"}, "(I1 val & I2 val)", NULL, NULL, NULL, any},
+
+    // It's a val in each case, but no type is always a val.
+    {{"val->S->I1 iso", "val->S->I2 box"}, "(I1 val & I2 val)", NULL, NULL,
+      NULL, "S <: (Boxed iso | Boxed box)"},
+
+    // It always has the capability of the first type.
+    {{"T->I1 ref", "I2 box"}, "(T->I1 ref & T->I2 ref)", NULL, NULL, NULL,
+      any},
+    {{"T->I1 ref", "I2 box", "I3 tag"},
+      "(T->I1 ref & T->I2 ref & T->I3 ref)", NULL, NULL, NULL, any},
+    {{"AV[T, I1 iso]!", "I2 tag"}, "(AV[T, I1 iso]! & AV[T, I2 iso]!)", NULL,
+      NULL, NULL, any},
+    {{"AV[T, I1 iso]!", "AV[T, I2 iso]"}, "AV[T, I2 iso]!", NULL, NULL, NULL,
+      any},
+    {{"S^->(I1 ref, String ref)", "(I2 box, String box)"},
+      "S^->(I1 ref, String ref)", NULL, NULL, NULL,
+      "S <: (Boxed iso | Boxed ref)"},
+    {{"this->I1 ref", "I2 box"}, "(this->I1 ref & this->I2 ref)", NULL, NULL,
+      NULL, any},
+    {{"T->I1 ref", "K box"}, "T->K ref", NULL, NULL, NULL, any},
+
+    // A T and a U always have the same capability. An interface can keep its
+    // own viewpoint, but nothing says which one a class has. For eq methods,
+    // equivalent types count as one.
+    {{"T->I1 ref", "U->I2 ref"}, "(T->I1 ref & U->I2 ref)", NULL, NULL, NULL,
+      any},
+    {{"T->K ref", "U->K ref"}, "", no, no, NULL, any},
+
+    // An interface can't keep its own viewpoint next to an I2 box. That's so
+    // for equivalent ones too, in each order.
+    {{"T->I1 ref", "U->I2 ref", "I3 box"}, "", no, no, no, any},
+    {{"T->I1 ref", "U->I1 ref", "I2 box"}, "", no, no, NULL, any},
+
+    // No value has both, in any case.
+    {{"T->I1 ref", "I2 iso"}, "", no, NULL, NULL, any},
+    {{"this->I1 ref", "I2 iso"}, "", no, NULL, NULL, any},
+    {{"T->V->I1 ref", "I2 iso"}, "", no, NULL, NULL, any},
+    {{"Z", "I1 iso"}, "", no, NULL, NULL, any},
+
+    // No value has both in some cases.
+    {{"T->I1 ref", "I2 val"}, "", no, no, no, any},
+    {{"T->I1 ref", "V->I2 ref"}, "", no, no, no, any},
+
+    // In a method of a primitive, `this` can still be a ref here.
+    {{"this->I1 ref", "I2 val"}, "", no, no, no, any},
+
+    // A Wrap[Y] is only a HasStr if Y is a String.
+    {{"Wrap[Y] val", "HasStr box"}, "", no, no, no, any},
+
+    // There is no such T or N, so there is no case to check. Only types with
+    // the same viewpoints and the same written capability are fine.
+    {{"T->I1 ref", "I2 iso"}, "", no, no, no, "T <: Boxed iso"},
+    {{"N->I1 ref", "I2 iso"}, "", no, no, no, any},
+    {{"N->I1 ref", "I2 box"}, "", no, no, no, any},
+    {{"N->I1 ref", "N->I2 ref"}, "(N->I1 ref & N->I2 ref)", NULL, NULL, NULL,
+      any},
+
+    // ponyc can't tell whether there is an E.
+    {{"E->I1 ref", "I2 box"}, "", unknown, unknown, unknown, any},
+    {{"E->I1 ref", "E->I2 ref"}, "(E->I1 ref & E->I2 ref)", NULL, NULL, NULL,
+      any}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const std::string& src : each_order_below_views("ret", c.types, c.gives,
+      c.condition))
+      DO(check(src, c.ret));
+
+    for(const std::string& src : each_order_below_views("par", c.types, "",
+      c.condition))
+      DO(check(src, c.par));
+
+    for(const std::string& src : each_order_below_views("eq", c.types, "",
+      c.condition))
+      DO(check(src, c.eq));
+  }
+}
+
+// An argument that takes its type from the parameter needs one for all members.
+// Two equivalent types with different viewpoints can't both go with a third
+// one, whichever comes last.
+TEST_F(JoinedSignatureTest, WholeParametersBelowViewpoints)
+{
+  static const struct
+  {
+    std::vector<std::string> types;
+    const char* error;
+  } cases[] =
+  {
+    {{"T->Seq[U8] ref", "U->Seq[U8] ref"}, NULL},
+    {{"T->Array[U8] ref", "Seq[U8] box"}, NULL},
+
+    // An Array has a method `values`, and a Seq doesn't.
+    {{"T->Seq[U8] ref", "U->Seq[U8] ref", "HasValues box"},
+      "that can't be combined into one type"},
+    {{"T->Array[U8] ref", "U->Array[U8] ref"},
+      "that can't be combined into one type"},
+    {{"T->Seq[U8] ref", "V->Seq[U8] ref"},
+      "that can't be combined into one type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const std::string& src : each_order_below_views("array", c.types, "",
+      "Y <: Any val"))
+      DO(check(src, c.error));
+  }
+}
+
+// Each origin multiplies the cases by three. There is a limit, so this doesn't
+// take long. Types with the same viewpoints don't need the cases.
+TEST_F(JoinedSignatureTest, LimitOnCasesOfTheViewpoints)
+{
+  for(int count : {6, 7, 12})
+  {
+    std::string params;
+    std::string views;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string name = "O" + std::to_string(i);
+      params += (i == 0 ? "" : ", ") + name + ": Boxed #read";
+      views += name + "->";
+    }
+
+    std::string first = "M0[" + views + "I1 ref]";
+    std::string second = "M1[" + views + "I2 ref]";
+
+    for(const std::string& type : {first + " & M1[I2 box]",
+      "M1[I2 box] & " + first, first + " & " + second, second + " & " + first})
+    {
+      bool same = type.find("box") == std::string::npos;
+
+      // Later checks of these two take very long.
+      if(same && (count == 12))
+        continue;
+
+      DO(check(std::string(prelude) + combination_types + "class Boxed\n"
+        "interface M0[X: Any #any]\n  fun f(): X\n  fun m0()\n"
+        "interface M1[X: Any #any]\n  fun f(): X\n  fun m1()\n"
+        "primitive Q\n"
+        "  fun q[" + params + "](x: (" + type + ")) =>\n    x.f()\n",
+        (same || (count == 6)) ? NULL : too_many_types));
+    }
+  }
+}
+
+// Four origins with three capabilities and three with two always give 648
+// cases. So the order of the types doesn't decide whether that's too many.
+TEST_F(JoinedSignatureTest, LimitOnCasesDoesNotDependOnOrder)
+{
+  for(std::string src : each_order_below_views("ret",
+    {"T->V->O3->O4->I1 box", "B1->B2->B3->I2 box", "I3 val"}, "",
+    "(B1, B2, B3) <: ((Boxed val | Boxed box), (Boxed val | Boxed box), "
+    "(Boxed val | Boxed box))"))
+  {
+    src = with(src, "Z: K #read]", "Z: K #read,\n"
+      "    O3: Boxed #read, O4: Boxed #read, B1: Boxed #read,\n"
+      "    B2: Boxed #read, B3: Boxed #read]");
+    DO(check(src, NULL));
+  }
+}
+
+// The advice for a type parameter with an intersection as its constraint is the
+// same as for the intersection.
+TEST_F(JoinedSignatureTest, AdviceForAReceiverThatIsATypeParameter)
+{
+  const char* src =
+    "class Boxed\n"
+    "class C\n"
+    "interface A[T: Boxed #read]\n  fun f(): T->C ref\n  fun a()\n"
+    "interface B[U: Boxed #read]\n  fun f(): U->C ref\n  fun b()\n"
+    "primitive Q\n"
+    "  fun q[T: Boxed #read, U: T, X: (A[T] val & B[U] val)](x: X) =>\n"
+    "    x.f()\n";
+
+  const char* errs[] = {"the 'f' methods return types that can't be combined "
+    "into one type", NULL};
+  const char* frame[] = {"this returns", "this returns",
+    "give the receiver one of the types first", NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}

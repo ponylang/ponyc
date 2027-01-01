@@ -513,7 +513,9 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
       "types%s", name, type_name, name, why_not_combined(result));
     add_joined_info(opt, &frame, method, NULL);
 
-    if(ast_id(type) == TK_ISECTTYPE)
+    // A receiver can also be a type parameter with an intersection as its
+    // constraint.
+    if(deferred_reify_joins_isect(method) && (ast_id(type) != TK_UNIONTYPE))
       ast_error_frame(&frame, id, "give the receiver one of the types first");
     else
       ast_error_frame(&frame, id, "match on the receiver first");
