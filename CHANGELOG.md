@@ -896,6 +896,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false errors for lambda types that need an `iftype` ([PR #9747](https://github.com/ponylang/ponyc/pull/9747))
 - Fix valid `\noalloc\` methods rejected when they match on a new object ([PR #9748](https://github.com/ponylang/ponyc/pull/9748))
 - Check the type arguments of an alias in a provides list ([PR #9761](https://github.com/ponylang/ponyc/pull/9761))
+- Fix valid type arguments rejected for a constraint that only one type can meet ([PR #9767](https://github.com/ponylang/ponyc/pull/9767))
 
 ### Added
 
