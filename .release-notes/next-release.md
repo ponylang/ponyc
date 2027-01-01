@@ -26434,3 +26434,9 @@ Checking whether a lambda can have a type can take `ponyc` too many steps, for e
 
 You can now use `_` for a parameter with a written type in every lambda. Before, `{(_: U8): U8 => 1}` was an error if the lambda wasn't assigned to a function type.
 
+## Fix `pony-lsp` using more and more memory as you work
+
+`pony-lsp` compiles your program again and again while you work, and its memory use went up with almost every compile. Programs with many lambdas or object literals that use variables from outside them were the worst.
+
+Now memory use levels off after the first compiles. Any other program that compiles Pony code repeatedly with the `pony_compiler` library gets the same fix.
+
