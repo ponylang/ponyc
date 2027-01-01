@@ -900,6 +900,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix memory that `pony-lsp` lost each time it compiled ([PR #9768](https://github.com/ponylang/ponyc/pull/9768))
 - Fix valid matches on tuples with many union elements being rejected ([PR #9772](https://github.com/ponylang/ponyc/pull/9772))
 - Use both `apply` and `values` of an interface to infer an array literal's type ([PR #9779](https://github.com/ponylang/ponyc/pull/9779))
+- Infer a lambda's types only from types that the lambda can have ([PR #9782](https://github.com/ponylang/ponyc/pull/9782))
 
 ### Added
 
@@ -1136,6 +1137,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Require custom pony-doc backends to implement `capabilities` ([PR #9703](https://github.com/ponylang/ponyc/pull/9703))
 - Use both `apply` and `values` of an interface to infer an array literal's type ([PR #9779](https://github.com/ponylang/ponyc/pull/9779))
 - Reject calls on an intersection if viewpoints leave no single type for the result ([PR #9781](https://github.com/ponylang/ponyc/pull/9781))
+- Infer a lambda's types only from types that the lambda can have ([PR #9782](https://github.com/ponylang/ponyc/pull/9782))
 
 ## [0.78.2] - 2026-11-12
 
