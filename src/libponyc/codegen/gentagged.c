@@ -327,3 +327,73 @@ LLVMValueRef gentagged_fetch_desc_or_heap_all(compile_t* c,
   LLVMAddIncoming(phi, descs, blocks, 2);
   return phi;
 }
+
+LLVMValueRef gentagged_ptr_to_fields(compile_t* c, LLVMValueRef object,
+  LLVMValueRef desc)
+{
+  if(!gentagged_has_any_taggable(c))
+    return gendesc_ptr_to_fields(c, object, desc);
+
+  LLVMValueRef is_tagged = gentagged_is_tagged(c, object);
+
+  LLVMBasicBlockRef tagged_block = codegen_block(c, "ptf_tagged");
+  LLVMBasicBlockRef heap_block = codegen_block(c, "ptf_heap");
+  LLVMBasicBlockRef merge_block = codegen_block(c, "ptf_merge");
+  LLVMBuildCondBr(c->builder, is_tagged, tagged_block, heap_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, tagged_block);
+  LLVMValueRef null_ptr = LLVMConstNull(c->ptr);
+  LLVMBuildBr(c->builder, merge_block);
+
+  LLVMMoveBasicBlockAfter(heap_block, tagged_block);
+  LLVMPositionBuilderAtEnd(c->builder, heap_block);
+  LLVMValueRef heap_ptr = gendesc_ptr_to_fields(c, object, desc);
+  LLVMBasicBlockRef heap_from = LLVMGetInsertBlock(c->builder);
+  LLVMBuildBr(c->builder, merge_block);
+
+  LLVMMoveBasicBlockAfter(merge_block, heap_from);
+  LLVMPositionBuilderAtEnd(c->builder, merge_block);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->ptr, "");
+  LLVMValueRef ptrs[2] = {null_ptr, heap_ptr};
+  LLVMBasicBlockRef blocks[2] = {tagged_block, heap_from};
+  LLVMAddIncoming(phi, ptrs, blocks, 2);
+  return phi;
+}
+
+tuple_element_t gentagged_tuple_element(compile_t* c, LLVMValueRef field_ptr,
+  LLVMValueRef field_desc, bool is_tuple)
+{
+  LLVMBasicBlockRef blocks[2];
+  blocks[0] = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef object_block = codegen_block(c, "element_object");
+  LLVMBasicBlockRef merge_block = codegen_block(c, "element_merge");
+  LLVMValueRef is_object = LLVMBuildIsNull(c->builder, field_desc, "");
+  LLVMBuildCondBr(c->builder, is_object, object_block, merge_block);
+
+  LLVMMoveBasicBlockAfter(object_block, blocks[0]);
+  LLVMPositionBuilderAtEnd(c->builder, object_block);
+  LLVMValueRef object = LLVMBuildLoad2(c->builder, c->ptr, field_ptr, "");
+  LLVMValueRef object_desc = is_tuple ? gendesc_fetch(c, object) :
+    gentagged_fetch_desc_or_heap_all(c, object, "element");
+  LLVMValueRef object_fields = is_tuple ?
+    gendesc_ptr_to_fields(c, object, object_desc) :
+    gentagged_ptr_to_fields(c, object, object_desc);
+  blocks[1] = LLVMGetInsertBlock(c->builder);
+  LLVMBuildBr(c->builder, merge_block);
+
+  LLVMMoveBasicBlockAfter(merge_block, blocks[1]);
+  LLVMPositionBuilderAtEnd(c->builder, merge_block);
+  LLVMValueRef objects[2] = {LLVMConstNull(c->ptr), object};
+  LLVMValueRef fields[2] = {field_ptr, object_fields};
+  LLVMValueRef descs[2] = {field_desc, object_desc};
+
+  tuple_element_t element;
+  element.is_object = is_object;
+  element.object = LLVMBuildPhi(c->builder, c->ptr, "");
+  LLVMAddIncoming(element.object, objects, blocks, 2);
+  element.fields = LLVMBuildPhi(c->builder, c->ptr, "");
+  LLVMAddIncoming(element.fields, fields, blocks, 2);
+  element.desc = LLVMBuildPhi(c->builder, c->ptr, "");
+  LLVMAddIncoming(element.desc, descs, blocks, 2);
+  return element;
+}

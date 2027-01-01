@@ -45,3 +45,4 @@ tagged-ptr-f32-roundtrip: 1
 tagged-ptr-identity-f32: 1
 type-alias-chained-digestof: 1
 type-alias-chained-triple-digestof: 1
+identity-nested-tuple-in-boxed-tuple: 1

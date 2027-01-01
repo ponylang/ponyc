@@ -69,13 +69,17 @@ static bool check_type(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
   ast_t* pattern_type, ast_t* from, LLVMBasicBlockRef next_block,
   match_weight_t weight);
 
+static match_result_t dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
+  LLVMValueRef desc, ast_t* from, ast_t* pattern, match_prefix_t* prefix,
+  ast_t** slotp, LLVMBasicBlockRef next_block);
+
 static match_result_t dynamic_match_ptr(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* leaf_type,
-  match_prefix_t* prefix, ast_t** slotp, LLVMBasicBlockRef next_block);
+  LLVMBasicBlockRef next_block);
 
 static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
   LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* leaf_type,
-  match_prefix_t* prefix, ast_t** slotp, LLVMBasicBlockRef next_block);
+  LLVMBasicBlockRef next_block);
 
 static match_result_t static_match(compile_t* c, LLVMValueRef value,
   ast_t* type, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
@@ -392,38 +396,6 @@ static bool check_nominal(compile_t* c, LLVMValueRef desc, ast_t* pattern_type,
   return true;
 }
 
-static LLVMValueRef safe_ptr_to_fields(compile_t* c, LLVMValueRef object,
-  LLVMValueRef desc)
-{
-  if(!gentagged_has_any_taggable(c))
-    return gendesc_ptr_to_fields(c, object, desc);
-
-  LLVMValueRef is_tagged = gentagged_is_tagged(c, object);
-
-  LLVMBasicBlockRef tagged_block = codegen_block(c, "ptf_tagged");
-  LLVMBasicBlockRef heap_block = codegen_block(c, "ptf_heap");
-  LLVMBasicBlockRef merge_block = codegen_block(c, "ptf_merge");
-  LLVMBuildCondBr(c->builder, is_tagged, tagged_block, heap_block);
-
-  LLVMPositionBuilderAtEnd(c->builder, tagged_block);
-  LLVMValueRef null_ptr = LLVMConstNull(c->ptr);
-  LLVMBuildBr(c->builder, merge_block);
-
-  LLVMMoveBasicBlockAfter(heap_block, tagged_block);
-  LLVMPositionBuilderAtEnd(c->builder, heap_block);
-  LLVMValueRef heap_ptr = gendesc_ptr_to_fields(c, object, desc);
-  LLVMBasicBlockRef heap_from = LLVMGetInsertBlock(c->builder);
-  LLVMBuildBr(c->builder, merge_block);
-
-  LLVMMoveBasicBlockAfter(merge_block, heap_from);
-  LLVMPositionBuilderAtEnd(c->builder, merge_block);
-  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->ptr, "");
-  LLVMValueRef ptrs[2] = {null_ptr, heap_ptr};
-  LLVMBasicBlockRef blocks[2] = {tagged_block, heap_from};
-  LLVMAddIncoming(phi, ptrs, blocks, 2);
-  return phi;
-}
-
 static void check_cardinality(compile_t* c, LLVMValueRef desc, size_t size,
   LLVMBasicBlockRef next_block, match_weight_t weight)
 {
@@ -577,48 +549,15 @@ static bool check_tuple(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
     LLVMValueRef field_ptr = gendesc_fieldptr(c, ptr, field_info);
     LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
 
-    // If we have a null descriptor, load the object.
-    LLVMBasicBlockRef null_block = codegen_block(c, "null_desc");
-    LLVMBasicBlockRef nonnull_block = codegen_block(c, "nonnull_desc");
-    LLVMBasicBlockRef continue_block = codegen_block(c, "merge_desc");
-    LLVMValueRef test = LLVMBuildIsNull(c->builder, field_desc, "");
-    LLVMBuildCondBr(c->builder, test, null_block, nonnull_block);
-
-    // Load the object, load its descriptor, and continue from there.
-    LLVMPositionBuilderAtEnd(c->builder, null_block);
-    LLVMValueRef object_ptr = field_ptr;
-    LLVMValueRef object = LLVMBuildLoad2(c->builder, c->ptr, object_ptr,
-      "");
-
-    LLVMValueRef object_desc = gentagged_fetch_desc_or_heap_all(c, object,
-      "ct_obj");
-
-    object_ptr = safe_ptr_to_fields(c, object, object_desc);
-
-    bool ok = check_type(c, object_ptr, object_desc, pattern_child, elem_from,
+    tuple_element_t elem = gentagged_tuple_element(c, field_ptr, field_desc,
+      false);
+    bool ok = check_type(c, elem.fields, elem.desc, pattern_child, elem_from,
       next_block, weight);
-
-    if(ok)
-    {
-      LLVMBuildBr(c->builder, continue_block);
-
-      // Continue with the pointer and descriptor.
-      LLVMMoveBasicBlockAfter(nonnull_block, LLVMGetInsertBlock(c->builder));
-      LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
-      ok = check_type(c, field_ptr, field_desc, pattern_child, elem_from,
-        next_block, weight);
-    }
-
     ast_free_unattached(elem_from);
 
     if(!ok)
       return false;
 
-    LLVMBuildBr(c->builder, continue_block);
-
-    // Merge the two branches.
-    LLVMMoveBasicBlockAfter(continue_block, LLVMGetInsertBlock(c->builder));
-    LLVMPositionBuilderAtEnd(c->builder, continue_block);
     pattern_child = ast_sibling(pattern_child);
   }
 
@@ -1009,6 +948,14 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
 
   LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
 
+  if(ast_id(pattern) == TK_TUPLE)
+  {
+    tuple_element_t element = gentagged_tuple_element(c, field_ptr,
+      field_desc, false);
+    return dynamic_tuple_ptr(c, element.fields, element.desc, from, pattern,
+      prefix, slotp, next_block);
+  }
+
   // If we have a null descriptor, load the object.
   LLVMBasicBlockRef null_block = codegen_block(c, "null_desc");
   LLVMBasicBlockRef nonnull_block = codegen_block(c, "nonnull_desc");
@@ -1017,7 +964,7 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
   LLVMBuildCondBr(c->builder, test, null_block, nonnull_block);
 
   // Both branches emit the same element pattern as sibling paths, so isolate
-  // local lifetimes, early_termination, and nested prefix-slot mutations.
+  // local lifetimes and early_termination.
   codegen_local_lifetime_state_t lifetime_state;
   codegen_local_lifetime_save(c, &lifetime_state);
   bool saved_early_term = c->frame->early_termination;
@@ -1031,7 +978,7 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
     "dte");
 
   match_result_t null_res = dynamic_match_object(c, object, object_desc,
-    from, pattern, leaf_type, prefix, slotp, next_block);
+    from, pattern, leaf_type, next_block);
 
   if(null_res == MATCH_ERR)
   {
@@ -1048,15 +995,11 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
   codegen_local_lifetime_free(&lifetime_state);
   c->frame->early_termination = saved_early_term;
 
-  // Reset nested tuple slots mutated while compiling the null branch.
-  if((prefix != NULL) && (ast_id(pattern) == TK_TUPLE))
-    prefix_set_tuple_slot(slotp, pattern, ast_childcount(pattern));
-
   LLVMMoveBasicBlockAfter(nonnull_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
 
   match_result_t nonnull_res = dynamic_match_ptr(c, field_ptr, field_desc,
-    from, pattern, leaf_type, prefix, slotp, next_block);
+    from, pattern, leaf_type, next_block);
   ast_free_unattached(leaf_type);
 
   if(nonnull_res == MATCH_ERR)
@@ -1113,7 +1056,8 @@ static LLVMValueRef load_tuple_field_value(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* pattern_type, ast_t* from);
 
 static LLVMValueRef load_abstract_value(compile_t* c, LLVMValueRef object,
-  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* from);
+  LLVMValueRef is_object, LLVMValueRef ptr, LLVMValueRef desc, ast_t* type,
+  ast_t* from);
 
 static LLVMValueRef load_pointer_value(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* pattern_type);
@@ -1129,7 +1073,7 @@ static LLVMValueRef load_object_value(compile_t* c, LLVMValueRef object,
   if((t != NULL) && (t->underlying == TK_TUPLETYPE))
     return load_tuple_field_value(c, ptr, desc, type, from);
 
-  return load_abstract_value(c, object, ptr, desc, type, from);
+  return load_abstract_value(c, object, NULL, ptr, desc, type, from);
 }
 
 // Load a tuple that matches t from ptr, with the layout that desc describes.
@@ -1156,6 +1100,23 @@ static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
     LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
     ast_t* elem_from = element_source(from, t->field_count, i);
 
+    bool is_tuple = t->fields[i].type->underlying == TK_TUPLETYPE;
+
+    if(is_tuple || may_match_by_elements(c, type, elem_from))
+    {
+      // The element matches `type`, so it's a tuple if that is one.
+      tuple_element_t elem = gentagged_tuple_element(c, field_ptr, field_desc,
+        is_tuple);
+      LLVMValueRef loaded = is_tuple ?
+        load_tuple_field_value(c, elem.fields, elem.desc, type, elem_from) :
+        load_abstract_value(c, elem.object, elem.is_object, elem.fields,
+          elem.desc, type, elem_from);
+      loaded = gen_assign_cast(c, elem_type, loaded, type);
+      result = LLVMBuildInsertValue(c->builder, result, loaded, i, "");
+      ast_free_unattached(elem_from);
+      continue;
+    }
+
     // A field without a descriptor is a pointer to an object.
     LLVMBasicBlockRef null_block = codegen_block(c, "load_null_desc");
     LLVMBasicBlockRef nonnull_block = codegen_block(c, "load_nonnull_desc");
@@ -1165,20 +1126,6 @@ static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
 
     LLVMPositionBuilderAtEnd(c->builder, null_block);
     LLVMValueRef value = LLVMBuildLoad2(c->builder, c->ptr, field_ptr, "");
-
-    if(t->fields[i].type->underlying == TK_TUPLETYPE)
-    {
-      LLVMValueRef object_desc = gendesc_fetch(c, value);
-      value = load_tuple_field_value(c,
-        gendesc_ptr_to_fields(c, value, object_desc), object_desc, type,
-        elem_from);
-    } else if(may_match_by_elements(c, type, elem_from)) {
-      LLVMValueRef object_desc = gentagged_fetch_desc_or_heap_all(c, value,
-        "field");
-      value = load_abstract_value(c, value,
-        safe_ptr_to_fields(c, value, object_desc), object_desc, type,
-        elem_from);
-    }
 
     LLVMValueRef values[2];
     LLVMBasicBlockRef blocks[2];
@@ -1279,12 +1226,49 @@ static LLVMValueRef load_tuple_field_value(compile_t* c, LLVMValueRef ptr,
   if(t->underlying == TK_TUPLETYPE)
     return load_tuple(c, ptr, desc, t, from);
 
-  return load_abstract_value(c, NULL, ptr, desc, pattern_type, from);
+  return load_abstract_value(c, NULL, NULL, ptr, desc, pattern_type, from);
+}
+
+// Returns the value without converting it to another tuple type. The parameters
+// are those of load_abstract_value.
+static LLVMValueRef load_whole_value(compile_t* c, LLVMValueRef object,
+  LLVMValueRef is_object, LLVMValueRef ptr, LLVMValueRef desc, ast_t* type)
+{
+  if(object == NULL)
+    return load_pointer_value(c, ptr, desc, type);
+
+  if(is_object == NULL)
+    return object;
+
+  LLVMBasicBlockRef blocks[2];
+  blocks[0] = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef field_block = codegen_block(c, "value_in_field");
+  LLVMBasicBlockRef merge_block = codegen_block(c, "value_or_field");
+  LLVMBuildCondBr(c->builder, is_object, merge_block, field_block);
+
+  LLVMMoveBasicBlockAfter(field_block, blocks[0]);
+  LLVMPositionBuilderAtEnd(c->builder, field_block);
+  LLVMValueRef values[2];
+  values[0] = object;
+  values[1] = load_pointer_value(c, ptr, desc, type);
+  blocks[1] = LLVMGetInsertBlock(c->builder);
+  LLVMBuildBr(c->builder, merge_block);
+
+  LLVMMoveBasicBlockAfter(merge_block, blocks[1]);
+  LLVMPositionBuilderAtEnd(c->builder, merge_block);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->ptr, "");
+  LLVMAddIncoming(phi, values, blocks, 2);
+  return phi;
 }
 
 // Returns the value to use as `type`, which it matches and which isn't a tuple.
 // If `object` is NULL, the value is at `ptr`. If not, `object` is the value and
 // `ptr` points to its fields.
+//
+// If `object` is from a tuple_element_t, pass its `is_object`. If that is false
+// at run time, the value is at `ptr`. Otherwise pass NULL, and no code is
+// generated for a value at `ptr`. That code can allocate, and then the
+// \noalloc\ check rejects the method.
 //
 // A tuple can match a tuple or an empty interface in `type` element by element,
 // and have another type than each member of `type`. It's copied to a box with
@@ -1292,12 +1276,13 @@ static LLVMValueRef load_tuple_field_value(compile_t* c, LLVMValueRef ptr,
 // have the run-time type of one of the union's reachable subtypes, because
 // gen_assign_cast and genident.c switch on them.
 static LLVMValueRef load_abstract_value(compile_t* c, LLVMValueRef object,
-  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* from)
+  LLVMValueRef is_object, LLVMValueRef ptr, LLVMValueRef desc, ast_t* type,
+  ast_t* from)
 {
   tuple_match_t* tuples = tuples_matched_by_elements(c, type, from);
 
   if(tuples == NULL)
-    return (object != NULL) ? object : load_pointer_value(c, ptr, desc, type);
+    return load_whole_value(c, object, is_object, ptr, desc, type);
 
   LLVMBasicBlockRef same_block = codegen_block(c, "member_same");
   LLVMBasicBlockRef next_block = codegen_block(c, "member_other");
@@ -1309,8 +1294,8 @@ static LLVMValueRef load_abstract_value(compile_t* c, LLVMValueRef object,
   LLVMValueRef phi = LLVMBuildPhi(c->builder, c->ptr, "");
 
   LLVMPositionBuilderAtEnd(c->builder, same_block);
-  LLVMValueRef value = (object != NULL) ? object :
-    load_pointer_value(c, ptr, desc, type);
+  LLVMValueRef value = load_whole_value(c, object, is_object, ptr, desc,
+    type);
   LLVMBasicBlockRef from_block = LLVMGetInsertBlock(c->builder);
   LLVMAddIncoming(phi, &value, &from_block, 1);
   LLVMBuildBr(c->builder, merge_block);
@@ -1425,7 +1410,7 @@ static match_result_t dynamic_capture_ptr(compile_t* c, LLVMValueRef ptr,
 
 static match_result_t dynamic_match_ptr(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* leaf_type,
-  match_prefix_t* prefix, ast_t** slotp, LLVMBasicBlockRef next_block)
+  LLVMBasicBlockRef next_block)
 {
   pony_assert(pattern == unwrap_pattern(pattern));
   pony_assert((ast_id(pattern) != TK_NONE) &&
@@ -1439,11 +1424,6 @@ static match_result_t dynamic_match_ptr(compile_t* c, LLVMValueRef ptr,
       return dynamic_capture_ptr(c, ptr, desc, from, pattern, leaf_type,
         next_block);
 
-    case TK_TUPLE:
-      // Destructure the match expression (or element thereof).
-      return dynamic_tuple_ptr(c, ptr, desc, from, pattern, prefix, slotp,
-        next_block);
-
     default:
       // Test the match expression (or element thereof).
       return dynamic_value_ptr(c, ptr, desc, from, pattern, leaf_type,
@@ -1455,7 +1435,7 @@ static match_result_t dynamic_value_object(compile_t* c, LLVMValueRef object,
   LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* param_type,
   LLVMBasicBlockRef next_block)
 {
-  LLVMValueRef ptr = safe_ptr_to_fields(c, object, desc);
+  LLVMValueRef ptr = gentagged_ptr_to_fields(c, object, desc);
 
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
@@ -1472,7 +1452,7 @@ static match_result_t dynamic_capture_object(compile_t* c, LLVMValueRef object,
   LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* pattern_type,
   LLVMBasicBlockRef next_block)
 {
-  LLVMValueRef ptr = safe_ptr_to_fields(c, object, desc);
+  LLVMValueRef ptr = gentagged_ptr_to_fields(c, object, desc);
 
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
@@ -1493,7 +1473,7 @@ static match_result_t dynamic_capture_object(compile_t* c, LLVMValueRef object,
 
 static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
   LLVMValueRef desc, ast_t* from, ast_t* pattern, ast_t* leaf_type,
-  match_prefix_t* prefix, ast_t** slotp, LLVMBasicBlockRef next_block)
+  LLVMBasicBlockRef next_block)
 {
   pony_assert(pattern == unwrap_pattern(pattern));
   pony_assert((ast_id(pattern) != TK_NONE) &&
@@ -1506,15 +1486,6 @@ static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
       // Capture the match expression (or element thereof).
       return dynamic_capture_object(c, object, desc, from, pattern, leaf_type,
         next_block);
-
-    case TK_TUPLE:
-    {
-      LLVMValueRef ptr = safe_ptr_to_fields(c, object, desc);
-
-      // Destructure the match expression (or element thereof).
-      return dynamic_tuple_ptr(c, ptr, desc, from, pattern, prefix, slotp,
-        next_block);
-    }
 
     default:
       // Test the match expression (or element thereof).
@@ -1603,7 +1574,7 @@ static match_result_t static_tuple(compile_t* c, LLVMValueRef value,
       else
         desc = gendesc_fetch(c, value);
 
-      LLVMValueRef ptr = safe_ptr_to_fields(c, value, desc);
+      LLVMValueRef ptr = gentagged_ptr_to_fields(c, value, desc);
       res = dynamic_tuple_ptr(c, ptr, desc, match_source(c, repr_type),
         pattern, prefix, slotp, next_block);
       break;

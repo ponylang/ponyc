@@ -8,3 +8,7 @@ first n
 nosup n
 any (text,2)
 second o
+first 7
+first (8,9)
+first 7
+first (5,6)

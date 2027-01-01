@@ -188,3 +188,18 @@ match-primitive-whose-eq-depends-on-this: specialized
 match-primitive-whose-eq-depends-on-this: string
 match-primitive-whose-eq-depends-on-this: else
 match-primitive-whose-eq-depends-on-this: field
+match-nested-tuple-in-boxed-tuple: pattern, union
+match-nested-tuple-in-boxed-tuple: pattern, union
+match-nested-tuple-in-boxed-tuple: pattern, union
+match-nested-tuple-in-boxed-tuple: pattern, union
+match-nested-tuple-in-boxed-tuple: pattern, union
+match-nested-tuple-in-boxed-tuple: no match, other values
+match-nested-tuple-in-boxed-tuple: no match, no match
+match-nested-tuple-in-boxed-tuple: no match, no match
+match-nested-tuple-in-boxed-tuple: no match, no match
+match-nested-tuple-in-boxed-tuple: no match, no match
+match-nested-tuple-in-boxed-tuple: no match, no match
+match-nested-tuple-in-boxed-tuple: no match, no match
+match-nested-tuple-in-boxed-tuple: no match, no match
+match-nested-tuple-in-boxed-tuple: no match, no match
+match-nested-tuple-in-boxed-tuple: no match, union without the inner tuples

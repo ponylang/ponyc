@@ -84,6 +84,47 @@ LLVMValueRef gentagged_fetch_desc_or_heap(compile_t* c, LLVMValueRef value,
 LLVMValueRef gentagged_fetch_desc_or_heap_all(compile_t* c,
   LLVMValueRef value, const char* prefix);
 
+/**
+ * A pointer to the fields of an object that has the descriptor `desc`. Null if
+ * `object` is a tagged pointer.
+ */
+LLVMValueRef gentagged_ptr_to_fields(compile_t* c, LLVMValueRef object,
+  LLVMValueRef desc);
+
+typedef struct tuple_element_t
+{
+  // An i1: whether the element is an object or a tagged pointer. Test this and
+  // not `object`, because the optimizer often knows the result.
+  LLVMValueRef is_object;
+
+  // The object or the tagged pointer. Null if `is_object` is false.
+  LLVMValueRef object;
+
+  // If `is_object` is false, a pointer to the element in the tuple. Otherwise a
+  // pointer to the object's fields, or null for a tagged pointer.
+  LLVMValueRef fields;
+
+  // The descriptor of the element's run-time type.
+  LLVMValueRef desc;
+} tuple_element_t;
+
+/**
+ * Finds the contents of the element at `field_ptr` in a tuple. `field_desc` is
+ * its descriptor in the tuple's descriptor. If that is null, the element is an
+ * object or a tagged pointer. Otherwise, a number or a tuple is stored in
+ * place. The element must not be a bare value: its descriptor can be null too,
+ * so the caller has to test for one first.
+ *
+ * `is_tuple` is whether the element is known to be a tuple, so that it can't be
+ * a tagged pointer. Without the test for one, the optimizer can find out more
+ * about the element, and the \noalloc\ check depends on that.
+ *
+ * Code for a tuple in a tuple should use this and then handle both forms at
+ * once. If it's generated for each form, every level of nesting doubles it.
+ */
+tuple_element_t gentagged_tuple_element(compile_t* c, LLVMValueRef field_ptr,
+  LLVMValueRef field_desc, bool is_tuple);
+
 PONY_EXTERN_C_END
 
 #endif

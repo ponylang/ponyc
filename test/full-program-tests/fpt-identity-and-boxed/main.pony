@@ -30,4 +30,5 @@ actor Main
     IB27Run(out)
     IB28Run(out)
     IB29Run(out)
+    IB30Run(out)
     out.print_all(env.out)

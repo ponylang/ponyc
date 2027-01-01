@@ -1668,3 +1668,70 @@ primitive MP39Run
     let b: MP39Holder[String box] val = recover MP39Holder[String box] end
     out.push(name, b.field(k))
     out.push(name, MP39Holder[String box].field(k))
+
+class val MP40C
+  new val create() => None
+
+primitive MP40Run
+  """
+  A tuple in a boxed tuple is stored in place if its type is known there, and as
+  an object if it isn't. A pattern has to match and capture both forms.
+  """
+  fun apply(out: _SyncOut) =>
+    let name = "match-nested-tuple-in-boxed-tuple"
+    let c = MP40C
+    let matching = [as Any val:
+      (((U8(1), c), U64(2)), U8(3))
+      (_any((_any((U8(1), c)), U64(2))), U8(3))
+      (_any(((U8(1), c), U64(2))), U8(3))
+      ((_any((U8(1), c)), U64(2)), U8(3))
+      (((_any(U8(1)), _any(c)), _any(U64(2))), _any(U8(3)))
+    ]
+
+    for x in matching.values() do
+      out.push(name, _pattern(x, c) + ", " + _union(x, c))
+    end
+
+    let other = [as Any val:
+      (((U8(9), c), U64(2)), U8(3))
+      ((_any((U16(1), c)), U64(2)), U8(3))
+      (((U8(1), c, c), U64(2)), U8(3))
+      ((_any((U8(1), c, c)), U64(2)), U8(3))
+      ((U8(1), U64(2)), U8(3))
+      ((_any(U8(1)), U64(2)), U8(3))
+      ((c, U64(2)), U8(3))
+      (_any(c), U8(3))
+      (_any(U64(2)), U8(3))
+      (None, U8(3))
+    ]
+
+    for x in other.values() do
+      out.push(name, _pattern(x, c) + ", " + _union(x, c))
+    end
+
+  fun _any(x: Any val): Any val => x
+
+  fun _pattern(x: Any val, c: MP40C): String =>
+    match x
+    | (((U8(1), let a: MP40C), let b: U64), let d: U8) =>
+      if (a is c) and (b == 2) and (d == 3) then "pattern" else "wrong" end
+    else
+      "no match"
+    end
+
+  fun _union(x: Any val, c: MP40C): String =>
+    match x
+    | let t: ((((((U8, MP40C) | None), U64) | None), U8) | None) =>
+      match t
+      | (((let n: U8, let a: MP40C), let b: U64), let d: U8) =>
+        if (n == 1) and (a is c) and (b == 2) and (d == 3) then
+          "union"
+        else
+          "other values"
+        end
+      else
+        "union without the inner tuples"
+      end
+    else
+      "no match"
+    end
