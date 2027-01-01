@@ -3175,8 +3175,10 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
   return false;
 }
 
-// The aliases to intersections whose members collect_conjunction_atoms has
-// already added, for each value of from_r_tp.
+// The aliases to intersections and the type parameters whose members
+// collect_conjunction_atoms has already added. The index for aliases is
+// from_r_tp. The index for type parameters is whether from_r_tp or is_r_side is
+// set.
 typedef struct conj_seen_t
 {
   alias_memo_t* once[2];
@@ -3764,23 +3766,20 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
     ast_t* def = declared_only ?
       guard_capset_tp_target((ast_t*)ast_data(type)) :
       (ast_t*)ast_data(type);
-    ast_t* root = declared_only ? def :
-      ((def != NULL) ? typeparam_root(def) : NULL);
-    size_t hit_d = (root != NULL) ?
-      alias_visit_depth(tp_visit, root, tp_depth) : SIZE_MAX;
+    size_t hit_d = (def != NULL) ?
+      alias_visit_depth(tp_visit, def, tp_depth) : SIZE_MAX;
 
     if(hit_d < SIZE_MAX)
     {
       if(hit_d < seen->min_cycle_depth)
         seen->min_cycle_depth = hit_d;
-    } else if(root != NULL) {
+    } else if(def != NULL) {
       bool modified = !cap_series_empty(type) || (type_eph(type) != TK_NONE);
       size_t side = (from_r_tp || is_r_side) ? 1 : 0;
-      ast_t* done_key = declared_only ? root : def;
 
       if(!modified)
       {
-        if(ast_vec_has(&seen->tp_done[side], done_key))
+        if(ast_vec_has(&seen->tp_done[side], def))
           return;
       } else {
         const void* mod_ignored;
@@ -3796,7 +3795,7 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
         ast_t* decl = guard_capset_tp_constraint(def);
 
         if((decl != NULL) && (ast_id(decl) != TK_NONE) &&
-          !is_own_constraint(decl, root))
+          !is_own_constraint(decl, def))
         {
           if(!modified)
           {
@@ -3844,7 +3843,7 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
 
       if(target != NULL)
       {
-        alias_visit_t next_tp = { root, tp_visit };
+        alias_visit_t next_tp = { def, tp_visit };
         size_t my_depth = tp_depth;
         size_t outer_min = seen->min_cycle_depth;
         seen->min_cycle_depth = SIZE_MAX;
@@ -3857,7 +3856,7 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
           ((unsat == NULL) || !*unsat))
         {
           if(!modified)
-            ast_vec_push(&seen->tp_done[side], done_key);
+            ast_vec_push(&seen->tp_done[side], def);
           else
             alias_memo_add(&seen->mod_tp_done[side], type, NULL);
         }

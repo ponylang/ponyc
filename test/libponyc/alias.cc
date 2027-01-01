@@ -3887,6 +3887,60 @@ TEST_F(AliasTest, TypeParamsThatRepeatTheOneBeforeInClassInBoundedTime)
   DO(test_compile(src.c_str(), "verify"));
 }
 
+TEST_F(AliasTest, TypeParamsThatRepeatTheOneBeforeInIftypeInBoundedTime)
+{
+  // Inside the iftype, `A` and each link are narrowed. The constraint of the
+  // narrowed `A` names the last link as it is outside the iftype. So a search
+  // can go from a narrowed type parameter to the one outside with the same
+  // name. That isn't a cycle.
+  const int links = 40;
+  const std::string last = "B" + std::to_string(links);
+  const std::string nominal = "Mk[" + last + "]";
+  const std::string lambda = "{(): " + last + "} val";
+
+  // type_can_be_tuple stops at the first member of an intersection that can't
+  // be a tuple. With `Foo` that is the first use of a link, so only `Any` makes
+  // it get to the second one.
+  struct
+  {
+    const char* bound;
+    const char* cap;
+    std::string type;
+  } cases[] = {
+    {"Foo", "", nominal},
+    {"Foo", "", lambda},
+    {"Foo", " box", nominal},
+    {"Any", "", nominal},
+    {"Any", "", lambda}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.bound) + c.cap + " " + c.type);
+    std::string params = std::string("A: ") + c.bound +
+      " #any, B0: (A & Any #any)";
+
+    for(int n = 1; n <= links; n++)
+    {
+      std::string p = "B" + std::to_string(n - 1);
+      params += ", B" + std::to_string(n) + ": (" + p + c.cap + " & " + p + ")";
+    }
+
+    std::string src =
+      "class Foo\n"
+      "class Mk[X: Any #any]\n"
+      "primitive P\n"
+      "  fun f[" + params + "]() =>\n"
+      "    iftype A <: " + last + " then\n"
+      "      let g: (" + c.type + " | None) = None\n"
+      "    end\n";
+
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
 TEST_F(AliasTest, GuardThatAnAliasInTheConstraintRulesOut)
 {
   // Neither member of `(Q | N)` is ever a bare lambda, so the guard is false
