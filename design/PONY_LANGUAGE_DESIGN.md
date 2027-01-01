@@ -31,7 +31,7 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
 - [Object Literals, Lambdas, and Partial Applications](language/objects-lambdas-and-partial-application.md): Object literals, object-literal identity, variable captures, object-literal fields, lambdas, bare lambda expressions and branch combination, object-literal and lambda errors, and partial applications.
   - Principles: Object literals, Lambdas.
   - Implications: Object literal identity, Object literal captures, Object literal fields, Object literal and lambda errors, Partial applications.
-- [Patterns, Matching, and Casting](language/patterns-matching-and-casting.md): Value patterns, runtime type descriptors, ephemeral `match` fallthrough, static `match` exhaustiveness, and capability-safe `match` and `as`.
+- [Patterns, Matching, and Casting](language/patterns-matching-and-casting.md): Value patterns, runtime type descriptors, ephemeral `match` fallthrough, identity-comparing and qualifying `primitive` value patterns, static `match` exhaustiveness, and capability-safe `match` and `as`.
   - Principles: Patterns.
   - Implications: Exhaustive match, Matching and casting.
 - [Subtyping and Recursive Types](language/subtyping-and-recursive-types.md): Subtyping and method lookup, method-kind subtyping (`be` and `fun`), static equivalence, union-to-concrete layout classification, written-type validation, normalized structural type agreement, interface and recursive-alias reflexivity, alpha-equivalence renaming, environment conditions, non-monotone check boundaries, open-world quantification, whole-program indeterminate subtyping, and finite recursive subtyping.
