@@ -71,7 +71,6 @@ class \nodoc\ _Replacer
     if _length > 0 then after_branch(n - 1) else None end
     local = None
 
-  // The `consume` ends the lifetime of the local in one branch only.
   fun ref consumed_in_a_branch(n: U64): Array[U64] iso^ =>
     var local = recover iso Array[U64].init(3, 64) end
     if n == 0 then

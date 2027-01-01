@@ -19,7 +19,6 @@
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instructions.h>
-#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/ValueHandle.h>
 #include <llvm/IR/ValueMap.h>
 
@@ -260,40 +259,14 @@ static void find_value_live_out(Analysis& a, size_t index)
   note_live_out(a, index, live_out);
 }
 
-static bool is_lifetime_end(Instruction* inst)
+// True if user, which has slot as an operand, replaces all of what the slot
+// holds. Any other user can read the slot: a load, a call that gets its
+// address, or the name that gcroots_take_address gave the address.
+static bool replaces_slot(AllocaInst* slot, Instruction* user)
 {
-  auto* intrinsic = dyn_cast<IntrinsicInst>(inst);
-  return (intrinsic != nullptr) &&
-    (intrinsic->getIntrinsicID() == Intrinsic::lifetime_end);
-}
-
-enum class Access
-{
-  None,
-  Read,
-  // Replaces all of what the slot holds, or ends its lifetime.
-  Kill
-};
-
-// What user, which has slot as an operand, does with it.
-static Access access_of(AllocaInst* slot, Instruction* user)
-{
-  if(is_lifetime_end(user))
-    return Access::Kill;
-
-  // A lifetime start isn't a write: code generation can emit one for a local
-  // that is already in use on some of the paths to it.
-  if(isa<LifetimeIntrinsic>(user))
-    return Access::None;
-
   auto* store = dyn_cast<StoreInst>(user);
-  if((store != nullptr) && (store->getValueOperand() != slot) &&
-    (store->getValueOperand()->getType() == slot->getAllocatedType()))
-    return Access::Kill;
-
-  // Anything else can read the slot: a load, a call that gets its address, or
-  // the name that gcroots_take_address gave the address.
-  return Access::Read;
+  return (store != nullptr) && (store->getValueOperand() != slot) &&
+    (store->getValueOperand()->getType() == slot->getAllocatedType());
 }
 
 static void find_slot_live_out(Analysis& a, size_t index)
@@ -304,8 +277,7 @@ static void find_slot_live_out(Analysis& a, size_t index)
   for(User* u : slot->users())
   {
     auto* user = cast<Instruction>(u);
-    if(access_of(slot, user) != Access::None)
-      accesses_in[user->getParent()].push_back(user);
+    accesses_in[user->getParent()].push_back(user);
   }
 
   SmallVector<BasicBlock*, 8> live_in;
@@ -319,32 +291,21 @@ static void find_slot_live_out(Analysis& a, size_t index)
     llvm::sort(entry.second, [](Instruction* x, Instruction* y)
       { return x->comesBefore(y); });
 
-    if(access_of(slot, entry.second.front()) == Access::Read)
+    if(!replaces_slot(slot, entry.second.front()))
     {
       live_in.push_back(entry.first);
       unassigned |= entry.first == entry_block;
     }
 
     if(any_of(entry.second, [&](Instruction* user)
-      { return access_of(slot, user) == Access::Kill; }))
+      { return replaces_slot(slot, user); }))
       kills.insert(entry.first);
   }
 
   walk_back(live_in, kills, live_out);
   unassigned |= (live_out.count(entry_block) > 0) && !kills.count(entry_block);
 
-  for(auto& entry : accesses_in)
-  {
-    for(size_t i = 0; i < entry.second.size(); i++)
-    {
-      bool read_next = (i + 1 < entry.second.size()) ?
-        access_of(slot, entry.second[i + 1]) == Access::Read :
-        live_out.count(entry.first) > 0;
-      unassigned |= read_next && is_lifetime_end(entry.second[i]);
-    }
-  }
-
-  // The verify pass rejects a read of a local that is unassigned or consumed.
+  // The verify pass rejects a read of a local that is unassigned.
   pony_assert(!unassigned);
   if(unassigned)
     a.tracked[index].slot_type = nullptr;
@@ -388,11 +349,10 @@ static void visit_block(gcroots_t* g, Analysis& a, BasicBlock* block,
 
       if(a.tracked[used->second].is_slot)
       {
-        Access access = access_of(cast<AllocaInst>(operand), &inst);
-        if(access == Access::Read)
-          live.insert(used->second);
-        else if(access == Access::Kill)
+        if(replaces_slot(cast<AllocaInst>(operand), &inst))
           live.erase(used->second);
+        else
+          live.insert(used->second);
       } else if(!isa<PHINode>(inst)) {
         // Not for a phi, which uses a value at the end of the block that the
         // value comes from.

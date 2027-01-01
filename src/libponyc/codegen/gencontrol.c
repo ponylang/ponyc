@@ -52,11 +52,7 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
   AST_GET_CHILDREN(ast, cond, left, right);
   bool polls_branches = gengc_polls_branches(c, ast);
 
-  // Omit lifetime markers for condition locals because branches, short-circuit
-  // operators, try blocks, and union destructuring can split their lifetimes.
-  c->frame->omit_new_local_lifetimes = true;
   LLVMValueRef c_value = gen_expr(c, cond);
-  c->frame->omit_new_local_lifetimes = false;
 
   if((c_value == NULL) || (c_value == GEN_NOVALUE))
     return c_value;
@@ -295,10 +291,6 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
   LLVMBasicBlockRef post_block = codegen_block(c, "while_post");
   LLVMBuildBr(c->builder, init_block);
 
-  // Omit lifetime markers for condition locals because the condition can run
-  // twice, loop, break, continue, or error across its scope.
-  c->frame->omit_new_local_lifetimes = true;
-
   // Start a phi node in the post block if needed.
   LLVMValueRef phi = GEN_NOTNEEDED;
   if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) && needed)
@@ -371,7 +363,6 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
 
   // Don't need loop status for the else block.
   codegen_poploop(c);
-  c->frame->omit_new_local_lifetimes = false;
 
   // else
   // If the loop doesn't generate a value (doesn't execute, or continues on the
@@ -773,7 +764,6 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
   }
 
   // Jump to the break target.
-  codegen_scope_lifetime_end(c);
   codegen_debugloc(c, ast);
   LLVMBuildBr(c->builder, target);
   codegen_debugloc(c, NULL);
@@ -789,7 +779,6 @@ LLVMValueRef gen_continue(compile_t* c, ast_t* ast)
     return result;
 
   // Jump to the continue target.
-  codegen_scope_lifetime_end(c);
   codegen_debugloc(c, ast);
   LLVMBuildBr(c->builder, c->frame->continue_target);
   codegen_debugloc(c, NULL);
@@ -820,7 +809,6 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
     if(r_type == c->i1)
     {
       // Partial class constructor: return false (no error).
-      codegen_scope_lifetime_end(c);
       genfun_build_ret(c, LLVMConstInt(c->i1, 0, false));
     }
     else
@@ -831,7 +819,6 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
       LLVMValueRef ret = gen_assign_cast(c, unwrapped, value, type);
       ast_free_unattached(type);
       ret = gengc_exit_poll(c, ret, expr, NULL);
-      codegen_scope_lifetime_end(c);
       ret = wrap_result(c, ret, LLVMConstInt(c->i1, 0, false));
       genfun_build_ret(c, ret);
     }
@@ -854,11 +841,9 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
     ast_free_unattached(type);
 
     ret = gengc_exit_poll(c, ret, expr, NULL);
-    codegen_scope_lifetime_end(c);
     genfun_build_ret(c, ret);
   } else {
     gengc_exit_poll(c, value, expr, NULL);
-    codegen_scope_lifetime_end(c);
     genfun_build_ret_void(c);
   }
 
@@ -1034,13 +1019,7 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
       return NULL;
 
     if(then_value != GEN_NOVALUE)
-    {
-      // Ending lifetimes on this path must not stop the path after the try
-      // from ending them.
-      bool early_termination = c->frame->early_termination;
       gen_error(c, ast);
-      c->frame->early_termination = early_termination;
-    }
   }
 
   return finish_try(c, ast, phi_type, post_block, body_value, block, else_value,
@@ -1118,13 +1097,7 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
     return NULL;
 
   if(else_disp != GEN_NOVALUE)
-  {
-    // Ending lifetimes on this path must not stop the path after the block from
-    // ending them.
-    bool early_termination = c->frame->early_termination;
     gen_error(c, ast);
-    c->frame->early_termination = early_termination;
-  }
 
   // If we jump away, we return a sentinel value.
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
@@ -1242,7 +1215,6 @@ LLVMValueRef gen_disposing_block(compile_t* c, ast_t* ast)
 // target runs the then and dispose clauses that the error leaves.
 LLVMValueRef gen_error(compile_t* c, ast_t* ast)
 {
-  codegen_scope_lifetime_end(c);
   codegen_debugloc(c, ast);
 
   if(c->frame->error_target != NULL)
