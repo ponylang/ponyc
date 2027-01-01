@@ -107,20 +107,20 @@ primitive Calls
   fun _by_number(k: (U32 | String box | Box box), arg: Box box): U64 =>
     match \exhaustive\ k
     | let u: U32 => u.u64()
-    | let s: String box => Keeper(arg)
+    | let s: String box => Keeps.run(arg)
     | let b: Box box => b.n + arg.n
     end
 
   fun by_trait(k: (Marked box | Outer box | Box box), arg: Box box): U64 =>
     match \exhaustive\ k
-    | let m: Marked box => Keeper(arg)
+    | let m: Marked box => Keeps.run(arg)
     | let o: Outer box => o.inner.n + arg.n
     | let b: Box box => b.n + arg.n
     end
 
   fun add(k: (U32 | Adds box), arg: Box box): U64 =>
     match \exhaustive\ k
-    | let u: U32 => Keeper(arg)
+    | let u: U32 => Keeps.run(arg)
     | let a: Adds box => a.add(arg)
     end
 
