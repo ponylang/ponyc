@@ -5382,7 +5382,7 @@ TEST_F(CodegenOptimisationTest, StoreCheckRemovedOnlyForProvenNewObjects)
 TEST_F(CodegenOptimisationTest, CallCollectsWhileABorrowedAddressIsInUse)
 {
   const char* src =
-    "use @memcmp[I32](a: Pointer[U64], b: Pointer[U64], n: U64)\n"
+    "use @memcmp[I32](a: Pointer[U64], b: Pointer[U64], n: USize)\n"
     "actor Main\n"
     "  var last: Array[U64] = Array[U64]\n"
     "  new create(env: Env) => run(3)\n"
@@ -5391,13 +5391,13 @@ TEST_F(CodegenOptimisationTest, CallCollectsWhileABorrowedAddressIsInUse)
     "    let a = Array[U64]\n"
     "    @memcmp(addressof x, addressof x, churn(n))\n"
     "    last = a\n"
-    "  fun ref churn(n: U64): U64 =>\n"
+    "  fun ref churn(n: U64): USize =>\n"
     "    var i: U64 = 0\n"
     "    while i < n do\n"
     "      last = Array[U64]\n"
     "      i = i + 1\n"
     "    end\n"
-    "    i";
+    "    8";
   TEST_COMPILE(src);
   EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_run_"));
 }
