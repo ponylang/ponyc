@@ -16,11 +16,15 @@ namespace llvm
 
 namespace pony {
 
-// Whether this comparison is for a 64-bit target and tests the tag bit
-// (common/object_tag.h) of the address of a global or of a new object, or of an
-// inbounds offset from one, such as the address of an embedded object. Such a
-// comparison is always false. LLVM can't fold it, because nothing in the IR
-// says that the bit is never set in an address.
+// The pointer whose tag bit (common/object_tag.h) this comparison tests, or
+// nullptr if it isn't a tag test. Only a 64-bit target has tagged numbers.
+const llvm::Value* tag_tested_pointer(llvm::CmpInst::Predicate predicate,
+  const llvm::Value* lhs, const llvm::Value* rhs, const llvm::DataLayout& DL);
+
+// Whether this comparison tests the tag bit of the address of a global or of a
+// new object, or of an inbounds offset from one, such as the address of an
+// embedded object. Such a comparison is always false. LLVM can't fold it,
+// because nothing in the IR says that the bit is never set in an address.
 bool is_tag_test_of_object(llvm::CmpInst::Predicate predicate,
   const llvm::Value* lhs, const llvm::Value* rhs, const llvm::DataLayout& DL);
 

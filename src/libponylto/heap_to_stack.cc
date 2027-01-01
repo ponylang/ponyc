@@ -1,5 +1,6 @@
 #include "heap_to_stack.h"
 #include "copy_stack_roots.h"
+#include "fold_tag_tests.h"
 #include "gc_calls.h"
 #include "simplify_allocating_functions.h"
 #include "../common/lto_attributes.h"
@@ -51,6 +52,13 @@ static constexpr unsigned MAX_CALLER_STEPS = 4096;
 static constexpr unsigned MAX_CALLEE_ARGS = 64;
 static constexpr unsigned MAX_CALLEE_STEPS = 512;
 
+// Limits on the search for the tag test that a read of a number depends on: how
+// many blocks to step back from the read, or from a use of the number, to reach
+// the test, and the number of uses of the read and of the values computed from
+// it. Codegen puts the read right behind the test.
+static constexpr unsigned MAX_TAG_TEST_BLOCKS = 4;
+static constexpr unsigned MAX_TAGGED_NUMBER_USES = 16;
+
 // The alloca's alignment must match the runtime's heap guarantee. The
 // `align` attribute on pony_alloc, pony_alloc_small and
 // pony_alloc_small_shared_start carries that value; it is set in
@@ -95,19 +103,29 @@ namespace pony {
 // scalar pointer.
 using ElemPath = SmallVector<unsigned, 4>;
 
+// Where a tracked pointer can point, relative to the allocation.
+enum class PtrOffset : uint8_t
+{
+  // The start of the allocation.
+  NONE,
+  // Inside the allocation or one past its end, such as the address of an
+  // embedded object. Like the start, this address is never null and never has
+  // the top bit set on a 64-bit target. One past the end can be the address of
+  // a global.
+  INBOUNDS,
+  // Anywhere. Whether the address is null, equals a global or has the top bit
+  // set can depend on where the allocation is.
+  ANY
+};
+
 struct PathKey
 {
   ElemPath path;
-  // True once the tracked pointer has stepped through a non-zero GEP. An
-  // offset pointer can become null, equal a global, or wrap across the sign
-  // bit depending on address, so when true, HeapToStack disables
-  // location-independent comparison checks, readsWithoutUsingAddress, and
-  // PONY_MD_NEWCALL tracking.
-  bool is_offset = false;
+  PtrOffset offset = PtrOffset::NONE;
 
   bool operator==(const PathKey &other) const
   {
-    return (is_offset == other.is_offset) && (path == other.path);
+    return (offset == other.offset) && (path == other.path);
   }
 };
 
@@ -120,24 +138,26 @@ class PathTable
 
   static uint64_t hashKey(const PathKey &key)
   {
-    return (uint64_t)hash_combine(key.is_offset,
+    return (uint64_t)hash_combine((uint8_t)key.offset,
       hash_combine_range(key.path.begin(), key.path.end()));
   }
 
 public:
-  static constexpr uint32_t BASE_PTR_ID = 0;
-  static constexpr uint32_t OFFSET_PTR_ID = 1;
+  static constexpr uint32_t BASE_PTR_ID = (uint32_t)PtrOffset::NONE;
+  static constexpr uint32_t INBOUNDS_PTR_ID = (uint32_t)PtrOffset::INBOUNDS;
+  static constexpr uint32_t ANY_PTR_ID = (uint32_t)PtrOffset::ANY;
 
   PathTable()
   {
-    entries.push_back(PathKey{{}, false});
-    entries.push_back(PathKey{{}, true});
+    entries.push_back(PathKey{{}, PtrOffset::NONE});
+    entries.push_back(PathKey{{}, PtrOffset::INBOUNDS});
+    entries.push_back(PathKey{{}, PtrOffset::ANY});
   }
 
   uint32_t intern(const PathKey &key)
   {
     if(key.path.empty())
-      return key.is_offset ? OFFSET_PTR_ID : BASE_PTR_ID;
+      return (uint32_t)key.offset;
 
     uint64_t h = hashKey(key);
     auto &bucket = buckets[h];
@@ -689,17 +709,19 @@ static bool collectOverwrites(AllocaInst *slot, const APInt &target_off,
   return true;
 }
 
-// A comparison reads the address but doesn't let it escape. Its result stays
-// the same after the move for equality with null or a global, and for an
-// ordered comparison with null on a 64-bit target. An allocation is never null
-// and never a global, on the stack or on the heap. An ordered comparison with
-// null gives the same result for any two non-null addresses with the same top
-// bit. The top bit is clear for both stack and heap addresses only on a 64-bit
-// target. An ordered comparison with a global depends on where the stack and
-// the heap sit relative to the globals. A comparison with another object's
-// address could see a stack slot that a later loop iteration reuses.
-static bool isLocationIndependentComparison(ICmpInst *cmp, Value *value)
+// A comparison reads the address but doesn't let it escape. Equality with null
+// gives the same result for any address that is never null. An ordered
+// comparison with null gives the same result for any two addresses with the
+// same top bit, so it needs a 64-bit target (see PtrOffset). An ordered
+// comparison with a global depends on where the stack and the heap sit relative
+// to the globals. A comparison with another object's address could see a stack
+// slot that a later loop iteration reuses.
+static bool isLocationIndependentComparison(ICmpInst *cmp, Value *value,
+  PtrOffset offset)
 {
+  if(offset == PtrOffset::ANY)
+    return false;
+
   Value *other = cmp->getOperand(0) == value ?
     cmp->getOperand(1) : cmp->getOperand(0);
 
@@ -712,7 +734,112 @@ static bool isLocationIndependentComparison(ICmpInst *cmp, Value *value)
     return dl.getPointerSizeInBits() == 64;
   }
 
-  return cmp->isEquality() && isa<GlobalValue>(other);
+  return (offset == PtrOffset::NONE) && cmp->isEquality() &&
+    isa<GlobalValue>(other);
+}
+
+// Whether `condition` tests the tag bit of this pointer. Two inbounds offsets
+// from one address either both have the bit set or both don't.
+static bool isTagTestOf(const Value *condition, const Value *pointer)
+{
+  auto *cmp = dyn_cast<ICmpInst>(condition);
+
+  if(cmp == nullptr)
+    return false;
+
+  const Value *tested = tag_tested_pointer(cmp->getPredicate(),
+    cmp->getOperand(0), cmp->getOperand(1), cmp->getModule()->getDataLayout());
+
+  return (tested != nullptr) &&
+    (tested->stripInBoundsOffsets() == pointer->stripInBoundsOffsets());
+}
+
+static bool runsOnlyIfTagged(const BasicBlock *block, const Value *pointer)
+{
+  for(unsigned i = 0; i < MAX_TAG_TEST_BLOCKS; i++)
+  {
+    const BasicBlock *pred = block->getSinglePredecessor();
+
+    if(pred == nullptr)
+      return false;
+
+    auto *br = dyn_cast<CondBrInst>(pred->getTerminator());
+
+    if((br != nullptr) && (br->getSuccessor(0) == block) &&
+      isTagTestOf(br->getCondition(), pointer))
+      return true;
+
+    block = pred;
+  }
+
+  return false;
+}
+
+// Whether the instruction that uses `operand` ignores it when `pointer` doesn't
+// have the tag bit set. LLVM can also invert the test or combine it with
+// another condition. This doesn't recognize those forms.
+static bool ignoresOperandIfUntagged(const Use &operand, const Value *pointer)
+{
+  auto *user = cast<Instruction>(operand.getUser());
+
+  if(auto *select = dyn_cast<SelectInst>(user))
+    return (operand.getOperandNo() == 1) &&
+      isTagTestOf(select->getCondition(), pointer);
+
+  return (user->getOpcode() == Instruction::And) &&
+    isTagTestOf(user->getOperand(1 - operand.getOperandNo()), pointer);
+}
+
+// Whether the integer that `read` makes from a pointer matters only if the
+// pointer has the tag bit set. The pointer is then a tagged number and not the
+// address of the allocation. Codegen puts the read behind a tag test, but
+// SimplifyCFG can turn the branch into a select and move the read, and what is
+// computed from it, in front of the select. This accepts a read of a
+// PtrOffset::ANY pointer too, but the tag test of that pointer keeps the
+// allocation on the heap.
+//
+// KeepNativeStoreChecks keeps some calls to ponyint_gc_native_store
+// (libponyrt/sched/scheduler.c) until after this pass, but the inliner can
+// inline the others before it. Then only the body's use of the address as an
+// integer, in the page map lookup, keeps the object on the heap. This must not
+// accept that use.
+static bool readsOnlyTaggedNumber(const PtrToIntInst *read)
+{
+  const Value *pointer = read->getPointerOperand();
+
+  if(runsOnlyIfTagged(read->getParent(), pointer))
+    return true;
+
+  SmallVector<const Instruction*, 8> work = {read};
+  SmallPtrSet<const Instruction*, 8> seen;
+  unsigned uses = 0;
+
+  while(!work.empty())
+  {
+    const Instruction *inst = work.pop_back_val();
+
+    for(const Use &use : inst->uses())
+    {
+      if(++uses > MAX_TAGGED_NUMBER_USES)
+        return false;
+
+      auto *user = cast<Instruction>(use.getUser());
+
+      if(ignoresOperandIfUntagged(use, pointer) ||
+        runsOnlyIfTagged(user->getParent(), pointer))
+        continue;
+
+      // The user runs for an object too. If it only computes a value, the uses
+      // of that value have to pass the same check.
+      if(user->mayReadOrWriteMemory() || !isSafeToSpeculativelyExecute(user))
+        return false;
+
+      if(seen.insert(user).second)
+        work.push_back(user);
+    }
+  }
+
+  return true;
 }
 
 static bool canBeReused(Instruction *def, Instruction *alloc,
@@ -1056,7 +1183,7 @@ static bool stepAggregateUse(const Use *use, uint32_t path_id,
           return false;
 
         PathKey next_key;
-        next_key.is_offset = key.is_offset;
+        next_key.offset = key.offset;
         next_key.path.append(ins->idx_begin(), ins->idx_end());
         next_key.path.append(key.path.begin(), key.path.end());
         uint32_t next_id = path_table.intern(next_key);
@@ -1084,7 +1211,7 @@ static bool stepAggregateUse(const Use *use, uint32_t path_id,
         return true;
 
       PathKey next_key;
-      next_key.is_offset = key.is_offset;
+      next_key.offset = key.offset;
       next_key.path.append(
         key.path.begin() + ext->getNumIndices(), key.path.end());
       uint32_t next_id = path_table.intern(next_key);
@@ -1100,6 +1227,10 @@ static bool stepAggregateUse(const Use *use, uint32_t path_id,
       return enqueueUses(inst, path_id, path_table, work, visited, budget);
     }
 
+    // A freeze of anything but poison or undef is a copy.
+    case Instruction::Freeze:
+      return enqueueUses(inst, path_id, path_table, work, visited, budget);
+
     case Instruction::BitCast:
     case Instruction::GetElementPtr:
     {
@@ -1113,7 +1244,10 @@ static bool stepAggregateUse(const Use *use, uint32_t path_id,
           return false;
 
         if(!gep->hasAllZeroIndices())
-          next_id = PathTable::OFFSET_PTR_ID;
+        {
+          next_id = gep->isInBounds() && (key.offset != PtrOffset::ANY) ?
+            PathTable::INBOUNDS_PTR_ID : PathTable::ANY_PTR_ID;
+        }
       }
 
       return enqueueUses(inst, next_id, path_table, work, visited, budget);
@@ -1163,7 +1297,7 @@ static bool walkAllocaSlotStore(StoreInst *store, uint32_t path_id,
   if(isTraceOnlyRootCopy(slot))
     return true;
 
-  bool key_is_offset = path_table.get(path_id).is_offset;
+  PtrOffset key_offset = path_table.get(path_id).offset;
   uint64_t elem_offset = 0;
   Type *elem_type = nullptr;
   if(!aggregateElementOffsetAndType(store->getValueOperand()->getType(),
@@ -1344,7 +1478,7 @@ static bool walkAllocaSlotStore(StoreInst *store, uint32_t path_id,
         }
 
         uint32_t loaded_id =
-          path_table.intern(PathKey{std::move(loaded_path), key_is_offset});
+          path_table.intern(PathKey{std::move(loaded_path), key_offset});
         if(!enqueueUses(li, loaded_id, path_table, work, visited, budget))
           return false;
       }
@@ -1456,7 +1590,7 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
     uint32_t path_id = item.path_id;
     const PathKey &key = cache.path_table.get(path_id);
     bool is_scalar = key.path.empty();
-    bool is_offset = key.is_offset;
+    PtrOffset offset = key.offset;
 
     auto *inst = dyn_cast<Instruction>(use->getUser());
     if(inst == nullptr)
@@ -1472,8 +1606,13 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
         break;
 
       case Instruction::ICmp:
-        if(!is_scalar || is_offset ||
-          !isLocationIndependentComparison(cast<ICmpInst>(inst), value))
+        if(!is_scalar || !isLocationIndependentComparison(
+            cast<ICmpInst>(inst), value, offset))
+          return fail();
+        break;
+
+      case Instruction::PtrToInt:
+        if(!is_scalar || !readsOnlyTaggedNumber(cast<PtrToIntInst>(inst)))
           return fail();
         break;
 
@@ -1482,6 +1621,7 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
       case Instruction::PHI:
       case Instruction::Select:
       case Instruction::BitCast:
+      case Instruction::Freeze:
       case Instruction::GetElementPtr:
         if(!stepAggregateUse(use, path_id, cache.path_table, work,
             visited_values, budget))
@@ -1589,8 +1729,9 @@ static bool callCapturesPath(const CallBase &call, const Function *callee,
   const PathKey &key = cache.path_table.get(path_id);
 
   if(key.path.empty() &&
-    ((!key.is_offset && readsWithoutUsingAddress(call, arg_i)) ||
-      call.doesNotCapture(arg_i)))
+    (call.doesNotCapture(arg_i) ||
+      ((key.offset != PtrOffset::ANY) &&
+        readsWithoutUsingAddress(call, arg_i))))
     return false;
 
   return !calleeDoesNotCaptureArg(callee, arg_i, path_id,
@@ -1603,7 +1744,7 @@ bool callCapturesArg(const CallBase &call, const Function *callee,
 {
   FunctionEscapeCache cache;
   uint32_t path_id = cache.path_table.intern(
-    PathKey{ElemPath(path.begin(), path.end()), false});
+    PathKey{ElemPath(path.begin(), path.end()), PtrOffset::NONE});
   return callCapturesPath(call, callee, arg_i, path_id, cache, resolve_body);
 }
 
@@ -1630,7 +1771,7 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
     uint32_t path_id = item.path_id;
     const PathKey &key = cache.path_table.get(path_id);
     bool is_scalar = key.path.empty();
-    bool is_offset = key.is_offset;
+    PtrOffset offset = key.offset;
 
     auto *inst = dyn_cast<Instruction>(use->getUser());
     if(inst == nullptr)
@@ -1686,7 +1827,7 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
           return false;
         }
 
-        if(is_scalar && !is_offset &&
+        if(is_scalar && (offset == PtrOffset::NONE) &&
           (inst->getMetadata(PONY_MD_NEWCALL) != nullptr) &&
           !readsWithoutUsingAddress(call, arg_i))
           new_calls.insert(inst);
@@ -1712,11 +1853,23 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
 
       case Instruction::ICmp:
       {
-        if(!is_scalar || is_offset ||
-          !isLocationIndependentComparison(cast<ICmpInst>(inst), value))
+        if(!is_scalar || !isLocationIndependentComparison(
+            cast<ICmpInst>(inst), value, offset))
         {
           printTransform(alloc, "captured allocation");
           printTransform(inst, "captured here (comparison)");
+          return false;
+        }
+
+        break;
+      }
+
+      case Instruction::PtrToInt:
+      {
+        if(!is_scalar || !readsOnlyTaggedNumber(cast<PtrToIntInst>(inst)))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (number)");
           return false;
         }
 
@@ -1751,6 +1904,7 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
       case Instruction::InsertValue:
       case Instruction::ExtractValue:
       case Instruction::BitCast:
+      case Instruction::Freeze:
       case Instruction::GetElementPtr:
       case Instruction::PHI:
       case Instruction::Select:
@@ -1775,16 +1929,6 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
 
       default:
       {
-        // KeepNativeStoreChecks keeps some calls to ponyint_gc_native_store
-        // until after this pass. The inliner can inline the others before it.
-        // Once the body of ponyint_gc_native_store
-        // (libponyrt/sched/scheduler.c) is inlined, that check leaves no call
-        // with that name, and only a use of the address as an integer
-        // (ptrtoint) keeps the object on the heap, because ptrtoint reaches
-        // this case. That body must keep such a use: the page map lookup is the
-        // one that must remain. A comparison of the address with null does not
-        // keep the object on the heap. Nor does a call there that
-        // readsWithoutUsingAddress accepts.
         printTransform(alloc, "captured allocation");
         printTransform(inst, "captured here (unknown)");
         return false;
@@ -1852,6 +1996,13 @@ static bool runOnInstruction(IRBuilder<> &builder, Instruction *inst,
     if(alloc_size > 1024)
     {
       printTransform(inst, "large allocation");
+      return false;
+    }
+
+    // The runtime returns null for this size, and a stack address isn't null.
+    if(alloc_size == 0)
+    {
+      printTransform(inst, "empty allocation");
       return false;
     }
   }

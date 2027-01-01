@@ -33,14 +33,14 @@ static bool is_object_address(const Value* value)
   return isa<GlobalValue>(value) || is_new_object(value);
 }
 
-bool is_tag_test_of_object(CmpInst::Predicate predicate, const Value* lhs,
-  const Value* rhs, const DataLayout& DL)
+const Value* tag_tested_pointer(CmpInst::Predicate predicate,
+  const Value* lhs, const Value* rhs, const DataLayout& DL)
 {
   static_assert(TAGGED_TAG_BIT == 63, "The tag test must be a sign test.");
 
   if((predicate != CmpInst::ICMP_SLT) || !isa<Constant>(rhs) ||
     !cast<Constant>(rhs)->isNullValue())
-    return false;
+    return nullptr;
 
   // InstCombine turns codegen's tag test into a comparison of the pointer, or
   // of the integer if the pointer was already a constant when codegen emitted
@@ -52,8 +52,15 @@ bool is_tag_test_of_object(CmpInst::Predicate predicate, const Value* lhs,
       lhs = expr->getOperand(0);
   }
 
-  return is_object_address(lhs) &&
-    (DL.getPointerTypeSizeInBits(lhs->getType()) == 64);
+  return (lhs->getType()->isPointerTy() &&
+    (DL.getPointerTypeSizeInBits(lhs->getType()) == 64)) ? lhs : nullptr;
+}
+
+bool is_tag_test_of_object(CmpInst::Predicate predicate, const Value* lhs,
+  const Value* rhs, const DataLayout& DL)
+{
+  const Value* tested = tag_tested_pointer(predicate, lhs, rhs, DL);
+  return (tested != nullptr) && is_object_address(tested);
 }
 
 Constant* new_object_descriptor(const LoadInst& load,
