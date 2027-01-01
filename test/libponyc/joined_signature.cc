@@ -3009,11 +3009,9 @@ TEST_F(JoinedSignatureTest, MemberThatReturnsWhatOthersReturnTogether)
   } while(std::next_permutation(members.begin(), members.end()));
 }
 
-// In a primitive, `this` is a val or a box. Then this->I1 ref and this->I2 box
-// always have one capability, and the I3 gets the narrower one that's written.
-// In a class, only this->I1 ref decides it. Of this->I1 ref and this->I2 trn,
-// neither is written with the narrower one.
-TEST_F(JoinedSignatureTest, ResultsThatAreViewpointsOfThisInAPrimitive)
+// Only this->I1 ref decides the capability of the I3. Of this->I1 ref and
+// this->I2 trn, neither is written with the narrower one.
+TEST_F(JoinedSignatureTest, ResultsThatAreViewpointsOfThis)
 {
   static const struct { const char* kind; const char* b; const char* body;
     const char* error; } cases[] =
@@ -3022,7 +3020,8 @@ TEST_F(JoinedSignatureTest, ResultsThatAreViewpointsOfThisInAPrimitive)
       "let r: (this->I1 ref & this->I2 ref & this->I3 ref) = x.f()", NULL},
     {"class", "box",
       "let r: (this->I1 ref & this->I2 ref & this->I3 ref) = x.f()", NULL},
-    {"primitive", "trn", "x.f()", no_type}
+    {"primitive", "trn", "x.f()", no_type},
+    {"class", "trn", "x.f()", no_type}
   };
 
   for(const auto& c : cases)
@@ -5047,7 +5046,7 @@ TEST_F(JoinedSignatureTest, CapabilitiesForEachCaseOfTheViewpoints)
     {{"T->I1 ref", "I2 val"}, "", no, no, no, any},
     {{"T->I1 ref", "V->I2 ref"}, "", no, no, no, any},
 
-    // In a method of a primitive, `this` can still be a ref here.
+    // `this` can be a ref.
     {{"this->I1 ref", "I2 val"}, "", no, no, no, any},
 
     // A Wrap[Y] is only a HasStr if Y is a String.

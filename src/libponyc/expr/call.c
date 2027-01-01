@@ -2561,24 +2561,19 @@ static bool seen_alias_contains(astlist_t* seen, ast_t* alias_ref)
 
 typedef struct newref_memo_t
 {
-  alias_memo_t* map[4];
-  alias_memo_t* indet[4];
-  alias_memo_t* tuple_valid[4];
+  // By whether the type is in a compound type.
+  alias_memo_t* map[2];
+  alias_memo_t* indet[2];
+  alias_memo_t* tuple_valid[2];
   astlist_t* owned;
 } newref_memo_t;
 
 static const int newref_memo_null = 0;
 static const int newref_memo_ok = 1;
 
-static int newref_memo_slot(bool in_compound, pass_opt_t* opt)
-{
-  int comparing = ((opt != NULL) && opt->check.comparing_methods) ? 2 : 0;
-  return comparing | (in_compound ? 1 : 0);
-}
-
 static void newref_memo_free(newref_memo_t* memo)
 {
-  for(int i = 0; i < 4; i++)
+  for(int i = 0; i < 2; i++)
   {
     alias_memo_free(memo->map[i]);
     alias_memo_free(memo->indet[i]);
@@ -2850,7 +2845,7 @@ static bool newref_tuple_valid(ast_t* type, bool in_compound,
         return true;
       }
 
-      int slot = newref_memo_slot(in_compound, opt);
+      int slot = in_compound ? 1 : 0;
       const void* cached = NULL;
 
       if(alias_memo_get(memo->tuple_valid[slot], type, &cached))
@@ -2921,7 +2916,7 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
         return ast_dup(type);
       }
 
-      int slot = newref_memo_slot(in_compound, opt);
+      int slot = in_compound ? 1 : 0;
       const void* cached = NULL;
 
       if(alias_memo_get(memo->map[slot], type, &cached))
@@ -3212,13 +3207,6 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
       bool child_in_compound = in_compound || (ast_childcount(type) > 1);
       bool local_indet = false;
 
-      // Value-type intersections keep primitive `fun box` `this->` as
-      // `{ref, val, box}` until the intersection validates and collapses.
-      bool saved_comparing = (opt != NULL) && opt->check.comparing_methods;
-
-      if(opt != NULL)
-        opt->check.comparing_methods = true;
-
       ast_t* collapsed = NULL;
       bool valid = true;
 
@@ -3285,9 +3273,6 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
             opt);
       }
 
-      if(opt != NULL)
-        opt->check.comparing_methods = saved_comparing;
-
       ast_free_unattached(flat);
 
       if(collapsed == NULL)
@@ -3348,10 +3333,7 @@ static ast_t* newref_target_cb(ast_t* decl_type,
   if(viewpoint_type_has_declared_unsat_ex(decl_type, false, &view_indet, opt))
     return NULL;
 
-  newref_memo_t memo = {
-    {NULL, NULL, NULL, NULL}, {NULL, NULL, NULL, NULL},
-    {NULL, NULL, NULL, NULL}, NULL
-  };
+  newref_memo_t memo = {{NULL, NULL}, {NULL, NULL}, {NULL, NULL}, NULL};
   bool hit_cycle = false;
   bool norm_indet = false;
   ast_t* norm = normalize_newref_target(decl_type, false, NULL, &memo,
@@ -5391,7 +5373,7 @@ static bool receiver_change_note(pass_opt_t* opt, errorframe_t* frame,
   ast_t* fn = ast_nearest(lhs, TK_FUN);
 
   if((cap != TK_REF) || (fn == NULL) || !can_be_ref_method(fn) ||
-    !type_contains_thistype(r_type) || !viewpoint_this_can_be_ref(opt))
+    !type_contains_thistype(r_type))
     return false;
 
   ast_t* this_ref = ast_from(r_type, TK_REF);
@@ -8285,7 +8267,6 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
     stringtab(opt->strtab, "$this"), "this");
   receivers.apply = make_enclosing_this_param(opt, ast,
     stringtab(opt->strtab, "$apply"), "this");
-  ast_clearflag(receivers.apply, AST_FLAG_THIS_NEVER_REF);
   subtype_temp_typeparam_enter();
 
   bool failed = false;

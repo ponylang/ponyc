@@ -1060,12 +1060,7 @@ static void fold_constraint(pass_opt_t* opt, ast_t* ast, bool preserve_isects)
 static void fold_union(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
-  bool saved_isect = opt->check.in_isect_norm;
   bool preserve_isects = isect_checks_deferred_at(opt, ast);
-
-  if(!saved_isect && viewpoint_entity_has_restricted_this(opt) &&
-    type_in_value_isect(ast))
-    opt->check.in_isect_norm = true;
 
   if(type_in_constraint_position(ast))
     fold_constraint(opt, ast, preserve_isects);
@@ -1102,7 +1097,6 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
     // a constraint, it can make another one redundant. A joined tuple can be
     // joined with one that its parts couldn't be joined with.
     fold_union(opt, astp);
-    opt->check.in_isect_norm = saved_isect;
     return;
   }
 
@@ -1116,8 +1110,6 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
     if(keeps_not_constructable(*astp))
       ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
   }
-
-  opt->check.in_isect_norm = saved_isect;
 }
 
 void fold_unions(ast_t** astp, pass_opt_t* opt)
@@ -1146,18 +1138,11 @@ static void fold_expr_type(ast_t** astp, pass_opt_t* opt)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     {
-      bool saved_isect = opt->check.in_isect_norm;
-
-      if(ast_id(*astp) == TK_ISECTTYPE)
-        opt->check.in_isect_norm = true;
-
       for(ast_t* child = ast_child(*astp); child != NULL; child = next)
       {
         next = ast_sibling(child);
         fold_expr_type(&child, opt);
       }
-
-      opt->check.in_isect_norm = saved_isect;
 
       if(ast_id(*astp) == TK_UNIONTYPE)
         fold_union(opt, astp);

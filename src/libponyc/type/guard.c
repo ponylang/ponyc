@@ -5821,14 +5821,11 @@ iftype_eval_t guard_eval(ast_t* guard, ast_t* narrowing_owner,
     (ast_id(narrowing_owner) == TK_FUN) ||
     (ast_id(narrowing_owner) == TK_BE) ||
     (ast_id(narrowing_owner) == TK_NEW));
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
 
   iftype_eval_t res = guard_eval_inner(guard, narrowing_owner, opt);
 
   subtype_non_monotone_end(saved_nm);
-  opt->check.comparing_methods = saved_comparing;
   return res;
 }
 
@@ -6065,8 +6062,6 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
   ast_t** clauses = (n <= 32) ? stack_clauses :
     (ast_t**)ponyint_pool_alloc_size(n * sizeof(ast_t*));
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
 
   bool any_true = false;
@@ -6096,7 +6091,6 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
       &any_indet);
 
   subtype_non_monotone_end(saved_nm);
-  opt->check.comparing_methods = saved_comparing;
 
   iftype_eval_t overall = combine_compound_eval(gid, any_true, any_false,
     any_indet, any_undec);
@@ -7569,8 +7563,6 @@ static guard_rel_t parts_rule_each_other_out_3val(ast_t** subs, ast_t** sups,
     ast_free_unattached(declared);
   }
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
   subtype_temp_typeparam_enter();
   guard_rel_t res = GUARD_REL_NO;
@@ -7632,7 +7624,6 @@ static guard_rel_t parts_rule_each_other_out_3val(ast_t** subs, ast_t** sups,
   }
 
   subtype_non_monotone_end(saved_nm);
-  opt->check.comparing_methods = saved_comparing;
   ast_vec_free(&params);
   return res;
 }
@@ -7746,12 +7737,9 @@ bool guard_clause_never_holds(ast_t* clause, astlist_t* iftypes,
 guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt)
 {
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
   guard_rel_t res = guard_parts_unsatisfiable(subs, sups, count, opt);
   subtype_non_monotone_end(saved_nm);
-  opt->check.comparing_methods = saved_comparing;
   return res;
 }
 
@@ -8569,8 +8557,6 @@ static guard_rel_t never_provides(ast_t* type, ast_t* trait, pass_opt_t* opt)
   if(ast_child(ast_childidx(trait, 2)) == NULL)
     return GUARD_REL_NO;
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_non_monotone_state_t nm = subtype_non_monotone_begin();
   unrefuted_vec_t unrefuted;
   unrefuted_init(&unrefuted);
@@ -8595,7 +8581,6 @@ static guard_rel_t never_provides(ast_t* type, ast_t* trait, pass_opt_t* opt)
   ast_free_unattached(list);
   unrefuted_free(&unrefuted);
   subtype_non_monotone_end(nm);
-  opt->check.comparing_methods = saved_comparing;
   return never;
 }
 
@@ -18273,8 +18258,6 @@ bool guard_conj_find_typeargs(guard_conj_t* conj, guard_conj_t** earlier,
     earlier_count;
   search.opt = opt;
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
 
   size_t tries_size = (params.count + 1) * sizeof(ast_vec_t);
@@ -18333,7 +18316,6 @@ bool guard_conj_find_typeargs(guard_conj_t* conj, guard_conj_t** earlier,
   ast_free_unattached(search.tps);
   ast_vec_free(&params);
   subtype_non_monotone_end(saved_nm);
-  opt->check.comparing_methods = saved_comparing;
   return found;
 }
 
@@ -18365,11 +18347,8 @@ guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
     (ast_childcount(tps) != ast_childcount(dst_tps)))
     return GUARD_REL_NO;
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   guard_rel_t res = guard_covers_parts(guard, NULL, tps, dst_tps, &conj->parts,
     GUARD_TYPEARGS_SEPARATE, NULL, opt);
-  opt->check.comparing_methods = saved_comparing;
   return res;
 }
 
@@ -18395,15 +18374,12 @@ static guard_rel_t guard_shadows_3val(ast_t* earlier, ast_t* earlier_owner,
     (ast_childcount(earlier_tps) != ast_childcount(later_tps)))
     return GUARD_REL_NO;
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
 
   guard_rel_t res = guard_covers(earlier, earlier_owner, earlier_tps,
     later, later_owner, later_tps, opt);
 
   subtype_non_monotone_end(saved_nm);
-  opt->check.comparing_methods = saved_comparing;
   return res;
 }
 
@@ -18416,8 +18392,6 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
   bool several = false;
   size_t unshown = subtype_unshown_count();
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
 
   bool later_or = ast_id(later) == TK_IFTYPEGUARD_OR;
@@ -18496,7 +18470,6 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
 
   case_scope_free(&scope);
   subtype_non_monotone_end(saved_nm);
-  opt->check.comparing_methods = saved_comparing;
 
   if(recheck_begin(res, unshown))
   {
@@ -18723,8 +18696,6 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
     (ast_childcount(a_tps) != ast_childcount(b_tps)))
     return GUARD_REL_NO;
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_temp_typeparam_enter();
 
   astlist_t* a_exh = NULL;
@@ -18751,7 +18722,6 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
     ast_free_unattached(b_tps_dup);
 
   subtype_temp_typeparam_leave();
-  opt->check.comparing_methods = saved_comparing;
   return res;
 }
 
@@ -18762,8 +18732,6 @@ guard_rel_t guard_types_agree_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
     (ast_childcount(a_tps) != ast_childcount(b_tps)))
     return GUARD_REL_NO;
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   subtype_temp_typeparam_enter();
 
   ast_t* a_dup = ast_dup(a);
@@ -18803,7 +18771,6 @@ guard_rel_t guard_types_agree_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   ast_free_unattached(a_dup);
   ast_free_unattached(b_dup);
   subtype_temp_typeparam_leave();
-  opt->check.comparing_methods = saved_comparing;
   return res;
 }
 
@@ -18931,11 +18898,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
     return SPEC_COMPAT_NO;
   }
 
-  bool saved_comparing = opt->check.comparing_methods;
-
-  if(!report_errors)
-    opt->check.comparing_methods = true;
-
   bool any_indet = false;
 
   ast_t* d_tp = ast_child(d_tps);
@@ -19001,7 +18963,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
         explain_not_constructable(open, opt);
       }
 
-      opt->check.comparing_methods = saved_comparing;
       return SPEC_COMPAT_NO;
     }
 
@@ -19016,7 +18977,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
           "default type parameter constraint is defined here");
       }
 
-      opt->check.comparing_methods = saved_comparing;
       return r;
     }
 
@@ -19037,7 +18997,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
         "default parameters are defined here");
     }
 
-    opt->check.comparing_methods = saved_comparing;
     return SPEC_COMPAT_NO;
   }
 
@@ -19059,7 +19018,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
       errorframe_report(&frame, opt->check.errors);
     }
 
-    opt->check.comparing_methods = saved_comparing;
     return SPEC_COMPAT_NO;
   }
 
@@ -19109,7 +19067,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
       ast_free_unattached(d_result_cmp);
       ast_free_unattached(s_params_cmp);
       ast_free_unattached(s_result_cmp);
-      opt->check.comparing_methods = saved_comparing;
       return r;
     }
 
@@ -19137,7 +19094,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
       ast_free_unattached(d_result_cmp);
       ast_free_unattached(s_params_cmp);
       ast_free_unattached(s_result_cmp);
-      opt->check.comparing_methods = saved_comparing;
       return SPEC_COMPAT_NO;
     }
 
@@ -19153,7 +19109,6 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
   ast_free_unattached(d_result_cmp);
   ast_free_unattached(s_params_cmp);
   ast_free_unattached(s_result_cmp);
-  opt->check.comparing_methods = saved_comparing;
 
   if(!res_ok)
   {
@@ -19562,8 +19517,6 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
 bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
   pass_opt_t* opt)
 {
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   unrefuted_vec_t unrefuted;
   unrefuted_init(&unrefuted);
   refute_cycle_t outside = refute_from_outside(&unrefuted);
@@ -19596,7 +19549,6 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
 
   conj_search_free(&check.conj);
   unrefuted_free(&unrefuted);
-  opt->check.comparing_methods = saved_comparing;
   return res;
 }
 
@@ -19842,11 +19794,6 @@ static bool constraint_unsatisfiable_ex(ast_t* constraint, bool declared_only,
   if((constraint == NULL) || (ast_id(constraint) == TK_NONE))
     return false;
 
-  bool saved_comparing = (opt != NULL) ? opt->check.comparing_methods : false;
-
-  if(opt != NULL)
-    opt->check.comparing_methods = true;
-
   unrefuted_vec_t unrefuted;
   unrefuted_init(&unrefuted);
   refute_cycle_t outside = refute_from_outside(&unrefuted);
@@ -19871,9 +19818,6 @@ static bool constraint_unsatisfiable_ex(ast_t* constraint, bool declared_only,
 
   conj_search_free(&search);
   unrefuted_free(&unrefuted);
-
-  if(opt != NULL)
-    opt->check.comparing_methods = saved_comparing;
 
   return unsat;
 }
@@ -21173,7 +21117,6 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     is_own_constraint(constraint, tp))
     return CAPSET_ANY;
 
-  bool saved_comparing = (opt != NULL) ? opt->check.comparing_methods : false;
   capset_t exact = CAPSET_NONE;
   bool pushed_stack = false;
   bool init_unfiltered = false;
@@ -21183,9 +21126,6 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
   unrefuted_vec_t unrefuted;
   conj_search_t unfiltered;
   refute_cycle_t outside;
-
-  if(opt != NULL)
-    opt->check.comparing_methods = true;
 
   if(is_pure_unmodified_cycle(tp, constraint))
   {
@@ -21407,9 +21347,6 @@ done:
 
   if(pushed_stack)
     exact_capset_ctx_pop(ctx);
-
-  if(opt != NULL)
-    opt->check.comparing_methods = saved_comparing;
 
   return exact;
 }

@@ -82,41 +82,6 @@ static ast_t* open_ref(ast_t* ref, pass_opt_t* opt)
     typealias_unfold_nested(ref);
 }
 
-// Answers for aliases and viewpoints. What `this` can be, and so an answer, can
-// be different in an intersection (viewpoint_this_can_be_ref). So there is one
-// memo for each.
-typedef struct answers_t
-{
-  alias_memo_t* outside;
-  alias_memo_t* in_isect;
-} answers_t;
-
-static bool answers_get(answers_t* answers, ast_t* ref, guard_rel_t* rel,
-  pass_opt_t* opt)
-{
-  const void* found;
-
-  if(!alias_memo_get(opt->check.in_isect_norm ? answers->in_isect :
-    answers->outside, ref, &found))
-    return false;
-
-  *rel = (guard_rel_t)(uintptr_t)found;
-  return true;
-}
-
-static void answers_add(answers_t* answers, ast_t* ref, guard_rel_t rel,
-  pass_opt_t* opt)
-{
-  alias_memo_add(opt->check.in_isect_norm ? &answers->in_isect :
-    &answers->outside, ref, (const void*)(uintptr_t)rel);
-}
-
-static void answers_free(answers_t* answers)
-{
-  alias_memo_free(answers->outside);
-  alias_memo_free(answers->in_isect);
-}
-
 // `type` without the capability, the `!` and the `^` at its top, on its
 // elements and on its members, and without the viewpoints there. Two types have
 // the same base structure if they only differ in what code can do with a value.
@@ -187,7 +152,7 @@ static guard_rel_t has_no_instance(ast_t* type, pass_opt_t* opt)
 // for all type arguments. For no type arguments at all, it isn't. A type that
 // has one for all type arguments, but not always in the same place, counts as
 // one that doesn't: then a union only keeps a member that it doesn't need.
-static guard_rel_t always_ephemeral(ast_t* type, answers_t* answers,
+static guard_rel_t always_ephemeral(ast_t* type, alias_memo_t** answers,
   pass_opt_t* opt)
 {
   switch(ast_id(type))
@@ -236,18 +201,12 @@ static guard_rel_t always_ephemeral(ast_t* type, answers_t* answers,
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     {
-      bool saved_isect = opt->check.in_isect_norm;
-
-      if(ast_id(type) == TK_ISECTTYPE)
-        opt->check.in_isect_norm = true;
-
       guard_rel_t result = GUARD_REL_NO;
 
       for(ast_t* c = ast_child(type); (c != NULL) &&
         (result != GUARD_REL_YES); c = ast_sibling(c))
         result = guard_rel_or(result, always_ephemeral(c, answers, opt));
 
-      opt->check.in_isect_norm = saved_isect;
       return result;
     }
 
@@ -257,14 +216,16 @@ static guard_rel_t always_ephemeral(ast_t* type, answers_t* answers,
 
   guard_rel_t result;
 
-  if(answers_get(answers, type, &result, opt))
-    return result;
+  const void* known;
+
+  if(alias_memo_get(*answers, type, &known))
+    return (guard_rel_t)(uintptr_t)known;
 
   ast_t* opened = open_ref(type, opt);
   result = (opened != NULL) ? always_ephemeral(opened, answers, opt) :
     GUARD_REL_INDETERMINATE;
   ast_free_unattached(opened);
-  answers_add(answers, type, result, opt);
+  alias_memo_add(answers, type, (const void*)(uintptr_t)result);
   return result;
 }
 
@@ -275,9 +236,9 @@ static guard_rel_t can_drop(ast_t* type, fold_use_t use, pass_opt_t* opt)
   if(!is_held(use))
     return GUARD_REL_YES;
 
-  answers_t answers = {NULL, NULL};
+  alias_memo_t* answers = NULL;
   guard_rel_t result = always_ephemeral(type, &answers, opt);
-  answers_free(&answers);
+  alias_memo_free(answers);
   return result;
 }
 
@@ -388,7 +349,6 @@ typedef struct opened_ref_t
 {
   ast_t* ref;
   size_t hash;
-  bool in_isect_norm;
 
   // What `ref` stands for, and its members.
   ast_t* body;
@@ -434,8 +394,7 @@ static size_t opened_ref_hash(opened_ref_t* r)
 
 static bool opened_ref_cmp(opened_ref_t* a, opened_ref_t* b)
 {
-  return (a->hash == b->hash) && (a->in_isect_norm == b->in_isect_norm) &&
-    type_same_tree(a->ref, b->ref);
+  return (a->hash == b->hash) && type_same_tree(a->ref, b->ref);
 }
 
 static void opened_ref_free(opened_ref_t* r)
@@ -497,8 +456,7 @@ static opened_ref_t* get_opened(fold_t* fold, ast_t* ref)
   opened_ref_t key;
   memset(&key, 0, sizeof(opened_ref_t));
   key.ref = ref;
-  key.in_isect_norm = fold->opt->check.in_isect_norm;
-  key.hash = (type_tree_hash(ref) * 31) + (size_t)key.in_isect_norm;
+  key.hash = type_tree_hash(ref);
   size_t index = HASHMAP_UNKNOWN;
   opened_ref_t* known = opened_refs_get(&fold->opened, &key, &index);
 
@@ -1472,11 +1430,6 @@ static void fold_type(fold_t* fold, ast_t** astp, found_t* found)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     {
-      bool saved_isect = fold->opt->check.in_isect_norm;
-
-      if(ast_id(*astp) == TK_ISECTTYPE)
-        fold->opt->check.in_isect_norm = true;
-
       bool outer_changed = found->changed;
       found->changed = false;
       ast_t* next;
@@ -1486,8 +1439,6 @@ static void fold_type(fold_t* fold, ast_t** astp, found_t* found)
         next = ast_sibling(child);
         fold_type(fold, &child, found);
       }
-
-      fold->opt->check.in_isect_norm = saved_isect;
 
       if(found->changed && (ast_id(*astp) == TK_ISECTTYPE))
         merge_isect_members(astp);
@@ -2159,7 +2110,8 @@ typedef struct hold_t
   value_test_t* test;
   void* env;
 
-  answers_t answers;
+  // Answers for aliases and viewpoints.
+  alias_memo_t* answers;
 
   // For the unions in which the answer depends on which members stay.
   fold_t fold;
@@ -2266,22 +2218,21 @@ static guard_rel_t all_hold(hold_t* hold, ast_t* type)
     return hold->test(type, hold->env, opt);
 
   // union_holds can look at a member twice.
-  guard_rel_t result;
+  const void* known;
 
-  if(answers_get(&hold->answers, type, &result, opt))
-    return result;
+  if(alias_memo_get(hold->answers, type, &known))
+    return (guard_rel_t)(uintptr_t)known;
+
+  guard_rel_t result;
 
   if(is_isect || is_tuple)
   {
-    bool saved_isect = opt->check.in_isect_norm;
-    opt->check.in_isect_norm = saved_isect || is_isect;
     result = parts_hold(hold, type);
-    opt->check.in_isect_norm = saved_isect;
   } else {
     result = opened_holds(hold, type);
   }
 
-  answers_add(&hold->answers, type, result, opt);
+  alias_memo_add(&hold->answers, type, (const void*)(uintptr_t)result);
   return result;
 }
 
@@ -2291,11 +2242,10 @@ guard_rel_t value_all_hold(ast_t* type, value_test_t* test, void* env,
   hold_t hold;
   hold.test = test;
   hold.env = env;
-  hold.answers.outside = NULL;
-  hold.answers.in_isect = NULL;
+  hold.answers = NULL;
   fold_start(&hold.fold, FOLD_NOTHING, opt);
   guard_rel_t result = all_hold(&hold, type);
   fold_end(&hold.fold);
-  answers_free(&hold.answers);
+  alias_memo_free(hold.answers);
   return result;
 }

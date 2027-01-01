@@ -49,9 +49,6 @@ static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pa
     // original in the data field for use in subtyping checks.
     ast_setdata(new_param, orig_param);
 
-    if(ast_checkflag(orig_param, AST_FLAG_THIS_NEVER_REF))
-      ast_setflag(new_param, AST_FLAG_THIS_NEVER_REF);
-
     if(ast_checkflag(orig_param, AST_FLAG_ALIAS_TYPEPARAM))
       ast_setflag(new_param, AST_FLAG_ALIAS_TYPEPARAM);
 

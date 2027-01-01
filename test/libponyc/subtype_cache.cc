@@ -652,54 +652,6 @@ TEST_F(SubtypeCacheTest, SwapAndRestoreIsolatesCacheAndAccumulators)
 }
 
 
-TEST_F(SubtypeCacheTest, InIsectNormModeDistinguishes)
-{
-  const char* src =
-    "class Boxed\n"
-    "interface val TakeVal\n"
-    "  fun take(x: String val)\n"
-    "interface val TakeT[A: #any*]\n"
-    "  fun take(x: A)\n"
-    "primitive Prim\n"
-    "  fun box f[T: Boxed trn](\n"
-    "    tv: TakeVal val,\n"
-    "    g: TakeT[T^->this->String ref] val)\n"
-    "  =>\n"
-    "    None\n";
-
-  TEST_COMPILE(src);
-
-  ast_t* sub = ast_dup(type_of("g"));
-  mark_enclosing_this(sub);
-  ast_t* super = type_of("tv");
-  ASSERT_EQ(TK_NOMINAL, ast_id(sub));
-  ASSERT_TRUE(type_contains_thistype(sub)) << ast_print_type(sub, opt.strtab);
-
-  ast_t* prim = lookup_type("Prim");
-  bool pop = frame_push(&opt.check, prim);
-  bool saved_comparing = opt.check.comparing_methods;
-  bool saved_isect = opt.check.in_isect_norm;
-  opt.check.comparing_methods = true;
-  subtype_kept_start(0);
-
-  opt.check.in_isect_norm = false;
-  EXPECT_TRUE(is_subtype(sub, super, NULL, &opt));
-
-  opt.check.in_isect_norm = true;
-  EXPECT_FALSE(is_subtype(sub, super, NULL, &opt))
-    << "sub=" << ast_print_type(sub, opt.strtab);
-
-  subtype_kept_stop();
-  opt.check.comparing_methods = saved_comparing;
-  opt.check.in_isect_norm = saved_isect;
-
-  if(pop)
-    frame_pop(&opt.check);
-
-  ast_free_unattached(sub);
-}
-
-
 TEST_F(SubtypeCacheTest, ConstructableFlagsDistinguish)
 {
   const char* src =

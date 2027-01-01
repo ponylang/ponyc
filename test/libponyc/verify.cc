@@ -10106,16 +10106,18 @@ TEST_F(VerifyTest, ReturnValueTupleDuplicateRejected)
   EXPECT_EQ((size_t)4, e->line);
 }
 
-TEST_F(VerifyTest, AutoConsumeThisViewpointOnPrimitiveAllowed)
+TEST_F(VerifyTest, AutoConsumeThisViewpointOnPrimitiveRejected)
 {
-  // The this of a method on a primitive is val or box, so this->A keeps its
-  // capability when aliased.
+  // this->A can be an iso if `this` is a ref, also in a primitive.
   const char* src =
     "primitive P\n"
     "  fun box f[A: Any #any](x: this->A): (this->A!, this->A!) =>\n"
     "    (x, x)";
 
-  DO(test_compile(src, "verify"));
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(VerifyTest, AutoConsumeThisViewpointInClassRejected)
@@ -10532,16 +10534,15 @@ TEST_F(VerifyTest, AutoConsumeOtherLoopsRejected)
 
 TEST_F(VerifyTest, AutoConsumeThisViewpointInObjectLiteralAllowed)
 {
-  // Each this-> comes from a primitive's method, where this is val or box, so x
-  // can't be iso.
+  // x is a ref, a val or a box, which all keep their capability when aliased.
   const char* src =
     "class C\n"
     "primitive P\n"
-    "  fun box f(): {(this->C iso): (Any tag, Any tag)} =>\n"
+    "  fun box f(): {(this->C ref): (Any tag, Any tag)} =>\n"
     "    {(x) => (x, x)}\n"
-    "  fun box g(): {(Bool, this->C iso): (Any tag, Any tag)} =>\n"
+    "  fun box g(): {(Bool, this->C ref): (Any tag, Any tag)} =>\n"
     "    {(c, x) => if c then return (x, x) end; (x, x)}\n"
-    "  fun box h(): {(this->C iso): (this->C iso^, this->C iso^)} =>\n"
+    "  fun box h(): {(this->C ref): (this->C ref^, this->C ref^)} =>\n"
     "    {(x) => (x, x)}";
 
   DO(test_compile(src, "verify"));
@@ -10550,12 +10551,11 @@ TEST_F(VerifyTest, AutoConsumeThisViewpointInObjectLiteralAllowed)
 TEST_F(VerifyTest, AutoConsumeOtherTypesInObjectLiteralRejected)
 {
   // In an object literal's method, a read of a local whose type has no this->
-  // viewpoint is still a consume. The this-> here comes from a primitive's
-  // method, so this there is val or box and x keeps its capability when
-  // aliased.
+  // viewpoint is still a consume. x is a ref, a val or a box, and keeps its
+  // capability when aliased.
   const char* src =
     "primitive P\n"
-    "  fun box f(): {(this->String iso, String iso):\n"
+    "  fun box f(): {(this->String ref, String iso):\n"
     "    (Any tag, Any tag, Any tag, Any tag)} =>\n"
     "    {(x, y) => (x, x, y, y)}";
 
@@ -11710,9 +11710,7 @@ TEST_F(VerifyTest, MethodGroupUnconstrainedTypeParamGuards)
 
 TEST_F(VerifyTest, MethodGroupGuardsThatOnlyDifferForRefThis)
 {
-  // `this` is never a ref in a primitive. Its guards still count that case, as
-  // the ones of a class do, so that it can have the specializations of a trait.
-  // For a val and a box, the two guards are the same.
+  // For a val and a box, the two guards are the same. For a ref, they differ.
   const char* guards[][2] = {
     {"this->Bar ref", "this->Bar box"},
     {"this->Bar box", "this->Bar ref"},

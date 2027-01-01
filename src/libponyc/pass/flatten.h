@@ -88,8 +88,7 @@ bool flatten_leads_to_typeparam(ast_t* typeparam, ast_t* type);
 /**
  * After PASS_TRAITS, re-reduce a TK_ARROW whose viewpoint spine contains
  * `this` or an origin type parameter deferred past PASS_FLATTEN, once iftype
- * narrowings, guard-solver constraint checks, and primitive `this` ranges are
- * available.
+ * narrowings and guard-solver constraint checks are available.
  */
 void flatten_re_reduce_arrow(pass_opt_t* opt, ast_t** astp);
 
@@ -110,12 +109,8 @@ bool flatten_type_may_have_deferred_arrow(ast_t* type);
 /**
  * After PASS_TRAITS, return an unattached copy of `type` (unfolding an outer
  * `TK_TYPEALIASREF`) without mutating `type`. If the copy is a `TK_ARROW`,
- * re-reduce deferred `TK_ARROW` nodes inside it (using the full
- * `{ref, val, box}` range for `this` when `type` is in a method signature or
- * guard, excluding method bodies and parameter defaults, or in a nested object
- * or lambda literal outside its field initializers and lambda captures). The
- * caller frees the returned AST. Returns NULL if an outer alias cannot be
- * unfolded.
+ * re-reduce deferred `TK_ARROW` nodes inside it. The caller frees the returned
+ * AST. Returns NULL if an outer alias cannot be unfolded.
  */
 ast_t* flatten_re_reduce_deferred_copy(pass_opt_t* opt, ast_t* type);
 

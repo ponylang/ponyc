@@ -258,8 +258,6 @@ static ast_t* interface_elem_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
   ast_t* marked = ast_dup(type);
   mark_enclosing_this(ast_childidx(marked, 2));
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   bool unresolved;
   ast_t* method = effective_method(marked, stringtab(opt->strtab, name),
     &unresolved, opt);
@@ -319,7 +317,6 @@ static ast_t* interface_elem_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
     }
   }
 
-  opt->check.comparing_methods = saved_comparing;
   ast_free_unattached(method);
   ast_free_unattached(marked);
 

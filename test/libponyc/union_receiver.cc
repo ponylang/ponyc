@@ -279,15 +279,14 @@ TEST_F(UnionReceiverTest, MemberWithAnUnknownCapability)
     "  new create() => None\n"
     "  fun box f(x: (this->M ref | N val)): Any val =>\n"
     "    x.may()\n")));
-  // In `primitive W`, `this` in a `fun box` can still be `box` (if called via
-  // a `box` interface), so `(this->M ref | N val)` has `{val, box}` while
-  // `(this->M ref | N ref)` has only `box` (because `this` is never `ref`).
+  // In a primitive too, `(this->M ref | N val)` uses `val` or `box`, and
+  // `(this->M ref | N ref)` uses `ref` or `box`.
   DO(fails(with_classes(types + "primitive W\n"
     "  fun box f(x: (this->M ref | N val)): (Holder[String val] | None) =>\n"
     "    x.may()\n"), RESULT));
-  DO(compiles(with_classes(types + "primitive W\n"
+  DO(fails(with_classes(types + "primitive W\n"
     "  fun box f(x: (this->M ref | N ref)): (Holder[String box] | None) =>\n"
-    "    x.may()\n")));
+    "    x.may()\n"), RESULT));
   DO(compiles(view("(U[this->M ref] | M val)", "String box")));
 }
 
@@ -1606,8 +1605,8 @@ TEST_F(UnionReceiverTest, TypeParameterWithSomeCapabilitiesOfASet)
 TEST_F(UnionReceiverTest, OpenDispatchedThisSoundness)
 {
   // `(this->C ref | D val)` uses `box` on `W ref` and `val` on `W val`, so
-  // `Holder[this->String ref]` fails on `class W`. On `primitive W`, `this` is
-  // never `ref`, so `(this->C ref | D ref)` always uses `box`.
+  // `Holder[this->String ref]` fails. `(this->C ref | D ref)` uses `ref` if
+  // `this` is `ref`, and `box` otherwise, so `Holder[String box]` fails.
   {
     std::string src = with_classes(
       "class W\n"
@@ -1620,10 +1619,10 @@ TEST_F(UnionReceiverTest, OpenDispatchedThisSoundness)
     const char* errs[] = {CONSTRAINT, NULL};
     DO(test_expected_errors(src.c_str(), "expr", errs));
   }
-  DO(compiles(with_classes(
+  DO(fails(with_classes(
     "primitive W\n"
     "  fun box call(f: (this->C ref | D ref), h: Holder[String box]): U32 =>\n"
-    "    f.con[Holder[String box]](h)\n")));
+    "    f.con[Holder[String box]](h)\n"), CONSTRAINT));
 
   // Direct call on `(this->C ref | D val)` fails for unmerged return types;
   // matching on the receiver first compiles.
@@ -2784,7 +2783,7 @@ TEST_F(UnionReceiverTest, OpenDispatchedThisConstraintsAndOrigins)
     "    end\n"
     "    o.check()\n"
     "primitive EnclosingPrim\n"
-    "  fun box ok(b: Bool, c: C val, d: D ref): String box =>\n"
+    "  fun box ok(b: Bool, c: this->C ref, d: D ref): String box =>\n"
     "    let recv: (this->C ref | D ref) = if b then c else d end\n"
     "    let o = object\n"
     "      fun ref check(): String box =>\n"
@@ -2822,7 +2821,9 @@ TEST_F(UnionReceiverTest, OpenDispatchedThisConstraintsAndOrigins)
     RESULT));
   DO(fails(iso_base +
     "primitive EnclosingPrimBad\n"
-    "  fun box bad(b: Bool, c: C val, d: D ref): (String ref | String val) =>\n"
+    "  fun box bad(b: Bool, c: this->C ref, d: D ref):\n"
+    "    (String ref | String val)\n"
+    "  =>\n"
     "    let recv: (this->C ref | D ref) = if b then c else d end\n"
     "    let o = object\n"
     "      fun ref check(): (String ref | String val) =>\n"

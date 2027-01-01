@@ -8720,15 +8720,23 @@ TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultSkipsForeignDefaultArg)
   DO(test_compile(main_src, "reach"));
 }
 
-TEST_F(TraitsTest, InheritedIftypePrimitiveThisViewpointCompat)
+TEST_F(TraitsTest, SpecializationResultThroughThisIsCheckedForRef)
 {
-  const char* src =
-    "class X\n"
-    "primitive P[A: Any val]\n"
-    "  fun box get(): this->X ref ? => error\n"
-    "  fun box get(): this->X box iftype A <: U8 ? => error\n";
+  for(const char* entity : {"class", "primitive"})
+  {
+    std::string src = std::string(
+      "class X\n") +
+      entity + " P[A: Any val]\n"
+      "  fun box get(): this->X ref ? => error\n"
+      "  fun box get(): this->X box iftype A <: U8 ? => error\n";
 
-  DO(test_compile(src, "verify"));
+    const char* errs[] = {
+      "specialization return type is not a subtype of the default return type",
+      NULL};
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
 }
 
 // Two traits that declare f with these annotations. A has no body.

@@ -6808,7 +6808,6 @@ TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
     "      let r: T val = recover val (outer_mk()).f end\n"
     "    end\n"
     "primitive Prim\n"
-    "  // In a primitive fun box, `this` is {val, box}, never ref.\n"
     "  fun box prim_val[T: Boxed[this->Cell ref] iso](\n"
     "    make: {(): T^} val): Cell val\n"
     "  =>\n"
@@ -6823,8 +6822,6 @@ TEST_F(RecoverTest, Recover_CorrelatedViewpoints)
     "    make: {(): T^} val)\n"
     "  =>\n"
     "    let r_prim_kept = recover (make()).f end\n"
-    "    let r_prim_pair: (T^->this->A, Cell iso) =\n"
-    "      recover ((make()).f, Cell) end\n"
     "class Holder\n"
     "  fun box corr_this_in_ctx(\n"
     "    make: {(): Pair[this->Cell ref, this->Cell ref] iso^} val): Cell val\n"
@@ -7328,9 +7325,8 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "    iftype A <: B iso then Foo[this->B ref] else y end\n",
       "function body isn't the result type",
       nullptr},
-    // Inside primitive fun box, value-type intersection keeps `this->` as
-    // `{ref, val, box}` before intersection collapse so `T^->(this->SubI ref)`
-    // stays non-uniform `{iso^, val}` instead of collapsing to `SubI val`.
+    // `this` can be a ref, so `T^->(this->SubI ref)` is an iso^ or a val, and
+    // isn't always a `SubI val`.
     {"trait SuperI\n"
       "trait SubI is SuperI\n"
       "class Boxed\n"
@@ -7341,8 +7337,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCollapsingOrInvalidIntersectionTarget)
       "    Foo\n",
       "can't be members of the same intersection type",
       "function body isn't the result type"},
-    // Memoized non-intersection simplification of `Id[T^->(this->SubI ref)]`
-    // in primitive fun box must not leak into an enclosing intersection.
+    // The same alias outside and inside an intersection.
     {"trait SuperI\n"
       "trait SubI is SuperI\n"
       "class Boxed\n"
@@ -10743,6 +10738,8 @@ TEST_F(RecoverTest, CanAutoRecover_SingleCapTypeParamTargets)
       "  new ref create() => None\n"
       "class CRef is BoxCell[Cell ref]\n"
       "  new ref create() => None\n"
+      "class CIso is BoxCell[Cell iso]\n"
+      "  new ref create() => None\n"
       "trait HasOut[X]\n"
       "trait HasIn[Y]\n"
       "class PairVal is (HasOut[Cell val] & HasIn[Cell val])\n"
@@ -10759,25 +10756,22 @@ TEST_F(RecoverTest, CanAutoRecover_SingleCapTypeParamTargets)
       "      None\n"
       "    end\n"
       "  fun box prim_direct[\n"
-      "    A: (BoxCell[this->Cell ref] #read & (CRef ref | CVal val))](\n"
+      "    A: (BoxCell[this->Cell ref] #read & (CIso ref | CVal val))](\n"
       "    p_direct: A)\n"
       "  =>\n"
       "    None\n"
       "  fun box prim_narrowed[A: BoxCell[this->Cell ref] #read](a: A) =>\n"
-      "    iftype A <: (CRef ref | CVal val) then\n"
+      "    iftype A <: (CIso ref | CVal val) then\n"
       "      let p_narrowed: A = a\n"
       "      None\n"
       "    end\n"
       "  fun box prim_trans[A: BoxCell[this->Cell ref] #read,\n"
-      "    B: (A & (CRef ref | CVal val))](p_trans: B)\n"
+      "    B: (A & (CIso ref | CVal val))](p_trans: B)\n"
       "  =>\n"
       "    None\n"
-      "  fun box prim_lambda[\n"
-      "    A: (BoxCell[this->Cell ref] #read & (CRef ref | CVal val))]():\n"
-      "    {(A)}\n"
-      "  =>\n"
-      "    {(p_lam: A) => None}\n"
-      "  fun box two_never_ref[X: HasOut[this->Cell ref] #read]() =>\n"
+      "  fun box narrowed_ctor[A: BoxCell[this->Cell ref] #read](fb: A): A =>\n"
+      "    iftype A <: CRef val then A.create() else fb end\n"
+      "  fun box two_enclosing[X: HasOut[this->Cell ref] #read]() =>\n"
       "    object\n"
       "      fun box mid[Y: HasIn[this->Cell ref] #read]() =>\n"
       "        object\n"
@@ -10803,9 +10797,7 @@ TEST_F(RecoverTest, CanAutoRecover_SingleCapTypeParamTargets)
     TEST_COMPILE(this_src);
 
     ast_t* prim = lookup_type("P");
-    ast_t* cls = lookup_type("C");
     ASSERT_NE((void*)NULL, prim);
-    ASSERT_NE((void*)NULL, cls);
 
     // Un-narrowed tuple-capable T: Any val resolves from its declared cap.
     ast_t* rt = newref_target_type(type_of("t_any_val"), NULL, &opt);
@@ -10813,21 +10805,9 @@ TEST_F(RecoverTest, CanAutoRecover_SingleCapTypeParamTargets)
     EXPECT_EQ(TK_VAL, type_cap(rt));
     ast_free_unattached(rt);
 
-    // Calling newref_target_type on a `this->` target with opt.check.frame
-    // NULL must not crash (defaults to conservative `this` may be ref).
-    EXPECT_EQ((void*)NULL,
-      newref_target_type(type_of("p_direct"), NULL, &opt));
-
-    // Propagated primitive `this->` inside a lambda resolves to val even
-    // without an active typecheck frame.
-    ast_t* rl = newref_target_type(type_of("p_lam"), NULL, &opt);
-    ASSERT_NE((void*)NULL, rl);
-    EXPECT_EQ(TK_VAL, type_cap(rl));
-    ast_free_unattached(rl);
-
-    // Two independent captured primitive `this` parameters vary independently
-    // over {val, box} x {val, box}, admitting both PairVal val and
-    // PairMixed ref (at outer=val, mid=box), so p_two does not qualify.
+    // The two enclosing `this` vary independently. If both are val, A can be a
+    // PairVal val. If the outer one is val and the other is box, it can be a
+    // PairMixed ref.
     EXPECT_EQ((void*)NULL,
       newref_target_type(type_of("p_two"), NULL, &opt));
 
@@ -10860,13 +10840,8 @@ TEST_F(RecoverTest, CanAutoRecover_SingleCapTypeParamTargets)
     EXPECT_EQ(TK_VAL, type_cap(rec_b));
     ast_free_unattached(rec_b);
 
-    // Check inside primitive P frame (viewpoint_this_can_be_ref == false).
-    typecheck_frame_t frame;
-    memset(&frame, 0, sizeof(frame));
-    frame.type = prim;
-    typecheck_frame_t* saved_frame = opt.check.frame;
-    opt.check.frame = &frame;
-
+    // No capability of `this` makes this->Cell ref a Cell iso, so A can't be a
+    // CIso.
     ast_t* r1 = newref_target_type(type_of("p_direct"), NULL, &opt);
     ASSERT_NE((void*)NULL, r1);
     EXPECT_EQ(TK_VAL, type_cap(r1));
@@ -10882,20 +10857,11 @@ TEST_F(RecoverTest, CanAutoRecover_SingleCapTypeParamTargets)
     EXPECT_EQ(TK_VAL, type_cap(r3));
     ast_free_unattached(r3);
 
-    // Check inside class C frame (viewpoint_this_can_be_ref == true):
-    // both CRef ref and CVal val are reachable, so target does not qualify;
-    // propagated primitive `this->` inside a lambda still resolves to val.
-    frame.type = cls;
+    // A can be a CRef ref if `this` is ref, and a CVal val if it's val.
     EXPECT_EQ((void*)NULL,
       newref_target_type(type_of("c_direct"), NULL, &opt));
     EXPECT_EQ((void*)NULL,
       newref_target_type(type_of("c_trans"), NULL, &opt));
-    ast_t* rl_cls = newref_target_type(type_of("p_lam"), NULL, &opt);
-    ASSERT_NE((void*)NULL, rl_cls);
-    EXPECT_EQ(TK_VAL, type_cap(rl_cls));
-    ast_free_unattached(rl_cls);
-
-    opt.check.frame = saved_frame;
   }
 }
 
@@ -10998,16 +10964,7 @@ TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
     "  new ref create() => None\n"
     "primitive P\n"
     "  fun f(): (Foo val | (Foo val, Foo ref)) => Foo\n",
-    "class Cell\n"
-    "trait BoxCell[X]\n"
-    "  new ref create()\n"
-    "class CRef is BoxCell[Cell ref]\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun box f[A: BoxCell[this->Cell ref] #read](fb: A): A =>\n"
-    "    iftype A <: CRef val then A.create() else fb end\n",
-    // class fun box: this-> can be ref, so BoxCell[this->Cell ref] admits
-    // both CRef ref and CVal val (not single cap).
+    // `this` can be ref or val, so A can be a CRef ref or a CVal val.
     "class Cell\n"
     "trait BoxCell[X]\n"
     "  new ref create()\n"
@@ -11301,6 +11258,78 @@ TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
 }
 
 
+TEST_F(RecoverTest, CanAutoRecover_SeveralEnclosingThis)
+{
+  // Each `this->` in a constraint belongs to another method, so each one varies
+  // on its own.
+  const char* four_levels =
+    "class Cell\n"
+    "trait H1[X]\n"
+    "trait H2[X]\n"
+    "trait H3[X]\n"
+    "trait H4[X]\n"
+    "class All4 is (H1[Cell val] & H2[Cell val] & H3[Cell val] &\n"
+    "  H4[Cell val])\n"
+    "  new ref create() => None\n"
+    "class Box[T: Any #any*]\n"
+    "primitive P\n"
+    "  fun box f1[T1: H1[this->Cell ref] #read]() =>\n"
+    "    object\n"
+    "      fun box f2[T2: H2[this->Cell ref] #read]() =>\n"
+    "        object\n"
+    "          fun box f3[T3: H3[this->Cell ref] #read]() =>\n"
+    "            object\n"
+    "              fun box f4[T4: H4[this->Cell ref] #read]() =>\n"
+    "                object\n"
+    "                  fun g[A: All4 #any*,\n"
+    "                    B: (Box[A] & (Box[All4 val] | Box[Cell])),\n"
+    "                    C: (T1 | T2 | T3 | T4 | Box[A])](): A\n"
+    "                  =>\n"
+    "                    A.create()\n"
+    "                end\n"
+    "            end\n"
+    "        end\n"
+    "    end\n";
+
+  TEST_COMPILE(four_levels);
+
+  TearDown();
+  SetUp();
+  const char* five_levels =
+    "class Cell\n"
+    "trait H1[X]\n"
+    "trait H2[X]\n"
+    "trait H3[X]\n"
+    "trait H4[X]\n"
+    "trait H5[X]\n"
+    "class All5 is (H1[Cell val] & H2[Cell val] & H3[Cell val] &\n"
+    "  H4[Cell val] & H5[Cell val])\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun box f1[T1: H1[this->Cell ref] #read]() =>\n"
+    "    object\n"
+    "      fun box f2[T2: H2[this->Cell ref] #read]() =>\n"
+    "        object\n"
+    "          fun box f3[T3: H3[this->Cell ref] #read]() =>\n"
+    "            object\n"
+    "              fun box f4[T4: H4[this->Cell ref] #read]() =>\n"
+    "                object\n"
+    "                  fun box f5[T5: H5[this->Cell ref] #read]() =>\n"
+    "                    object\n"
+    "                      fun g[A: (T1 & T2 & T3 & T4 & T5 &\n"
+    "                        All5 val)](): A\n"
+    "                      =>\n"
+    "                        All5\n"
+    "                    end\n"
+    "                end\n"
+    "            end\n"
+    "        end\n"
+    "    end\n";
+
+  TEST_COMPILE(five_levels);
+}
+
+
 TEST_F(RecoverTest, CantAutoRecover_IndeterminateTypeParamTarget)
 {
   const char* preamble =
@@ -11390,37 +11419,6 @@ TEST_F(RecoverTest, CantAutoRecover_IndeterminateTypeParamTarget)
     "    : val->(K->B ref)\n"
     "  =>\n"
     "    Impl\n",
-    // Exceeding the bounded independent captured-primitive-this limit degrades
-    // to indeterminate.
-    "class Cell\n"
-    "trait H1[X]\n"
-    "trait H2[X]\n"
-    "trait H3[X]\n"
-    "trait H4[X]\n"
-    "trait H5[X]\n"
-    "class All5 is (H1[Cell val] & H2[Cell val] & H3[Cell val] &\n"
-    "  H4[Cell val] & H5[Cell val])\n"
-    "  new ref create() => None\n"
-    "primitive P\n"
-    "  fun box f1[T1: H1[this->Cell ref] #read]() =>\n"
-    "    object\n"
-    "      fun box f2[T2: H2[this->Cell ref] #read]() =>\n"
-    "        object\n"
-    "          fun box f3[T3: H3[this->Cell ref] #read]() =>\n"
-    "            object\n"
-    "              fun box f4[T4: H4[this->Cell ref] #read]() =>\n"
-    "                object\n"
-    "                  fun box f5[T5: H5[this->Cell ref] #read]() =>\n"
-    "                    object\n"
-    "                      fun g[A: (T1 & T2 & T3 & T4 & T5 &\n"
-    "                        All5 val)](): A\n"
-    "                      =>\n"
-    "                        All5\n"
-    "                    end\n"
-    "                end\n"
-    "            end\n"
-    "        end\n"
-    "    end\n",
     "primitive P\n"
     "  fun f[A: (Impl #read & GrowTwo[U8] #read)](fb: A): A =>\n"
     "    iftype A <: Impl ref then A.create() else fb end\n",
@@ -12286,16 +12284,14 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "    A.create()\n",
       "function body isn't the result type"
     },
-    // this-> inside reverse sibling in primitive fun box allows val or box,
-    // or contradicts ref across all this instantiations.
+    // B has a `this->`, which gives a ref, a val or a box.
     {
       "primitive P\n"
       "  fun box f[A: Make #read, B: (Box[A] & Box[this->Make ref])](): A =>\n"
       "    A.create()\n",
       "function body isn't the result type"
     },
-    // On a class fun box, this can be ref, so this->Make ref allows ref
-    // (contrasting with primitive fun box, where this is val or box).
+    // D leaves A a ref or a val, and B allows both.
     {
       "class C\n"
       "  fun box f[A: Make #read,\n"
@@ -12397,7 +12393,7 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
     "  fun f[A: Make #read, B: (Box[A] & Box[Make ref])](): A =>\n"
     "    A.create()\n",
 
-    // `this` is a box or a val in a primitive, so no A is both types.
+    // If `this` is a ref, A is a Make ref. Otherwise, no type argument fits.
     "primitive P\n"
     "  fun box f[A: Make #any, B: (Box[A] & Box[this->Make ref]),\n"
     "    C: (Box[A] & Box[Make ref])](): A\n"
@@ -12459,35 +12455,19 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "    GrowTwo[U8] val)](): A\n"
       "  =>\n"
       "    A.create()\n",
-      // Four captured primitive this-> levels exceed the probe budget. No
-      // type is forced on `A`.
-      "class Cell\n"
-      "trait H1[X]\n"
-      "trait H2[X]\n"
-      "trait H3[X]\n"
-      "trait H4[X]\n"
-      "class All4 is (H1[Cell val] & H2[Cell val] & H3[Cell val] &\n"
-      "  H4[Cell val])\n"
+      // Only C rules out a capability for A. Checking each type parameter that
+      // names A, for each capability, takes more checks than the limit allows.
+      "class Impl\n"
       "  new ref create() => None\n"
+      "class Other\n"
       "class Box[T: Any #any*]\n"
       "primitive P\n"
-      "  fun box f1[T1: H1[this->Cell ref] #read]() =>\n"
-      "    object\n"
-      "      fun box f2[T2: H2[this->Cell ref] #read]() =>\n"
-      "        object\n"
-      "          fun box f3[T3: H3[this->Cell ref] #read]() =>\n"
-      "            object\n"
-      "              fun box f4[T4: H4[this->Cell ref] #read]() =>\n"
-      "                object\n"
-      "                  fun g[A: All4 #any*,\n"
-      "                    B: (Box[A] & (Box[All4 val] | Box[Cell])),\n"
-      "                    C: (T1 | T2 | T3 | T4 | Box[A])](): A\n"
-      "                  =>\n"
-      "                    A.create()\n"
-      "                end\n"
-      "            end\n"
-      "        end\n"
-      "    end\n",
+      "  fun f[A: Impl #any*, B1: Box[A], B2: Box[A], B3: Box[A], B4: Box[A],\n"
+      "    B5: Box[A], B6: Box[A], B7: Box[A], B8: Box[A], B9: Box[A],\n"
+      "    B10: Box[A], B11: Box[A], B12: Box[A],\n"
+      "    C: (Box[A] & (Box[Impl val] | Box[Other]))](): A\n"
+      "  =>\n"
+      "    A.create()\n",
     };
 
     for(const char* indet_src : indet_cases)
@@ -12745,16 +12725,6 @@ TEST_F(RecoverTest, CanAutoRecover_ForcedTypeArgument)
       "  fun f[D: Impl #read, A: D,\n"
       "    B: Box[D]](fb: A): A iftype B <: Box[Impl val] =>\n"
       "    A.create()\n",
-    // The object literal is in a primitive, so `this` is never a ref.
-    "primitive P\n"
-      "  fun box f1[T1: Box[this->Impl ref] #read]() =>\n"
-      "    object\n"
-      "      fun g[A: Impl #read, K: Impl #read, B: (Pair[A, K] &\n"
-      "        (Pair[Impl val, Impl val] | Pair[Impl ref, Impl val] |\n"
-      "        Pair[Impl box, Impl box])), C: (Box[K] & Box[Impl val]),\n"
-      "        E: (Box[A] & T1)](): A =>\n"
-      "        A.create()\n"
-      "    end\n"
   };
 
   for(const char* body : ok)
@@ -12765,8 +12735,8 @@ TEST_F(RecoverTest, CanAutoRecover_ForcedTypeArgument)
     TEST_COMPILE((std::string(forced_typearg_preamble) + body).c_str());
   }
 
-  // Four captured this-> levels are more than the compiler can check, but only
-  // `All4 val` can be the type argument for `A`.
+  // Each of the four levels has a `this->` of its own. Only `All4 val` can be
+  // the type argument for `A`.
   TearDown();
   SetUp();
   TEST_COMPILE(
@@ -12874,6 +12844,16 @@ TEST_F(RecoverTest, CantAutoRecover_ForcedTypeArgument)
       "  fun f[D: Impl #read, A: D, X: Impl val, B: (Box[X] &\n"
       "    Box[D val])](): A =>\n"
       "    A.create()\n",
+    // The enclosing `this` can be a ref, and then A can be an Impl ref.
+    "primitive P\n"
+      "  fun box f1[T1: Box[this->Impl ref] #read]() =>\n"
+      "    object\n"
+      "      fun g[A: Impl #read, K: Impl #read, B: (Pair[A, K] &\n"
+      "        (Pair[Impl val, Impl val] | Pair[Impl ref, Impl val] |\n"
+      "        Pair[Impl box, Impl box])), C: (Box[K] & Box[Impl val]),\n"
+      "        E: (Box[A] & T1)](): A =>\n"
+      "        A.create()\n"
+      "    end\n",
     // `this->Impl ref` can be a box.
     "class Q\n"
       "  fun f[D: Impl #read, A: D, B: (Box[D] &\n"

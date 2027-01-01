@@ -4579,11 +4579,6 @@ static bool method_shape_ok(ast_t* sub, ast_t* super)
 // refer to the same type parameter definitions, either the originals or
 // renamed copies, so a binding made in one comparison of a method would carry
 // into another comparison of the same method.
-//
-// Unlike subtype.c's method comparisons, this doesn't set
-// opt->check.comparing_methods. The flag changes only how subtype.c reads
-// `this->` types, and no pair that the engine gives subtype.c holds an arrow
-// (see closed). subtype.c sets the flag for the comparisons it makes itself.
 static overlap_t method_check(query_t* q, ast_t* r_sub, ast_t* r_super)
 {
   ast_t* super_tps = ast_childidx(r_super, 2);

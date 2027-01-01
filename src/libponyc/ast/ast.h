@@ -90,7 +90,6 @@ enum
   // On TK_VARREF, TK_LETREF and TK_PARAMREF, the bit is AST_FLAG_AUTO_CONSUMED.
   // On a type, the bit is AST_FLAG_WRITTEN_AS_UNION.
   // On a TK_SEQ, the bit is AST_FLAG_TYPE_FIELD_INIT.
-  // On a TK_TYPEPARAM, the bit is AST_FLAG_THIS_NEVER_REF.
   // On a TK_THISTYPE, the bit is AST_FLAG_ENCLOSING_THIS.
   // On a TK_TYPE, the bit is AST_FLAG_RELATED_MEMBERS.
   // On the capability of a TK_TYPEPARAMREF, the bit is AST_FLAG_WRITTEN_CAP.
@@ -132,9 +131,6 @@ enum
   // The scope pass makes the sequence a scope when the initialiser declares a
   // local outside any nested scope.
   AST_FLAG_TYPE_FIELD_INIT = AST_FLAG_IMPORT,
-  // On a TK_TYPEPARAM that stands for an enclosing `this`: the method around
-  // the literal or lambda type is a primitive's, so that `this` is val or box.
-  AST_FLAG_THIS_NEVER_REF = AST_FLAG_IMPORT,
   // On a TK_THISTYPE in the text of a literal that the expr pass hasn't turned
   // into a type yet: the `this` of the method around the literal, and not of
   // the literal's own method. See bind_enclosing_this in expr/lambda.c. It
