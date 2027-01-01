@@ -49386,3 +49386,44 @@ TEST_F(VerifyTest, RuntimeOverrideDefaultsIndeterminateGuardRejected)
   };
   DO(test_expected_errors(src, "verify", errs));
 }
+
+TEST_F(VerifyTest, RecursiveAliasAsTypeArgumentWhileFieldConsumed)
+{
+  // The type argument R decides the iftype, so the compiler looks into R.
+  const char* aliases[] = {
+    "type R is (U8 | Array[R])\n",
+    "type R is (U8 | Array[Q])\ntype Q is (None | Array[R])\n",
+    "type G[A] is (A | Array[G[A]])\ntype R is G[U8]\n",
+  };
+
+  for(const char* alias : aliases)
+  {
+    SCOPED_TRACE(alias);
+    std::string prefix = std::string(alias) +
+      "class iso K\n"
+      "primitive Sink\n"
+      "  fun apply(k: K iso) => None\n"
+      "class C\n"
+      "  var a: K iso = K\n"
+      "  new create() => None\n"
+      "  fun ref t(u: R) => a = (Sink(consume a); gen[R](u); K)\n"
+      "  fun gen[A](x: A) =>\n";
+
+    // R isn't a subtype of U8, so the else branch runs.
+    std::string src = prefix + "    iftype A <: U8 then C.a = K end\n";
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+
+    src = prefix + "    iftype A <: U8 then None else C.a = K end\n";
+    TEST_ERRORS_1(src.c_str(), CANT_CALL("gen", "a"));
+    TearDown();
+    SetUp();
+
+    // R is a subtype of R, so the else branch never runs.
+    src = prefix + "    iftype A <: R then None else C.a = K end\n";
+    TEST_COMPILE(src.c_str());
+    TearDown();
+    SetUp();
+  }
+}
