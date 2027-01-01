@@ -661,6 +661,24 @@ void typeparam_explain_refused_bare(errorframe_t* frame, ast_t* pos,
   const refused_cap_t* refused);
 
 /**
+ * Records that the signatures of the methods `sub` and `super` match, and
+ * returns whether that counts as undecided. Call this for every two methods
+ * that match.
+ *
+ * To find out if a type parameter A can be a bare type, the compiler can have
+ * to compare methods. If one of them has a type such as `A box` in its
+ * signature, that type is only valid if A can't be a bare type. So the match
+ * depends on the result of the check that it's for. That check can only find
+ * out if this records each such match.
+ *
+ * `sub` has to be the method before the type parameters of `super` replace its
+ * own. If this returns true, the caller has no answer for the two methods. It
+ * must not keep that for later checks, where the same two can have an answer
+ * (see subtype_note_context_stop).
+ */
+bool typeparam_note_method_match(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
+/**
  * Report a capability that a type parameter can't take, or that the compiler
  * can't decide about. `op` names the
  * operation (for example, `"apply capability"`, `"consume to capability"`,

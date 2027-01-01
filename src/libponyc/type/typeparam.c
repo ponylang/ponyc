@@ -11353,6 +11353,27 @@ static bool bare_leaves_allowed(ast_t* def, ast_t* pos, bool indet_excludes,
   return allows;
 }
 
+// A check in progress of whether a type parameter can be a bare type. It can
+// compare methods that have a type such as `A box` in their signatures. That
+// type is only valid if the type parameter can't be a bare type, so a match of
+// such a method depends on the result of this check.
+typedef struct bare_check_t
+{
+  // The type parameter, as typeparam_source gives it.
+  ast_t* source;
+
+  // Whether a match of such a method counts as undecided. If false, it counts
+  // as a match.
+  bool own_type_undecided;
+
+  // Whether such a method matched another one.
+  bool used_own_type;
+
+  struct bare_check_t* outer;
+} bare_check_t;
+
+static __pony_thread_local bare_check_t* bare_checks = NULL;
+
 // Whether a type argument for `def` can have a bare type in it. `pos` is where
 // a type names `def`. If the result is GUARD_REL_INDETERMINATE, `*undecided` is
 // a constraint that ponyc can't decide about.
@@ -11372,13 +11393,26 @@ static guard_rel_t typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
     (cs == CAPSET_NONE))
     return GUARD_REL_NO;
 
+  bare_check_t check = {(root != NULL) ? typeparam_source(root) : NULL, false,
+    false, bare_checks};
+  bare_checks = &check;
+
   // If a constraint check can't tell, the answer is only known if it's the same
-  // for both of the results that the check could have had.
+  // for both of the results that the check could have had. The same goes for a
+  // match of two methods that depends on the result of this check (see
+  // bare_check_t).
   unfold_scope_begin();
   bool allows = bare_leaves_allowed(def, pos, false, undecided, opt);
-  bool sure = !allows || (*undecided == NULL) ||
-    bare_leaves_allowed(def, pos, true, undecided, opt);
+  bool sure = true;
+
+  if(allows && ((*undecided != NULL) || check.used_own_type))
+  {
+    check.own_type_undecided = check.used_own_type;
+    sure = bare_leaves_allowed(def, pos, true, undecided, opt);
+  }
+
   unfold_scope_end();
+  bare_checks = check.outer;
 
   if(!allows)
     return GUARD_REL_NO;
@@ -11555,11 +11589,51 @@ typedef struct refused_cap_ctx_t
 
   // What was found, if this isn't NULL.
   refused_cap_t* refused;
+
+  // Only look for capabilities that are valid or not depending on a check in
+  // `bare_checks`. This doesn't stop at the first one. `needs_bare_check` is
+  // set if such a check counts one of them as undecided.
+  bool bare_check_only;
+  bool needs_bare_check;
 } refused_cap_ctx_t;
+
+// Whether a check in `bare_checks` counts the capability of `ref` as undecided.
+// That can only be one that isn't valid if the type parameter can be a bare
+// type. Also sets `used_own_type` in each check for that type parameter.
+static bool needs_bare_check(ast_t* ref)
+{
+  token_id cap;
+  token_id eph;
+
+  if(!cap_series_has_conversion(ref) ||
+    !cap_series_last_conversion_resolved(ref, &cap, &eph) ||
+    ((cap == TK_VAL) && (eph == TK_NONE)))
+    return false;
+
+  ast_t* source = typeparam_source((ast_t*)ast_data(ref));
+  bool undecided = false;
+
+  for(bare_check_t* c = bare_checks; c != NULL; c = c->outer)
+  {
+    if(c->source == source)
+    {
+      c->used_own_type = true;
+      undecided = undecided || c->own_type_undecided;
+    }
+  }
+
+  return undecided;
+}
 
 static bool check_refused_cap(ast_t* ref, refused_cap_ctx_t* ctx,
   pass_opt_t* opt)
 {
+  if(ctx->bare_check_only)
+  {
+    ctx->needs_bare_check = needs_bare_check(ref) || ctx->needs_bare_check;
+    return false;
+  }
+
   refused_cap_t refused;
 
   // `ref` can be in an unfolded copy of the type at `pos`.
@@ -11678,7 +11752,7 @@ static bool find_refused_cap(ast_t* type, refused_cap_ctx_t* ctx,
 
 bool type_report_refused_cap(pass_opt_t* opt, ast_t* pos, ast_t* type)
 {
-  refused_cap_ctx_t ctx = { pos, false, false, NULL, NULL };
+  refused_cap_ctx_t ctx = { pos, false, false, NULL, NULL, false, false };
   return find_refused_cap(type, &ctx, opt);
 }
 
@@ -11690,7 +11764,8 @@ static leaving_fault_t written_cap_fault(ast_t* type, pass_opt_t* opt)
   leaving_fault_t fault = LEAVING_FAULT_NONE;
   refused_cap_t refused = REFUSED_CAP_NONE;
   refused_cap_t undecided = REFUSED_CAP_NONE;
-  refused_cap_ctx_t search = { NULL, false, false, &undecided, &refused };
+  refused_cap_ctx_t search =
+    { NULL, false, false, &undecided, &refused, false, false };
 
   if(find_refused_cap(type, &search, opt) && (refused.name == NULL))
   {
@@ -11706,12 +11781,44 @@ static leaving_fault_t written_cap_fault(ast_t* type, pass_opt_t* opt)
   return fault;
 }
 
+// Whether needs_bare_check is true for a type in the signature of `method`.
+// This doesn't stop at the first one, because needs_bare_check also has to set
+// `used_own_type` for the others.
+static bool method_needs_bare_check(ast_t* method, pass_opt_t* opt)
+{
+  refused_cap_ctx_t ctx;
+  memset(&ctx, 0, sizeof(refused_cap_ctx_t));
+  ctx.bare_check_only = true;
+  find_refused_cap(ast_childidx(method, 4), &ctx, opt);
+
+  for(ast_t* tp = ast_child(ast_childidx(method, 2)); tp != NULL;
+    tp = ast_sibling(tp))
+    find_refused_cap(ast_childidx(tp, 1), &ctx, opt);
+
+  for(ast_t* param = ast_child(ast_childidx(method, 3)); param != NULL;
+    param = ast_sibling(param))
+    find_refused_cap(ast_childidx(param, 1), &ctx, opt);
+
+  return ctx.needs_bare_check;
+}
+
+bool typeparam_note_method_match(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  // This is only for whether a type parameter can be a bare type. In a search
+  // for the capabilities that a constraint allows, the match counts.
+  if((bare_checks == NULL) || guard_in_capset_solve())
+    return false;
+
+  bool sub_needs = method_needs_bare_check(sub, opt);
+  return method_needs_bare_check(super, opt) || sub_needs;
+}
+
 bool type_report_undecided_cap(pass_opt_t* opt, ast_t* pos, ast_t* type)
 {
   if(!opt->check.undecided_caps || (type == NULL))
     return false;
 
-  refused_cap_ctx_t ctx = { pos, true, false, NULL, NULL };
+  refused_cap_ctx_t ctx = { pos, true, false, NULL, NULL, false, false };
 
   if(ast_id(type) != TK_FUNTYPE)
     return find_refused_cap(type, &ctx, opt);
