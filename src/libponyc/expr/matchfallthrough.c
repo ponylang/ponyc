@@ -322,8 +322,7 @@ static void case_accesses(ast_t* the_case, ast_t* type, access_list_t* list,
   ast_t* owned, pass_opt_t* opt)
 {
   AST_GET_CHILDREN(the_case, pattern, guard, body);
-  path_t root;
-  root.len = 0;
+  path_t root = {0, {0}};
   collect_accesses(pattern, type, &root, list, owned, opt);
 
   if(ast_id(guard) == TK_NONE)
@@ -1323,8 +1322,7 @@ static overlap_t accesses_overlap(pair_overlap_t* pair, ast_t* c1,
 {
   if(!pair->known)
   {
-    path_t root;
-    root.len = 0;
+    path_t root = {0, {0}};
     pair->overlap = bool_literals_differ(a1, ast_child(c1), a2, ast_child(c2),
       &root) ? OVERLAP_NO :
       match_types_overlap_sym(a1->required, a2->required, opt);
@@ -1785,8 +1783,7 @@ static overlap_t split_conflict(ast_t* operand, access_t* exposure,
     (use->cap_path.len >= PATH_MAX_DEPTH))
     return whole;
 
-  path_t root;
-  root.len = 0;
+  path_t root = {0, {0}};
   side_t sides[SIDE_COUNT] = {{operand, root}, {exposure->required, root},
     {use->required, root}};
   position_list_t list = {NULL, 0, 0, OVERLAP_MAYBE,
@@ -2150,8 +2147,7 @@ static bool check_cases(ast_t* operand, leaf_list_t* positions, ast_t* c1,
 
         if(full != NULL)
         {
-          path_t root;
-          root.len = 0;
+          path_t root = {0, {0}};
           side_t sides[SIDE_COUNT] = {{operand, root},
             {exposure->required, root}, {use->required, root}};
           taken = takes_shared_values(ast_child(c1), full, sides, &root,
@@ -2312,8 +2308,7 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
       ast_append(alts, operand_type);
     }
 
-    path_t root;
-    root.len = 0;
+    path_t root = {0, {0}};
     ast_t** full = (ast_t**)ponyint_pool_alloc_size(
       case_count * sizeof(ast_t*));
     i = 0;
