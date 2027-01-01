@@ -139,9 +139,16 @@ typedef struct cap_cases_t
   bool* always;
   size_t count;
 
-  // The capability of each type in one case.
+  // The capability of each type in one case, and whether it's known.
   token_id* caps;
   token_id* ephs;
+  bool* known;
+
+  // If not NULL, the types are from several positions of tuples, and this is
+  // what has to have a value for the tuples to have one (see position_shape).
+  // Then `dead` counts the cases in which the tuples have no value, and
+  // `undecided`, `fixed`, `cap`, `eph` and `always` have no meaning.
+  ast_t* shape;
 
   // Whether there are too many cases, whether there are none, because the type
   // parameter of a viewpoint can't have a type argument, and whether ponyc
@@ -161,6 +168,46 @@ static bool has_own_cap(ast_t* type)
   return (ast_id(end) == TK_NOMINAL) || (ast_id(end) == TK_TYPEPARAMREF);
 }
 
+// Counts a case, and reads the capability of each of `types` in it. Returns
+// false if there are too many cases.
+static bool read_cap_case(cap_cases_t* c, ast_t* types,
+  const viewpoint_case_t* vcase)
+{
+  if(c->cases == INTERSECT_MAX_CAP_CASES)
+  {
+    c->too_many = true;
+    return false;
+  }
+
+  c->cases++;
+  size_t i = 0;
+
+  for(ast_t* type = ast_child(types); type != NULL; type = ast_sibling(type))
+  {
+    c->known[i] = viewpoint_one_cap_in(type, vcase, &c->caps[i], &c->ephs[i],
+      c->opt);
+    i++;
+  }
+
+  return true;
+}
+
+// Narrows `*cap` and `*eph` to the capability of a value that also has the type
+// at `i`. `*cap` must be TK_NONE for the first type. Returns false if there is
+// no such value in this case. A capability that isn't known changes nothing.
+static bool meet_type(cap_cases_t* c, size_t i, token_id* cap, token_id* eph)
+{
+  if(!c->known[i])
+    return true;
+
+  if(*cap != TK_NONE)
+    return cap_meet(cap, eph, c->caps[i], c->ephs[i]);
+
+  *cap = c->caps[i];
+  *eph = c->ephs[i];
+  return true;
+}
+
 static bool add_cap_case(ast_t* types, ast_t* none,
   const viewpoint_case_t* vcase, void* env)
 {
@@ -169,30 +216,19 @@ static bool add_cap_case(ast_t* types, ast_t* none,
   token_id cap = TK_NONE;
   token_id eph = TK_NONE;
   bool undecided = false;
-  size_t i = 0;
 
-  if(c->cases == INTERSECT_MAX_CAP_CASES)
-  {
-    c->too_many = true;
+  if(!read_cap_case(c, types, vcase))
     return false;
-  }
 
-  c->cases++;
-
-  for(ast_t* type = ast_child(types); type != NULL; type = ast_sibling(type))
+  for(size_t i = 0; i < c->count; i++)
   {
-    if(!viewpoint_one_cap_in(type, vcase, &c->caps[i], &c->ephs[i], c->opt))
+    undecided = undecided || !c->known[i];
+
+    if(!meet_type(c, i, &cap, &eph))
     {
-      undecided = true;
-    } else if(cap == TK_NONE) {
-      cap = c->caps[i];
-      eph = c->ephs[i];
-    } else if(!cap_meet(&cap, &eph, c->caps[i], c->ephs[i])) {
       c->dead++;
       return true;
     }
-
-    i++;
   }
 
   if(undecided)
@@ -209,8 +245,47 @@ static bool add_cap_case(ast_t* types, ast_t* none,
     c->fixed = false;
   }
 
-  for(i = 0; i < c->count; i++)
+  for(size_t i = 0; i < c->count; i++)
     c->always[i] = c->always[i] && (c->caps[i] == cap) && (c->ephs[i] == eph);
+
+  return true;
+}
+
+// Whether `shape` has no value in this case. A union, the combinations of a
+// position, has none if all of them have none. A combination has none if its
+// capabilities exclude each other or a position of a tuple in it has none.
+static bool shape_dead(cap_cases_t* c, ast_t* shape)
+{
+  bool all = ast_id(shape) == TK_UNIONTYPE;
+  token_id cap = TK_NONE;
+  token_id eph = TK_NONE;
+
+  for(ast_t* part = ast_child(shape); part != NULL; part = ast_sibling(part))
+  {
+    bool dead = (ast_id(part) == TK_INT) ?
+      !meet_type(c, (size_t)ast_int(part)->low, &cap, &eph) :
+      shape_dead(c, part);
+
+    if(dead != all)
+      return dead;
+  }
+
+  return all;
+}
+
+// Counts a case for types from several positions of tuples. It's dead if
+// `c->shape` has no value in it.
+static bool add_shape_case(ast_t* types, ast_t* none,
+  const viewpoint_case_t* vcase, void* env)
+{
+  (void)none;
+  cap_cases_t* c = (cap_cases_t*)env;
+
+  if(!read_cap_case(c, types, vcase))
+    return false;
+
+  if(shape_dead(c, c->shape))
+    c->dead++;
 
   return true;
 }
@@ -236,7 +311,8 @@ static void add_cap_cases(cap_cases_t* c, ast_t* types)
 
   if(split == NULL)
   {
-    viewpoint_each_possible_case(types, add_cap_case, c, c->opt);
+    viewpoint_each_possible_case(types,
+      (c->shape != NULL) ? add_shape_case : add_cap_case, c, c->opt);
     return;
   }
 
@@ -247,16 +323,19 @@ static void add_cap_cases(cap_cases_t* c, ast_t* types)
   viewpoint_reify_free(split, NULL);
 }
 
-// Sets `c` to the cases of `members`. has_own_cap must be true for each. Free
-// it with cap_cases_free.
-static void cap_cases_init(cap_cases_t* c, astlist_t* members, pass_opt_t* opt)
+// Sets `c` to the cases of `members`. has_own_cap must be true for each.
+// `shape` can be NULL. Free it with cap_cases_free.
+static void cap_cases_init(cap_cases_t* c, astlist_t* members, ast_t* shape,
+  pass_opt_t* opt)
 {
   memset(c, 0, sizeof(cap_cases_t));
+  c->shape = shape;
   c->fixed = true;
   c->count = astlist_length(members);
   c->always = (bool*)ponyint_pool_alloc_size(c->count * sizeof(bool));
   c->caps = (token_id*)ponyint_pool_alloc_size(c->count * sizeof(token_id));
   c->ephs = (token_id*)ponyint_pool_alloc_size(c->count * sizeof(token_id));
+  c->known = (bool*)ponyint_pool_alloc_size(c->count * sizeof(bool));
   c->opt = opt;
   ast_t* types = ast_from(astlist_data(members), TK_TUPLETYPE);
   size_t i = 0;
@@ -287,6 +366,7 @@ static void cap_cases_free(cap_cases_t* c)
   ponyint_pool_free_size(c->count * sizeof(bool), c->always);
   ponyint_pool_free_size(c->count * sizeof(token_id), c->caps);
   ponyint_pool_free_size(c->count * sizeof(token_id), c->ephs);
+  ponyint_pool_free_size(c->count * sizeof(bool), c->known);
 }
 
 // Whether no value has the capabilities of both `a` and `b`, such as ref and
@@ -325,7 +405,7 @@ static bool caps_exclude(ast_t* a, ast_t* b, pass_opt_t* opt)
   if(members != NULL)
   {
     cap_cases_t c;
-    cap_cases_init(&c, members, opt);
+    cap_cases_init(&c, members, NULL, opt);
     exclude = !c.too_many && (c.cases > 0) && (c.dead == c.cases);
     cap_cases_free(&c);
   }
@@ -1279,6 +1359,244 @@ static void split_free(isect_split_t* split)
 static isect_t split_type(isect_split_t* split, isect_use_t use, ast_t* scope,
   ast_t** result, pass_opt_t* opt);
 
+// Sets `types` to the tuples in `branch`. If it has a tuple, the interfaces
+// without methods follow: an Any val, for example, goes into the intersection
+// of each element. Sets `*tuple_count` to the number of tuples, and returns the
+// number of all types in `types`.
+static size_t tuples_of_branch(ast_t* branch, ast_t** types,
+  size_t* tuple_count, pass_opt_t* opt)
+{
+  size_t count = 0;
+
+  for(ast_t* c = ast_child(branch); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_id(c) == TK_TUPLETYPE)
+      types[count++] = c;
+  }
+
+  *tuple_count = count;
+
+  for(ast_t* c = ast_child(branch); (*tuple_count > 0) && (c != NULL);
+    c = ast_sibling(c))
+  {
+    if(is_top_type(c, true, opt))
+      types[count++] = c;
+  }
+
+  return count;
+}
+
+// Splits the intersection of the elements at position `i` of `types`, which are
+// as for intersect_tuples.
+static void split_position(isect_split_t* split, isect_use_t use,
+  ast_t** types, size_t tuple_count, size_t count, size_t i, pass_opt_t* opt)
+{
+  size_t size = count * sizeof(ast_t*);
+  ast_t** elems = (ast_t**)ponyint_pool_alloc_size(size);
+
+  for(size_t t = 0; t < count; t++)
+    elems[t] = (t < tuple_count) ? ast_childidx(types[t], i) : types[t];
+
+  split_init(split, use, elems, count, opt);
+  ponyint_pool_free_size(size, elems);
+}
+
+static void add_tuple_shape(ast_t* shape, isect_use_t use, ast_t** types,
+  size_t tuple_count, size_t count, pass_opt_t* opt);
+
+// Whether the capability of `type` can rule out a value for a tuple, together
+// with those at other positions. For that, it must be the same one at each
+// position. The type argument for an A can be a (C ref | C val), and then an
+// (A, A) can have a C ref and a C val. But if an A has a constructor, it's
+// always one type. That's so for each viewpoint origin.
+static bool rules_out_values(ast_t* type, pass_opt_t* opt)
+{
+  if(!has_own_cap(type))
+    return false;
+
+  ast_t* end = viewpoint_right_end(type);
+
+  if((ast_id(end) == TK_TYPEPARAMREF) && is_cap_set(type_start_cap(end)) &&
+    !is_constructable((ast_t*)ast_data(end)))
+    return false;
+
+  // If ponyc can't tell whether an origin has a type argument, it can't tell
+  // anything about the capability.
+  bool undecided;
+  viewpoint_type_has_declared_unsat_ex(type, false, &undecided, opt);
+  return !undecided;
+}
+
+static bool same_cap_type(ast_t* a, ast_t* b)
+{
+  return same_written_cap(a, b) || type_same_tree(a, b);
+}
+
+// What has to have a value for a position to have one: a union of its
+// combinations. Each is an intersection of types, whose capabilities can
+// exclude each other, and of unions, the positions of a tuple in it. NULL if
+// the position always has a value.
+static ast_t* position_shape(isect_split_t* split, isect_use_t use,
+  pass_opt_t* opt)
+{
+  if(split->branches == NULL)
+    return NULL;
+
+  ast_t* shape = ast_from(split->whole, TK_UNIONTYPE);
+  bool always = false;
+
+  for(size_t j = 0; !always && (j < split->count); j++)
+  {
+    ast_t* branch = branch_type(&split->table, &split->branches[j],
+      split->whole);
+    ast_t* part = ast_from(branch, TK_ISECTTYPE);
+    size_t size = ast_childcount(branch) * sizeof(ast_t*);
+    ast_t** types = (ast_t**)ponyint_pool_alloc_size(size);
+    size_t tuple_count;
+    size_t count = tuples_of_branch(branch, types, &tuple_count, opt);
+
+    if(tuple_count > 0)
+      add_tuple_shape(part, use, types, tuple_count, count, opt);
+
+    always = ast_child(part) == NULL;
+    ast_t* first = NULL;
+    astlist_t* members = NULL;
+    astlist_t* owned = NULL;
+    type_unfold_members(TK_ISECTTYPE, branch, &members, &owned);
+
+    for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+    {
+      ast_t* type = astlist_data(m);
+
+      // An interface without methods is part of each position of the tuple.
+      if(!rules_out_values(type, opt) ||
+        ((tuple_count > 0) && is_top_type(type, true, opt)))
+        continue;
+
+      if(first == NULL)
+        first = type;
+
+      always = always && same_cap_type(first, type);
+      ast_append(part, ast_dup(type));
+    }
+
+    astlist_free(members);
+
+    for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+      ast_free_unattached(astlist_data(o));
+
+    astlist_free(owned);
+    ponyint_pool_free_size(size, types);
+    ast_free_unattached(branch);
+    ast_append(shape, part);
+  }
+
+  if(!always)
+    return shape;
+
+  ast_free_unattached(shape);
+  return NULL;
+}
+
+// Adds the shape of each position of the intersection of `types` to `shape`.
+// `types` are as for intersect_tuples.
+static void add_tuple_shape(ast_t* shape, isect_use_t use, ast_t** types,
+  size_t tuple_count, size_t count, pass_opt_t* opt)
+{
+  for(size_t i = 0; i < ast_childcount(types[0]); i++)
+  {
+    isect_split_t split;
+    split_position(&split, use, types, tuple_count, count, i, opt);
+    ast_t* position = position_shape(&split, use, opt);
+
+    if(position != NULL)
+      ast_append(shape, position);
+
+    split_free(&split);
+  }
+}
+
+// Moves the types in `shape` to `cap_types`, and puts the index of each one in
+// its place. Types with the same capability share an index. `scope` is for the
+// types, because the nodes that they were copied from are gone.
+static void number_types(ast_t* shape, astlist_t** cap_types, ast_t* scope)
+{
+  ast_t* part = ast_child(shape);
+
+  while(part != NULL)
+  {
+    ast_t* next = ast_sibling(part);
+
+    if((ast_id(part) == TK_UNIONTYPE) || (ast_id(part) == TK_ISECTTYPE))
+    {
+      number_types(part, cap_types, scope);
+    } else {
+      size_t i = 0;
+      astlist_t* m = *cap_types;
+
+      while((m != NULL) && !same_cap_type(astlist_data(m), part))
+      {
+        m = astlist_next(m);
+        i++;
+      }
+
+      if(m == NULL)
+      {
+        ast_t* type = ast_dup(part);
+        ast_set_scope(type, scope);
+        *cap_types = astlist_append(*cap_types, type);
+      }
+
+      ast_replace(&part, ast_from_int(part, i));
+    }
+
+    part = next;
+  }
+}
+
+// What a tuple gives if its positions together give `found`, ISECT_CONFLICT or
+// ISECT_UNDECIDED. `open` is true for each position that gave no type. Even if
+// each of those has a value in some case, there can be no case in which all of
+// them have one. For a `T->`, one position can need a ref, and another one a
+// val.
+static isect_t intersect_open_positions(pass_opt_t* opt, isect_use_t use,
+  isect_split_t* splits, const bool* open, size_t slots, ast_t* scope,
+  isect_t found)
+{
+  astlist_t* cap_types = NULL;
+  ast_t* shape = ast_from(splits[0].whole, TK_ISECTTYPE);
+
+  for(size_t i = 0; i < slots; i++)
+  {
+    ast_t* position = open[i] ? position_shape(&splits[i], use, opt) : NULL;
+
+    if(position != NULL)
+      ast_append(shape, position);
+  }
+
+  number_types(shape, &cap_types, scope);
+
+  if(cap_types != NULL)
+  {
+    cap_cases_t c;
+    cap_cases_init(&c, cap_types, shape, opt);
+
+    if(c.too_many)
+      found = ISECT_TOO_MANY;
+    else if((c.cases > 0) && (c.dead == c.cases))
+      found = ISECT_NO_VALUE;
+
+    cap_cases_free(&c);
+  }
+
+  for(astlist_t* m = cap_types; m != NULL; m = astlist_next(m))
+    ast_free_unattached(astlist_data(m));
+
+  astlist_free(cap_types);
+  ast_free_unattached(shape);
+  return found;
+}
+
 // Sets `*result` to the intersection of the `count` types in `types`: a tuple
 // with the intersection of the elements at each position. The first
 // `tuple_count` types are tuples. The others are part of the intersection at
@@ -1295,10 +1613,10 @@ static isect_t intersect_tuples(pass_opt_t* opt, isect_use_t use,
       return ISECT_NO_VALUE;
   }
 
-  size_t size = count * sizeof(ast_t*);
-  ast_t** elems = (ast_t**)ponyint_pool_alloc_size(size);
   size_t splits_size = slots * sizeof(isect_split_t);
   isect_split_t* splits = (isect_split_t*)ponyint_pool_alloc_size(splits_size);
+  bool* open = (bool*)ponyint_pool_alloc_size(slots * sizeof(bool));
+  size_t open_count = 0;
   isect_t found = ISECT_TYPE;
 
   // Making the types takes much longer than splitting them. So find out first
@@ -1306,10 +1624,7 @@ static isect_t intersect_tuples(pass_opt_t* opt, isect_use_t use,
   // inside a tuple at a position.
   for(size_t i = 0; i < slots; i++)
   {
-    for(size_t t = 0; t < count; t++)
-      elems[t] = (t < tuple_count) ? ast_childidx(types[t], i) : types[t];
-
-    split_init(&splits[i], use, elems, count, opt);
+    split_position(&splits[i], use, types, tuple_count, count, i, opt);
     found = isect_in_branch(found, splits[i].found);
   }
 
@@ -1327,14 +1642,22 @@ static isect_t intersect_tuples(pass_opt_t* opt, isect_use_t use,
     if(r == ISECT_TYPE)
       ast_append(tuple, elem);
 
+    open[i] = r != ISECT_TYPE;
+    open_count += open[i] ? 1 : 0;
     found = isect_in_branch(found, r);
   }
+
+  // A result only drops a tuple for its types, not for their capabilities.
+  if((use != ISECT_OF_RESULTS) && (open_count > 1) &&
+    ((found == ISECT_CONFLICT) || (found == ISECT_UNDECIDED)))
+    found = intersect_open_positions(opt, use, splits, open, slots,
+      ast_parent(types[0]), found);
 
   for(size_t i = 0; i < slots; i++)
     split_free(&splits[i]);
 
   ponyint_pool_free_size(splits_size, splits);
-  ponyint_pool_free_size(size, elems);
+  ponyint_pool_free_size(slots * sizeof(bool), open);
 
   if(found == ISECT_TYPE)
     *result = tuple;
@@ -1345,8 +1668,7 @@ static isect_t intersect_tuples(pass_opt_t* opt, isect_use_t use,
 }
 
 // Replaces the tuples in `branch`, and the interfaces without methods next to
-// them, with their intersection. An Any val, for example, goes into the
-// intersection of each element. This takes all of them at once: an element
+// them, with their intersection. This takes all of them at once: an element
 // such as (C ref | U8) has no intersection with an Any val, but the
 // intersection of that element across all tuples can have one.
 static isect_t intersect_tuples_of_branch(pass_opt_t* opt, isect_use_t use,
@@ -1354,23 +1676,8 @@ static isect_t intersect_tuples_of_branch(pass_opt_t* opt, isect_use_t use,
 {
   size_t size = ast_childcount(branch) * sizeof(ast_t*);
   ast_t** types = (ast_t**)ponyint_pool_alloc_size(size);
-  size_t count = 0;
-
-  for(ast_t* c = ast_child(branch); c != NULL; c = ast_sibling(c))
-  {
-    if(ast_id(c) == TK_TUPLETYPE)
-      types[count++] = c;
-  }
-
-  size_t tuple_count = count;
-
-  for(ast_t* c = ast_child(branch); (tuple_count > 0) && (c != NULL);
-    c = ast_sibling(c))
-  {
-    if(is_top_type(c, true, opt))
-      types[count++] = c;
-  }
-
+  size_t tuple_count;
+  size_t count = tuples_of_branch(branch, types, &tuple_count, opt);
   isect_t found = ISECT_TYPE;
 
   if(count > 1)
@@ -1430,7 +1737,7 @@ static isect_t narrow_caps(pass_opt_t* opt, isect_use_t use, ast_t* branch,
   if(own_caps && !same)
   {
     cap_cases_t c;
-    cap_cases_init(&c, members, opt);
+    cap_cases_init(&c, members, NULL, opt);
 
     if(c.too_many)
     {
