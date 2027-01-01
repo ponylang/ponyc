@@ -700,6 +700,556 @@ TEST_F(ArrayTest, InferElementTypeUndefinedElementInMultiCandidateLoop)
   TEST_ERRORS_1(src, "can't find declaration of 'undefined'");
 }
 
+// An interface can have both `apply` and `values`. Each of them can give the
+// element type, and one with a wider type doesn't hide the other one.
+TEST_F(ArrayTest, InferElementTypeFromEachMethodOfAnInterface)
+{
+  TEST_COMPILE(
+    "interface WideApply\n"
+    "  fun apply(i: USize): (String | None) ?\n"
+    "  fun values(): Iterator[String]\n"
+
+    "interface WideValues\n"
+    "  fun apply(i: USize): String ?\n"
+    "  fun values(): Iterator[(String | None)]\n"
+
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let a: WideApply = []\n"
+    "    let b: WideApply val = [\"b\"]\n"
+    "    let c: WideValues = []\n"
+    "    let d: WideValues val = [\"d\"]");
+}
+
+
+// An alias can stand for the USize, the Iterator or the element type, and a
+// type parameter of the interface can stand for the USize.
+TEST_F(ArrayTest, InferElementTypeFromMethodWithOtherNamesForItsTypes)
+{
+  TEST_COMPILE(
+    "type Index is USize\n"
+    "type Iter[A] is Iterator[A]\n"
+    "type Opt[A] is (A | None)\n"
+
+    "interface AliasApply\n"
+    "  fun apply(i: Index): String ?\n"
+
+    "interface AliasValues\n"
+    "  fun values(): Iter[String]\n"
+
+    "interface GenericIndex[I, A]\n"
+    "  fun apply(i: I): A ?\n"
+
+    "interface ThisInAlias[A]\n"
+    "  fun apply(i: USize): Opt[this->A] ?\n"
+
+    "interface ThisInAliasInUnion[A]\n"
+    "  fun apply(i: USize): (Opt[this->A] | U8) ?\n"
+
+    "interface ThisInTuple[A]\n"
+    "  fun apply(i: USize): (this->A, U8) ?\n"
+
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let a: AliasApply = []\n"
+    "    let b: AliasValues = []\n"
+    "    let c: GenericIndex[USize, String] = []\n"
+    "    let d: ThisInAlias[String ref] = []\n"
+    "    let e: ThisInAliasInUnion[String ref] = []\n"
+    "    let g: ThisInTuple[String ref] = []");
+}
+
+
+// ponyc can't tell whether the iftype of the specialization holds. Only the
+// specialization has a signature that can give an element type.
+TEST_F(ArrayTest, InferElementTypeFromInterfaceWithUndecidedSpecialization)
+{
+  TEST_ERRORS_1(
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+
+    "interface I[A]\n"
+    "  fun values(): (Iterator[A] | None)\n"
+    "  fun values(): Iterator[A] iftype A <: Grow2[U8]\n"
+
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: (I[Grow1[U8]] | Array[U8]) = []",
+    "can't determine the element type of this array literal");
+}
+
+
+// If the iftype of a specialization holds, the specialization replaces the
+// method without one. An array of (U8 | None) isn't an I[U8].
+TEST_F(ArrayTest, InferElementTypeFromInterfaceWithSpecialization)
+{
+  TEST_COMPILE(
+    "interface I[A]\n"
+    "  fun apply(i: USize): (A | None) ?\n"
+    "  fun apply(i: USize): A iftype A <: U8 ?\n"
+
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: I[String] = []\n"
+    "    let y: I[U8] = []\n"
+    "    let z: I[U8] val = [1]");
+}
+
+
+// The interface's type argument has a viewpoint through the `this` of f. An
+// element has that viewpoint. It doesn't have the one through the `this` of the
+// interface's method.
+TEST_F(ArrayTest, InferElementTypeKeepsViewpointOfTheMethodAround)
+{
+  TEST_COMPILE(
+    "class C\n"
+
+    "interface HasApply[A]\n"
+    "  fun apply(i: USize): A ?\n"
+
+    "interface HasValues[A]\n"
+    "  fun values(): Iterator[A]\n"
+
+    "interface Reads[A]\n"
+    "  fun apply(i: USize): this->A ?\n"
+
+    "class K\n"
+    "  fun f(c: this->C box, d: this->C) =>\n"
+    "    let x: HasApply[this->C box] = []\n"
+    "    let y: HasValues[this->C box] = []\n"
+    "    let z: Reads[this->C] = []\n"
+    "    let u: HasApply[this->C box] = [c]\n"
+    "    let v: HasValues[this->C box] = [c]\n"
+    "    let w: Reads[this->C] = [d]");
+}
+
+
+// The `this` in the type argument is that of the interface's method, so the
+// type of an element can't name it. Ignores doesn't use its type parameter, so
+// an array of an Ignores with any type argument fits the interface.
+TEST_F(ArrayTest, InferNoElementTypeThatNamesTheInterfacesOwnThis)
+{
+  for(const char* method : {"apply(i: USize): this->Box[this->C] ?",
+    "apply(i: USize): Ignores[this->C] val ?",
+    "values(): Iterator[this->Box[this->C]]",
+    "values(): Iterator[Ignores[this->C] val]"})
+  {
+    std::string interfaces =
+      "class C\n"
+      "class Box[A]\n"
+
+      "interface Ignores[A]\n"
+      "  fun foo()\n"
+
+      "interface I\n"
+      "  fun " + std::string(method) + "\n";
+
+    std::string one = interfaces +
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let x: I = []";
+
+    SCOPED_TRACE(one);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(one.c_str(),
+      "an empty array literal must specify the element type");
+
+    TearDown();
+    SetUp();
+    std::string other = interfaces +
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let x: (I | Array[U8]) = []\n"
+      "    let y: (Array[U8] | I) = []";
+
+    TEST_COMPILE(other.c_str());
+  }
+}
+
+
+// The type of an element is the same for each capability that the `this` of the
+// interface's method can have.
+TEST_F(ArrayTest, InferElementTypeThatDoesntNeedTheInterfacesOwnThis)
+{
+  for(const char* result : {"Box[Drop[this->C]] val", "Fun[this->C]",
+    "{(Drop[this->C]): U8} val", "Box[Fun[this->C]] val", "Tree[this->C]",
+    "(Fun[this->C] | None)"})
+  {
+    for(bool values : {false, true})
+    {
+      std::string src =
+        "class C\n"
+        "class Box[A]\n"
+        "type Drop[X] is None\n"
+        "type Fun[X] is {(Drop[X]): U8} val\n"
+        "type Tree[X] is (Array[Tree[X]] val | val->X)\n"
+
+        "interface I\n" +
+        (values ? "  fun values(): Iterator[" + std::string(result) + "]\n" :
+          "  fun apply(i: USize): " + std::string(result) + " ?\n") +
+
+        "primitive P\n"
+        "  fun f() =>\n"
+        "    let x: I = []";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+// The methods have to be box. `values` can't be partial, and it has to return
+// an Iterator. An array fits each of these interfaces.
+TEST_F(ArrayTest, InferNoElementTypeFromAMethodWithAnotherSignature)
+{
+  for(const char* method : {"fun ref apply(i: USize): U8 ?",
+    "fun ref values(): Iterator[U8]", "fun values(): Iterator[U8] ?",
+    "fun values(): LikeIterator"})
+  {
+    std::string src =
+      "interface LikeIterator\n"
+      "  fun ref has_next(): Bool\n"
+      "  fun ref next(): U8 ?\n"
+
+      "interface I\n"
+      "  " + std::string(method) + "\n"
+
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let x: I = []";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "an empty array literal must specify the element type");
+  }
+}
+
+
+// `apply` and `values` give two different types.
+TEST_F(ArrayTest, InferElementTypeFromTwoMethodsWithDifferentTypes)
+{
+  struct { const char* apply; const char* values; const char* error; } cases[] =
+  {
+    // The union of them is an element type that fits too.
+    {"W", "H", NULL},
+    // Bare types can't be in a union.
+    {"@{(W): U8}", "@{(H): U8}",
+      "an empty array literal must specify the element type"},
+    // ponyc can't tell whether these are one type.
+    {"Grow1[U8]", "Grow2[U8]",
+      "can't determine the element type of this array literal"},
+    // ponyc can't tell whether an array of the second type fits.
+    {"Grow1[U8]", "(Grow1[U8] | Grow2[U8])",
+      "can't determine the element type of this array literal"}};
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "interface val W\n"
+      "  fun foo(a: U8)\n"
+      "interface val H\n"
+      "  fun foo(b: U8)\n"
+      "interface val Grow1[A]\n"
+      "  fun f(): Grow1[Array[A]]\n"
+      "interface val Grow2[A]\n"
+      "  fun f(): Grow2[Array[A]]\n"
+
+      "interface I\n"
+      "  fun apply(i: USize): " + std::string(c.apply) + " ?\n"
+      "  fun values(): Iterator[" + c.values + "]\n"
+
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let x: I = []";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), c.error);
+    }
+  }
+}
+
+
+// The element type comes from Names, because Any gives none.
+TEST_F(ArrayTest, InferElementTypeFromAnInterfaceAndNotFromTheElements)
+{
+  const char* names =
+    "interface Names\n"
+    "  fun apply(i: USize): (String | None) ?\n"
+    "  fun values(): Iterator[String]\n"
+
+    "primitive P\n"
+    "  fun f(n: U8) =>\n";
+
+  std::string inferred = std::string(names) +
+    "    let x: (Names | Any ref) = [n]";
+  TEST_ERRORS_1(inferred.c_str(),
+    "array element not a subtype of specified array type");
+
+  TearDown();
+  SetUp();
+  std::string written = std::string(names) +
+    "    let x: (Names | Any ref) = [as U8: n]\n"
+    "    let y: (Names val | Array[U8] val) = [as U8:]";
+  TEST_COMPILE(written.c_str());
+}
+
+
+// The literal can be each of the types, and both of them give an element type.
+TEST_F(ArrayTest, InferNoElementTypeFromAnInterfaceAndAnotherArray)
+{
+  for(const char* type : {"(Names val | Array[U8] val)",
+    "(Array[U8] val | Names val)"})
+  {
+    std::string src =
+      "interface Names\n"
+      "  fun apply(i: USize): (String | None) ?\n"
+      "  fun values(): Iterator[String]\n"
+
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let x: " + std::string(type) + " = []";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "an empty array literal must specify the element type");
+  }
+}
+
+
+// The Seq[U8] is the expected type of the result of `values`, not of the array.
+TEST_F(ArrayTest, InferNoElementTypeForValuesFromAnArrayInterface)
+{
+  TEST_ERRORS_1(
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: Seq[U8] = [].values()",
+    "an empty array literal must specify the element type");
+}
+
+
+// Each tuple has its own type for the array. If the array can be an array type
+// in some of them, only those tuples decide whether it needs a `recover`.
+// Otherwise, all of them do.
+TEST_F(ArrayTest, RecoverForTheArrayTypesInTuples)
+{
+  const char* alternatives[][2] = {
+    {"(U8, Array[U8] val)", "(None, Any ref)"},
+    // This one has an array type too, but the array can't be an Array[U16].
+    {"(U8, Array[U8] val)", "(None, (Array[U16] val | Any ref))"},
+    {"(U8, Array[U8] val)", "(None, (Reads[U16] val | Any ref))"},
+    {"(U8, (Reads[U8] val & HasPush val))", "(None, Any ref)"},
+    {"(U8, ((Reads[U8] val | PushAndRead val) & HasPush val))",
+      "(None, Any ref)"},
+    {"(U8, (Array[U8] val | None))", "(None, Any ref)"},
+    {"(U8, Arr)", "(None, Any ref)"},
+    {"(U8, A)", "(None, (Array[U16] val | Any ref))"},
+    {"(U8, B)", "(None, Any ref)"},
+    {"(U8, this->Array[U8] ref)", "(None, Any ref)"},
+    // The array isn't a Reads[U16]. It fits the other member of the union.
+    {"(U8, Array[U8] val)",
+      "(None, ((Reads[U16] ref | Any ref) & HasPush ref))"},
+    // A type argument for D can't be an Array[U16].
+    {"(None, Any ref)", "(U8, D)"},
+    // A type argument for R can be a type that isn't an Array.
+    {"(U8, Array[U8] val)", "(None, (R | Any ref))"},
+    // An array can't have the element type that this interface needs.
+    {"(U8, Array[U8] val)", "(None, Star[(C iso^ | U8)] ref)"},
+    // It can only be the Any, which needs the recover.
+    {"(U8, Any val)", "(None, Array[U16] val)"}};
+
+  for(const auto& alts : alternatives)
+  {
+    for(bool swapped : {false, true})
+    {
+      std::string src =
+        "interface Reads[A]\n"
+        "  fun apply(i: USize): this->A ?\n"
+
+        "interface HasPush\n"
+        "  fun ref push(value: U8)\n"
+
+        "interface PushAndRead\n"
+        "  fun ref push(value: U8)\n"
+        "  fun apply(i: USize): U8 ?\n"
+
+        "class C\n"
+        "type Arr is Array[U8] val\n"
+
+        "interface Star[T: #any*]\n"
+        "  fun apply(i: USize): this->T ?\n"
+
+        "primitive P\n"
+        "  fun f[A: Array[U8] val, B: (Array[U8] val | Array[U8] iso),\n"
+        "    D: ((Array[U8] val | Array[U16] val) & Array[U8] val),\n"
+        "    R: Reads[U8] val](n: U8) =>\n"
+        "    let x: (" + std::string(alts[swapped ? 1 : 0]) + " | " +
+        alts[swapped ? 0 : 1] + ") = (n, [as U8: n])";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+// An element that can't be sent is an error in a `recover`.
+TEST_F(ArrayTest, NoRecoverIfATypeInTheTuplesTakesTheArray)
+{
+  for(const char* type : {
+    // An array is never a NotAnArray.
+    "((U8, Any ref) | (None, NotAnArray val))",
+    "((None, NotAnArray val) | (U8, Any ref))",
+    "((U8, Reads[String ref] ref) | (None, Array[String ref] val))",
+    "((None, Array[String ref] val) | (U8, Reads[String ref] ref))",
+    "((U8, (Array[String ref] val | Any ref)) | (None, Bool))",
+    // An array is a Reads, but not an Other.
+    "((U8, Any ref) | (None, (Reads[String ref] val & Other val)))",
+    // A type argument for A, B or D can be an Array[U16].
+    "((U8, Any ref) | (None, A))",
+    "((U8, Any ref) | (None, B))",
+    "((U8, Any ref) | (None, D))"})
+  {
+    std::string src =
+      "interface Reads[A]\n"
+      "  fun apply(i: USize): this->A ?\n"
+
+      "interface NotAnArray\n"
+      "  fun apply(i: USize): this->String ref ?\n"
+      "  fun other()\n"
+
+      "interface Other\n"
+      "  fun other()\n"
+
+      "primitive P\n"
+      "  fun f[A: (Array[String ref] val | Array[U16] val),\n"
+      "    B: ((Array[String ref] val | Array[U16] val) &\n"
+      "      Reads[(String ref | U16)] val),\n"
+      "    D: (A | Array[String ref] iso)](n: U8, s: String ref)\n"
+      "  =>\n"
+      "    let x: " + std::string(type) + " = (n, [as String ref: s])";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// An Array[U8] can't be an Array[U16], so none of the array types counts. The
+// Any ref takes the array without a `recover`, but not in a tuple with a U8.
+TEST_F(ArrayTest, NoRecoverForAnArrayTypeInTuplesThatTheArrayCantBe)
+{
+  for(const char* type : {
+    "((U8, (Array[U16] val | Any val)) | (None, Any ref))",
+    "((None, Any ref) | (U8, (Array[U16] val | Any val)))"})
+  {
+    std::string src =
+      "primitive P\n"
+      "  fun f(n: U8) =>\n"
+      "    let x: " + std::string(type) + " = (n, [as U8: n])";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  }
+}
+
+
+// [as String ref: s] can be the Array[String ref] val, but not an Array[U16].
+// So it gets a `recover`, and s can't be in one, although the Any ref takes the
+// array without it.
+TEST_F(ArrayTest, RecoverForTheArrayTypesInTuplesNeedsSendableElements)
+{
+  for(const char* type : {
+    "((U8, Array[String ref] val) | (None, (Array[U16] val | Any ref)))",
+    "((None, (Array[U16] val | Any ref)) | (U8, Array[String ref] val))",
+    "((U8, Array[String ref] val) | (None, Any ref))"})
+  {
+    std::string src =
+      "primitive P\n"
+      "  fun f(s: String ref) =>\n"
+      "    let x: " + std::string(type) + " = (None, [as String ref: s])";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(),
+      "array element not a subtype of specified array type");
+  }
+}
+
+
+// ponyc can't tell whether an array of Grow1[U8] is a Seq[Grow2[U8]].
+TEST_F(ArrayTest, RecoverForAnUndecidedArrayTypeInTuples)
+{
+  const char* header =
+    "interface val Grow1[A]\n"
+    "  fun f(): Grow1[Array[A]]\n"
+    "interface val Grow2[A]\n"
+    "  fun f(): Grow2[Array[A]]\n"
+    "primitive P\n"
+    "  fun f(g: Grow1[U8]) =>\n";
+
+  // The answer is the same whether or not it is one: the array needs a
+  // `recover` with the Array val and with the Any val, and none with the
+  // Array ref.
+  for(const char* type : {
+    "((U8, Seq[Grow2[U8]] val) | (None, Array[Grow1[U8]] val))",
+    "((None, Array[Grow1[U8]] val) | (U8, Seq[Grow2[U8]] val))",
+    "((U8, Seq[Grow2[U8]] val) | (None, Any val))",
+    "((None, Any val) | (U8, Seq[Grow2[U8]] val))",
+    "((U8, Seq[Grow2[U8]] val) | (None, Array[Grow1[U8]] ref))",
+    "((None, Array[Grow1[U8]] ref) | (U8, Seq[Grow2[U8]] val))"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src = std::string(header) +
+      "    let x: " + type + " = (None, [as Grow1[U8]: g])";
+    TEST_COMPILE(src.c_str());
+  }
+
+  // It can be the Any ref as it is, but that only counts if it isn't a Seq.
+  for(const char* type : {
+    "((U8, Seq[Grow2[U8]] val) | (None, Any ref))",
+    "((None, Any ref) | (U8, Seq[Grow2[U8]] val))",
+    // Only the tuple with the Bool makes a difference.
+    "((U8, (Seq[Grow2[U8]] val | Any ref)) | (Bool, Seq[Grow2[U8]] val) |\n"
+      "      (None, Any ref))",
+    "((Bool, Seq[Grow2[U8]] val) | (U8, (Seq[Grow2[U8]] val | Any ref)) |\n"
+      "      (None, Any ref))"})
+  {
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    std::string src = std::string(header) +
+      "    let x: " + type + " = (None, [as Grow1[U8]: g])";
+    TEST_ERRORS_1(src.c_str(),
+      "can't determine whether this array literal requires recovery");
+  }
+}
+
 TEST_F(ArrayTest, InferFromChainedTypeParamConstraint)
 {
   // X's constraint is Y, whose constraint gives the element type.

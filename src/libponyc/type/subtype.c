@@ -17456,3 +17456,47 @@ class_antecedent_caps_t classify_class_antecedent_caps(pass_opt_t* opt,
   ast_free_unattached(class_any);
   return res;
 }
+
+ast_t* effective_method(ast_t* type, const char* name, bool* unresolved,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_id(type) == TK_NOMINAL);
+  *unresolved = false;
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if(traits_simplify_member_if_needed(def, name, opt) != SIMPLIFY_OK)
+    return NULL;
+
+  ast_t* member = ast_get(def, name);
+
+  if(member == NULL)
+    return NULL;
+
+  switch(ast_id(member))
+  {
+    case TK_METHODGROUP:
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      break;
+
+    default:
+      return NULL;
+  }
+
+  simplified_methodgroup_t group;
+  subtype_temp_typeparam_enter();
+  simplify_reified_methodgroup(member, ast_childidx(def, 1),
+    ast_childidx(type, 2), NULL, NULL, &group, opt);
+  subtype_temp_typeparam_leave();
+
+  *unresolved = group.effective_default_unresolved;
+  ast_t* method = group.effective_default;
+  group.effective_default = NULL;
+
+  if(group.raw_default == method)
+    group.raw_default = NULL;
+
+  simplified_methodgroup_free(&group);
+  return method;
+}

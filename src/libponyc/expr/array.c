@@ -63,283 +63,432 @@ static ast_t* build_array_type(pass_opt_t* opt, ast_t* scope, ast_t* elem_type,
   return array_type;
 }
 
-static ast_t* strip_this_arrow(pass_opt_t* opt, ast_t* ast)
+// Whether `type`, from the signature of a method of an interface, names the
+// `this` of that method. The `this` of the method around the literal has
+// AST_FLAG_ENCLOSING_THIS here.
+static bool names_own_this(ast_t* type)
 {
-  if((ast_id(ast) == TK_ARROW) &&
-    (ast_id(ast_child(ast)) == TK_THISTYPE))
-    return ast_childidx(ast, 1);
+  if(ast_id(type) == TK_THISTYPE)
+    return !ast_checkflag(type, AST_FLAG_ENCLOSING_THIS);
 
-  switch(ast_id(ast))
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
+    if(names_own_this(child))
+      return true;
+  }
+
+  return false;
+}
+
+// A copy of `type` without the viewpoints through the `this` of the interface's
+// own method, in `type` itself and in the members and the elements of it. The
+// result can still name that `this`, for example in a type argument.
+static ast_t* strip_own_this(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+
+      if((ast_id(left) == TK_THISTYPE) && names_own_this(left) &&
+        arrow_mods_empty(type))
+        return strip_own_this(right);
+
+      return ast_dup(type);
+    }
+
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      ast_t* new_ast = ast_from(ast, ast_id(ast));
+      ast_t* result = ast_from(type, ast_id(type));
 
-      for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-        ast_append(new_ast, strip_this_arrow(opt, c));
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        typeexpr_hoist_same_kind_child(ast_append(result, strip_own_this(c)));
 
-      return new_ast;
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      // A type argument of the alias can have the viewpoint.
+      ast_t* unfolded = names_own_this(type) ? typealias_unfold(type) : NULL;
+
+      if(unfolded == NULL)
+        return ast_dup(type);
+
+      ast_t* result = strip_own_this(unfolded);
+      ast_free_unattached(unfolded);
+      return result;
     }
 
     default:
-      break;
+      return ast_dup(type);
+  }
+}
+
+// Whether `*astp` is the same type for each capability that the `this` of the
+// interface's own method can have: an alias can have that `this` in a type
+// argument that it doesn't use. Unless the answer is no, replaces a `*astp`
+// that names that `this` with the type for a ref `this`, which doesn't name it.
+// `*astp` has to be unattached.
+static guard_rel_t remove_own_this(pass_opt_t* opt, ast_t** astp)
+{
+  if(!names_own_this(*astp))
+    return GUARD_REL_YES;
+
+  static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
+  const size_t count = sizeof(caps) / sizeof(caps[0]);
+  ast_t* types[sizeof(caps) / sizeof(caps[0])];
+  guard_rel_t same = GUARD_REL_YES;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* cap = ast_from(*astp, caps[i]);
+    types[i] = viewpoint_replacethis_binding(*astp, cap, false, true, opt);
+    ast_free_unattached(cap);
+
+    if(types[i] == NULL)
+      same = GUARD_REL_NO;
   }
 
-  return ast;
+  for(size_t i = 1; (i < count) && (same != GUARD_REL_NO); i++)
+  {
+    same = guard_rel_and(same,
+      guard_equivalent_types_agree_3val(types[0], types[i], opt));
+    same = guard_rel_and(same, guard_is_subtype_3val(types[0], types[i], opt));
+    same = guard_rel_and(same, guard_is_subtype_3val(types[i], types[0], opt));
+  }
+
+  if(same != GUARD_REL_NO)
+  {
+    ast_set_scope(types[0], ast_scope_parent(*astp));
+    ast_free_unattached(*astp);
+    *astp = types[0];
+    types[0] = NULL;
+  }
+
+  for(size_t i = 0; i < count; i++)
+    ast_free_unattached(types[i]);
+
+  return same;
 }
 
-static ast_t* detect_apply_element_type(pass_opt_t* opt, ast_t* ast, ast_t* def)
+// `type` if it isn't an alias, and otherwise what it stands for. `type` has to
+// be unattached. Frees it if it isn't the result.
+static ast_t* unfold_owned(ast_t* type)
 {
-  // The interface must have an apply method for us to find it.
-  ast_t* apply = ast_get(def, stringtab(opt->strtab, "apply"));
+  if(ast_id(type) != TK_TYPEALIASREF)
+    return type;
 
-  if((apply != NULL) && (ast_id(apply) == TK_METHODGROUP))
-    apply = ast_child(apply);
+  ast_t* unfolded = typealias_unfold(type);
 
-  if((apply == NULL) || (ast_id(apply) != TK_FUN))
-    return NULL;
+  if(unfolded == NULL)
+    return type;
 
-  // The apply method must match the signature we're expecting.
-  AST_GET_CHILDREN(apply, receiver_cap, apply_name, type_params, params,
-    ret_type, guard, question);
-  if((ast_id(receiver_cap) != TK_BOX) ||
-    (ast_id(type_params) != TK_NONE) ||
-    (ast_childcount(params) != 1) ||
-    (ast_id(question) != TK_QUESTION))
-    return NULL;
-
-  (void)guard;
-
-  ast_t* param = ast_child(params);
-  ast_t* param_type = ast_childidx(param, 1);
-  if((ast_id(param_type) != TK_NOMINAL) ||
-    (ast_name(ast_childidx(param_type, 1)) != stringtab(opt->strtab, "USize")))
-    return NULL;
-
-  // Based on the return type we try to figure out the element type.
-  ast_t* elem_type = ret_type;
-
-  ast_t* typeparams = ast_childidx(def, 1);
-  ast_t* typeargs = ast_childidx(ast, 2);
-  if(ast_id(typeparams) == TK_TYPEPARAMS)
-    elem_type = reify(elem_type, typeparams, typeargs, opt, true);
-
-  return strip_this_arrow(opt, elem_type);
+  ast_free_unattached(type);
+  return unfolded;
 }
 
-static ast_t* detect_values_element_type(pass_opt_t* opt, ast_t* ast,
-  ast_t* def)
+static bool is_nominal_named(pass_opt_t* opt, ast_t* type, const char* name)
 {
-  // The interface must have an apply method for us to find it.
-  ast_t* values = ast_get(def, stringtab(opt->strtab, "values"));
+  return (ast_id(type) == TK_NOMINAL) &&
+    (ast_name(ast_childidx(type, 1)) == stringtab(opt->strtab, name));
+}
 
-  if((values != NULL) && (ast_id(values) == TK_METHODGROUP))
-    values = ast_child(values);
+// The element types that an array literal can have.
+typedef struct elem_types_t
+{
+  ast_t* literal;
+  astlist_t* list;
 
-  if((values == NULL) || (ast_id(values) != TK_FUN))
+  // The types for which a check whether they can be the element type stopped
+  // before it decided, also if they aren't in `list` any more.
+  astlist_t* uncertain;
+
+  // Each type that was made for `list`, also if it isn't there any more.
+  astlist_t* owned;
+
+  // Whether ponyc can't tell if there is another type.
+  bool unknown;
+} elem_types_t;
+
+static void free_elem_types(elem_types_t* types)
+{
+  // ast_free_unattached leaves the one that became the element type alone.
+  for(astlist_t* c = types->owned; c != NULL; c = astlist_next(c))
+    ast_free_unattached(astlist_data(c));
+
+  astlist_free(types->owned);
+  astlist_free(types->uncertain);
+  astlist_free(types->list);
+  types->owned = NULL;
+  types->uncertain = NULL;
+  types->list = NULL;
+}
+
+// Adds `type`, the type argument of an `Array` or an `Iterator`, with its
+// viewpoints opened.
+static void add_elem_type(pass_opt_t* opt, ast_t* type, elem_types_t* types)
+{
+  ast_t* elem_type = viewpoint_open_members(type, opt);
+
+  if(elem_type == NULL)
+    elem_type = ast_dup(type);
+
+  ast_set_scope(elem_type, types->literal);
+  types->owned = astlist_push(types->owned, elem_type);
+  types->list = astlist_push(types->list, elem_type);
+}
+
+// The element type R that the method `name` of the interface `type` gives for
+// an array. NULL unless the method is `fun box apply(i: USize): R ?` or
+// `fun box values(): Iterator[R]`, without type parameters. R doesn't have the
+// viewpoints through the method's own `this` (strip_own_this). It's also NULL
+// if R isn't the same for each capability of that `this`. `*decided` is
+// GUARD_REL_INDETERMINATE if a check of this stopped before it decided, and
+// otherwise GUARD_REL_YES. The caller frees the result.
+static ast_t* interface_elem_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
+  const char* name, guard_rel_t* decided)
+{
+  *decided = GUARD_REL_YES;
+
+  // A `this` in a type argument is that of the method around the literal.
+  ast_t* marked = ast_dup(type);
+  mark_enclosing_this(ast_childidx(marked, 2));
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  bool unresolved;
+  ast_t* method = effective_method(marked, stringtab(opt->strtab, name),
+    &unresolved, opt);
+
+  if(unresolved)
+    *decided = GUARD_REL_INDETERMINATE;
+
+  ast_t* elem_type = NULL;
+
+  if((method != NULL) && (ast_id(method) == TK_FUN))
+  {
+    bool is_apply = strcmp(name, "apply") == 0;
+    AST_GET_CHILDREN(method, receiver_cap, id, type_params, params, ret_type,
+      guard, question);
+
+    if((ast_id(receiver_cap) == TK_BOX) &&
+      (ast_id(type_params) == TK_NONE) &&
+      (ast_childcount(params) == (is_apply ? 1 : 0)) &&
+      (ast_id(question) == (is_apply ? TK_QUESTION : TK_NONE)))
+    {
+      bool matches = true;
+
+      if(is_apply)
+      {
+        ast_t* param_type =
+          unfold_owned(ast_dup(ast_childidx(ast_child(params), 1)));
+        matches = is_nominal_named(opt, param_type, "USize");
+        ast_free_unattached(param_type);
+      }
+
+      if(matches)
+      {
+        ast_t* result = unfold_owned(ast_dup(ret_type));
+
+        if(is_apply)
+          elem_type = strip_own_this(result);
+        else if(is_nominal_named(opt, result, "Iterator"))
+          elem_type = strip_own_this(ast_child(ast_childidx(result, 2)));
+
+        ast_free_unattached(result);
+      }
+    }
+  }
+
+  if(elem_type != NULL)
+  {
+    // Its scope can be a part of a type that is freed.
+    ast_set_scope(elem_type, literal);
+    guard_rel_t same = remove_own_this(opt, &elem_type);
+
+    if(same == GUARD_REL_NO)
+    {
+      ast_free_unattached(elem_type);
+      elem_type = NULL;
+    } else {
+      *decided = guard_rel_and(*decided, same);
+    }
+  }
+
+  opt->check.comparing_methods = saved_comparing;
+  ast_free_unattached(method);
+  ast_free_unattached(marked);
+
+  if(elem_type == NULL)
     return NULL;
 
-  // The values method must match the signature we're expecting.
-  AST_GET_CHILDREN(values, receiver_cap, apply_name, type_params, params,
-    ret_type, guard_v, question);
-  if((ast_id(receiver_cap) != TK_BOX) ||
-    (ast_id(type_params) != TK_NONE) ||
-    (ast_childcount(params) != 0) ||
-    (ast_id(question) != TK_NONE))
-    return NULL;
-
-  (void)guard_v;
-
-  if((ast_id(ret_type) != TK_NOMINAL) ||
-    (ast_name(ast_childidx(ret_type, 1)) != stringtab(opt->strtab, "Iterator")) ||
-    (ast_childcount(ast_childidx(ret_type, 2)) != 1))
-    return NULL;
-
-  // Based on the return type we try to figure out the element type.
-  ast_t* elem_type = ast_child(ast_childidx(ret_type, 2));
-
-  ast_t* typeparams = ast_childidx(def, 1);
-  ast_t* typeargs = ast_childidx(ast, 2);
-  if(ast_id(typeparams) == TK_TYPEPARAMS)
-    elem_type = reify(elem_type, typeparams, typeargs, opt, true);
-
-  // Strip `this->` viewpoint arrows, including any that were distributed
-  // into a union/intersection/tuple when a type alias was expanded.
-  elem_type = strip_this_arrow(opt, elem_type);
+  clear_enclosing_this(elem_type);
   ast_t* opened = viewpoint_open_members(elem_type, opt);
-  return (opened != NULL) ? opened : elem_type;
+
+  if(opened == NULL)
+    return elem_type;
+
+  ast_free_unattached(elem_type);
+  ast_set_scope(opened, literal);
+  return opened;
 }
 
-// Adds the element type of each type in `ast` that an array can fit to `list`,
-// and also to `uncertain` if the check whether an array fits stopped before it
-// decided.
-static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
-  astlist_t** list, astlist_t** uncertain)
+// Whether an array of `elem_type` can be the interface `type`, with a
+// capability that fits.
+static guard_rel_t array_fits_interface(pass_opt_t* opt, ast_t* literal,
+  ast_t* elem_type, ast_t* type)
 {
-  switch(ast_id(ast))
-  {
-    case TK_NOMINAL:
-    {
-      AST_GET_CHILDREN(ast, module, name, typeargs, cap, eph);
+  // The type parameter of Array doesn't take an ephemeral type.
+  ast_t* held = consume_binding_type(elem_type, opt);
 
-      // If it's an actual Array type, note it as a possibility and move on.
-      if(stringtab(opt->strtab, "Array") == ast_name(name))
+  if(held == NULL)
+    return GUARD_REL_NO;
+
+  if(held != elem_type)
+    ast_free_unattached(held);
+
+  // Use iso^ so that the object cap isn't a concern for subtype checking.
+  ast_t* array_type = build_array_type(opt, literal, elem_type, TK_ISO,
+    TK_EPHEMERAL);
+  guard_rel_t fits = guard_is_subtype_3val(array_type, type, opt);
+  ast_free_unattached(array_type);
+  return fits;
+}
+
+// Whether an array of some type can be the interface `type`. If `types` isn't
+// NULL, adds the element types of those arrays to it. `apply` and `values` can
+// both give one, and then it's enough that an array of one of them fits.
+static guard_rel_t interface_takes_array(pass_opt_t* opt, ast_t* literal,
+  ast_t* type, elem_types_t* types)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if((def == NULL) || (ast_id(def) != TK_INTERFACE))
+    return GUARD_REL_NO;
+
+  ast_t* elem_types[2];
+  guard_rel_t decided[2];
+  elem_types[0] = interface_elem_type(opt, literal, type, "apply",
+    &decided[0]);
+  elem_types[1] = interface_elem_type(opt, literal, type, "values",
+    &decided[1]);
+
+  if((elem_types[0] != NULL) && (elem_types[1] != NULL) &&
+    type_same_tree(elem_types[0], elem_types[1]))
+  {
+    decided[0] = guard_rel_or(decided[0], decided[1]);
+    ast_free_unattached(elem_types[1]);
+    elem_types[1] = NULL;
+  }
+
+  guard_rel_t result = GUARD_REL_NO;
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    ast_t* elem_type = elem_types[i];
+
+    if(elem_type == NULL)
+    {
+      if(decided[i] == GUARD_REL_INDETERMINATE)
       {
-        ast_t* arg = ast_child(typeargs);
-        ast_t* opened = viewpoint_open_members(arg, opt);
-        *list = astlist_push(*list, (opened != NULL) ? opened : arg);
-        return;
+        result = guard_rel_or(result, GUARD_REL_INDETERMINATE);
+
+        if(types != NULL)
+          types->unknown = true;
       }
 
-      // Otherwise, an Array-matching type must be an interface.
-      ast_t* def = (ast_t*)ast_data(ast);
-      if((def == NULL) || (ast_id(def) != TK_INTERFACE))
-        return;
-
-      // Try to find an element type by looking for an apply method.
-      ast_t* elem_type = detect_apply_element_type(opt, ast, def);
-
-      // Otherwise, try to find an element type by looking for a values method.
-      if(elem_type == NULL)
-        elem_type = detect_values_element_type(opt, ast, def);
-
-      // If we haven't found an element type by now, give up.
-      if(elem_type == NULL)
-        return;
-
-      // Construct a guess of the corresponding Array type.
-      // Use iso^ so that the object cap isn't a concern for subtype checking.
-      ast_t* array_type = build_array_type(opt, ast, elem_type, TK_ISO, TK_EPHEMERAL);
-
-      // The guess type must be a subtype of the interface type.
-      bool stopped = false;
-      bool fits = is_subtype_noting_guard(array_type, ast, &stopped, opt);
-      ast_free_unattached(array_type);
-
-      if(!fits && !stopped)
-        return;
-
-      if(!fits)
-        *uncertain = astlist_push(*uncertain, elem_type);
-
-      // Note this as a possible element type and move on.
-      *list = astlist_push(*list, elem_type);
-      return;
+      continue;
     }
 
+    guard_rel_t fits = guard_rel_and(decided[i],
+      array_fits_interface(opt, literal, elem_type, type));
+    result = guard_rel_or(result, fits);
+
+    if((types == NULL) || (fits == GUARD_REL_NO))
+    {
+      ast_free_unattached(elem_type);
+      continue;
+    }
+
+    types->owned = astlist_push(types->owned, elem_type);
+    types->list = astlist_push(types->list, elem_type);
+
+    if(fits == GUARD_REL_INDETERMINATE)
+      types->uncertain = astlist_push(types->uncertain, elem_type);
+  }
+
+  return result;
+}
+
+// Adds to `types` the element type of each type in `type` that an array can
+// fit. If `iterator` is true, adds the one of each Iterator instead, for a
+// literal that is the receiver of `values`.
+static void find_possible_element_types(pass_opt_t* opt, ast_t* type,
+  bool iterator, elem_types_t* types)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      if(is_nominal_named(opt, type, iterator ? "Iterator" : "Array"))
+        add_elem_type(opt, ast_child(ast_childidx(type, 2)), types);
+      else if(!iterator)
+        interface_takes_array(opt, types->literal, type, types);
+
+      return;
+
     case TK_ARROW:
-      find_possible_element_types(opt, ast_childidx(ast, 1), list, uncertain);
+      find_possible_element_types(opt, ast_childidx(type, 1), iterator, types);
       return;
 
     case TK_TYPEPARAMREF:
     {
-      ast_t* constraint = typeparam_constraint(ast);
+      ast_t* constraint = typeparam_constraint(type);
 
       if(constraint != NULL)
-        find_possible_element_types(opt, constraint, list, uncertain);
+        find_possible_element_types(opt, constraint, iterator, types);
 
       return;
     }
 
     case TK_TYPEALIASREF:
     {
-      // Don't free the unfolded AST: the TK_NOMINAL case stores pointers
-      // into it (ast_child(typeargs) for Array element types) that the
-      // caller uses.
-      ast_t* unfolded = typealias_unfold(ast);
+      ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded != NULL)
-        find_possible_element_types(opt, unfolded, list, uncertain);
+        find_possible_element_types(opt, unfolded, iterator, types);
 
+      ast_free_unattached(unfolded);
       return;
     }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-    {
-      for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-        find_possible_element_types(opt, c, list, uncertain);
-      return;
-    }
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        find_possible_element_types(opt, c, iterator, types);
 
-    default:
-      break;
+      return;
+
+    default: {}
   }
 }
 
-static void find_possible_iterator_element_types(pass_opt_t* opt, ast_t* ast,
-  astlist_t** list)
-{
-  switch(ast_id(ast))
-  {
-    case TK_NOMINAL:
-    {
-      AST_GET_CHILDREN(ast, module, name, typeargs, cap, eph);
-
-      if(stringtab(opt->strtab, "Iterator") == ast_name(name))
-      {
-        ast_t* arg = ast_child(typeargs);
-        ast_t* opened = viewpoint_open_members(arg, opt);
-        *list = astlist_push(*list, (opened != NULL) ? opened : arg);
-      }
-      return;
-    }
-
-    case TK_ARROW:
-      find_possible_iterator_element_types(opt, ast_childidx(ast, 1), list);
-      return;
-
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* constraint = typeparam_constraint(ast);
-
-      if(constraint != NULL)
-        find_possible_iterator_element_types(opt, constraint, list);
-
-      return;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      // Don't free: same reason as find_possible_element_types above.
-      ast_t* unfolded = typealias_unfold(ast);
-
-      if(unfolded != NULL)
-        find_possible_iterator_element_types(opt, unfolded, list);
-
-      return;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-        find_possible_iterator_element_types(opt, c, list);
-    }
-
-    default:
-      break;
-  }
-}
-
-// Combines the candidates that are equivalent, so that their order doesn't
-// matter. Those that are one type are replaced by one of them. Others, such as
-// two interfaces that name a parameter differently, are replaced by their
-// union, which is a subtype of each, or by the more specific one (see
+// Combines the types in `types` that are equivalent, so that their order
+// doesn't matter. Those that are one type are replaced by one of them. Others,
+// such as two interfaces that name a parameter differently, are replaced by
+// their union, which is a subtype of each, or by the more specific one (see
 // type_join). Other equivalent structs or bare types can't be combined, so they
-// stay as they are. Frees `candidates`, and adds each new type to `unions`,
-// which the caller frees. A combined type stays in `uncertain` only if each of
-// its parts is there. Sets `*stopped` if a comparison stopped before it
-// decided.
-static astlist_t* combine_equivalent_types(pass_opt_t* opt,
-  astlist_t* candidates, astlist_t** unions, astlist_t** uncertain,
-  bool* stopped)
+// stay as they are. A combined type stays uncertain only if each of its parts
+// is. Returns false if a comparison stopped before it decided.
+static bool combine_equivalent_types(pass_opt_t* opt, elem_types_t* types)
 {
   astlist_t* combined = NULL;
+  bool stopped = false;
 
-  for(astlist_t* cursor = candidates; cursor != NULL;
+  for(astlist_t* cursor = types->list; cursor != NULL;
     cursor = astlist_next(cursor))
   {
     ast_t* candidate = astlist_data(cursor);
@@ -355,7 +504,7 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
       if(guard_types_merge(candidate, other, opt))
       {
         // Keep the one that isn't uncertain.
-        if(astlist_find(*uncertain, other) != NULL)
+        if(astlist_find(types->uncertain, other) != NULL)
           continue;
 
         same = true;
@@ -366,18 +515,19 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
 
         if(joined != NULL)
         {
-          *unions = astlist_push(*unions, joined);
+          ast_set_scope(joined, types->literal);
+          types->owned = astlist_push(types->owned, joined);
 
-          if((astlist_find(*uncertain, candidate) != NULL) &&
-            (astlist_find(*uncertain, other) != NULL))
-            *uncertain = astlist_push(*uncertain, joined);
+          if((astlist_find(types->uncertain, candidate) != NULL) &&
+            (astlist_find(types->uncertain, other) != NULL))
+            types->uncertain = astlist_push(types->uncertain, joined);
 
           candidate = joined;
           continue;
         }
       }
 
-      *stopped = *stopped || eq_stopped;
+      stopped = stopped || eq_stopped;
       rest = astlist_push(rest, other);
     }
 
@@ -388,17 +538,9 @@ static astlist_t* combine_equivalent_types(pass_opt_t* opt,
     combined = rest;
   }
 
-  astlist_free(candidates);
-  return combined;
-}
-
-static void free_unions(astlist_t* unions)
-{
-  // ast_free_unattached leaves the one that became the element type alone.
-  for(astlist_t* c = unions; c != NULL; c = astlist_next(c))
-    ast_free_unattached(astlist_data(c));
-
-  astlist_free(unions);
+  astlist_free(types->list);
+  types->list = combined;
+  return !stopped;
 }
 
 bool is_receiver_of_values(ast_t* array)
@@ -411,103 +553,281 @@ bool is_receiver_of_values(ast_t* array)
     (strcmp(ast_name(rhs), "values") == 0);
 }
 
-typedef enum
-{
-  ARRAY_RECOVER_NO,
-  ARRAY_RECOVER_YES,
-  ARRAY_RECOVER_INDETERMINATE
-} array_recover_t;
+typedef guard_rel_t bound_test_t(pass_opt_t* opt, ast_t* literal,
+  ast_t* array_type, ast_t* type, ast_t* param);
 
-// Whether an array of `elem_type` needs a `recover` to be an `antecedent_type`.
-// Sets `*fits` to false if it can't be one with a `recover` either.
-static array_recover_t array_fits(pass_opt_t* opt, ast_t* ast, ast_t* elem_type,
-  ast_t* antecedent_type, bool* fits)
+// Whether `test` holds for each member of `bound`, a union in a bound of the
+// type parameter `param`, that a type argument can be.
+static guard_rel_t holds_for_possible_members(bound_test_t* test,
+  pass_opt_t* opt, ast_t* literal, ast_t* array_type, ast_t* bound,
+  ast_t* param)
 {
-  *fits = true;
-  ast_t* array_type = build_array_type(opt, ast, elem_type, TK_REF, TK_NONE);
-  bool sub_stopped = false;
-  bool is_sub = is_subtype_noting_guard(array_type, antecedent_type,
-    &sub_stopped, opt);
+  guard_rel_t result = GUARD_REL_YES;
+  bool any = false;
 
-  if(is_sub)
+  for(ast_t* c = ast_child(bound); c != NULL; c = ast_sibling(c))
   {
-    ast_free_unattached(array_type);
-    return ARRAY_RECOVER_NO;
+    if((param != NULL) && !typeparam_can_be(param, c, opt))
+      continue;
+
+    any = true;
+    result = guard_rel_and(result, test(opt, literal, array_type, c, param));
   }
 
-  bool ignore_stopped = false;
-  bool is_sub_ignore = is_subtype_ignore_cap_noting_guard(array_type,
-    antecedent_type, &ignore_stopped, opt);
-  ast_free_unattached(array_type);
-
-  // If the capability-ignored check fails without stopping, recovery cannot
-  // satisfy the antecedent even when is_sub stopped.
-  if(!is_sub_ignore && !ignore_stopped)
-  {
-    *fits = false;
-    return ARRAY_RECOVER_NO;
-  }
-
-  if(sub_stopped || ignore_stopped)
-    return ARRAY_RECOVER_INDETERMINATE;
-
-  return ARRAY_RECOVER_YES;
+  return any ? result : GUARD_REL_NO;
 }
 
-// `types`, a union of types to choose from (see is_one_of_types), without the
-// ones that give no element type, such as Any. NULL if nothing remains.
-static ast_t* only_array_types(pass_opt_t* opt, ast_t* types)
+// A bound_test_t. Whether `type` is an Array or an interface that an array can
+// be. A type parameter is one if each type argument is. `param` is the type
+// parameter that has `type` in its constraint, or NULL. This doesn't use
+// `array_type`.
+static guard_rel_t is_array_type(pass_opt_t* opt, ast_t* literal,
+  ast_t* array_type, ast_t* type, ast_t* param)
 {
-  ast_t* result = ast_dup(types);
-  ast_t* type = ast_child(types);
-  ast_t* next;
-
-  for(ast_t* c = ast_child(result); c != NULL; c = next)
+  switch(ast_id(type))
   {
-    next = ast_sibling(c);
-    astlist_t* elem_types = NULL;
-    astlist_t* uncertain = NULL;
-    find_possible_element_types(opt, type, &elem_types, &uncertain);
+    case TK_NOMINAL:
+      return is_nominal_named(opt, type, "Array") ? GUARD_REL_YES :
+        interface_takes_array(opt, literal, type, NULL);
 
-    if(elem_types == NULL)
-      ast_remove(c);
+    case TK_ARROW:
+      return is_array_type(opt, literal, array_type, ast_childidx(type, 1),
+        param);
 
-    astlist_free(elem_types);
-    astlist_free(uncertain);
-    type = ast_sibling(type);
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* constraint = typeparam_constraint(type);
+      return (constraint != NULL) ? is_array_type(opt, literal, array_type,
+        constraint, (ast_t*)ast_data(type)) : GUARD_REL_NO;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      guard_rel_t result = (unfolded != NULL) ?
+        is_array_type(opt, literal, array_type, unfolded, param) :
+        GUARD_REL_NO;
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    case TK_UNIONTYPE:
+      return holds_for_possible_members(is_array_type, opt, literal,
+        array_type, type, param);
+
+    case TK_ISECTTYPE:
+    {
+      guard_rel_t result = GUARD_REL_NO;
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        result = guard_rel_or(result,
+          is_array_type(opt, literal, array_type, c, param));
+      }
+
+      return result;
+    }
+
+    default:
+      return GUARD_REL_NO;
+  }
+}
+
+static guard_rel_t is_subtype_ignore_cap_3val(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(is_subtype_ignore_cap_noting_guard(sub, super, &stopped, opt))
+    return GUARD_REL_YES;
+
+  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
+// A bound_test_t. Whether `array_type` is a `type` for each type argument that
+// a type parameter in `type` can have, when capabilities don't count. `param`
+// is the type parameter that has `type` in a bound, or NULL.
+static guard_rel_t is_always_subtype_ignore_cap(pass_opt_t* opt,
+  ast_t* literal, ast_t* array_type, ast_t* type, ast_t* param)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return is_always_subtype_ignore_cap(opt, literal, array_type,
+        ast_childidx(type, 1), param);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* lower = typeparam_lower(type, opt);
+      guard_rel_t result = (lower != NULL) ?
+        is_always_subtype_ignore_cap(opt, literal, array_type, lower,
+          (ast_t*)ast_data(type)) : GUARD_REL_NO;
+      ast_free_unattached(lower);
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      guard_rel_t result = (unfolded != NULL) ?
+        is_always_subtype_ignore_cap(opt, literal, array_type, unfolded,
+          param) : GUARD_REL_NO;
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    case TK_UNIONTYPE:
+      return holds_for_possible_members(is_always_subtype_ignore_cap, opt,
+        literal, array_type, type, param);
+
+    case TK_ISECTTYPE:
+    {
+      guard_rel_t result = GUARD_REL_YES;
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        result = guard_rel_and(result,
+          is_always_subtype_ignore_cap(opt, literal, array_type, c, param));
+      }
+
+      return result;
+    }
+
+    default:
+      return is_subtype_ignore_cap_3val(array_type, type, opt);
+  }
+}
+
+// Whether `array_type` fits `type` through an array type in `type` (see
+// is_array_type), when capabilities don't count. One member of a union is
+// enough. An intersection needs one that is an array type, and the array has to
+// fit the others too.
+static guard_rel_t takes_as_array(pass_opt_t* opt, ast_t* literal,
+  ast_t* array_type, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      guard_rel_t result = GUARD_REL_NO;
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        result = guard_rel_or(result,
+          takes_as_array(opt, literal, array_type, c));
+      }
+
+      if((ast_id(type) == TK_ISECTTYPE) && (result != GUARD_REL_NO))
+      {
+        result = guard_rel_and(result,
+          is_subtype_ignore_cap_3val(array_type, type, opt));
+      }
+
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      guard_rel_t result = (unfolded != NULL) ?
+        takes_as_array(opt, literal, array_type, unfolded) : GUARD_REL_NO;
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    default:
+    {
+      guard_rel_t result = is_array_type(opt, literal, array_type, type, NULL);
+
+      if(result != GUARD_REL_NO)
+      {
+        result = guard_rel_and(result, is_always_subtype_ignore_cap(opt,
+          literal, array_type, type, NULL));
+      }
+
+      return result;
+    }
+  }
+}
+
+// Whether `array_type`, which is a ref, needs a `recover` to fit one of
+// `types`, a union of types to choose from (see is_one_of_types). If
+// takes_as_array holds for some of them, only those count, because a type such
+// as Any also takes the array without a `recover`. Otherwise, all of them
+// count. If takes_as_array can't decide, there is only an answer if both cases
+// give the same one.
+static guard_rel_t needs_recover_for_one_of(pass_opt_t* opt, ast_t* literal,
+  ast_t* array_type, ast_t* types)
+{
+  bool any_array = false;
+  guard_rel_t fits_array = GUARD_REL_NO;
+  guard_rel_t fits_any = GUARD_REL_NO;
+  guard_rel_t can_fit_any = GUARD_REL_NO;
+  size_t size = ast_childcount(types) * sizeof(guard_rel_t);
+  guard_rel_t* maybe_fits = (guard_rel_t*)ponyint_pool_alloc_size(size);
+  size_t maybe_count = 0;
+
+  for(ast_t* t = ast_child(types); t != NULL; t = ast_sibling(t))
+  {
+    guard_rel_t fits = guard_is_subtype_3val(array_type, t, opt);
+    guard_rel_t as_array = takes_as_array(opt, literal, array_type, t);
+
+    if(as_array == GUARD_REL_YES)
+    {
+      any_array = true;
+      fits_array = guard_rel_or(fits_array, fits);
+    } else if(as_array == GUARD_REL_INDETERMINATE) {
+      maybe_fits[maybe_count++] = fits;
+    }
+
+    fits_any = guard_rel_or(fits_any, fits);
+    can_fit_any = guard_rel_or(can_fit_any,
+      is_subtype_ignore_cap_3val(array_type, t, opt));
   }
 
-  if(ast_child(result) != NULL)
-    return result;
+  guard_rel_t result = any_array ? guard_rel_not(fits_array) :
+    guard_rel_and(guard_rel_not(fits_any), can_fit_any);
 
-  ast_free_unattached(result);
-  return NULL;
+  for(size_t i = 0; i < maybe_count; i++)
+  {
+    // Assume that the array can be this array type. Then it fits with a
+    // `recover`.
+    guard_rel_t with_it = guard_rel_not(any_array ?
+      guard_rel_or(fits_array, maybe_fits[i]) : maybe_fits[i]);
+
+    if(with_it != result)
+      result = GUARD_REL_INDETERMINATE;
+  }
+
+  ponyint_pool_free_size(size, maybe_fits);
+  return result;
 }
 
 // Whether an array of `elem_type` needs a `recover` to be an `antecedent_type`.
-// If that's a union of types to choose from, and the array can be one of the
-// array types in it, the others don't count: a type such as Any also takes the
-// array without the `recover`.
-static array_recover_t array_needs_recover(pass_opt_t* opt, ast_t* ast,
+// It's no if the array can't be one with a `recover` either.
+static guard_rel_t array_needs_recover(pass_opt_t* opt, ast_t* ast,
   ast_t* elem_type, ast_t* antecedent_type)
 {
-  bool fits;
+  ast_t* array_type = build_array_type(opt, ast, elem_type, TK_REF, TK_NONE);
+  guard_rel_t result;
 
   if(is_one_of_types(antecedent_type))
   {
-    ast_t* arrays = only_array_types(opt, antecedent_type);
+    result = needs_recover_for_one_of(opt, ast, array_type, antecedent_type);
+  } else {
+    result = guard_rel_not(guard_is_subtype_3val(array_type, antecedent_type,
+      opt));
 
-    if(arrays != NULL)
+    if(result != GUARD_REL_NO)
     {
-      array_recover_t recover = array_fits(opt, ast, elem_type, arrays, &fits);
-      ast_free_unattached(arrays);
-
-      if(fits)
-        return recover;
+      result = guard_rel_and(result,
+        is_subtype_ignore_cap_3val(array_type, antecedent_type, opt));
     }
   }
 
-  return array_fits(opt, ast, elem_type, antecedent_type, &fits);
+  ast_free_unattached(array_type);
+  return result;
 }
 
 static ast_result_t wrap_array_in_recover(pass_opt_t* opt, ast_t** astp)
@@ -720,17 +1040,17 @@ static ast_result_t visit_element(pass_opt_t* opt, ast_t** node)
     ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR) : AST_OK;
 }
 
-// Chooses the element type from `candidates`: the only one that accepts each
+// Chooses the element type from `types`: the only one that accepts each
 // element in `elements` that has a type, and that isn't a strict supertype of
 // another one that does. A single candidate is chosen without a check of the
-// elements. For a candidate in `uncertain`, the check whether an array of it
-// fits where the literal is used stopped before it decided. `*chosen` is NULL
-// if there isn't exactly one.
+// elements. `*chosen` is NULL if there isn't exactly one.
 // Returns false if that depends on a check that stopped before it decided.
-static bool choose_element_type(pass_opt_t* opt, astlist_t* candidates,
-  astlist_t* uncertain, ast_t* elements, ast_t** chosen)
+static bool choose_element_type(pass_opt_t* opt, elem_types_t* types,
+  ast_t* elements, ast_t** chosen)
 {
   *chosen = NULL;
+  astlist_t* candidates = types->list;
+  astlist_t* uncertain = types->uncertain;
   size_t count = astlist_length(candidates);
 
   if(count == 0)
@@ -868,46 +1188,40 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
   untyped_t* untyped)
 {
   *wrap = false;
-  astlist_t* possible_element_types = NULL;
-  astlist_t* uncertain = NULL;
-  ast_t* dot_owner = NULL;
+  elem_types_t types = {ast, NULL, NULL, NULL, false};
 
   if(antecedent_type != NULL)
   {
     // List the element types of all array-matching types in the antecedent.
-    find_possible_element_types(opt, antecedent_type, &possible_element_types,
-      &uncertain);
+    find_possible_element_types(opt, antecedent_type, false, &types);
   } else {
     // If the ast parent is a call to values() and the antecedent of that call
     // is an Iterator, then we can get possible element types that way.
     if(is_receiver_of_values(ast))
     {
       ast_t* dot = ast_parent(ast);
+      ast_t* dot_owner = NULL;
       ast_t* dot_antecedent = find_antecedent_type(opt, dot, NULL, ast,
         &dot_owner);
+
       if(dot_antecedent != NULL)
-        find_possible_iterator_element_types(opt, dot_antecedent,
-          &possible_element_types);
+        find_possible_element_types(opt, dot_antecedent, true, &types);
+
+      ast_free_unattached(dot_owner);
     }
   }
 
   bool has_elements = (ast_child(ast_childidx(ast, 1)) != NULL);
 
-  astlist_t* unions = NULL;
-  bool combine_stopped = false;
-
-  if(astlist_length(possible_element_types) > 1)
-  {
-    possible_element_types = combine_equivalent_types(opt,
-      possible_element_types, &unions, &uncertain, &combine_stopped);
-  }
+  bool stopped = types.unknown || ((astlist_length(types.list) > 1) &&
+    !combine_equivalent_types(opt, &types));
 
   // Drop candidates that violate Array[A]'s non-ephemeral #any constraint.
-  if(possible_element_types != NULL)
+  if(types.list != NULL)
   {
     astlist_t* new_list = NULL;
 
-    for(astlist_t* cursor = possible_element_types; cursor != NULL;
+    for(astlist_t* cursor = types.list; cursor != NULL;
       cursor = astlist_next(cursor))
     {
       ast_t* candidate = astlist_data(cursor);
@@ -922,14 +1236,13 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
       }
     }
 
-    astlist_free(possible_element_types);
-    possible_element_types = new_list;
+    astlist_free(types.list);
+    types.list = new_list;
   }
 
   size_t error_count = errors_get_count(opt->check.errors);
 
-  if((astlist_length(possible_element_types) > 1) && has_elements &&
-    !combine_stopped)
+  if((astlist_length(types.list) > 1) && has_elements && !stopped)
   {
     // The capability rules of a `recover` apply when the expr pass visits the
     // elements. If each branch of the antecedent needs one, add it first. If
@@ -948,18 +1261,15 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
         if(!caps.can_accept_ref && caps.can_accept_iso_eph)
         {
           *wrap = true;
-          pony_assert(dot_owner == NULL);
-          astlist_free(possible_element_types);
-          astlist_free(uncertain);
-          free_unions(unions);
+          free_elem_types(&types);
           return AST_OK;
         }
 
-        for(astlist_t* cursor = possible_element_types;
+        for(astlist_t* cursor = types.list;
           !may_recover && (cursor != NULL); cursor = astlist_next(cursor))
         {
           may_recover = array_needs_recover(opt, ast, astlist_data(cursor),
-            antecedent_type) == ARRAY_RECOVER_YES;
+            antecedent_type) == GUARD_REL_YES;
         }
       }
     }
@@ -1011,12 +1321,7 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
 
     if(visited != AST_OK)
     {
-      astlist_free(possible_element_types);
-      astlist_free(uncertain);
-      free_unions(unions);
-
-      if(dot_owner != NULL)
-        ast_free_unattached(dot_owner);
+      free_elem_types(&types);
 
       if(visited == AST_FATAL)
         return visited;
@@ -1039,8 +1344,8 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
   ast_t* chosen = NULL;
   ast_result_t result = AST_OK;
 
-  if(combine_stopped || !choose_element_type(opt, possible_element_types,
-    uncertain, ast_childidx(ast, 1), &chosen))
+  if(stopped || !choose_element_type(opt, &types,
+    ast_childidx(ast, 1), &chosen))
   {
     if(errors_get_count(opt->check.errors) == error_count)
     {
@@ -1056,13 +1361,7 @@ static ast_result_t infer_element_type(pass_opt_t* opt, ast_t* ast,
   if(chosen != NULL)
     ast_replace(type_spec_p, chosen);
 
-  astlist_free(possible_element_types);
-  astlist_free(uncertain);
-  free_unions(unions);
-
-  if(dot_owner != NULL)
-    ast_free_unattached(dot_owner);
-
+  free_elem_types(&types);
   return result;
 }
 
@@ -1140,34 +1439,34 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
     return AST_OK;
   }
 
-  array_recover_t rec = add_recover ?
+  guard_rel_t rec = add_recover ?
     array_needs_recover(opt, ast, type_spec, antecedent_type) :
-    ARRAY_RECOVER_NO;
+    GUARD_REL_NO;
 
   ast_free_unattached(antecedent_owner);
 
   // The elements were typed outside a `recover`. The expr pass doesn't visit
   // them again, so the rules of a `recover` wouldn't apply. Start again from
   // the copy.
-  if((rec == ARRAY_RECOVER_YES) && untyped.typed_outside)
+  if((rec == GUARD_REL_YES) && untyped.typed_outside)
   {
     if(untyped.literal != NULL)
       restore_untyped(opt, astp, &untyped, type_spec);
     else
-      rec = ARRAY_RECOVER_NO;
+      rec = GUARD_REL_NO;
   }
 
   free_untyped(&untyped);
 
   switch(rec)
   {
-    case ARRAY_RECOVER_INDETERMINATE:
+    case GUARD_REL_INDETERMINATE:
       return report_indeterminate_recover(opt, ast);
 
-    case ARRAY_RECOVER_YES:
+    case GUARD_REL_YES:
       return wrap_array_in_recover(opt, astp);
 
-    case ARRAY_RECOVER_NO:
+    case GUARD_REL_NO:
       return AST_OK;
   }
 
@@ -1185,13 +1484,13 @@ static bool check_recover_not_needed(pass_opt_t* opt, ast_t* ast,
   ast_t* owner = NULL;
   ast_t* antecedent_type = array_antecedent_type(opt, ast, NULL, &owner);
   pony_assert(antecedent_type != NULL);
-  array_recover_t rec = array_needs_recover(opt, ast, elem_type,
+  guard_rel_t rec = array_needs_recover(opt, ast, elem_type,
     antecedent_type);
 
-  if(rec == ARRAY_RECOVER_INDETERMINATE)
+  if(rec == GUARD_REL_INDETERMINATE)
   {
     report_indeterminate_recover(opt, ast);
-  } else if(rec == ARRAY_RECOVER_YES) {
+  } else if(rec == GUARD_REL_YES) {
     errorframe_t frame = NULL;
     ast_error_frame(&frame, ast,
       "this array literal needs a recover to be %s, and the compiler adds one "
@@ -1203,7 +1502,7 @@ static bool check_recover_not_needed(pass_opt_t* opt, ast_t* ast,
   }
 
   ast_free_unattached(owner);
-  return rec == ARRAY_RECOVER_NO;
+  return rec == GUARD_REL_NO;
 }
 
 // Whether an array literal's element has a type. Reports an error if the

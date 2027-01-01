@@ -801,6 +801,19 @@ typedef struct
 class_antecedent_caps_t classify_class_antecedent_caps(pass_opt_t* opt,
   ast_t* class_def, ast_t* type);
 
+/**
+ * The method `name` of the nominal `type` that has no iftype, with the type
+ * arguments of `type` filled in. If these make the iftype of a specialization
+ * hold, that's the specialization, because it replaces the other method. NULL
+ * if there is no such method. While the iftype can still hold for some type
+ * arguments and not for others, it's the method without an iftype. If a check
+ * of an iftype stopped before it decided, sets `*unresolved`, and the result
+ * can be the wrong one. `name` has to be an interned string. The caller frees
+ * the result.
+ */
+ast_t* effective_method(ast_t* type, const char* name, bool* unresolved,
+  pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif
