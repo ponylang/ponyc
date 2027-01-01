@@ -2213,7 +2213,7 @@ typedef struct tuple_memo_t
 } tuple_memo_t;
 
 static size_t tuple_active_tp_depth(astlist_t* active, size_t depth,
-  ast_t* root)
+  ast_t* def)
 {
   size_t d = depth;
 
@@ -2221,7 +2221,7 @@ static size_t tuple_active_tp_depth(astlist_t* active, size_t depth,
   {
     d--;
 
-    if(astlist_data(p) == root)
+    if(astlist_data(p) == def)
       return d;
   }
 
@@ -2257,6 +2257,7 @@ static bool type_can_be_tuple_rec(ast_t* type, const type_visit_t* visited,
       if(constraint == NULL)
         return true;
 
+      // The type parameters in `visited` are roots.
       if(type_visit_contains_node(visited, root))
       {
         *min_tp_cycle = 0;
@@ -2264,7 +2265,7 @@ static bool type_can_be_tuple_rec(ast_t* type, const type_visit_t* visited,
       }
 
       size_t active_d = tuple_active_tp_depth(memo->active_tps, memo->tp_depth,
-        root);
+        def);
 
       if(active_d != SIZE_MAX)
       {
@@ -2281,7 +2282,7 @@ static bool type_can_be_tuple_rec(ast_t* type, const type_visit_t* visited,
         return false;
 
       size_t my_depth = memo->tp_depth;
-      memo->active_tps = astlist_push(memo->active_tps, root);
+      memo->active_tps = astlist_push(memo->active_tps, def);
       memo->tp_depth++;
       size_t sub_min = SIZE_MAX;
       bool sub_alias = false;
