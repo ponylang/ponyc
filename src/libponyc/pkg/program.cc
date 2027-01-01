@@ -3114,7 +3114,7 @@ capset_status_t program_typeparam_canon_status(ast_t* tp)
   ast_t* program = typeparam_program(tp);
 
   if(program == NULL)
-    return CAPSET_DECIDED;
+    return capset_status_decided();
 
   program_t* p = (program_t*)ast_data(program);
   typeparam_canon_entry_t key;
@@ -3123,7 +3123,7 @@ capset_status_t program_typeparam_canon_status(ast_t* tp)
   typeparam_canon_entry_t* e = typeparam_canon_map_get(&p->typeparam_canon,
     &key, &i);
 
-  return (e != NULL) ? e->status : CAPSET_DECIDED;
+  return (e != NULL) ? e->status : capset_status_decided();
 }
 
 
@@ -3145,7 +3145,9 @@ void program_set_typeparam_canon(ast_t* tp, uint8_t capset,
 
   if(e != NULL)
   {
-    if((e->capset != capset) || (e->status != status))
+    if((e->capset != capset) ||
+      (e->status.sat_undecided != status.sat_undecided) ||
+      (e->status.maybe_only != status.maybe_only))
     {
       e->capset = capset;
       e->status = status;

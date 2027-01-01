@@ -7941,7 +7941,7 @@ TEST_F(AliasTest, UnfoldScopeIsolatesCapCanonSuppressionAndGen)
   EXPECT_TRUE(cap_series_has_conversion(cleared));
   ast_free_unattached(cleared);
 
-  program_set_typeparam_canon(tp, CAPSET_VAL, CAPSET_DECIDED);
+  program_set_typeparam_canon(tp, CAPSET_VAL, capset_status_decided());
   ast_t* restored = typealias_unfold(ref);
   ASSERT_NE((void*)NULL, restored);
   EXPECT_FALSE(cap_series_has_conversion(restored));

@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cstring>
+#include <set>
+#include <string>
 #include <platform.h>
 
 #include <type/alias.h>
@@ -11969,7 +11971,8 @@ TEST_F(CapSeriesTest, ExplicitCapWithUndecidedConstraint)
     // Whether `A` is always a `ref`, or can also be a `val`, is undecided.
     {"class C[A: RefOrUndecided]\n"
      "  fun f(x: A ref) => None", "ref", "A"},
-    {"class C[A: RefOrUndecided]\n"
+    // `A` is an `iso` or undecided, and the `!` of an `iso` is a `tag`.
+    {"class C[A: (K iso | Undecided)]\n"
      "  fun f(x: A tag) => None", "tag", "A"},
     // Whether anything can be an `A` is undecided.
     {"class C[A: Undecided]\n"
@@ -11987,28 +11990,29 @@ TEST_F(CapSeriesTest, ExplicitCapWithUndecidedConstraint)
      "  fun f(x: B val) => None", "val", "B"},
     // The type parameters of a method, a lambda type and an inherited method.
     {"class C\n"
-     "  fun f[A: RefOrUndecided](x: A box) => None", "box", "A"},
-    {"type L is {[A: RefOrUndecided](A val)}\n"
+     "  fun f[A: (K trn | Undecided)](x: A box) => None", "box", "A"},
+    {"type L is {[A: Undecided](A val)}\n"
      "class C\n"
      "  fun f(x: L) => None", "val", "A"},
     {"trait Tr[A: Any #any]\n"
      "  fun f(x: A val) => None\n"
-     "class C[B: RefOrUndecided] is Tr[B]", "val", "B"},
+     "class C[B: Undecided] is Tr[B]", "val", "B"},
     // An alias gives the capability.
     {"type V[X] is X val\n"
-     "class C[A: RefOrUndecided]\n"
+     "class C[A: Undecided]\n"
      "  fun f(x: V[A]) => None", "val", "A"},
     // The capability is in a method body.
-    {"class C[A: RefOrUndecided]\n"
+    {"class C[A: Undecided]\n"
      "  fun f() => let x: (A val | None) = None", "val", "A"},
-    {"class C[A: RefOrUndecided]\n"
+    // In a recover, a variable that isn't sendable is a `tag`.
+    {"class C[A: (Impl #any & GrowTwo[U8] #any)]\n"
      "  fun f(x: A): Any tag => recover tag x end", "tag", "A"},
     // The lambda captures `x` as a `tag`.
-    {"class C[A: RefOrUndecided]\n"
+    {"class C[A: (Impl #any & GrowTwo[U8] #any)]\n"
      "  fun f(x: A) =>\n"
      "    let l = recover {(): None => x; None } end", "tag", "A"},
     // The receiver of `f` stays on the type.
-    {"class C[A: RefOrUndecided]\n"
+    {"class C[A: Undecided]\n"
      "  fun f(x: this->A val) => None", "val", "A"},
     // The type argument puts `A` in the place of `X`.
     {"class Gen[X: Any #any]\n"
@@ -12024,7 +12028,7 @@ TEST_F(CapSeriesTest, ExplicitCapWithUndecidedConstraint)
      "    let z = (y, y)", "ref", "A"},
     {"primitive P\n"
      "  fun f[X: Any #any](x: (X val | None)) => None\n"
-     "class C[A: RefOrUndecided]\n"
+     "class C[A: Undecided]\n"
      "  fun f() => P.f[A](None)", "val", "A"},
     // The constraint names another type parameter.
     {"class C[A: Any #any, B: (Impl val & GrowTwo[Foo[A]] val)]\n"
@@ -12046,7 +12050,7 @@ TEST_F(CapSeriesTest, ExplicitCapWithUndecidedConstraint)
   }
 
   std::string consume = std::string(undecided_decls) +
-    "class C[A: RefOrUndecided]\n"
+    "class C[A: (K iso | Undecided)]\n"
     "  fun f(x: A): Any tag => consume tag x";
   TEST_ERRORS_1(consume.c_str(),
     "can't consume to capability 'tag' on type parameter 'A' because ponyc "
@@ -12057,7 +12061,7 @@ TEST_F(CapSeriesTest, ExplicitCapWithUndecidedConstraint)
   std::string recover = std::string(undecided_decls) +
     "primitive P\n"
     "  fun make[X: Any #any](): X^ ? => error\n"
-    "class C[A: RefOrUndecided]\n"
+    "class C[A: (K box | Undecided)]\n"
     "  fun f() ? => recover box P.make[A]()? end";
   const char* errs[] = {"can't recover to capability 'box' on type parameter "
     "'A' because ponyc can't tell which capabilities its constraint allows",
@@ -12073,6 +12077,33 @@ TEST_F(CapSeriesTest, UndecidedConstraintThatDoesNotMatter)
 {
   static const char* const cases[] =
   {
+    // `A` is a `ref` or a `val`, and neither leads to these.
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: A tag): A tag => x",
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: A): Any tag => consume tag x",
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: A): Any tag => recover tag x end",
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: A) =>\n"
+    "    let l = recover {(): None => x; None } end",
+    "class C\n"
+    "  fun f[A: RefOrUndecided](x: A box) => None",
+    // `B` has the capabilities of `A`.
+    "class C[A: RefOrUndecided, B: A]\n"
+    "  fun f(x: B tag): B tag => x",
+    "class C[B: A, A: RefOrUndecided]\n"
+    "  fun f(x: B tag): B tag => x",
+    // `A` can be a `ref`, so a `val` isn't the only capability.
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: this->A val) => None",
+    "type V[X] is X val\n"
+    "class C[A: RefOrUndecided]\n"
+    "  fun f(x: V[A]): A val => x",
+    "primitive P\n"
+    "  fun f[X: Any #any](x: (X val | None)) => None\n"
+    "class C[A: RefOrUndecided]\n"
+    "  fun f() => P.f[A](None)",
     // There is no explicit capability.
     "class C[A: RefOrUndecided]\n"
     "  fun f(x: A): A => consume x",
@@ -12109,6 +12140,103 @@ TEST_F(CapSeriesTest, UndecidedConstraintThatDoesNotMatter)
     TEST_COMPILE(src.c_str());
     TearDown();
     SetUp();
+  }
+}
+
+
+// A written capability can only be the same type as the type parameter if the
+// only capability that the constraint allows leads to it. An `iso` leads to a
+// `tag`, and a `trn` to a `box`.
+TEST_F(CapSeriesTest, CapabilityIsUndecidedOnlyIfTheOnlyOneCouldLeadToIt)
+{
+  static const char* const caps[] = {"ref", "val", "box", "tag", "iso", "trn"};
+
+  static const struct
+  {
+    const char* constraint;
+    std::set<std::string> undecided;
+  } cases[] =
+  {
+    {"Undecided", {"val"}},
+    {"(K ref | Undecided)", {"ref"}},
+    {"(K iso | Undecided)", {"iso", "tag"}},
+    {"(K trn | Undecided)", {"trn", "box"}},
+    {"(K box | Undecided)", {"box"}},
+    {"(K tag | Undecided)", {"tag"}},
+    // More than one capability is undecided, and none is known to be possible.
+    {"(Impl #read & GrowTwo[U8] #read)", {"ref", "val", "box"}},
+    {"(Impl #send & GrowTwo[U8] #send)", {"iso", "val", "tag"}},
+    {"(Impl #send* & GrowTwo[U8] #send*)", {"iso", "val", "tag"}},
+    // Two capabilities are possible, so none is the only one.
+    {"(K ref | K box | Undecided)", {}}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* cap : caps)
+    {
+      std::string src = std::string(undecided_decls) + "class C[A: " +
+        c.constraint + "]\n  fun f(x: A " + cap + ") => None";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.undecided.count(cap) == 0)
+      {
+        TEST_COMPILE(src.c_str());
+        continue;
+      }
+
+      std::string err = std::string("can't apply capability '") + cap +
+        "' to type parameter 'A' because ponyc can't tell which capabilities "
+        "its constraint allows";
+      TEST_ERRORS_1(src.c_str(), err.c_str());
+    }
+  }
+}
+
+
+// A trait's type argument can put an `iso^` or a `trn^` in a constraint, or
+// make it undecided.
+TEST_F(CapSeriesTest, UndecidedCapabilityFromATypeArgument)
+{
+  static const struct
+  {
+    const char* constraint;
+    const char* type;
+    const char* arg;
+    const char* undecided;
+  } cases[] =
+  {
+    {"(X | Undecided)", "A tag", "K iso^", "tag"},
+    {"(X | Undecided)", "A box", "K trn^", "box"},
+    {"(X | Undecided)", "A box", "K iso^", NULL},
+    {"(X | Undecided)", "A tag", "K trn^", NULL},
+    {"(X | Undecided)", "A iso^", "K iso", "iso"},
+    {"(X | Undecided)", "A trn^", "K iso", NULL},
+    {"(X & GrowTwo[U8] #any*)", "A val", "Impl val", "val"},
+    {"(X & GrowTwo[U8] #any*)", "A tag", "Impl val", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(undecided_decls) + "trait Tr2[X: Any #any*]\n"
+      "  fun f[A: " + c.constraint + "](): (" + c.type + " | None) => None\n"
+      "class C is Tr2[" + c.arg + "]";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.undecided == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+      continue;
+    }
+
+    std::string err = std::string("can't apply capability '") + c.undecided;
+    TEST_ERRORS_1(src.c_str(), err.c_str());
+    const char* msg = errors_get_first(opt.check.errors)->msg;
+    EXPECT_NE((char*)NULL, (char*)strstr(msg, "can't tell which"));
   }
 }
 

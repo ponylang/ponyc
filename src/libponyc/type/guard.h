@@ -786,9 +786,9 @@ ast_t* guard_forced_typearg(ast_t* def, ast_t* params, ast_t* args);
  * single capability, >1 bits = multiple). When `cache_deps` is true, also
  * caches cycle-free transitive dependencies in `program_set_typeparam_canon`.
  *
- * `*status` says what the compiler could decide. When it is not
- * CAPSET_DECIDED, the result has every capability that a type argument could
- * have, and maybe others.
+ * `*status` says what the compiler could decide. When that isn't
+ * everything, the result has every capability that a type argument could have,
+ * and maybe others.
  */
 capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
   bool cache_deps, capset_status_t* status);

@@ -714,7 +714,7 @@ size_t program_method_positions(ast_t* def, method_position_fn fn,
 bool program_get_typeparam_canon(ast_t* tp, uint8_t* out_capset);
 
 /** Return what the compiler could decide about the cached bitmask for `tp`.
- * CAPSET_DECIDED if `tp` isn't cached.
+ * capset_status_decided if `tp` isn't cached.
  */
 capset_status_t program_typeparam_canon_status(ast_t* tp);
 

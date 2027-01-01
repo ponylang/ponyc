@@ -13395,7 +13395,7 @@ static guard_rel_t single_declared_tp_unsat_rel_in(ast_t* def,
 
   if(!is_temp && program_get_typeparam_canon(target, &cs))
   {
-    if((program_typeparam_canon_status(target) & CAPSET_SAT_UNDECIDED) != 0)
+    if(program_typeparam_canon_status(target).sat_undecided)
       return GUARD_REL_INDETERMINATE;
 
     if(cs == CAPSET_NONE)
