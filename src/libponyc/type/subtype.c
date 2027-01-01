@@ -1233,6 +1233,12 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* orig_sub, ast_t* super,
     return false;
   }
 
+  if(check.ok && typeparam_note_method_match(orig_sub, super, opt))
+  {
+    subtype_record_guard_stop();
+    return false;
+  }
+
   return check.ok;
 }
 

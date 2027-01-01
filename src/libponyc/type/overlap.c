@@ -4643,6 +4643,13 @@ static overlap_t method_check(query_t* q, ast_t* r_sub, ast_t* r_super)
   if((r == OVERLAP_NO) && !method_always_fits(r_super))
     return OVERLAP_MAYBE;
 
+  if((r == OVERLAP_MAYBE) &&
+    typeparam_note_method_match(r_sub, r_super, q->opt))
+  {
+    subtype_note_context_stop();
+    return OVERLAP_INDETERMINATE;
+  }
+
   return r;
 }
 

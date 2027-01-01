@@ -3,6 +3,7 @@
 #include <cstring>
 #include <set>
 #include <string>
+#include <vector>
 #include <platform.h>
 
 #include <type/alias.h>
@@ -13639,4 +13640,319 @@ TEST_F(CapSeriesTest, ExplicitCapWithNestedMembersUpToDepthLimit)
   TEST_ERRORS_1(src(1000).c_str(),
     "can't apply capability 'val' to type parameter 'B' because ponyc can't "
     "tell which capabilities its constraint allows");
+}
+
+// An `A box` is only valid if A can't be a bare type. Here A can be one if a
+// value can be both a `C` and an `I`, so ponyc compares `C.f` with `I.f`. If
+// these have an `A box` in their signatures too, they only match if that type
+// is valid. That is what ponyc is trying to find out, so it can't tell.
+TEST_F(CapSeriesTest, BareTypeCheckThatNeedsItsOwnAnswer)
+{
+  static const char* const allows =
+    "its constraint allows bare types; only 'val' is allowed here";
+  static const char* const undecided =
+    "ponyc can't tell if the constraints on it allow bare types";
+
+  // `f` has the same type parameters in C and in I. `in_class` and
+  // `in_interface` are the rest of its signature. `or_type` is another type
+  // that B can be, and `more` is another type parameter.
+  static const struct
+  {
+    const char* or_type;
+    const char* more;
+    const char* in_class;
+    const char* in_interface;
+    const char* error;
+    size_t error_count;
+  } cases[] =
+  {
+    {"", "", "(x: A box): None", "(x: A box): None", undecided, 2},
+    {"", "", "(): (A box | None)", "(): (A box | None)", undecided, 2},
+    {"", "", "(x: Box[A box]): None", "(x: Box[A box]): None", undecided, 2},
+    {"", "", "(x: Boxed[A]): None", "(x: Boxed[A]): None", undecided, 2},
+    {"", ", D: Box[A box] #read", "(x: D): None", "(x: D): None", undecided, 2},
+
+    // Only one of the two methods has an `A box`.
+    {"", "", "(x: (A box | A val)): None", "(x: A val): None", undecided, 1},
+    {"", "", "(): None", "(): (A box | None)", undecided, 1},
+
+    // B can be a String, whatever A is. So A can be a bare type.
+    {" | String", "", "(x: A box): None", "(x: A box): None", allows, 2},
+
+    // D is only possible if A is a `String val`, so A can't be a bare type.
+    {"", ", D: (Box[A] & Box[String val])", "(x: A box): None",
+      "(x: A box): None", NULL, 0},
+
+    // An `A val` and an `A` are also valid if A is a bare type.
+    {"", "", "(x: A val): None", "(x: A val): None", NULL, 0},
+    {"", "", "(x: A): None", "(x: A): None", NULL, 0}
+  };
+
+  for(const auto& c : cases)
+  {
+    // With `C[A]`, could_overlap compares the two methods. With a C that has no
+    // type parameter, the subtype check compares them.
+    for(bool generic : {true, false})
+    {
+      for(bool class_first : {true, false})
+      {
+        std::string tps = std::string("[A, B: (((") +
+          (generic ? "C[A]" : "C") + " val | Box[A]) & "
+          "(I val | Box[String val]))" + c.or_type + ")" + c.more + "]";
+        std::string cls = std::string("class val C") + (generic ? "[X]" : "") +
+          "\n  fun f" + tps + c.in_class + " => None\n";
+        std::string iface = "interface val I\n  fun f" + tps +
+          c.in_interface + "\n";
+        std::string src = "class Box[X]\ntype Boxed[X] is X box\n" +
+          (class_first ? (cls + iface) : (iface + cls));
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(c.error == NULL)
+        {
+          DO(test_compile(src.c_str(), "expr"));
+        } else {
+          const char* errs[] =
+            {c.error, (c.error_count == 2) ? c.error : NULL, NULL};
+          DO(test_expected_errors(src.c_str(), "expr", errs));
+        }
+      }
+    }
+  }
+}
+
+
+// To find out if a value can be both a `P` and a `Q`, ponyc compares `P.m` with
+// `Q.m`. These have no `A box`, but they only match if a `C` is an `I`, and the
+// methods of those two have one.
+TEST_F(CapSeriesTest, BareTypeCheckThatNeedsItsOwnAnswerForAnotherMethod)
+{
+  const char* src =
+    "class Box[X]\n"
+    "class val P\n"
+    "  fun m(x: I val): None => None\n"
+    "interface val Q\n"
+    "  fun m(x: C val): None\n"
+    "class val C\n"
+    "  fun f[A, B: ((P val | Box[A]) & (Q val | Box[String val]))](x: A box)\n"
+    "    : None\n"
+    "  =>\n"
+    "    None\n"
+    "interface val I\n"
+    "  fun f[A, B: ((P val | Box[A]) & (Q val | Box[String val]))](x: A box)\n"
+    "    : None";
+  const char* undecided =
+    "ponyc can't tell if the constraints on it allow bare types";
+  const char* errs[] = {undecided, undecided, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+// An `A val` is valid even if A is a bare type. So ponyc can compare `C.f` with
+// `I.f`, and the error for the `A box` in `g` is that A can be a bare type, not
+// that ponyc can't tell.
+TEST_F(CapSeriesTest, BareTypeCheckThatComparesAnotherCapability)
+{
+  const char* src =
+    "class Box[X]\n"
+    "class val C[A, B: ((C[A, B] val | Box[A]) & (I val | Box[String val]))]\n"
+    "  fun f(x: (A val | None)): None => None\n"
+    "  fun g(x: A box): None => None\n"
+    "interface val I\n"
+    "  fun f(x: None): None";
+  const char* errs[] =
+    {"its constraint allows bare types; only 'val' is allowed here", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+// The methods that ponyc compares have a `D box`, and that doesn't depend on
+// whether A can be a bare type. So the error for the `A box` in `g` is that A
+// can be one.
+TEST_F(CapSeriesTest, BareTypeCheckThatComparesAnotherTypeParameter)
+{
+  for(bool generic : {true, false})
+  {
+    std::string src = std::string("class Box[X]\nclass val C") +
+      (generic ? "[X]" : "") + "\n"
+      "  fun f[D: Box[U8] #read](x: D box): None => None\n"
+      "  fun g[A, B: ((" + (generic ? "C[A]" : "C") + " val | Box[A]) & "
+      "(I val | Box[String val]))](x: A box): None => None\n"
+      "interface val I\n"
+      "  fun f[D: Box[U8] #read](x: D box): None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] =
+      {"its constraint allows bare types; only 'val' is allowed here", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+
+// These compile. Either no type in the methods needs a check for bare types, or
+// that check has an answer that doesn't depend on a match of the two methods.
+TEST_F(CapSeriesTest, BareTypeCheckThatMeetsItsOwnTypeAndHasAnAnswer)
+{
+  for(const char* src : {
+    // A `None` is never a `U8`, so a C2 is never an I2.
+    "class Box[X]\n"
+    "class val C2[A, B: ((C2[A, B] val | Box[A]) & (I2 val | "
+    "Box[String val]))]\n"
+    "  new val create() => None\n"
+    "  fun f(): (A box | None) => None\n"
+    "interface val I2\n"
+    "  fun f(): U8\n"
+    "class User\n"
+    "  fun g(c: C2[String, Box[String]]): (String box | None) => c.f()",
+
+    // A `B val` is always valid.
+    "interface val Cmp[T]\n"
+    "  fun cmp[B: (T & Cmp[T] val)](x: B val): Bool\n"
+    "class val N is Cmp[N]\n"
+    "  fun cmp[B: (N & Cmp[N] val)](x: B val): Bool => true",
+
+    // No type in this constraint is a bare type, so A can't be one.
+    "class Boxed\n"
+    "class val C\n"
+    "  fun f[A: ((C val | Boxed ref) & (I val | Boxed ref))](x: A ref): None\n"
+    "  =>\n"
+    "    None\n"
+    "interface val I\n"
+    "  fun f[A: ((C val | Boxed ref) & (I val | Boxed ref))](x: A ref): None"})
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src, "expr"));
+  }
+}
+
+
+// ponyc limits the steps of a search for the capabilities of a type parameter.
+// Such a search also needs the capabilities of the other type parameters in the
+// constraint, and takes no steps for those that it already has. So each type
+// parameter has its own count. With one count for all, their order would decide
+// whether one of them goes over the limit.
+TEST_F(CapSeriesTest, CapabilitiesDontDependOnTheOrderOfTypeParameters)
+{
+  static const struct
+  {
+    // The number of unions in the large constraint. The search for a type
+    // parameter with 7 goes over the limit. With 6, it takes almost half of it.
+    int unions;
+
+    // The type parameters with the large constraint, and another one.
+    std::vector<std::string> large;
+    const char* other;
+    const char* type;
+    bool undecided;
+  } cases[] =
+  {
+    // The steps for A, B and D together are over the limit.
+    {6, {"A", "B", "D"}, "E: Foo[A, B, D] val", "E tag", false},
+
+    // ponyc can't tell which capabilities A can have, but a `tag` is always
+    // valid.
+    {7, {"A"}, "B: A", "B tag", false},
+    {7, {"A"}, "B: Foo[A, A, A] val", "B tag", false},
+    {7, {"A"}, "B: (A & (X0 #read | Y0 #read))", "B tag", false},
+    {7, {"A"}, "B: A", "B ref", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string types;
+    std::string methods;
+    std::string constraint = "(";
+
+    for(int i = 0; i < c.unions; i++)
+    {
+      std::string n = std::to_string(i);
+      types += "interface X" + n + "\n  fun x" + n + "() => None\n"
+        "interface Y" + n + "\n  fun y" + n + "() => None\n";
+      methods += "  fun x" + n + "() => None\n  fun y" + n + "() => None\n";
+      constraint += "(X" + n + " #read | Y" + n + " #read) & ";
+    }
+
+    constraint += "(Big ref | (Big val & GrowTwo[U8] val)))";
+    std::string large;
+
+    for(const std::string& name : c.large)
+      large += (large.empty() ? "" : ", ") + name + ": " + constraint;
+
+    for(bool large_first : {false, true})
+    {
+      std::string src =
+        "class W[X]\n"
+        "interface GrowTwo[X]\n"
+        "  fun f(): GrowTwo[W[X]]\n"
+        "interface GrowThree[X]\n"
+        "  fun f(): GrowThree[W[X]]\n"
+        "class Foo[X, Y, Z]\n" +
+        types +
+        "class Big\n"
+        "  fun f(): GrowThree[W[U8]] => f()\n" +
+        methods +
+        "class C[" + (large_first ? (large + ", " + c.other) :
+          (std::string(c.other) + ", " + large)) + "]\n"
+        "  fun f(x: " + c.type + ") => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.undecided)
+      {
+        const char* errs[] = {"ponyc can't tell which capabilities its "
+          "constraint allows", NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      } else {
+        DO(test_compile(src.c_str(), "expr"));
+      }
+    }
+  }
+}
+
+
+// To solve one of these type parameters, ponyc needs the capabilities of all
+// others. The answer can depend on the ones that it's solving already, so
+// without a limit, the number of searches grows exponentially. All of these are
+// valid, also those that need another one after the limit.
+TEST_F(CapSeriesTest, CapabilitiesOfTypeParametersThatAllNameEachOther)
+{
+  const int count = 20;
+  std::string typeparams;
+  std::string methods;
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    methods += "  fun f" + n + "(x: A" + n + " box) => None\n";
+    typeparams += (i > 0) ? ", " : "";
+    typeparams += "A" + std::to_string(i) + ": (";
+
+    for(int j = 0; j < count; j++)
+    {
+      if(j == i)
+        continue;
+
+      typeparams += (j > ((i == 0) ? 1 : 0)) ? " & " : "";
+      typeparams += "I[A" + std::to_string(j) + "] #read";
+    }
+
+    typeparams += ")";
+  }
+
+  std::string src =
+    "interface I[X]\n"
+    "  fun m() => None\n"
+    "class C[" + typeparams + "]\n" + methods;
+  SCOPED_TRACE(src);
+
+  // This takes about a tenth of this work.
+  subtype_work_limit_t outer = subtype_limit_work(100000000);
+  test_compile(src.c_str(), "expr");
+  ASSERT_FALSE(subtype_unlimit_work(outer));
+  ASSERT_FALSE(HasFatalFailure());
 }

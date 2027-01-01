@@ -58,7 +58,10 @@ typedef enum
  * work limit that a test sets, and at the work budget, which is a fixed number
  * of counted operations. It also stops when it can't key a definition, because
  * two definitions in one query have the same key or a method that a key names
- * is no longer in its type. A correct compiler gives neither of these two.
+ * is no longer in its type. A correct compiler gives neither of these two. If
+ * nothing proves OVERLAP_NO, the result can also be OVERLAP_INDETERMINATE
+ * because two methods match and typeparam_note_method_match returns true for
+ * them.
  *
  * The budget counts the check's own work and a fixed number of operations for
  * each part it gives to the subtype check. Of the work of the subtype check, it
@@ -108,9 +111,10 @@ typedef enum
  * call can stop at a different point. ponylang/ponyc#8131 tracks replacing
  * the limits that such a stop depends on.
  *
- * A call that neither guard, the limit on recursive types, the depth limit, a
- * work limit nor the budget stops gives the same result in every such order
- * and naming, with two exceptions. First, a renaming can change NO into MAYBE
+ * A call gives the same result in every such order and naming, with two
+ * exceptions, if no check for bare types is in progress and the call isn't
+ * stopped by either guard, the limit on recursive types, the depth limit, a
+ * work limit or the budget. First, a renaming can change NO into MAYBE
  * when the check tries one of several ways for a pair to hold, such as a
  * member of a union, an entry of a provides list or one of the specializations
  * of a method, and that way fixes a type parameter or makes two of them equal,

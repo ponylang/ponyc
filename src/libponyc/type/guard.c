@@ -1172,10 +1172,15 @@ static void apply_outer_eph(token_id outer_eph, token_id* cap, token_id* eph)
 typedef struct exact_capset_ctx_t exact_capset_ctx_t;
 
 // Step budget for DNF union splitting, capability enumeration, and
-// declared-constraint filtering in a single conjunction_unsatisfiable or
-// exact-capset search tree. When exceeded, the solver stops expanding and
-// reports indeterminate / satisfiable, which is sound.
+// declared-constraint filtering in a single conjunction_unsatisfiable search
+// tree, or for one type parameter in an exact-capset search (see
+// exact_capset_ctx_t). When exceeded, the solver stops expanding and reports
+// indeterminate / satisfiable, which is sound.
 #define CONJ_WORK_LIMIT 16384
+
+// The limit on `repeated_steps` in exact_capset_ctx_t. A search that is already
+// running when they go over it can still use its own CONJ_WORK_LIMIT.
+#define REPEATED_WORK_LIMIT (CONJ_WORK_LIMIT * 8)
 
 // Counts a step of such a search, also as work under subtype_limit_work.
 // Returns false if the search has to stop. It's then over CONJ_WORK_LIMIT, also
@@ -2403,7 +2408,24 @@ struct exact_capset_ctx_t
 {
   ast_vec_t tp_stack;
   bool cache_deps;
+
+  // The steps so far for the type parameter that is being solved, without those
+  // for the type parameters that it needs.
   size_t steps;
+
+  // The type parameters that were already solved once. An answer that depends
+  // on the type parameters above it in `tp_stack` is only kept while they are
+  // there. Below others, ponyc has to solve the same one again.
+  ast_vec_t solved;
+
+  // The steps of all searches for a type parameter that was in `solved`. The
+  // number of these searches can grow exponentially with the size of a cycle.
+  size_t repeated_steps;
+
+  // How many times an answer was used that depends on `tp_stack`, or that
+  // wasn't found because of REPEATED_WORK_LIMIT.
+  size_t stack_uses;
+
   exact_capset_memo_t* local_memo;
   size_t memo_count;
   size_t memo_cap;
@@ -2422,6 +2444,9 @@ static void exact_capset_ctx_init(exact_capset_ctx_t* ctx, bool cache_deps)
   ast_vec_init(&ctx->tp_stack);
   ctx->cache_deps = cache_deps;
   ctx->steps = 0;
+  ast_vec_init(&ctx->solved);
+  ctx->repeated_steps = 0;
+  ctx->stack_uses = 0;
   ctx->local_memo = ctx->memo_inline;
   ctx->memo_count = 0;
   ctx->memo_cap = 16;
@@ -2432,6 +2457,7 @@ static void exact_capset_ctx_init(exact_capset_ctx_t* ctx, bool cache_deps)
 static void exact_capset_ctx_free(exact_capset_ctx_t* ctx)
 {
   ast_vec_free(&ctx->tp_stack);
+  ast_vec_free(&ctx->solved);
 
   if(ctx->local_memo != ctx->memo_inline)
     ponyint_pool_free_size(ctx->memo_cap * sizeof(exact_capset_memo_t),
@@ -21006,6 +21032,7 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
     if((min_cycle_depth != NULL) && (stack_d < *min_cycle_depth))
       *min_cycle_depth = stack_d;
 
+    ctx->stack_uses++;
     return CAPSET_ANY_STAR;
   }
 
@@ -21013,6 +21040,9 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
 
   if(exact_capset_ctx_get(ctx, root, &cached, status, &memo_min))
   {
+    if(memo_min != SIZE_MAX)
+      ctx->stack_uses++;
+
     if((min_cycle_depth != NULL) && (memo_min < *min_cycle_depth))
       *min_cycle_depth = memo_min;
 
@@ -21030,10 +21060,58 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
 
   size_t my_depth = (ctx != NULL) ? ctx->tp_stack.count : 0;
   size_t sub_min = SIZE_MAX;
+
+  // Count the steps for `root` by themselves. An answer that is already known
+  // takes no steps, so with one count for all, the order of the type parameters
+  // could decide which of them goes over the limit.
+  size_t steps = 0;
+  size_t stack_uses = 0;
+  bool repeated = false;
+
+  if(ctx != NULL)
+  {
+    repeated = ast_vec_has(&ctx->solved, root);
+
+    // Without this search, ponyc can't tell which capabilities `root` can have.
+    // The search that needs `root` can go on, with all of them as possible.
+    if(repeated && (ctx->repeated_steps > REPEATED_WORK_LIMIT))
+    {
+      if(min_cycle_depth != NULL)
+        *min_cycle_depth = 0;
+
+      ctx->stack_uses++;
+      *status = capset_status_undecided();
+      return CAPSET_ANY_STAR;
+    }
+
+    if(!repeated)
+      ast_vec_push(&ctx->solved, root);
+
+    steps = ctx->steps;
+    ctx->steps = 0;
+    stack_uses = ctx->stack_uses;
+  }
+
   cached = guard_constraint_exact_capset_ctx(root, &sub_min, ctx, status,
     NULL, NULL, false, opt);
+  bool over_limit = exact_capset_ctx_over_limit(ctx);
 
-  if(!exact_capset_ctx_over_limit(ctx))
+  if(ctx != NULL)
+  {
+    if(repeated)
+      ctx->repeated_steps += ctx->steps;
+
+    ctx->steps = steps;
+
+    // `root` goes over the limit wherever it's needed, so this is the answer.
+    if(over_limit && (ctx->stack_uses == stack_uses) && !subtype_work_spent())
+    {
+      over_limit = false;
+      sub_min = SIZE_MAX;
+    }
+  }
+
+  if(!over_limit)
   {
     if(sub_min == SIZE_MAX)
     {
@@ -21052,6 +21130,12 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
     }
   } else {
     sub_min = 0;
+
+    // Keep an answer that's over the limit as one that depends on all type
+    // parameters above `root`. Only the ones below the same type parameters use
+    // it then, and they don't have to search for it again.
+    if((ctx != NULL) && !subtype_work_spent())
+      exact_capset_ctx_put(ctx, root, cached, *status, 0, my_depth);
   }
 
   if((sub_min < my_depth) && (min_cycle_depth != NULL) &&
