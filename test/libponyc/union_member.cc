@@ -67,6 +67,13 @@
 #define FIT_VALUE \
   "(iftype T <: U32 then @{(x: U32): U32 => x} else @{(x: T): U32 => 0} end)"
 
+#define GROWING_INTERFACES \
+  "class W[A]\n" \
+  "interface val Grow1[A]\n" \
+  "  fun f(): Grow1[W[A]]\n" \
+  "interface val Grow2[A]\n" \
+  "  fun f(): Grow2[W[A]]\n"
+
 #define MAIN_CALLS_F \
   "actor Main\n" \
   "  new create(env: Env) =>\n" \
@@ -1563,18 +1570,17 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
     "var g: " FIT_TYPE " = _g; g = " FIT_VALUE,
     "_g = " FIT_VALUE,
     "take(where h = " FIT_VALUE ")",
-    "let t: (Bool, " FIT_TYPE ") = (c, " FIT_VALUE ")",
-    "let g: " FIT_TYPE " = recover " FIT_VALUE " end",
-    "let g: " FIT_TYPE " = if c then " FIT_VALUE " else _g end",
+    "let g: " FIT_TYPE " = (None; " FIT_VALUE ")",
+    "let g: " FIT_TYPE " = iftype T <: U8 then _g else " FIT_VALUE " end",
+    "[as " FIT_TYPE ": " FIT_VALUE "]",
     "result(c)",
     "early(c)",
-    "loop(c)",
     "default()",
     "let k = {(): " FIT_TYPE " => " FIT_VALUE "}",
     NULL
   };
 
-  // Each program holds all four helper methods. A body that only calls one
+  // Each program holds all of the helper methods. A body that only calls one
   // makes code generation reach it.
   for(size_t i = 0; bodies[i] != NULL; i++)
   {
@@ -1588,8 +1594,6 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
       "  fun ref early(c: Bool): " FIT_TYPE " =>\n"
       "    if c then return " FIT_VALUE " end\n"
       "    _g\n"
-      "  fun ref loop(c: Bool): " FIT_TYPE " =>\n"
-      "    while c do break " FIT_VALUE " else _g end\n"
       "  fun ref default(h: " FIT_TYPE " =\n"
       "    " FIT_VALUE ") =>\n"
       "    None\n"
@@ -1603,6 +1607,331 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
 
     TEST_COMPILE(src);
   }
+}
+
+
+// The branches of an iftype only get the expected type if the iftype is
+// directly the value with that type.
+TEST_F(UnionMemberTest, BareLambdaBranchesOfAnIftypeInAnotherExpression)
+{
+  for(const char* value : {
+    "(c, " FIT_VALUE ")",
+    "recover " FIT_VALUE " end",
+    "if c then " FIT_VALUE " else g end",
+    "ifdef debug then " FIT_VALUE " else g end",
+    "match c | true => " FIT_VALUE " else g end",
+    "try if c then error end; " FIT_VALUE " else g end",
+    "while c do " FIT_VALUE " else g end",
+    "while c do break " FIT_VALUE " else g end"})
+  {
+    std::string type = (value[0] == '(') ? "(Bool, " FIT_TYPE ")" : FIT_TYPE;
+    std::string src =
+      "primitive P\n"
+      "  fun f[T: Any val](c: Bool, g: " FIT_TYPE ") =>\n"
+      "    let h: " + type + " = " + value + "\n"
+      MAIN;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), BARE_LAMBDAS_DIFFER);
+    DO(check_frame_contains(0, "assign the iftype to a let"));
+  }
+}
+
+
+// `g` has the type of one bare lambda, and the branches have other ones. They
+// don't get the type of `g`, even if their signatures are equivalent to it.
+TEST_F(UnionMemberTest, BareLambdaBranchesAssignedToALocalWithABareLambda)
+{
+  TEST_ERRORS_1(
+    "interface val W\n"
+    "  fun a(w: U8)\n"
+    "interface val H\n"
+    "  fun a(h: U8)\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var g = @{(x: W): U8 => 1}\n"
+    "    g = if c then @{(x: W): U8 => 2} else @{(x: H): U8 => 3} end\n"
+    MAIN,
+    "right side must be a subtype of left side");
+}
+
+
+// Each branch of an iftype fits the type of the parameter.
+TEST_F(UnionMemberTest, BareLambdaBranchesOfAnIftypeThatIsAnArgument)
+{
+  for(const char* body : {
+    // The call has to infer A.
+    "  fun g[A: Any val](a: A, h: @{(A): U32}) => None\n"
+    "  fun f[T: Any val](t: T) => g(t, " FIT_VALUE ")\n",
+    "  fun g[A: Any val](h: @{(A): U32}, n: U8) => None\n"
+    "  fun f[T: Any val]() => let k = this~g[T](" FIT_VALUE ")\n",
+    "  fun f[T: Any val](r: (K[T] | L[T])) => r.g(" FIT_VALUE ")\n"})
+  {
+    std::string src = std::string(
+      "class K[T: Any val]\n"
+      "  fun g(h: @{(T): U32}) => None\n"
+      "class L[T: Any val]\n"
+      "  fun g(h: @{((T | T)): U32}) => None\n"
+      "primitive P\n") + body + MAIN;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// With U16 as the type argument, the then branch doesn't fit the parameter, and
+// nothing runs it.
+TEST_F(UnionMemberTest, BranchesOfAnIftypeThatIsADefaultArgument)
+{
+  for(const char* param : {
+    "h: @{(T): U32} = " FIT_VALUE,
+    "h: Pointer[T] tag = iftype T <: U32 then Pointer[U32] else Pointer[T] end"
+    })
+  {
+    std::string src = std::string(
+      "class C[T: Any val]\n"
+      "  new create(") + param + ") => None\n"
+      "primitive P\n"
+      "  fun f[T: Any val](" + param + ") => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[U16]()\n"
+      "    P.f[U32]()\n"
+      "    C[U16]\n"
+      "    C[U32]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "ir"));
+  }
+
+  // ponyc can't decide which branch runs. That's the same error as for an
+  // iftype in the body of the method.
+  for(bool in_body : {false, true})
+  {
+    std::string value =
+      "iftype T <: K[Grow2[U8]] val\n"
+      "      then @{(x: K[Grow2[U8]] val): U8 => 0}\n"
+      "      else @{(x: T): U8 => 1} end";
+    std::string src = std::string(
+      GROWING_INTERFACES
+      "class val K[A]\n"
+      "primitive P\n") + (in_body ?
+      "  fun f[T: K[Grow1[U8]] val]() =>\n"
+      "    let h: @{(T): U8} = " + value + "\n" :
+      "  fun f[T: K[Grow1[U8]] val](h: @{(T): U8} = " + value + ") => None\n") +
+      "actor Main\n"
+      "  new create(env: Env) => P.f[K[Grow1[U8]] val]()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"cannot decide whether K[Grow1[U8 val] val] val is",
+      NULL};
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+  }
+
+  // An argument that the call has is checked.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    "primitive P\n"
+    "  fun f[T: Any val](h: @{(T): U32} = " FIT_VALUE ") => None\n"
+    "  fun g() => f[U16](@{(x: U32): U32 => x})\n"
+    MAIN,
+    "argument not assignable to parameter");
+}
+
+
+// In the inner then branch, both type parameters have a condition.
+TEST_F(UnionMemberTest, BareLambdaBranchesOfAnIftypeInABranchOfAnother)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[T: Any val, S: Any val]() =>\n"
+    "    let g: @{(T, S): U32} =\n"
+    "      iftype T <: U32 then\n"
+    "        iftype S <: U8 then @{(x: U32, y: U8): U32 => x}\n"
+    "        else @{(x: U32, y: S): U32 => x} end\n"
+    "      else @{(x: T, y: S): U32 => 0} end\n"
+    MAIN;
+
+  TEST_COMPILE(src);
+}
+
+
+// ponyc can't decide whether a Grow1[U8] and a Grow2[U8] are equivalent.
+TEST_F(UnionMemberTest, BareLambdaBranchesThatCantBeCompared)
+{
+  TEST_ERRORS_1(
+    GROWING_INTERFACES
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g = if c then @{(x: Grow1[U8]): U8 => 0}\n"
+    "      else @{(x: Grow2[U8]): U8 => 1} end\n"
+    MAIN,
+    "can't determine whether the branches of this expression have the same "
+    "bare lambda type");
+
+  // Two of the branches can't be compared, and the third one is different.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    GROWING_INTERFACES
+    "primitive P\n"
+    "  fun f(c: U8) =>\n"
+    "    let g = match c\n"
+    "      | 0 => @{(x: Grow1[U8]): U8 => 0}\n"
+    "      | 1 => @{(x: Grow2[U8]): U8 => 1}\n"
+    "      else @{(x: Grow2[U8], y: U8): U8 => 1} end\n"
+    MAIN,
+    BARE_LAMBDAS_DIFFER);
+
+  // The first parameters can't be compared, and the second ones are different.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    GROWING_INTERFACES
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g = if c then @{(x: Grow1[U8], y: U8): U8 => 0}\n"
+    "      else @{(x: Grow2[U8], y: U16): U8 => 1} end\n"
+    MAIN,
+    BARE_LAMBDAS_DIFFER);
+
+  // No bare lambda type has a private method, so the types don't matter.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    GROWING_INTERFACES
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g = if c then @{_p(x: Grow1[U8]): U8 => 0}\n"
+    "      else @{_p(x: Grow2[U8]): U8 => 1} end\n"
+    MAIN,
+    "are bare lambdas with a private method");
+
+  // Two types of the tuples have the signature. So neither one counts, whatever
+  // the third one is.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    GROWING_INTERFACES
+    "interface val H\n"
+    "  fun a(h: U8)\n"
+    "interface val X\n"
+    "  fun a(x: U8)\n"
+    "primitive P\n"
+    "  fun f(c: Bool, n: U8) =>\n"
+    "    let t: ((U8, @{(H, Grow1[U8]): U8}) |\n"
+    "      (None, @{(X, Grow1[U8]): U8}) |\n"
+    "      (Bool, @{(H, Grow2[U8]): U8})) =\n"
+    "      (n, if c then @{(x: H, y: Grow1[U8]): U8 => 0}\n"
+    "        else @{(x: X, y: Grow1[U8]): U8 => 1} end)\n"
+    MAIN);
+
+  // There's only one type that the value can go to, so the error is about that.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    GROWING_INTERFACES
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g: @{(Grow2[U8]): U8} =\n"
+    "      if c then @{(x: Grow1[U8]): U8 => 1}\n"
+    "      else @{(x: (Grow1[U8] | Grow1[U8])): U8 => 1} end\n"
+    MAIN,
+    "right side must be a subtype of left side");
+
+  // The iftype isn't said to have different signatures.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    GROWING_INTERFACES
+    "primitive P\n"
+    "  fun f[T: Any val](n: U8) =>\n"
+    "    let t: (U8, @{(Grow1[U8]): U8}) =\n"
+    "      (n, iftype T <: U8 then @{(x: Grow1[U8]): U8 => 0}\n"
+    "        else @{(x: Grow2[U8]): U8 => 1} end)\n"
+    MAIN,
+    "can't determine whether the branches of this expression have the same "
+    "bare lambda type");
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+    e = e->frame)
+    EXPECT_EQ((void*)NULL, strstr(e->msg, "is a different signature"));
+
+  // In the then branch, a T is a K[Grow2[U8]]. So each branch fits the type of
+  // g, and the comparison doesn't matter.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    GROWING_INTERFACES
+    "class val K[A]\n"
+    "primitive P\n"
+    "  fun f[T: K[Grow1[U8]] val]() =>\n"
+    "    let g: @{(T): U8} =\n"
+    "      iftype T <: K[Grow2[U8]] val\n"
+    "      then @{(x: K[Grow2[U8]] val): U8 => 0}\n"
+    "      else @{(x: T): U8 => 1} end\n"
+    MAIN);
+
+  // The same for two variables with a bare lambda type.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    GROWING_INTERFACES
+    "class val K[A]\n"
+    "primitive P\n"
+    "  fun f[T: K[Grow1[U8]] val](p: @{(K[Grow2[U8]] val): U8},\n"
+    "    q: @{(T): U8})\n"
+    "  =>\n"
+    "    let g: @{(T): U8} = iftype T <: K[Grow2[U8]] val then p else q end\n"
+    MAIN);
+
+  // For an if, it does.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    GROWING_INTERFACES
+    "class val K[A]\n"
+    "primitive P\n"
+    "  fun f[T: K[Grow1[U8]] val](c: Bool) =>\n"
+    "    let g: @{(T): U8} =\n"
+    "      if c then @{(x: K[Grow2[U8]] val): U8 => 0}\n"
+    "      else @{(x: T): U8 => 1} end\n"
+    MAIN,
+    "can't determine whether the branches of this expression have the same "
+    "bare lambda type");
+
+  // The branches have one signature, and ponyc can't decide which type of the
+  // tuples also has it.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(
+    GROWING_INTERFACES
+    "primitive P\n"
+    "  fun f(c: Bool, n: U8) =>\n"
+    "    let t: ((U8, @{(Grow1[U8]): U8}) | (None, @{(Grow2[U8]): U8})) =\n"
+    "      (n, if c then @{(x: Grow1[U8]): U8 => 0}\n"
+    "        else @{(x: (Grow1[U8] | Grow1[U8])): U8 => 1} end)\n"
+    MAIN,
+    "can't determine which bare lambda type this expression has");
+
+  // The branches are written with the same type, so the types of the tuples
+  // don't matter.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    GROWING_INTERFACES
+    "primitive P\n"
+    "  fun f(c: Bool, n: U8) =>\n"
+    "    let t: ((U8, @{(Grow1[U8]): U8}) | (None, @{(Grow2[U8]): U8})) =\n"
+    "      (n, if c then @{(x: Grow1[U8]): U8 => 0}\n"
+    "        else @{(x: Grow1[U8]): U8 => 1} end)\n"
+    MAIN);
 }
 
 

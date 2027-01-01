@@ -313,8 +313,8 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInUsedWhile)
 
 TEST_F(BreakResultTest, BareLambdaUnionBreakInWhileCondition)
 {
-  // The break's value is the loop's, so its branches can have different types
-  // that both fit the type of f.
+  // The break's value is the loop's, so the type of f is the expected type. The
+  // iftype doesn't go directly to f, so its branches need one type.
   const char* src =
     "primitive P\n"
     "  fun run[T: Any val]() =>\n"
@@ -338,7 +338,9 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInWhileCondition)
     "    P.run[U32]()\n"
     "    P.run[U8]()\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "the branches of this expression have different bare lambda types");
+  DO(check_frame_contains(0, "only get the expected type @{(T): U32}"));
 }
 
 TEST_F(BreakResultTest, BareLambdaUnionBreakInRepeatCondition)
@@ -365,7 +367,9 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInRepeatCondition)
     "    P.run[U32]()\n"
     "    P.run[U8]()\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "the branches of this expression have different bare lambda types");
+  DO(check_frame_contains(0, "only get the expected type @{(T): U32}"));
 }
 
 TEST_F(BreakResultTest, BareLambdaUnionBreakInElseOfInnerLoop)
@@ -393,7 +397,9 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInElseOfInnerLoop)
     "    P.run[U32]()\n"
     "    P.run[U8]()\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "the branches of this expression have different bare lambda types");
+  DO(check_frame_contains(0, "only get the expected type @{(T): U32}"));
 }
 
 TEST_F(BreakResultTest, UninitializedVarAssignBreakInDiscardedWhile)

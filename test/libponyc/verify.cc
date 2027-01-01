@@ -22448,14 +22448,7 @@ TEST_F(VerifyTest, IftypeAfterThisTakesTheTypeOfTheParameter)
   struct { const char* type; const char* statement; } cases[] = {
     {"Pointer[$] val", "this.take(SETS_X, IFTYPE)"},
     {"@{($): U32}", "this.take(SETS_X, IFTYPE)"},
-    {"@{($): U32}", "this.take(SETS_X, match z | true => IFTYPE else q end)"},
-    {"@{($): U32}", "this.take(SETS_X, while z do break IFTYPE else q end)"},
-    {"@{($): U32}",
-      "this.take(SETS_X, while z do if z then break IFTYPE end; q else q end)"},
-    {"@{($): U32}", "D[A].d(this).bare = (SETS_X; IFTYPE)"},
-    {"@{($): U32}",
-      "D[A].d(this).bare = match z | true => x = 1; IFTYPE | false => x = 2; q "
-      "end"}
+    {"@{($): U32}", "D[A].d(this).bare = (SETS_X; IFTYPE)"}
   };
 
   for(const auto& c : cases)

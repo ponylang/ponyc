@@ -1803,7 +1803,7 @@ TEST_F(LambdaTest, BareBranchesInATupleFromUnionOfTuples)
   }
 
   // All of the branches fit one of the types. The then branch only does where T
-  // is a U32.
+  // is a U32. That needs a declared type for the iftype itself.
   for(const char* type : {
     "((U8, @{(T): U32}) | (None, @{(Bool): U32}))",
     "((None, @{(Bool): U32}) | (U8, @{(T): U32}))",
@@ -1817,14 +1817,118 @@ TEST_F(LambdaTest, BareBranchesInATupleFromUnionOfTuples)
     std::string src =
       "primitive P\n"
       "  fun f[T: Any val](n: U8) =>\n"
+      "    let l: @{(T): U32} =\n"
+      "      iftype T <: U32 then @{(x: U32): U32 => x} else\n"
+      "        @{(x: T): U32 => 7} end\n"
+      "    let t: " + std::string(type) + " = (n, l)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+
+    src =
+      "primitive P\n"
+      "  fun f[T: Any val](n: U8) =>\n"
       "    let t: " + std::string(type) + " =\n"
       "      (n, iftype T <: U32 then @{(x: U32): U32 => x} else\n"
       "        @{(x: T): U32 => 7} end)\n";
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
-    DO(test_compile(src.c_str(), "expr"));
+    TEST_ERRORS_1(src.c_str(),
+      "the branches of this expression have different bare lambda types");
   }
+}
+
+
+// A W and an H are equivalent, so the branches have one signature. The expected
+// type decides how it's written, if it has exactly one with that signature.
+TEST_F(LambdaTest, BareBranchesTakeTheEquivalentExpectedType)
+{
+  static const struct { const char* code; const char* type; } cases[] =
+  {
+    {"let l: @{(H): U8} = $", "@{(H): U8} val"},
+    {"let l: @{(W): U8} = $", "@{(W): U8} val"},
+    {"let l = $", "@{(W val): U8 val} val"},
+    {"let l: L = $", "L"},
+    {"let t: ((U8, @{(H): U8}) | (None, @{(U8): U8})) = (n, $)",
+      "@{(H): U8} val"},
+    {"let t: ((None, @{(U8): U8}) | (U8, @{(H): U8})) = (n, $)",
+      "@{(H): U8} val"},
+    {"let t: ((U8, @{(H): U8}) | (None, Any val)) = (n, $)", "@{(H): U8} val"},
+    // Two that are the same type count as one.
+    {"let t: ((U8, @{(H): U8}) | (None, @{((H | H)): U8})) = (n, $)",
+      "@{(H): U8} val"},
+    // There are two, or none.
+    {"let t: ((U8, @{(H): U8}) | (None, @{(X): U8})) = (n, $)",
+      "@{(W val): U8 val} val"},
+    {"let t: ((None, @{(X): U8}) | (U8, @{(H): U8})) = (n, $)",
+      "@{(W val): U8 val} val"},
+    {"take($)", "@{(W val): U8 val} val"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string code = c.code;
+    code.replace(code.find('$'), 1,
+      "if c then @{(x: W): U8 => 1} else @{(x: H): U8 => 2} end");
+    std::string src =
+      "interface val W\n"
+      "  fun a(w: U8)\n"
+      "interface val H\n"
+      "  fun a(h: U8)\n"
+      "interface val X\n"
+      "  fun a(x: U8)\n"
+      "type L is @{(H): U8}\n"
+      "primitive P\n"
+      "  fun take(l: @{(H): U8}) => None\n"
+      "  fun f(c: Bool, n: U8) =>\n"
+      "    " + code + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+    ast_t* control = find_node(module, TK_IF);
+    ASSERT_NE((void*)NULL, control);
+    EXPECT_STREQ(c.type, ast_print_type(ast_type(control), opt.strtab));
+  }
+
+  // Only the results are written differently.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface val W\n"
+    "  fun a(w: U8)\n"
+    "interface val H\n"
+    "  fun a(h: U8)\n"
+    "primitive P\n"
+    "  fun f(c: Bool, w: W, h: H) =>\n"
+    "    let l: @{(W): H} =\n"
+    "      if c then @{(x: W): W => x} else @{(x: W): H => x} end");
+  ast_t* control = find_node(module, TK_IF);
+  ASSERT_NE((void*)NULL, control);
+  EXPECT_STREQ("@{(W): H} val",
+    ast_print_type(ast_type(control), opt.strtab));
+
+  // In the then branch, a T is a U32, also in the type of l.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "interface val W\n"
+    "  fun a(w: U8)\n"
+    "interface val H\n"
+    "  fun a(h: U8)\n"
+    "primitive P\n"
+    "  fun f[T: Any val](c: Bool) =>\n"
+    "    let l: @{(T, H): U8} =\n"
+    "      iftype T <: U32 then\n"
+    "        if c then @{(x: U32, y: W): U8 => 1}\n"
+    "        else @{(x: U32, y: H): U8 => 2} end\n"
+    "      else @{(x: T, y: H): U8 => 2} end");
+  control = find_node(module, TK_IF);
+  ASSERT_NE((void*)NULL, control);
+  EXPECT_NE((void*)NULL, strstr(
+    ast_print_type(ast_type(control), opt.strtab), "@{(T, H): U8}"));
 }
 
 
@@ -1900,56 +2004,6 @@ TEST_F(LambdaTest, BareBranchesThatDontFitTheOneTypeInTheTuples)
       "the branches of this expression have different bare lambda types");
     DO(check_frame_contains(0, c.expected));
   }
-}
-
-
-TEST_F(LambdaTest, BareBranchesThatFitSeveralOfTheTypesInTheTuples)
-{
-  // A is U8 in both branches, so each branch fits both types. Where the value
-  // goes, A can be a U16, and neither type is a subtype of the other.
-  for(const char* type : {"((U8, @{(U8): None}) | (None, @{(A): None}))",
-    "((None, @{(A): None}) | (U8, @{(U8): None}))"})
-  {
-    std::string src =
-      "primitive P\n"
-      "  fun f[A: (U8 | U16), B: (U8 | U16)](n: U8) ? =>\n"
-      "    let t: " + std::string(type) + " =\n"
-      "      (n, iftype (A, B) <: (U8, U8) then @{(x: A): None => None}\n"
-      "        elseif A <: U8 then @{(x: U8): None => None}\n"
-      "        else error end)\n";
-    SCOPED_TRACE(src);
-    TearDown();
-    SetUp();
-    TEST_ERRORS_1(src.c_str(),
-      "the branches of this expression have different bare lambda types");
-    DO(check_frame_contains(0, "all fit more than one of the types"));
-  }
-}
-
-
-// The branches fit the bare type, and not the two pointer types. A T and a U32
-// aren't statically equivalent, so the branches don't combine on their own.
-TEST_F(LambdaTest, BareBranchesFitOneOfThreeTypes)
-{
-  std::vector<std::string> tuples = {
-    "(Bool, Pointer[None] ref)",
-    "(None, Pointer[None] val)",
-    "(U8, @{(T): U32})"};
-
-  do
-  {
-    std::string src =
-      "primitive P\n"
-      "  fun f[T: Any val](n: U8) =>\n"
-      "    let t: (" + tuples[0] + " | " + tuples[1] + " | " + tuples[2] +
-      ") =\n"
-      "      (n, iftype T <: U32 then @{(x: U32): U32 => x} else\n"
-      "        @{(x: T): U32 => 7} end)\n";
-    SCOPED_TRACE(src);
-    TearDown();
-    SetUp();
-    DO(test_compile(src.c_str(), "expr"));
-  } while(std::next_permutation(tuples.begin(), tuples.end()));
 }
 
 

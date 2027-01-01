@@ -1365,6 +1365,13 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
   // parameter's type after `arg` got its type. Check only the branches then.
   bool no_own_type = iftype_used_declared_target(arg);
 
+  // Each branch was checked where the method is declared, for any type
+  // argument. With the ones of this call, a branch that they rule out doesn't
+  // have to fit.
+  if(no_own_type && ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION,
+    opt->strtab))
+    return ARG_FIT_OK;
+
   bool indet_err = false;
   ast_t* resolved = NULL;
   *recovered = member ? NULL :

@@ -821,7 +821,7 @@ actor Main
 - If the capabilities are different, write the capability, as in `{(x) => x + n} val`. For a partial application, assign it to a `let` with the lambda type first, and use that in the tuple.
 - For an array literal, write the element type, as in `[as U8: 1; 2]`. A number doesn't rule out a type, so `[2.5]` is an error if one tuple has an `Array[F64]` and another one has an `Array[U16]`.
 - If one tuple has a type that needs an immutable array, such as `Array[U8] val` or `Any val`, and another one has an array type that a mutable array fits, such as `Array[U8] ref` or `ReadSeq[U8]`, the array is a `ref` now. The same goes for `Any val` in one tuple and `Any ref` in another. Write `recover val [as U8: 1; 2] end` for the `val` one.
-- For an `iftype` whose branches have different bare lambda types, `ponyc` uses the type that they all fit. If they fit several different ones, assign the value to a `let` with the type that you want first, and use that in the tuple. If there's no type that they all fit, it's an error. An `if` or another control expression whose branches have different bare lambda types is always an error.
+- A control expression in a tuple, such as an `if` or an `iftype`, is an error if its branches have different bare lambda types. If each branch of an `iftype` fits the type that you want, assign the `iftype` to a `let` with that type first, and use that in the tuple.
 
 If parameter types differ only in the names of their methods' parameters, the parameter of a lambda that isn't bare gets the union of them. A named argument that they don't agree on is an error. Pass the argument by position, or write the parameter's type.
 
@@ -10577,7 +10577,7 @@ let f = if c then @{(n: U32): U32 => n + 1} else @{(n: U32): U32 => n + 2} end
 
 When the branches are bare lambdas with the same signature, the value now has the bare lambda type of that signature, here `@{(U32): U32}`. Both programs compile and run. A branch can also be a variable that holds a bare lambda or has a bare lambda type.
 
-The branches of an `iftype` can have different bare lambda types that fit one type, because the condition narrows the type parameter in the `then` branch. If every branch fits the declared type of the variable, parameter or result that takes the value, the value has that type. That includes a parameter of an FFI function. In every other case where the branches have different bare lambda types and the program uses the value, the compiler now reports "the branches of this expression have different bare lambda types":
+The branches of an `iftype` can have different bare lambda types that fit one type, because the condition narrows the type parameter in the `then` branch. If every branch fits the declared type of the variable, parameter, result or array element that directly takes the value of the `iftype`, the value has that type. That includes a parameter of an FFI function. An `iftype` in a tuple, in a `recover` or in a branch of an `if` doesn't get the declared type. In every other case where the branches have different bare lambda types and the program uses the value, it's a compile error now:
 
 ```pony
 // Error: the branches of this expression have different bare lambda types
