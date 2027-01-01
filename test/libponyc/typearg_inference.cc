@@ -6545,11 +6545,6 @@ TEST_F(TypeArgInferenceTest, RepeatThatWaitsKeepsExpectedType)
       "end)",
     "fn(U8(1), repeat match c | true => break g else g end "
       "until if c then break {(x) => x + 1} else true end end)",
-    // The branches of the iftype only combine with the parameter's type as the
-    // expected type.
-    "fit(None, repeat match c | true => break iftype T <: U32 then r else s "
-      "end | false => break s end "
-      "until if c then break [U8(3)] else true end end)",
     // The typed array literals are only a val because of the parameter.
     "val_arr(U8(1), if c then "
       "repeat v until if c then break [as U8: 3] else true end end else "
@@ -6572,17 +6567,15 @@ TEST_F(TypeArgInferenceTest, RepeatThatWaitsKeepsExpectedType)
 
     std::string src = std::string("class ArrBox[A: Any val]\n"
       "  new create(x: A, y: Array[A]) => None\n"
-      "primitive P[T: Any val]\n"
+      "primitive P\n"
       "  fun arr[A: Any val](x: A, y: Array[A]) => None\n"
       "  fun val_arr[A: Any val](x: A, y: Array[A] val) => None\n"
       "  fun fn[A: Any val](x: A, y: {(A): A}) => None\n"
-      "  fun fit[A: Any val](x: A, y: @{(A, T): U32}) => None\n"
       "  fun def[A: Any val = U8](x: Array[A] val) => None\n"
       "  fun three[A: Any val, B: Any val](x: A, y: Array[A] val, z: B) =>\n"
       "    None\n"
       "  fun opt[A: Any val](x: A, y: (Array[A] val | None)) => None\n"
-      "  fun f(c: Bool, a: Array[U8], v: Array[U8] val, g: {(U8): U8},\n"
-      "    r: @{(None, U32): U32}, s: @{(None, T): U32})\n"
+      "  fun f(c: Bool, a: Array[U8], v: Array[U8] val, g: {(U8): U8})\n"
       "  =>\n"
       "    ") + body;
 
@@ -6867,8 +6860,6 @@ TEST_F(TypeArgInferenceTest, LiteralInAConditionDoesNotChangeTheCall)
 
     // With a written type argument, the branches get the parameter's type.
     {"bare[T2](t, if % then p else q end)", NULL},
-    {"fit[None](None, if % then (iftype T <: U32 then r else s end) else s "
-      "end)", NULL},
 
     // The `if` gives A an exact type, so it isn't the type of `t`.
     {"let z: Array[T1] = eat(if % then e else e end, t)", NULL},
@@ -6880,8 +6871,9 @@ TEST_F(TypeArgInferenceTest, LiteralInAConditionDoesNotChangeTheCall)
     {"bare(if % then t else t end, if % then p else q end)", NULL},
     {"bare(t, repeat if c then p else q end until % end)", NULL},
 
-    // The branches only fit with the parameter's type, but they aren't untyped
-    // literals, so the argument isn't put off.
+    // The iftype isn't directly the argument, so its branches need one type.
+    {"fit[None](None, if % then (iftype T <: U32 then r else s end) else s "
+      "end)", branches},
     {"fit(None, if % then (iftype T <: U32 then r else s end) else s end)",
       branches},
     {"fit(None, repeat if c then (iftype T <: U32 then r else s end) else s "

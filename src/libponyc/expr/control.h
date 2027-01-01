@@ -21,22 +21,20 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
 
 /**
  * Gives the control-flow expression `control` one type in place of a union of
- * bare types alone, when the program uses the expression's value:
- * - If the branches have the same method name, and statically equivalent
- *   parameter and result types, the type is the bare lambda type of the first
- *   branch's signature. A signature whose method name is private has no bare
- *   lambda type, so those branches can't combine.
- * - Otherwise, if `control` is an iftype and every branch, with the narrowings
- *   of its condition, fits the type that the expression's context expects, such
- *   as the declared type of the local that takes the value, the type is that
- *   type.
- * - Otherwise the branches can't combine. Returns false with an error
- *   reported.
- * Also returns false, with an error reported, if the new type fails a pass.
- * When it returns false, the type of `control` isn't valid, and the caller
- * must replace it. Returns true, with the type unchanged, when the program
- * doesn't use the value and for any other type, including one with a literal
- * branch: a literal's type isn't bare, so those branches can't combine.
+ * bare types alone, when the program uses the expression's value.
+ * If the branches have the same method name, and statically equivalent
+ * parameter and result types, the type is a bare lambda type with that
+ * signature. If the branches are written with different types, it's the one
+ * that the context expects, if there is exactly one and the value isn't an
+ * argument of a call. Otherwise it's the one that the first branch is written
+ * with.
+ *
+ * Returns false, with an error reported, if the method name is private, because
+ * no bare lambda type has such a name, or if the new type fails a pass. Then
+ * the type of `control` isn't valid, and the caller must replace it. In every
+ * other case, returns true. The type of `control` is unchanged if the branches
+ * have different signatures, or if ponyc can't decide whether they do or which
+ * type the context expects. control_value_type_ok checks that type.
  */
 bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control);
 
@@ -94,49 +92,50 @@ bool control_union_decided(pass_opt_t* opt, ast_t* control);
 
 /**
  * Whether the control-flow expression `control` has a valid type for its value.
- * Returns false and reports an error if control_union_decided does. Otherwise,
- * returns true if its own type is valid (control_type_members_ok). If its type
- * is a union with a struct member, and the value is the result of a `recover`
- * that lifts the members to a valid type, sets the type of `control` to that
- * valid type and returns true. The value can also be an element of a tuple that
- * is the result, but then only a `recover` to val, box or tag does this. An
- * iftype whose own type isn't valid, such as one with branches of different
- * struct types, can still go directly to a declared type, such as the type of a
- * local or a fixed parameter of a declared FFI call. Another control
- * expression, or an iftype that goes to the declared type through one, can go
- * there too (outside FFI calls and partial applications) if its union has a
- * struct member and no ordinary (non-struct, non-bare) members, automatic
- * constructor recovery on its branches eliminates the forbidden union, and the
- * resulting type fits that declared type. Then the resulting type is the type
- * of `control`. The type of a parameter can name a type parameter that still
- * has to be inferred. If no part of that type can be used before then, if the
- * union doesn't go away for the part that can, or if the call is a partial
+ * Returns false and reports an error if control_union_decided does, unless the
+ * type is a union of only bare types. Otherwise, returns true if its own type
+ * is valid (control_type_members_ok). If its type is a union with a struct
+ * member, and the value is the result of a `recover` that lifts the members to
+ * a valid type, sets the type of `control` to that valid type and returns true.
+ * The value can also be an element of a tuple that is the result, but then only
+ * a `recover` to val, box or tag does this. An iftype whose own type isn't
+ * valid, such as one with branches of different struct types or bare lambda
+ * types, can still go directly to a declared type, such as the type of a local
+ * or a fixed parameter of a declared FFI call. Another control expression, or
+ * an iftype that goes to the declared type through one, can go there too
+ * (outside FFI calls and partial applications) if its union has a struct member
+ * and no ordinary (non-struct, non-bare) members, automatic constructor
+ * recovery on its branches eliminates the forbidden union, and the resulting
+ * type fits that declared type. Then the resulting type is the type of
+ * `control`. The type of a parameter can name a type parameter that still has
+ * to be inferred. If no part of that type can be used before then, if the union
+ * doesn't go away for the part that can, or if the call is a partial
  * application, returns true for any union that has a struct member and no
- * ordinary members, and leaves the type of `control` unchanged.
- * control_finish_arg checks it later. If `control` is an iftype whose type is
- * still TK_LITERAL and that goes directly to a declared type or a call
- * parameter, leaves its type unchanged and returns true so literal coercion
- * rechecks `control` once its literal branches have types. Otherwise, if
- * `control` is an iftype that goes directly to a declared type and each branch
- * fits that type, sets the type of `control` to it and returns true. If
- * `control` is an iftype that is an argument of a call on a union, there might
- * not be one declared type, because the types that the union's members take
- * can't always be combined. If each branch then fits each of those types,
- * returns true and leaves the type of `control` as it is, although it isn't
- * valid. In every other case, reports an error and returns false, and the
- * caller must replace the type of `control`.
+ * ordinary members, and for an iftype with any union of only bare types, and
+ * leaves the type of `control` unchanged. control_finish_arg checks it later.
+ * If `control` is an iftype whose type is still TK_LITERAL and that goes
+ * directly to a declared type or a call parameter, leaves its type unchanged
+ * and returns true so literal coercion rechecks `control` once its literal
+ * branches have types. Otherwise, if `control` is an iftype that goes directly
+ * to a declared type and each branch fits that type, sets the type of `control`
+ * to it and returns true. If `control` is an iftype that is an argument of a
+ * call on a union, there might not be one declared type, because the types that
+ * the union's members take can't always be combined. If each branch then fits
+ * each of those types, returns true and leaves the type of `control` as it is,
+ * although it isn't valid. In every other case, reports an error and returns
+ * false, and the caller must replace the type of `control`.
  */
 bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
 
 /**
  * Runs control_value_type_ok again for each control-flow expression that can
  * give `arg`, an argument of a call, its value. Before the type arguments of
- * the call are inferred, control_value_type_ok can accept a union of structs
- * that isn't a valid type, because the type of the parameter isn't known yet.
- * Call this once the call has its type arguments, and before the type of `arg`
- * is checked against the type of the parameter. This can replace the type of
- * `arg` and free the old type, so read ast_type(arg) again afterwards. Returns
- * false if an error is reported.
+ * the call are inferred, control_value_type_ok can accept a union of structs or
+ * of bare lambda types that isn't a valid type, because the type of the
+ * parameter isn't known yet. Call this once the call has its type arguments,
+ * and before the type of `arg` is checked against the type of the parameter.
+ * This can replace the type of `arg` and free the old type, so read
+ * ast_type(arg) again afterwards. Returns false if an error is reported.
  */
 bool control_finish_arg(pass_opt_t* opt, ast_t* arg);
 
