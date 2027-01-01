@@ -1150,11 +1150,16 @@ static void set_expanded_pos(ast_t* ast, ast_t* written)
     set_expanded_pos(child, written);
 }
 
-static void report_iftype_illegal_alias(pass_opt_t* opt, ast_t* illegal,
-  const char* what)
+static void report_iftype_illegal_alias(pass_opt_t* opt, ast_t* at,
+  ast_t* illegal, const char* what)
 {
-  ast_error(opt->check.errors, illegal, "the supertype in an iftype %s "
+  ast_error(opt->check.errors, at, "the supertype in an iftype %s "
     "can't use a type alias that is infinitely recursive", what);
+
+  if(at != illegal)
+    ast_error_continue(opt->check.errors, illegal,
+      "a type parameter of the supertype has the alias in its constraint");
+
   ast_error_continue(opt->check.errors, (ast_t*)ast_data(illegal),
     "type alias '%s' is declared here", ast_name(ast_child(illegal)));
 }
@@ -1201,7 +1206,7 @@ static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
 
     if(illegal != NULL)
     {
-      report_iftype_illegal_alias(opt, illegal, what);
+      report_iftype_illegal_alias(opt, illegal, illegal, what);
       return false;
     }
 
@@ -1215,7 +1220,15 @@ static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
         return false;
 
       if(!can_unfold)
-        return true;
+      {
+        illegal = find_illegal_alias_in_constraints(*astp, opt);
+
+        if(illegal == NULL)
+          return true;
+
+        report_iftype_illegal_alias(opt, *astp, illegal, what);
+        return false;
+      }
 
       if(chain_changed)
       {
@@ -1223,7 +1236,7 @@ static bool unfold_right(pass_opt_t* opt, ast_t** astp, const char* what)
 
         if(illegal != NULL)
         {
-          report_iftype_illegal_alias(opt, illegal, what);
+          report_iftype_illegal_alias(opt, illegal, illegal, what);
           return false;
         }
       }

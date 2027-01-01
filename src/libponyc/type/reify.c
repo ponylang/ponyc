@@ -1683,6 +1683,12 @@ static constraint_ready_t constraint_walk_check(ast_t* c,
         !deferred_set_contains(&cc->seen_defs, def))
       {
         deferred_set_add(&cc->seen_defs, def);
+
+        // Unfolding this might not end.
+        if((cc->nonrec_mode == REIFY_NONREC_EARLY) &&
+          (find_illegal_alias(cc->opt, c) != NULL))
+          return CONSTRAINT_WAITING;
+
         ready = combine_constraint_ready(ready,
           constraint_walk_check(body, cc, false));
       }
@@ -2959,6 +2965,109 @@ static bool tree_references_any_marked(ast_t* tree, ast_t* typeparams,
   return false;
 }
 
+typedef struct finished_narrowing_t
+{
+  ast_t* def;
+  ast_t* unfinished;
+  struct finished_narrowing_t* next;
+} finished_narrowing_t;
+
+// Add each narrowing that `type` leads to and that has a `!` or a `^` on its
+// subject to `defs`. The right side of a condition can name another narrowing,
+// and the finished constraint depends on that one, so that one comes first.
+// Returns false if a constraint on the way isn't resolved or has a type alias
+// that might not end when it's unfolded. `illegal` is that alias.
+static bool collect_unfinished_narrowings(ast_t* type,
+  deferred_node_set_t* seen, astlist_t** defs, ast_t** illegal,
+  pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    for(ast_t* tp = (ast_t*)ast_data(type);
+      (tp != NULL) && !deferred_set_contains(seen, tp);
+      tp = next_wider_typeparam(tp))
+    {
+      deferred_set_add(seen, tp);
+      ast_t* constraint = ast_childidx(tp, 1);
+
+      if(!names_resolved(constraint))
+        return false;
+
+      *illegal = find_illegal_alias(opt, constraint);
+
+      if((*illegal != NULL) ||
+        !collect_unfinished_narrowings(constraint, seen, defs, illegal, opt))
+        return false;
+
+      if(typeparam_modified_narrowing(tp) != NULL)
+        *defs = astlist_append(*defs, tp);
+    }
+
+    return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!collect_unfinished_narrowings(child, seen, defs, illegal, opt))
+      return false;
+  }
+
+  return true;
+}
+
+ast_t* find_illegal_alias_in_constraints(ast_t* type, pass_opt_t* opt)
+{
+  deferred_node_set_t seen;
+  deferred_node_set_init(&seen, 16);
+  astlist_t* defs = NULL;
+  ast_t* illegal = NULL;
+  collect_unfinished_narrowings(type, &seen, &defs, &illegal, opt);
+  astlist_free(defs);
+  deferred_node_set_destroy(&seen);
+  return illegal;
+}
+
+// Finish the constraints of `defs`, in order, until restore_narrowings puts the
+// unfinished ones back. The flatten pass checks the conditions on those.
+static finished_narrowing_t* finish_narrowings_for_now(astlist_t* defs)
+{
+  finished_narrowing_t* finished = NULL;
+
+  for(astlist_t* l = defs; l != NULL; l = astlist_next(l))
+  {
+    finished_narrowing_t* f = POOL_ALLOC(finished_narrowing_t);
+    f->def = astlist_data(l);
+    f->unfinished = ast_childidx(f->def, 1);
+    f->next = finished;
+    finished = f;
+
+    ast_swap(f->unfinished, ast_dup(f->unfinished));
+    ast_t* narrowing = typeparam_modified_narrowing(f->def);
+
+    while(narrowing != NULL)
+    {
+      typeparam_finish_narrowing(f->def, narrowing, true);
+      narrowing = typeparam_modified_narrowing(f->def);
+    }
+  }
+
+  return finished;
+}
+
+static void restore_narrowings(finished_narrowing_t* finished)
+{
+  while(finished != NULL)
+  {
+    finished_narrowing_t* next = finished->next;
+    ast_t* constraint = ast_childidx(finished->def, 1);
+    ast_swap(constraint, finished->unfinished);
+    ast_free_unattached(constraint);
+    POOL_FREE(finished_narrowing_t, finished);
+    finished = next;
+  }
+}
+
 static reify_default_status_t reify_default_with_temps(ast_t* typeparam,
   ast_t* defarg, ast_t* typeparams, ast_t* typeargs_so_far, size_t pos,
   const reify_default_opts_t* opts, ast_t** out_reified,
@@ -3058,6 +3167,44 @@ static reify_default_status_t reify_default_with_temps(ast_t* typeparam,
       ponyint_pool_free_size(count * sizeof(ast_t*), tp_nodes);
       return REIFY_DEFAULT_WAITED;
     }
+  }
+
+  finished_narrowing_t* finished = NULL;
+
+  // The capability of a type parameter isn't known before its narrowing is
+  // finished, and the default can need it.
+  if(has_unfinished_narrowing && (ready == CONSTRAINT_READY))
+  {
+    deferred_node_set_t seen;
+    deferred_node_set_init(&seen, 16);
+    astlist_t* defs = NULL;
+    ast_t* illegal = NULL;
+    bool can_finish = collect_unfinished_narrowings(defarg, &seen, &defs,
+      &illegal, opt);
+    size_t i = 0;
+
+    for(ast_t* arg = ast_child(typeargs_so_far);
+      can_finish && (arg != NULL) && (i < pos); arg = ast_sibling(arg), i++)
+    {
+      if(referenced[i])
+        can_finish = collect_unfinished_narrowings(arg, &seen, &defs,
+          &illegal, opt);
+    }
+
+    for(size_t j = pos; can_finish && (j < count); j++)
+    {
+      if(referenced[j])
+        can_finish = collect_unfinished_narrowings(tp_nodes[j], &seen, &defs,
+          &illegal, opt);
+    }
+
+    if(can_finish)
+      finished = finish_narrowings_for_now(defs);
+    else
+      ready = CONSTRAINT_WAITING;
+
+    astlist_free(defs);
+    deferred_node_set_destroy(&seen);
   }
 
   subtype_temp_typeparam_enter();
@@ -3315,6 +3462,7 @@ static reify_default_status_t reify_default_with_temps(ast_t* typeparam,
   }
 
   subtype_temp_typeparam_leave();
+  restore_narrowings(finished);
 
   ast_free_unattached(defarg_copy);
   ast_free_unattached(subst_args);
