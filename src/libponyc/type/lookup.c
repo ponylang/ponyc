@@ -307,11 +307,14 @@ static void ref_memo_free(ref_memo_t* memo)
 
 // What a lookup gave for one reference. `list` has the methods that it
 // collected. `undecided` is whether it set lookup_saw_undecided_guard.
+// `unjudged` is whether it found a member that ponyc can't tell about, or
+// didn't judge some members because the lookup had found one before.
 typedef struct ref_result_t
 {
   deferred_reification_t* method;
   found_method_t* list;
   bool undecided;
+  bool unjudged;
 } ref_result_t;
 
 // What a lookup that collects methods gave for one type parameter, where the
@@ -343,7 +346,11 @@ typedef struct param_results_t
 // the receiver from recovering, or NULL. `typeparam` is the outermost type
 // parameter that the lookup is in, or NULL. It's the `this` in the constraints
 // that `typeargs` have to meet. `this_open` is true when specialization guards
-// that depend on `this` must be treated as undecided.
+// that depend on `this` must be treated as undecided. `undecided` is where
+// the lookup for lookup_undecided_member puts its result, or NULL. `all_args`
+// is as in call_may_use_method. `in_isect` is whether the lookup is inside an
+// intersection. Only an intersection leaves out a method because the receiver
+// can't call it.
 typedef struct lookup_memo_t
 {
   ast_t* receiver;
@@ -356,6 +363,9 @@ typedef struct lookup_memo_t
   ast_t* call;
   ast_t* typeparam;
   bool this_open;
+  undecided_member_t* undecided;
+  bool all_args;
+  bool in_isect;
 } lookup_memo_t;
 
 // When `found` isn't NULL, the lookup adds to it and doesn't check default
@@ -1887,12 +1897,13 @@ static bool receiver_can_be_any(found_methods_t* found, ast_t* type,
 // The method type arguments of a call that uses `method`: the first `written`
 // of `typeargs`, with the method's own defaults for the rest. With `all`,
 // `written` is all of them, so the method's defaults don't count. NULL if the
-// method doesn't accept them (including constructability requirements). When
+// method doesn't accept them (including constructability requirements). If
+// ponyc can't tell, the method accepts them only with `if_undecided`. When
 // `receiver` isn't NULL, it's what `this` stands for, with `dispatch_this`
 // applied as in build_method_thistype. The caller frees the result.
 static ast_t* typeargs_for_method(deferred_reification_t* method,
   ast_t* receiver, dispatch_this_ref_t* dispatch_this, ast_t* typeargs,
-  size_t written, bool all, ast_t* from, pass_opt_t* opt)
+  size_t written, bool all, bool if_undecided, ast_t* from, pass_opt_t* opt)
 {
   // A constraint can mention `this`, which is the receiver of the call. A union
   // around the intersection compares its members' methods with `this` as each
@@ -1927,7 +1938,9 @@ static ast_t* typeargs_for_method(deferred_reification_t* method,
     bool ok = (all ?
         (ast_childcount(typeparams) == written) :
         reify_defaults(typeparams, result, false, opt)) &&
-      check_constraints(NULL, typeparams, result, false, opt);
+      (check_constraints(NULL, typeparams, result, false, opt) ||
+        (if_undecided &&
+          (typeargs_fault(typeparams, result, opt) == TYPEARG_UNDECIDED)));
 
     if(!ok)
     {
@@ -1945,13 +1958,13 @@ static ast_t* typeargs_for_method(deferred_reification_t* method,
 // accepts them. The other arguments are those of typeargs_for_method.
 static bool accepts_typeargs(deferred_reification_t* method, ast_t* receiver,
   dispatch_this_ref_t* dispatch_this, ast_t* typeargs, size_t written,
-  bool all, ast_t* from, pass_opt_t* opt)
+  bool all, bool if_undecided, ast_t* from, pass_opt_t* opt)
 {
   if(typeargs == NULL)
     return ast_id(ast_childidx(method->ast, 2)) == TK_NONE;
 
   ast_t* own = typeargs_for_method(method, receiver, dispatch_this, typeargs,
-    written, all, from, opt);
+    written, all, if_undecided, from, opt);
   bool ok = own != NULL;
   ast_free_unattached(own);
   return ok;
@@ -1979,7 +1992,7 @@ static bool call_can_use(found_methods_t* found, deferred_reification_t* method,
 
   // A chain has all of the call's type arguments, defaults included.
   return accepts_typeargs(method, found->receiver, found->dispatch_this,
-    found->typeargs, found->written, for_chain, from, opt);
+    found->typeargs, found->written, for_chain, false, from, opt);
 }
 
 static bool is_in_typeparam(view_stack_t* views)
@@ -2016,9 +2029,12 @@ static deferred_reification_t* lookup_in_view(pass_opt_t* opt, ast_t* from,
     memo->params = ref_memo_create(param_results_free);
 
   view_stack_t views = {view, NULL, found->views};
-  lookup_memo_t inner = {memo->receiver, NULL, share ? memo->params : NULL,
-    memo->skip_defaults, memo->dispatch_this, memo->typeargs, memo->written,
-    memo->call, memo->typeparam, memo->this_open};
+  lookup_memo_t inner = *memo;
+  inner.refs = NULL;
+
+  if(!share)
+    inner.params = NULL;
+
   found->views = &views;
   deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
     type, name, errors, allow_private, found, &inner);
@@ -2261,8 +2277,7 @@ static bool join_method(joined_method_t* joined, deferred_reification_t* method,
 // with, and can be a member of `type`, a union in its constraint.
 static bool typeparam_can_be_any(ast_t* receiver, ast_t* type, pass_opt_t* opt)
 {
-  if((ast_id(receiver) != TK_TYPEPARAMREF) || !cap_series_empty(receiver) ||
-    (type_eph(receiver) != TK_NONE))
+  if(!is_plain_typeparam(receiver))
     return false;
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
@@ -2284,6 +2299,15 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
   // member is then the type parameter or the arrow.
   bool written_cap = (call_type == orig) &&
     (ast_id(orig) != TK_TYPEPARAMREF) && (ast_id(orig) != TK_ARROW);
+
+  // A `T: ((A ref & B ref) | C iso)` is always a ref if it has a method of A.
+  // The receiver here doesn't show that, so don't judge the methods.
+  // TODO(#9558): judge each one with the capability that the receiver has then.
+  undecided_member_t* undecided = memo->undecided;
+
+  if(!written_cap)
+    memo->undecided = NULL;
+
   ast_t* child = ast_child(type);
   joined_method_t joined = {NULL, NULL, NULL, false};
   bool ok = true;
@@ -2385,6 +2409,7 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
     child = ast_sibling(child);
   }
 
+  memo->undecided = undecided;
   joined_method_free_signatures(&joined);
 
   if(!ok)
@@ -2411,6 +2436,8 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
   if(!lookup_member_defaults)
   {
     bool outer_undecided = lookup_saw_undecided_guard;
+    bool had_member = (memo->undecided != NULL) &&
+      (memo->undecided->fun != NULL);
     lookup_saw_undecided_guard = false;
     deferred_reification_t* r = lookup_union_members(opt, from, orig, call_type,
       type, name, false, allow_private, found, memo);
@@ -2422,6 +2449,10 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
 
     if(r != NULL)
       deferred_reify_free(r);
+
+    // The call takes the default methods below instead of these.
+    if((memo->undecided != NULL) && !had_member)
+      undecided_member_free(memo->undecided);
 
     if(counts_union_members(found))
     {
@@ -2523,39 +2554,59 @@ bool method_checks_receiver(ast_t* method)
   return (ast_id(method) == TK_FUN) && (ast_id(ast_child(method)) != TK_AT);
 }
 
+void undecided_cause_free(undecided_cause_t* cause)
+{
+  ast_free_unattached(cause->pos);
+  ast_free_unattached(cause->type);
+  ast_free_unattached(cause->r_type);
+  *cause = (undecided_cause_t){UNDECIDED_NONE, NULL, NULL, NULL};
+}
+
+void undecided_member_free(undecided_member_t* member)
+{
+  ast_free_unattached(member->fun);
+  member->fun = NULL;
+  undecided_cause_free(&member->cause);
+}
+
 // Whether a call on `receiver`, or an `addressof`, can run `method`. `memo` has
 // the call and its type arguments. If `from` is in neither of the two, a call
-// whose arguments rule out recovering the receiver can still fail.
-static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
-  ast_t* from, lookup_memo_t* memo, pass_opt_t* opt)
+// whose arguments rule out recovering the receiver can still fail. `cause` is
+// as in call_may_use_method.
+static guard_rel_t receiver_may_run(ast_t* receiver,
+  deferred_reification_t* method, ast_t* from, lookup_memo_t* memo,
+  undecided_cause_t* cause, pass_opt_t* opt)
 {
   if(!method_checks_receiver(method->ast))
-    return true;
+    return GUARD_REL_YES;
 
   switch(ast_id(receiver))
   {
     case TK_UNIONTYPE:
+    {
       // Each member only has to match itself with the method's capability.
       // Comparing the whole union would compare each member with all of them.
-      for(ast_t* child = ast_child(receiver); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!receiver_may_run(child, method, from, memo, opt))
-          return false;
-      }
+      guard_rel_t result = GUARD_REL_YES;
 
-      return true;
+      for(ast_t* child = ast_child(receiver);
+        (child != NULL) && (result != GUARD_REL_NO); child = ast_sibling(child))
+        result = guard_rel_and(result,
+          receiver_may_run(child, method, from, memo, cause, opt));
+
+      return result;
+    }
 
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = unfold_receiver(receiver, opt);
 
       if(unfolded == NULL)
-        return false;
+        return GUARD_REL_NO;
 
-      bool ok = receiver_may_run(unfolded, method, from, memo, opt);
+      guard_rel_t result = receiver_may_run(unfolded, method, from, memo, cause,
+        opt);
       ast_free_unattached(unfolded);
-      return ok;
+      return result;
     }
 
     default:
@@ -2565,39 +2616,40 @@ static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
 
       if((memo->call == NULL) && !is_address)
         return receiver_type_may_call(opt, from, from, receiver,
-          ast_id(ast_child(method->ast)), true);
+          ast_id(ast_child(method->ast)), true) ? GUARD_REL_YES : GUARD_REL_NO;
 
       ast_t* fun = deferred_reify_own_def(method, NULL, opt);
-      bool ok = is_address ?
-        addressof_may_use_method(opt, from, receiver, fun, memo->typeargs) :
-        call_may_use_method(opt, memo->call, receiver, fun, memo->typeargs);
+      guard_rel_t result = is_address ?
+        addressof_may_use_method(opt, from, receiver, fun, memo->typeargs,
+          cause) :
+        call_may_use_method(opt, memo->call, receiver, fun, memo->typeargs,
+          memo->all_args, cause);
       ast_free_unattached(fun);
-      return ok;
+      return result;
     }
   }
 }
 
 // receiver_may_run for `method` and each method that it has types from.
-static bool receiver_may_run_joined(ast_t* receiver,
+static guard_rel_t receiver_may_run_joined(ast_t* receiver,
   deferred_reification_t* method, ast_t* from, lookup_memo_t* memo,
   pass_opt_t* opt)
 {
-  if(!receiver_may_run(receiver, method, from, memo, opt))
-    return false;
+  guard_rel_t result = receiver_may_run(receiver, method, from, memo, NULL,
+    opt);
 
-  for(deferred_other_t* o = method->others; o != NULL; o = o->next)
-  {
-    if(!receiver_may_run_joined(receiver, o->method, from, memo, opt))
-      return false;
-  }
+  for(deferred_other_t* o = method->others;
+    (o != NULL) && (result != GUARD_REL_NO); o = o->next)
+    result = guard_rel_and(result,
+      receiver_may_run_joined(receiver, o->method, from, memo, opt));
 
-  return true;
+  return result;
 }
 
 // Whether `method`, and each method that it has types from, accepts the type
-// arguments in `memo`.
+// arguments in `memo`. `if_undecided` is as in typeargs_for_method.
 static bool joined_accept_typeargs(deferred_reification_t* method,
-  lookup_memo_t* memo, ast_t* from, pass_opt_t* opt)
+  lookup_memo_t* memo, bool if_undecided, ast_t* from, pass_opt_t* opt)
 {
   if(memo->typeargs == NULL)
     return true;
@@ -2606,13 +2658,13 @@ static bool joined_accept_typeargs(deferred_reification_t* method,
     (ast_id(method->ast) == TK_NEW))
   {
     if(!accepts_typeargs(method, memo->typeparam, memo->dispatch_this,
-      memo->typeargs, memo->written, false, from, opt))
+      memo->typeargs, memo->written, false, if_undecided, from, opt))
       return false;
   }
 
   for(deferred_other_t* o = method->others; o != NULL; o = o->next)
   {
-    if(!joined_accept_typeargs(o->method, memo, from, opt))
+    if(!joined_accept_typeargs(o->method, memo, if_undecided, from, opt))
       return false;
   }
 
@@ -2625,20 +2677,54 @@ static bool is_field(ast_t* def)
     (ast_id(def) == TK_EMBED);
 }
 
+// Whether this is a lookup for lookup_undecided_member, and it's inside an
+// intersection.
+static bool judges_members(lookup_memo_t* memo)
+{
+  return (memo->undecided != NULL) && memo->in_isect;
+}
+
+// Records `method`, which a type in an intersection has, in `memo->undecided`
+// if ponyc can't tell whether `receiver` can call it. A method that definitely
+// can't take the type arguments in `memo` doesn't count. Keeps an earlier one.
+static void judge_member(ast_t* receiver, deferred_reification_t* method,
+  ast_t* from, lookup_memo_t* memo, pass_opt_t* opt)
+{
+  undecided_member_t* undecided = memo->undecided;
+
+  if((undecided->fun != NULL) || (receiver == NULL) || (from == NULL))
+    return;
+
+  undecided_cause_t cause = {UNDECIDED_NONE, NULL, NULL, NULL};
+
+  if((receiver_may_run(receiver, method, from, memo, &cause, opt) !=
+      GUARD_REL_INDETERMINATE) ||
+    !joined_accept_typeargs(method, memo, true, from, opt))
+  {
+    undecided_cause_free(&cause);
+    return;
+  }
+
+  undecided->fun = deferred_reify_own_def(method, NULL, opt);
+  undecided->cause = cause;
+}
+
 // The method of an intersection: the one that join_method keeps. Its signature
 // also has the types of the other members' methods. With `check_receiver`, only
-// methods that `receiver` can call count. With `check_typeargs`, only methods
-// that accept the type arguments in `memo` count. `receiver` can be NULL.
-// `preferred` is as in join_method.
+// methods that `receiver` can call count. If ponyc can't tell, the method
+// doesn't count. With `check_typeargs`, only methods that accept the type
+// arguments in `memo` count. `receiver` can be NULL. `preferred` is as in
+// join_method.
 static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
   ast_t* type, ast_t* receiver, bool check_receiver, bool check_typeargs,
   const char* name, bool allow_private, found_methods_t* found,
   lookup_memo_t* memo, deferred_reification_t* preferred)
 {
   joined_method_t joined = {NULL, NULL, NULL, false};
-  lookup_memo_t inner = {receiver, NULL, NULL, memo->skip_defaults,
-    memo->dispatch_this, memo->typeargs, memo->written, memo->call,
-    memo->typeparam, memo->this_open};
+  lookup_memo_t inner = *memo;
+  inner.receiver = receiver;
+  inner.refs = NULL;
+  inner.params = NULL;
 
   // A member can be a union with another intersection in it, which has to know
   // the receiver. Results for another receiver can't be shared.
@@ -2666,8 +2752,9 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
     // Ignore fields (see isect_field), and methods that the receiver can't call.
     if(is_field(r->ast) ||
       (check_receiver && (receiver != NULL) &&
-        !receiver_may_run_joined(receiver, r, from, memo, opt)) ||
-      (check_typeargs && !joined_accept_typeargs(r, memo, from, opt)))
+        (receiver_may_run_joined(receiver, r, from, memo, opt) !=
+          GUARD_REL_YES)) ||
+      (check_typeargs && !joined_accept_typeargs(r, memo, false, from, opt)))
     {
       deferred_reify_free(r);
       continue;
@@ -2883,8 +2970,16 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   // Without `from` the lookup isn't for a call in the source, so there's no
   // receiver to check.
   ast_t* receiver = (from != NULL) ? call_type : NULL;
+
+  // This goes over every member, so the lookups after it don't have to judge
+  // them again.
+  undecided_member_t* undecided = memo->undecided;
+  bool outer_judged = memo->in_isect;
+  memo->in_isect = true;
   deferred_reification_t* result = isect_pick(opt, from, type, receiver, false,
     false, name, allow_private, found, memo, NULL);
+  memo->in_isect = outer_judged;
+  memo->undecided = NULL;
 
   if(found != NULL)
   {
@@ -2905,13 +3000,15 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   // If the receiver can't call that method, or one that it has types from, use
   // only the ones that the receiver can call.
   if((result != NULL) && (receiver != NULL) &&
-    !receiver_may_run_joined(receiver, result, from, memo, opt))
+    (receiver_may_run_joined(receiver, result, from, memo, opt) !=
+      GUARD_REL_YES))
     result = isect_pick_again(opt, from, type, receiver, false, name,
       allow_private, memo, result);
 
   // The same for the call's type arguments. `result` doesn't have the methods
   // that add nothing to it, and the receiver can't always call those.
-  if((result != NULL) && !joined_accept_typeargs(result, memo, from, opt))
+  if((result != NULL) && !joined_accept_typeargs(result, memo, false, from,
+    opt))
     result = isect_pick_again(opt, from, type, receiver, true, name,
       allow_private, memo, result);
 
@@ -2934,6 +3031,7 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
 
   deferred_reify_free(conflict[0]);
   deferred_reify_free(conflict[1]);
+  memo->undecided = undecided;
   return result;
 }
 
@@ -2957,9 +3055,11 @@ static bool memo_call_type(lookup_memo_t* memo, ast_t* orig, ast_t* call_type,
 // A number for what the result of a lookup on a reference depends on, besides
 // the reference and what is the same for the whole lookup.
 static size_t lookup_variant(call_type_kind_t kind, bool errors,
-  found_methods_t* found)
+  found_methods_t* found, lookup_memo_t* memo)
 {
   size_t variant = (size_t)kind;
+  variant = (variant * 2) + (memo->undecided != NULL);
+  variant = (variant * 2) + judges_members(memo);
   variant = (variant * 2) + errors;
   variant = (variant * 2) + lookup_member_defaults;
   variant = (variant * 2) + (found != NULL);
@@ -3049,6 +3149,7 @@ static deferred_reification_t* lookup_and_record(pass_opt_t* opt, ast_t* from,
   r->method = deferred_reify_dup(result);
   r->list = list;
   r->undecided = undecided;
+  r->unjudged = (memo->undecided != NULL) && (memo->undecided->fun != NULL);
   *record = r;
   return result;
 }
@@ -3129,7 +3230,7 @@ static deferred_reification_t* lookup_ref(pass_opt_t* opt, ast_t* from,
     return lookup_target(opt, from, orig, call_type, type, name, errors,
       allow_private, found, memo);
 
-  size_t variant = lookup_variant(kind, errors, found);
+  size_t variant = lookup_variant(kind, errors, found, memo);
 
   if((found != NULL) && (ast_id(type) == TK_TYPEPARAMREF))
     return lookup_typeparam_ref(opt, from, orig, call_type, type, name, errors,
@@ -3138,7 +3239,8 @@ static deferred_reification_t* lookup_ref(pass_opt_t* opt, ast_t* from,
   void* known;
 
   // With errors, the lookup that recorded the result reported what's wrong.
-  if(ref_memo_get(memo->refs, type, variant, &known))
+  if(ref_memo_get(memo->refs, type, variant, &known) &&
+    (!((ref_result_t*)known)->unjudged || (memo->undecided->fun != NULL)))
     return reuse_result(found, (ref_result_t*)known);
 
   if(memo->refs == NULL)
@@ -3202,6 +3304,9 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
           call_can_use(found, result, from, opt)))
         add_method(found, result, from, opt);
 
+      if((result != NULL) && judges_members(memo))
+        judge_member(call_type, result, from, memo, opt);
+
       return result;
     }
 
@@ -3239,13 +3344,14 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
 static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
   ast_t* call, ast_t* from, ast_t* type, const char* name, ast_t* typeargs,
   size_t written, bool errors, bool allow_private, bool skip_defaults,
-  found_methods_t* found)
+  found_methods_t* found, undecided_member_t* undecided, bool all_args)
 {
   // With `found`, `type` can be one member of the receiver.
   dispatch_this_ref_t own_dt = dispatch_this_ref_init(type, from);
   dispatch_this_ref_t* dt = (found != NULL) ? found->dispatch_this : &own_dt;
-  lookup_memo_t memo = {type, NULL, NULL, skip_defaults, dt,
-    typeargs, written, call, NULL, false};
+  lookup_memo_t memo = {.receiver = type, .skip_defaults = skip_defaults,
+    .dispatch_this = dt, .typeargs = typeargs, .written = written,
+    .call = call, .undecided = undecided, .all_args = all_args};
   deferred_reification_t* result = lookup_base(opt, from, type, type, type,
     name, errors, allow_private, found, &memo);
   ref_memo_free(memo.refs);
@@ -3260,7 +3366,7 @@ static deferred_reification_t* lookup_type(pass_opt_t* opt, ast_t* from,
   bool skip_defaults, found_methods_t* found)
 {
   return lookup_with_typeargs(opt, NULL, from, type, name, NULL, 0, errors,
-    allow_private, skip_defaults, found);
+    allow_private, skip_defaults, found, NULL, false);
 }
 
 // As lookup_reachable_methods_ex. If `for_call` is true, a guard that takes too
@@ -3968,21 +4074,26 @@ static void report_mixed_kinds(pass_opt_t* opt, ast_t* from, ast_t* isect,
   errorframe_report(&frame, opt->check.errors);
 }
 
+// The `written` for lookup_memo_t if `typeargs` has the type arguments of a
+// call. Type arguments that the program doesn't write are all inferred or all
+// defaults, so the list is complete. This counts them all as written.
+static size_t written_for_lookup(ast_t* typeargs)
+{
+  size_t written = written_typeargs(typeargs);
+  return ((written == 0) && (typeargs != NULL)) ? ast_childcount(typeargs) :
+    written;
+}
+
 static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
   ast_t* from, ast_t* type, const char* name, ast_t* typeargs, bool errors,
   bool allow_private, bool skip_defaults)
 {
-  // Type arguments that the program doesn't write are all inferred or all
-  // defaults, so the list is complete. Count them all as written.
-  size_t written = written_typeargs(typeargs);
-
-  if((written == 0) && (typeargs != NULL))
-    written = ast_childcount(typeargs);
+  size_t written = written_for_lookup(typeargs);
 
   // Without an intersection, a call uses the method that lookup_base gives.
   if(!looks_at_isect(type, NULL, NULL))
     return lookup_with_typeargs(opt, NULL, from, type, name, typeargs, written,
-      errors, allow_private, skip_defaults, NULL);
+      errors, allow_private, skip_defaults, NULL, NULL, false);
 
   // Without `errors`, the type can come from a type argument. Generic code
   // stays valid with a type argument that has such an intersection.
@@ -3997,7 +4108,8 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
 
   size_t error_count = errors_get_count(opt->check.errors);
   deferred_reification_t* method = lookup_with_typeargs(opt, call, from, type,
-    name, typeargs, written, false, allow_private, skip_defaults, NULL);
+    name, typeargs, written, false, allow_private, skip_defaults, NULL, NULL,
+    false);
 
   // Without a method, any error is from a default argument that doesn't
   // type-check.
@@ -4006,7 +4118,47 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
     return method;
 
   return lookup_with_typeargs(opt, call, from, type, name, typeargs, written,
-    true, allow_private, skip_defaults, NULL);
+    true, allow_private, skip_defaults, NULL, NULL, false);
+}
+
+bool lookup_undecided_member(pass_opt_t* opt, ast_t* call, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, ast_t* own_typeargs,
+  bool all_args, undecided_member_t* member)
+{
+  *member = (undecided_member_t){NULL, {UNDECIDED_NONE, NULL, NULL, NULL},
+    false};
+
+  if(!looks_at_isect(type, NULL, NULL))
+    return false;
+
+  // A call can't use a private method of another package, so this doesn't look
+  // for those.
+  size_t written = written_for_lookup(typeargs);
+  deferred_reification_t* other = lookup_with_typeargs(opt, call, from, type,
+    name, typeargs, written, false, false, true, NULL, member, all_args);
+
+  if((member->fun != NULL) && (own_typeargs != typeargs))
+  {
+    deferred_reify_free(other);
+    written = written_for_lookup(own_typeargs);
+    other = lookup_with_typeargs(opt, call, from, type, name, own_typeargs,
+      written, false, false, true, NULL, NULL, all_args);
+  }
+
+  // If the receiver can't call any of the methods, the lookup gives one of them
+  // anyway.
+  if((member->fun != NULL) && (other != NULL))
+  {
+    lookup_memo_t memo = {.receiver = type, .skip_defaults = true,
+      .typeargs = own_typeargs, .written = written, .call = call,
+      .all_args = all_args};
+    member->has_other = (receiver_may_run_joined(type, other, from, &memo,
+      opt) == GUARD_REL_YES) &&
+      joined_accept_typeargs(other, &memo, false, from, opt);
+  }
+
+  deferred_reify_free(other);
+  return member->fun != NULL;
 }
 
 deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
@@ -4037,7 +4189,7 @@ bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
   ast_t* typeargs)
 {
   return (typeargs == NULL) || accepts_typeargs(method, receiver,
-    dispatch_this, typeargs, ast_childcount(typeargs), true, from, opt);
+    dispatch_this, typeargs, ast_childcount(typeargs), true, false, from, opt);
 }
 
 // How a call can get an argument that it omits.
@@ -4286,13 +4438,17 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   ast_t* self = (q->self != NULL) ? q->self :
     ((q->arrow != NULL) ? q->arrow : type);
   size_t written = (q->typeargs != NULL) ? ast_childcount(q->typeargs) : 0;
-  lookup_memo_t memo = {type, NULL, NULL, true, q->dispatch_this, q->typeargs,
-    written, NULL, NULL, true};
+  lookup_memo_t memo = {.receiver = type, .skip_defaults = true,
+    .dispatch_this = q->dispatch_this, .typeargs = q->typeargs,
+    .written = written, .this_open = true};
 
+  // `q->from` isn't in an `addressof` and `memo` has no call, so this only
+  // compares capabilities and always has an answer.
   bool usable = !q->in_isect || !q->only_usable ||
-    (receiver_may_run(q->receiver, method, q->from, &memo, q->opt) &&
+    ((receiver_may_run(q->receiver, method, q->from, &memo, NULL, q->opt) ==
+      GUARD_REL_YES) &&
     accepts_typeargs(method, self, q->dispatch_this, q->typeargs, written, true,
-      q->from, q->opt));
+      false, q->from, q->opt));
 
   if(usable)
   {

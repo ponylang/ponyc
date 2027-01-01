@@ -14265,15 +14265,20 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_ResultThatMayNotLeaveTheReceiver)
 
 // The result also has a B, so the receiver can rule out every type argument. In
 // the first row, ponyc can't tell whether it does. No type argument is known to
-// work then, so the error is about the receiver. In the second row, the
-// receiver can return a B, and in the last one it can't.
+// work then, so the error is about the receiver with the default. With the
+// default of `f`, the receiver can't return the C ref. With the default of `h`,
+// ponyc can't tell. In the second row, the receiver can return a B, and in the
+// last one it can't.
 TEST_F(TypeArgInferenceTest, UndecidedCheck_ResultWithoutTheDefault)
 {
-  const struct { const char* b; const char* error; } rows[] =
+  const char* no = "receiver type is not a subtype of target type";
+  const struct { const char* b; const char* f_error; const char* h_error; }
+    rows[] =
   {
-    {"(NT[None] tag | V ref)", "receiver type is not a subtype of target type"},
-    {"(Any tag | V ref)", NULL},
-    {"(String tag | V ref)", "receiver type is not a subtype of target type"}
+    {"(NT[None] tag | V ref)", no,
+      "ponyc can't tell whether this receiver can call 'h'"},
+    {"(Any tag | V ref)", NULL, NULL},
+    {"(String tag | V ref)", no, no}
   };
 
   for(const auto& row : rows)
@@ -14296,8 +14301,10 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_ResultWithoutTheDefault)
     std::string args = "(a, iftype A <: U8 then U8(1) else a end)\n"
       "    None\n";
     SCOPED_TRACE(src);
-    DO(check_default_row(src + "(A | U8), let b: B) = r.f" + args, row.error));
-    DO(check_default_row(src + "Any tag, let b: B) = r.h" + args, row.error));
+    DO(check_default_row(src + "(A | U8), let b: B) = r.f" + args,
+      row.f_error));
+    DO(check_default_row(src + "Any tag, let b: B) = r.h" + args,
+      row.h_error));
   }
 }
 
@@ -14345,7 +14352,8 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_ArgumentForAnIsoReceiver)
 {
   const struct { const char* b; const char* error; } rows[] =
   {
-    {"(NT[None] tag | V ref)", "receiver type is not a subtype of target type"},
+    {"(NT[None] tag | V ref)",
+      "ponyc can't tell whether this receiver can call"},
     {"(String tag | V ref)", "receiver type is not a subtype of target type"},
     {"(Any tag | V ref)", NULL}
   };
@@ -14440,6 +14448,7 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_ConstructorThatMayBeRecovered)
     // The V ref is known not to fit in a val.
     {may, "f(C[B].two(b, v))", "box", NULL},
     {may, "f(C[B].two_reversed(v, b))", "box", NULL},
+    {may, "f(C[B].pair((b, v)))", "box", NULL},
 
     // A C doesn't fit the default, whether or not it can be a val.
     {may, "other(C[B](b))", "box", NULL}
@@ -14453,6 +14462,7 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_ConstructorThatMayBeRecovered)
       "  new two(t: T, v: V ref) => None\n"
       "  new two_reversed(v: V ref, t: T) => None\n"
       "  new tuple(t: (T, U8)) => None\n"
+      "  new pair(t: (T, V ref)) => None\n"
       "class D\n"
       "  new create() => None\n"
       "type B is " + row.b + "\n"

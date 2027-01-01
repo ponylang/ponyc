@@ -1328,10 +1328,11 @@ static void free_assign_types(ast_t* fl_type, ast_t* wl_type,
   ast_free_unattached(recovered_left_type);
 }
 
-static bool safe_to_write_target(ast_t* left, ast_t* target, ast_t* type,
-  pass_opt_t* opt)
+static guard_rel_t safe_to_write_target(ast_t* left, ast_t* target,
+  ast_t* type, pass_opt_t* opt)
 {
-  return safe_to_move(left, target, type, WRITE, opt);
+  return safe_to_move(left, target, type, WRITE, opt) ? GUARD_REL_YES :
+    GUARD_REL_NO;
 }
 
 // The type that `ast` would have if `this` was ref, when `ast` is `this` or a
@@ -1389,17 +1390,17 @@ static bool writable_through_ref_this(pass_opt_t* opt, ast_t* ast)
 
 // Whether a value of type `type` would be safe to write to the field that the
 // TK_FVARREF `ast` names, which has type `target`, if `this` was ref.
-static bool safe_to_write_through_ref_this(ast_t* ast, ast_t* target,
+static guard_rel_t safe_to_write_through_ref_this(ast_t* ast, ast_t* target,
   ast_t* type, pass_opt_t* opt)
 {
   ast_t* o_type = type_through_ref_this(opt, ast_child(ast));
 
   if(o_type == NULL)
-    return false;
+    return GUARD_REL_NO;
 
   bool ok = safe_to_move_field(o_type, target, type, WRITE, opt);
   ast_free_unattached(o_type);
-  return ok;
+  return ok ? GUARD_REL_YES : GUARD_REL_NO;
 }
 
 ast_result_t expr_pre_assign(pass_opt_t* opt, ast_t* ast)
@@ -1710,7 +1711,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
         if(strcmp(ast_name(ast_childidx(fn, 1)), "_final") == 0)
           advice = ", and a _final method must be box";
         else if(value_type_safe(opt, right, r_type, fl_type,
-          safe_to_write_through_ref_this, unwrapped_left))
+          safe_to_write_through_ref_this, unwrapped_left) == GUARD_REL_YES)
           advice = ". If you are trying to change state in a function use fun "
             "ref";
 
@@ -1728,7 +1729,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  if(!value_type_safe(opt, right, r_type, fl_type, safe_to_write_target, left))
+  if(value_type_safe(opt, right, r_type, fl_type, safe_to_write_target,
+    left) != GUARD_REL_YES)
   {
     ast_error(opt->check.errors, ast,
       "not safe to write right side to left side");
@@ -1746,7 +1748,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     }
 
     if(!retyped && (iftype_of_value(right) != NULL) &&
-      safe_to_write_target(left, fl_type, r_type, opt))
+      (safe_to_write_target(left, fl_type, r_type, opt) == GUARD_REL_YES))
       ast_error_continue(opt->check.errors, right,
         "every branch of an iftype must be safe to write. To write this value "
         "with the right side type, assign it to a local first");

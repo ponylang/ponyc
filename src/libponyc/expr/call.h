@@ -6,6 +6,7 @@
 #include "../pass/pass.h"
 #include "../type/reify.h"
 #include "../type/guard.h"
+#include "../type/lookup.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -37,11 +38,12 @@ bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
 // Whether the receiver of `call` can still make the call if its method gets
 // `typeargs`. They can give the method a result that an iso or trn receiver, or
 // one from outside the enclosing recover expression, can't return.
-// GUARD_REL_INDETERMINATE if ponyc can't tell whether it can return that.
+// GUARD_REL_INDETERMINATE if ponyc can't tell whether it can return that, or
+// whether it can take the arguments.
 // `out_result` and `must_be_sendable` can be NULL. `*out_result` is that
 // result, or NULL. The caller frees it. If ponyc can't tell,
-// `*must_be_sendable` is whether the reason is that the receiver isn't sendable
-// and is from outside the enclosing recover expression.
+// `*must_be_sendable` is whether the reason is the rule about receivers from
+// outside the enclosing recover expression.
 guard_rel_t receiver_allows_typeargs(pass_opt_t* opt, ast_t* call,
   ast_t* typeargs, ast_t** out_result, bool* must_be_sendable);
 
@@ -391,21 +393,46 @@ ast_t* omitting_method_ast(ast_t* method, size_t count, const size_t* present);
 /**
  * Whether `call` can run `fun`, the definition of a member's method, on a
  * receiver of type `r_type`. The receiver may have to recover for that, and an
- * enclosing recover expression can forbid the call. An argument that takes its
- * type from the parameter doesn't rule out a method. `typeargs` has the method
- * type arguments that are known, or is NULL. A result that needs others doesn't
- * rule one out either.
+ * enclosing recover expression can forbid the call. Without `all_args`, an
+ * argument that takes its type from the parameter doesn't rule out a method.
+ * `typeargs` has the method type arguments that are known, or is NULL. A result
+ * that needs others doesn't rule one out either, and neither does a parameter
+ * that a partial application has no argument for. Returns
+ * GUARD_REL_INDETERMINATE if ponyc can't tell. `*cause` is then why, unless it
+ * already has a cause. This can also set `*cause` and return GUARD_REL_NO. The
+ * caller frees it with undecided_cause_free. `cause` can be NULL.
  */
-bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
-  ast_t* fun, ast_t* typeargs);
+guard_rel_t call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
+  ast_t* fun, ast_t* typeargs, bool all_args, undecided_cause_t* cause);
+
+/**
+ * Checks that ponyc can tell, for each member of an intersection in the type of
+ * the receiver, whether the receiver can call its method. Reports an error if
+ * ponyc can't tell. The lookups of `user`, a call or an `addressof` of the
+ * method `lhs`, leave out such a member. `typeargs` and `all_args` are as in
+ * call_may_use_method. With `typeargs`, a method that definitely can't take
+ * them doesn't count.
+ */
+bool check_members_decided(pass_opt_t* opt, ast_t* user, ast_t* lhs,
+  ast_t* typeargs, bool all_args);
+
+// Adds a frame to an error: the receiver, of type `r_type`, has to recover, and
+// ponyc can't tell whether it can if the call returns `result`.
+void undecided_result_frame(errorframe_t* frame, ast_t* pos, ast_t* r_type,
+  ast_t* result, pass_opt_t* opt);
+
+// Like undecided_result_frame, for a receiver from outside a recover
+// expression.
+void undecided_sendable_result_frame(errorframe_t* frame, ast_t* pos,
+  ast_t* result, pass_opt_t* opt);
 
 /**
  * call_may_use_method for an `addressof`, where `from` is the reference to the
  * method. C can pass any values of the parameter types and gets the result, so
  * a receiver can recover only if all of them are safe.
  */
-bool addressof_may_use_method(pass_opt_t* opt, ast_t* from, ast_t* r_type,
-  ast_t* fun, ast_t* typeargs);
+guard_rel_t addressof_may_use_method(pass_opt_t* opt, ast_t* from,
+  ast_t* r_type, ast_t* fun, ast_t* typeargs, undecided_cause_t* cause);
 
 /**
  * Whether the arguments of a call on a receiver of type `type` can rule out the

@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/guard.h"
 #include "../type/reify.h"
 
 PONY_EXTERN_C_BEGIN
@@ -409,10 +410,12 @@ ast_t* iftype_taken_branch_value(deferred_reification_t* reify, ast_t* value,
  * A check of `type`, the type of a value, against `context`, such as whether
  * the value is safe to write into a receiver of type `context`. `target` is as
  * for value_type_safe. `type` can be NULL if `target` isn't. The check then
- * passes only if every value that fits `target` is safe.
+ * passes only if every value that fits `target` is safe. Returns
+ * GUARD_REL_INDETERMINATE if ponyc can't tell. A check for an assignment
+ * returns GUARD_REL_NO instead.
  */
-typedef bool (*value_type_check_t)(ast_t* context, ast_t* target, ast_t* type,
-  pass_opt_t* opt);
+typedef guard_rel_t (*value_type_check_t)(ast_t* context, ast_t* target,
+  ast_t* type, pass_opt_t* opt);
 
 /**
  * Whether `value`, of type `type`, passes `check`. For a control-flow
@@ -433,8 +436,11 @@ typedef bool (*value_type_check_t)(ast_t* context, ast_t* target, ast_t* type,
  * `target` is NULL for an argument written in a call. By the language's rules,
  * the receiver is recovered before the constructor calls in an argument are, so
  * those have the capability that the constructor gives.
+ *
+ * Returns GUARD_REL_INDETERMINATE if the result depends on a `check` that ponyc
+ * can't tell about.
  */
-bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
+guard_rel_t value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   ast_t* target, value_type_check_t check, ast_t* context);
 
 /**
@@ -442,7 +448,7 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
  * tuple can't fit the parameter branch by branch, so it's enough if the type
  * that its branches form passes `check`.
  */
-bool tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
+guard_rel_t tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   value_type_check_t check, ast_t* context);
 
 /**

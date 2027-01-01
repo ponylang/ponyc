@@ -1655,7 +1655,7 @@ static bool address_has_types_from(addressof_check_t* c, ast_t* receiver,
 
   ast_t* fun = deferred_reify_own_def(def, NULL, c->opt);
   bool ok = addressof_may_use_method(c->opt, c->expr, receiver, fun,
-    method_ref_typeargs(c->expr));
+    method_ref_typeargs(c->expr), NULL) == GUARD_REL_YES;
   ast_free_unattached(fun);
   return ok;
 }
@@ -2179,7 +2179,14 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
     case TK_FUNREF:
     case TK_BEREF:
     {
-      if(!method_check_type_params(opt, &expr))
+      if(!check_members_decided(opt, ast, expr, NULL, false) ||
+        !method_check_type_params(opt, &expr))
+        return false;
+
+      ast_t* typeargs = method_ref_typeargs(expr);
+
+      if((typeargs != NULL) &&
+        !check_members_decided(opt, ast, expr, typeargs, false))
         return false;
 
       settle_specialization(opt, NULL, expr);

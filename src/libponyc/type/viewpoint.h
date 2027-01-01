@@ -291,6 +291,15 @@ ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
   ast_t* pos, pass_opt_t* opt);
 
 /**
+ * When `type` is an arrow whose whole-type steps end in an alias, adds the
+ * frame that says so, and returns the type of the value that was aliased, which
+ * the caller frees. Otherwise, or if the error already has a frame of this
+ * kind, returns NULL. Also returns NULL if `errorf` is NULL.
+ */
+ast_t* viewpoint_alias_value_note(errorframe_t* errorf, ast_t* type,
+  pass_opt_t* opt);
+
+/**
  * When `sub` is an arrow whose whole-type steps end in an alias, add frames
  * to `errorf` that explain the type and what would satisfy `super`: consuming
  * the value, or a written `val->R` or `box->R`. Does nothing for any other
