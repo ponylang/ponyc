@@ -1135,6 +1135,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Give an error when `ponyc` can't decide whether to remove a `this->` ([PR #9674](https://github.com/ponylang/ponyc/pull/9674))
 - Require custom pony-doc backends to implement `capabilities` ([PR #9703](https://github.com/ponylang/ponyc/pull/9703))
 - Use both `apply` and `values` of an interface to infer an array literal's type ([PR #9779](https://github.com/ponylang/ponyc/pull/9779))
+- Reject calls on an intersection if viewpoints leave no single type for the result ([PR #9781](https://github.com/ponylang/ponyc/pull/9781))
 
 ## [0.78.2] - 2026-11-12
 
