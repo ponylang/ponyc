@@ -651,7 +651,7 @@ static int uifset_parts(pass_opt_t* opt, ast_t* type, lit_chain_t* chain,
 {
   pony_assert(chain != NULL);
 
-  // A part that ponyc can't decide (see control_undecided_types).
+  // A part that ponyc can't decide (see control_sibling_types).
   if((type != NULL) && (ast_id(type) == TK_NONE))
     return UIF_UNDECIDED_PART;
 
@@ -965,7 +965,7 @@ static int uifset_for_literal(int r, ast_t* literal, const lit_chain_t* head)
 
 
 // Replaces each part of `*type` that ponyc can't decide (see
-// control_undecided_types) by a `_`, so that an error can show the type.
+// control_sibling_types) by a `_`, so that an error can show the type.
 static void show_undecided_parts(ast_t** type)
 {
   if(ast_id(*type) == TK_NONE)
@@ -1382,14 +1382,11 @@ static bool coerce_branches(ast_t** astp, ast_t* target_type,
 }
 
 
-static ast_t* with_undecided_types(pass_opt_t* opt, ast_t* control,
-  ast_t* type);
-
 // Sets `fallback` to the type that literals in the control expression `control`
 // can take from its other branches if the expected type gives them none. An
 // iftype has one only if its value is the `whole` value that the expected type
-// is for, so not in a tuple or an array. An elseif is part of the iftype that
-// has the type. Returns false if there is no such type. The caller frees
+// is for, so not in a tuple or an array. An elseif is part of the expression
+// that has the type. Returns false if there is no such type. The caller frees
 // `fallback->type` with ast_free_unattached. It's NULL if this returns false or
 // if the type is too large.
 static bool fallback_init(pass_opt_t* opt, ast_t* control, bool whole,
@@ -1399,8 +1396,8 @@ static bool fallback_init(pass_opt_t* opt, ast_t* control, bool whole,
   bool is_iftype = ast_id(control) == TK_IFTYPE_SET;
   fallback->type = NULL;
 
-  if(!is_type_literal(type) || (is_iftype ?
-    (!whole || iftype_is_elseif(control)) : (ast_type(type) == NULL)))
+  if(!is_type_literal(type) || control_is_elseif(control) ||
+    (is_iftype ? !whole : (ast_type(type) == NULL)))
     return false;
 
   // This has to run before the coercion, which gives some branches a type.
@@ -1409,8 +1406,7 @@ static bool fallback_init(pass_opt_t* opt, ast_t* control, bool whole,
   fallback->too_large = control_value_too_large(opt, control, false);
 
   if(!fallback->too_large)
-    fallback->type = is_iftype ? iftype_sibling_types(opt, control) :
-      with_undecided_types(opt, control, ast_dup(ast_type(type)));
+    fallback->type = control_sibling_types(opt, control);
 
   return fallback->too_large || (fallback->type != NULL);
 }
@@ -2332,25 +2328,11 @@ bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
   return r;
 }
 
-// `type`, the joined type of the values of `control`, which isn't an iftype,
-// and the types with the parts that ponyc can't decide, because `type` doesn't
-// show those. Takes `type`.
-static ast_t* with_undecided_types(pass_opt_t* opt, ast_t* control, ast_t* type)
-{
-  ast_t* undecided = control_undecided_types(opt, control);
-
-  if(undecided == NULL)
-    return type;
-
-  ast_append(undecided, type);
-  return undecided;
-}
-
-// The type that the literals in `ast`, a control expression, can take from its
-// other branches. NULL if there is none or if a branch has no value. The type
-// of an iftype joins the tuples from its branches, and that can merge two types
-// that a literal could have into one. So an iftype gives the type of each
-// branch separately. The caller frees the result with ast_free_unattached.
+// The types that the literals in `ast`, a control expression, can take from its
+// other branches. NULL if there are none or if a branch has no value. The type
+// of `ast` joins the types of the branches. That can hide a number type, or
+// merge two of them in a tuple. So this has the type of each branch. The caller
+// frees the result with ast_free_unattached.
 static ast_t* sibling_type(ast_t* ast, pass_opt_t* opt)
 {
   pony_assert(is_type_literal(ast_type(ast)));
@@ -2361,9 +2343,10 @@ static ast_t* sibling_type(ast_t* ast, pass_opt_t* opt)
   if((joined == NULL) || may_have_no_value(joined))
     return NULL;
 
-  ast_t* iftype = iftype_of_value(ast);
-  return (iftype != NULL) ? iftype_sibling_types(opt, iftype) :
-    with_undecided_types(opt, ast, ast_dup(joined));
+  // Only the type of a control expression joins other types.
+  ast_t* control = control_of_value(ast, opt);
+  pony_assert(control != NULL);
+  return control_sibling_types(opt, control);
 }
 
 bool literal_unify_iftype(ast_t* ast, pass_opt_t* opt)

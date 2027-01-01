@@ -4899,9 +4899,14 @@ TEST_F(LiteralTest, IftypeLiteralNextToABranchThatIsNotANumber)
       "else [(U16(2), U8(3))] end", RANGE_ERROR("U8")},
 
     // One member without a type outside, so the union has none.
+    {"[T: Any val](): (U8 | U16 | IM)", "iftype T <: String then 1 "
+      "elseif T <: Tiny then let y: (Only[T] | U16) = U16(3); y "
+      "else None end", MULTIPLE_TYPES},
+
+    // Each value of an if counts on its own.
     {"[T: Any val](c: Bool): (U8 | U16 | IM)", "iftype T <: String then 1 "
       "elseif T <: Tiny then if c then Only[T] else U16(3) end "
-      "else None end", MULTIPLE_TYPES},
+      "else None end", NULL},
 
     // The same if it's seen through a viewpoint.
     {"[A: Any val, V: D #read](x: V->Array[Any val])",
@@ -5145,6 +5150,178 @@ TEST_F(LiteralTest, UnusedLiteralNextToAnotherBranch)
 }
 
 
+// A literal gets a number type from any other branch, wherever that is. A type
+// that a number fits, but that isn't a number type, gives it none. In each
+// control expression, $1, $2 and $3 are the values.
+TEST_F(LiteralTest, TypeFromEachOfTheOtherBranches)
+{
+  // `one_level` is whether no value is in a control expression of its own. If
+  // one is, the literal tries the types from that one first.
+  const struct
+  {
+    bool one_level;
+    const char* code;
+  } controls[] =
+  {
+    {true, "if c then $1 elseif d then $2 else $3 end"},
+    {true, "ifdef debug then $1 elseif linux then $2 else $3 end"},
+    {true, "match n | 0 => $1 | 1 => $2 else $3 end"},
+    {true, "while c do if d then break $1 end; $2 else $3 end"},
+    {true, "repeat if c then break $1 elseif d then break $2 end; $3 "
+      "until c end"},
+    {true, "iftype T <: U8 then $1 elseif T <: U16 then $2 else $3 end"},
+    {false, "if c then $1 else if d then $2 else $3 end end"},
+    {false, "if c then if d then $1 else $2 end else $3 end"},
+    {false, "if c then $1 else (d; recover if d then $2 else $3 end end) end"},
+    {false, "try if c then error end; if d then $1 else $2 end else $3 end"},
+    {false, "while c do $1 else if d then $2 else $3 end end"},
+    {false, "if c then $1 else iftype T <: U8 then $2 else $3 end end"},
+    {false, "if c then $1 else with x = D do if d then $2 else $3 end end end"},
+    {false, "iftype T <: U8 then $1 else if c then $2 else $3 end end"}
+  };
+
+  const struct
+  {
+    const char* literal;
+    const char* other;
+    const char* number;
+    const char* error;
+  } rows[] =
+  {
+    {"300", "a", "u", RANGE_ERROR("U8")},
+    {"300", "r", "u", RANGE_ERROR("U8")},
+    {"300", "s", "w", NULL},
+    {"300", "i", "w", NULL},
+    {"300", "a", "(None; w)", NULL},
+    {"300", "a", "n16", NULL},
+    {"300", "r", "a", MULTIPLE_TYPES},
+    {"(300, a)", "(a, a)", "(w, a)", NULL},
+    {"(300, a)", "(a, a)", "(u, a)", RANGE_ERROR("U8")},
+    {"1", "u", "w", MULTIPLE_TYPES}
+  };
+
+  const int orders[][3] = {{0, 1, 2}, {1, 0, 2}, {2, 1, 0}};
+
+  for(const auto& control : controls)
+  {
+    for(const auto& row : rows)
+    {
+      if(!control.one_level && (row.literal[0] == '1'))
+        continue;
+
+      for(const auto& order : orders)
+      {
+        const char* values[] = {row.literal, row.other, row.number};
+        std::string body = control.code;
+
+        for(int i = 0; i < 3; i++)
+        {
+          std::string name = "$" + std::to_string(i + 1);
+          body.replace(body.find(name), 2, values[order[i]]);
+        }
+
+        std::string src =
+          "interface val IM\n"
+          "interface val Adder\n"
+          "  fun add(y: U8): Any val\n"
+          "type Alias is (None | U16)\n"
+          "class D\n"
+          "  new create() => None\n"
+          "  fun ref dispose() => None\n"
+          "primitive P\n"
+          "  fun f[T: Any val](c: Bool, d: Bool, n: U8, a: Any val, u: U8,\n"
+          "    w: U16, r: Real[U8] val, s: Adder, i: IM, n16: Alias)\n"
+          "    : Any val\n"
+          "  =>\n"
+          "    " + body + "\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(row.error == NULL)
+        {
+          DO(test_compile(src.c_str(), "expr"));
+        } else {
+          TEST_ERRORS_1(src.c_str(), row.error);
+        }
+      }
+    }
+  }
+}
+
+
+// The values that count for a literal, and the ones that don't.
+TEST_F(LiteralTest, TypeFromOtherBranchesThatCount)
+{
+  const struct
+  {
+    const char* body;
+    const char* error;
+  } rows[] =
+  {
+    // r gives the literal no type, so it's a U16 and not a U8.
+    {"if c then w else if d then 300 else r end end", NULL},
+
+    // An elseif gets no type from the branches after it alone.
+    {"if c then w elseif d then 2 else u end", MULTIPLE_TYPES},
+    {"if c then u elseif d then 1.5 else F32(2) end", MULTIPLE_TYPES},
+    {"if c then (w, None) elseif d then (1, None) else (u, None) end",
+      MULTIPLE_TYPES},
+    {"ifdef windows then w elseif linux then 2 else u end", MULTIPLE_TYPES},
+    {"let y: (U8 | U16) = if c then w elseif d then 2 else u end",
+      MULTIPLE_TYPES},
+
+    // A branch that jumps away has no value.
+    {"if c then w elseif d then return None else 300 end", NULL},
+
+    // This break gives its value to the outer loop.
+    {"while c do while d do None else break w end; 300 else 300 end", NULL},
+    // And this one to the inner loop.
+    {"while c do (while d do break u else u end; 300) else w end", NULL},
+
+    // The `a` gives the float no type.
+    {"if c then F32(1) else if d then 1.5 else a end end", NULL},
+    // A float doesn't get the U8 from the inner branch. For the outer if, the
+    // U8 counts too. A recover makes no difference.
+    {"if c then F32(1) else if d then 1.5 else u end end", MULTIPLE_TYPES},
+    {"if c then F32(1) else recover val if d then 1.5 else u end end end",
+      MULTIPLE_TYPES},
+
+    // Nothing uses the value of this if.
+    {"if c then 1 elseif d then w end\n    None", NULL},
+
+    // Each element of a tuple counts on its own.
+    {"if c then (300, 300) elseif d then (w, a) else (a, w) end", NULL},
+    {"if c then (1, 300) elseif d then (w, a) else (a, u) end",
+      RANGE_ERROR("U8")},
+    // But not if the tuple has a literal too.
+    {"if c then (1, 2) elseif d then (w, 3) else (a, a) end",
+      "could not infer literal type, no valid types found"},
+
+    {"if c then [300] elseif d then x else [w] end", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src =
+      "primitive P\n"
+      "  fun f(c: Bool, d: Bool, a: Any val, u: U8, w: U16,\n"
+      "    r: Real[U8] val, x: Array[Any val]): Any =>\n"
+      "    " + std::string(row.body) + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      TEST_ERRORS_1(src.c_str(), row.error);
+    }
+  }
+}
+
+
 // ponyc can't tell whether a number is an Exp[None], because that leads to an
 // endless series of other types. If that makes a difference for the type of a
 // literal, it's an error.
@@ -5198,7 +5375,7 @@ TEST_F(LiteralTest, NumberTypesThatCannotBeDecided)
     {"fun f[A: (Real[A] val & Number & (Exp[None] | F32)), B: Any val]\n"
       "    (a: A, b: Bool): Any val =>\n"
       "    iftype B <: U8 then if b then a else 1.5 end else F64(0) end",
-      UNDECIDED("A val")},
+      UNDECIDED("(A val ^)")},
     {"fun f[A: (Real[A] val & Number & (Exp[None] | F32)), B: Any val]\n"
       "    (a: A): Any val => iftype B <: U8 then a else 1.5 end",
       UNDECIDED("(A val ^)")},
@@ -5219,21 +5396,31 @@ TEST_F(LiteralTest, NumberTypesThatCannotBeDecided)
       "      iftype C <: U8 then (1, 70000) else (U8(1), a) end\n"
       "    else (U8(1), U16(0)) end", UNDECIDED("((U8 val^, A val ^))")},
 
-    // The other values of an if or a match come before the expected type.
-    {"fun f(x: Exp[None], b: Bool): Adder => if b then x else 1 end",
-      UNDECIDED("Exp[None val] val")},
-    {"fun f(x: Exp[None], b: Bool): Adder =>\n"
-      "    match b | true => x else 1 end", UNDECIDED("Exp[None val] val")},
+    // The other values of an if or a match come before the expected type. Only
+    // a U8 is an Adder.
+    {"fun f[A: (Real[A] val & Number & Exp[None])](a: A, b: Bool): Adder =>\n"
+      "    if b then a else 1 end", UNDECIDED("(A val ^)")},
+    {"fun f[A: (Real[A] val & Number & Exp[None])](a: A, b: Bool): Adder =>\n"
+      "    match b | true => a else 1 end", UNDECIDED("(A val ^)")},
     {"fun f[A: (Real[A] val & Number & Exp[None])](a: A, b: Bool): Any val =>"
-      "\n    if b then a else 1 end", UNDECIDED("A val ^")},
+      "\n    if b then a else 1 end", UNDECIDED("(A val ^)")},
 
     // A peer operand doesn't decide either.
     {"fun f[A: (Real[A] val & Number & Exp[None]), B: Any val](a: A): Bool =>"
       "\n    (iftype B <: U8 then 70000 else a end) is U32(1)",
       UNDECIDED("(A val)")},
 
-    // Such a type in another branch of an iftype isn't a number type, so it
-    // gives the literal no type.
+    // Such a type in another branch isn't a number type, so it gives the
+    // literal no type.
+    {"fun f(x: Exp[None], b: Bool): Adder => if b then x else 1 end",
+      "can't find the type of this expression: ponyc can't tell whether "
+      "(Exp[None val] val^ | U8 val) has a member that is a subtype of another "
+      "one"},
+    {"fun f(x: Exp[None], b: Bool): Adder =>\n"
+      "    match b | true => x else 1 end",
+      "can't find the type of this expression: ponyc can't tell whether "
+      "(Exp[None val] val^ | U8 val) has a member that is a subtype of another "
+      "one"},
     {"fun f[A: Any val, B: Any val](x: Exp[None]): Any val =>\n"
       "    iftype A <: U8 then iftype B <: U8 then 70000 else x end\n"
       "    else U16(0) end", "Literal value is out of range for type (U16)"},

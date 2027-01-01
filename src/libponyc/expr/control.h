@@ -608,6 +608,14 @@ bool has_declared_part(ast_t* type);
 bool iftype_is_elseif(ast_t* ast);
 
 /**
+ * Whether `control` is an `elseif` of an `if`, an `ifdef` or an `iftype`, with
+ * what follows it. That's a node of its own, and the else clause of the node
+ * before it. An `if` in an `else` is in a TK_SEQ. An `ifdef` can have become a
+ * TK_IF (resolve_ifdef).
+ */
+bool control_is_elseif(ast_t* control);
+
+/**
  * Whether the value of `ast`, an iftype, is an operand of `is` or `isnt` or a
  * value pattern in a match, also in a tuple, a `recover` or another control
  * expression. The other operand can give its literals a type that not all of
@@ -616,28 +624,24 @@ bool iftype_is_elseif(ast_t* ast);
 bool iftype_has_peer(ast_t* ast);
 
 /**
- * The types that the branches of `iftype` give to a literal in another branch:
- * a union of the type of each branch outside the iftype, as
- * literal_drop_number_supertypes returns it. A type that isn't valid outside is
- * left out, or is a `_` if it's the type of a tuple element. One that ponyc
- * can't decide is a TK_NONE. A declared type for the value of `iftype` makes no
- * difference. A branch that still has a literal without a type is left out, and
- * so is a nested iftype that may have no value. The members of the union can be
- * equivalent, or not valid together, so it's only good for a check of each
- * member. NULL if there are none. The caller frees the result with
- * ast_free_unattached.
+ * The types that the branches of `control`, a control expression, give to a
+ * literal in another branch: a union of the type of each branch outside of
+ * `control`, as literal_drop_number_supertypes returns it. If the value of a
+ * branch is a control expression too, its branches count, and not its type. A
+ * type that isn't valid outside is left out, or is a `_` if it's the type of a
+ * tuple element. One that ponyc can't decide is a TK_NONE. A declared type for
+ * the value of `control` makes no difference. A value that still has a literal
+ * without a type is left out, and so is a nested control expression that may
+ * have no value. The members of the union can be equivalent, or not valid
+ * together, so it's only good for a check of each member. NULL if there are
+ * none. The caller frees the result with ast_free_unattached.
  */
-ast_t* iftype_sibling_types(pass_opt_t* opt, ast_t* iftype);
+ast_t* control_sibling_types(pass_opt_t* opt, ast_t* control);
 
 /**
- * The types outside of the values of `control` that have a part that ponyc
- * can't decide, as a union, or NULL if there are none. Such a part is a
- * TK_NONE, and a tuple element that has no type outside is a `_`. The caller
- * frees the result.
+ * Whether `type`, the type of a value with a part that ponyc can't decide,
+ * counts for the caller of control_report_undecided.
  */
-ast_t* control_undecided_types(pass_opt_t* opt, ast_t* control);
-
-/** Whether `type`, from control_undecided_types, counts for the caller. */
 typedef bool (*undecided_part_fn)(pass_opt_t* opt, ast_t* type, void* env);
 
 /**

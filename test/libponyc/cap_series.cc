@@ -12801,12 +12801,12 @@ TEST_F(CapSeriesTest, LiteralErrorNamesTheValueItDependsOn)
     "interface val Exp[X: Any #any]\n"
     "  fun add(y: U8): Exp[Exp[X]]\n"
     "class C[A: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
-    "  fun f(x: A, e: Exp[None], b: Bool) =>\n"
+    "  fun f[N: (Real[N] val & Number & Exp[None])](x: A, e: N, b: Bool) =>\n"
     "    if b then iftype A <: P then (consume box x, e) else (None, e) end\n"
     "    else (None, 1) end\n"
     "    None";
   TEST_ERRORS_1(same.c_str(), "could not infer literal type, because ponyc "
-    "can't tell which number types are subtypes of ((_, Exp[None val] val) | ");
+    "can't tell which number types are subtypes of ((_, N val) | ");
 
   // Here it's about the value of the second case.
   TearDown();
