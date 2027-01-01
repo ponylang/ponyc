@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 
 # ctest wrapper: link programs that use \noalloc\ in each mode that runs the
-# link-time check, and link the accepted programs in debug mode, which doesn't
-# run it. Run the programs that link.
+# link-time check, except one program that ThinLTO rejects. Link the accepted
+# programs in debug mode too, which doesn't run it. Run the programs that link.
 #
 # Args (passed with -D): COMPILER (ponyc), OUTPUT (a scratch directory for the
 # builds), TEST_SRC (test/noalloc-link).
@@ -229,11 +229,17 @@ string(CONCAT _output_accepted-known-receiver
 # accepted-match, accepted-number-match and accepted-two-step are separate
 # programs because other calls of \noalloc\ methods in the same program change
 # which calls ThinLTO keeps.
-set(_output_accepted-match
-    "global 11\nnew_object 13\nlast_case 23\nembedded 33\nsum 20\n")
+string(CONCAT _output_accepted-match
+    "global 11\nnew_object 13\nlast_case 23\nembedded 33\n"
+    "either 23 23\neither_type 33 33\nsum 20\n")
 string(CONCAT _output_accepted-number-match
-    "whole 23\nembedded 24\nselected 7\nin_tuple 10\nrecursive 2127\n"
-    "compared 2\nflag 7\nfloat 7\nidentity 2\nnumbers 9 9 10 45 1 1 9 1\n")
+    "whole 23\nembedded 24\neither 24 23\nselected 7\nin_tuple 10\n"
+    "recursive 2127\ncompared 2\nflag 7\nfloat 7\nidentity 2\n"
+    "numbers 9 9 10 45 1 1 9 1\n")
+string(CONCAT _output_accepted-branch-objects
+    "either 23 23\nembedded 24 24\nmixed 23 23\nafter_branch 24 24\n"
+    "string 23 23\ntwo_types 22 23\nother_traits 22 21\nvirtual_call 22 21\n"
+    "number 2 21\nnumber_or_trait 2 21\nin_loop 18\nkept 101 101 101 101\n")
 set(_output_accepted-two-step "step 11\nnoalloc_step 12\nsum 1795\n")
 
 # A debug build doesn't put objects on the stack.
@@ -276,9 +282,15 @@ foreach(mode full thin)
     endif()
 endforeach()
 
-foreach(program accepted accepted-known-receiver accepted-match
-    accepted-number-match accepted-two-step)
-    foreach(mode full thin debug)
+foreach(program accepted accepted-branch-objects accepted-known-receiver
+    accepted-match accepted-number-match accepted-two-step)
+    set(_modes full thin debug)
+    # ThinLTO rejects accepted-branch-objects, because a case that can't run
+    # keeps an object (https://github.com/ponylang/ponyc/issues/9792).
+    if(program STREQUAL "accepted-branch-objects")
+        set(_modes full debug)
+    endif()
+    foreach(mode IN LISTS _modes)
         compile(${program} ${mode})
         if(NOT rc EQUAL 0)
             message(FATAL_ERROR "${program} (${mode}): ponyc failed\n${output}")

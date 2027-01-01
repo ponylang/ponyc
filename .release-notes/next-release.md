@@ -26195,7 +26195,7 @@ primitive Calls
 
 `k` is always a `Box` here, so the call always runs `Job3.run`. If that method doesn't allocate or keep the box, neither `Box` needs the heap. But the compiler could report that `go` performs a heap allocation. Whether it did depended on the number and order of the cases in the match, and `--thin-lto` rejected more of these methods.
 
-The compiler now accepts this method. It can still reject a method if each branch of an `if` makes the object that the match gets.
+The compiler now accepts this method. With `--thin-lto`, it can still reject a method if a match case that can't run keeps an object, for example if `Job2.run` adds its argument to a list.
 
 ## Check the type arguments of an alias in a provides list
 

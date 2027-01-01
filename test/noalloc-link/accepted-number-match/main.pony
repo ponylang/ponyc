@@ -25,6 +25,9 @@ primitive Calls
     | let b: Box box => b.n + arg.n
     end
 
+  fun \noalloc\ either(c: Bool): U64 =>
+    pick(if c then Box(3) else Box(4) end, Box(20))
+
   // LLVM turns this match into a select.
   fun \noalloc\ selected(): U64 => pick_constant(Outer(5).inner)
 
@@ -93,6 +96,8 @@ actor Main
   new create(env: Env) =>
     env.out.print("whole " + Calls.whole().string())
     env.out.print("embedded " + Calls.embedded().string())
+    env.out.print("either " + Calls.either(env.args.size() > 5).string() + " " +
+      Calls.either(env.args.size() < 5).string())
     env.out.print("selected " + Calls.selected().string())
     env.out.print("in_tuple " + Calls.in_tuple().string())
     env.out.print("recursive " + Calls.recursive().string())

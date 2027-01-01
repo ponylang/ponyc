@@ -2782,7 +2782,7 @@ enum class EvalMode
   // Follow loads, address arithmetic, aggregates, pointer casts and freezes.
   Values,
   // Also follow comparisons, selects, branches, arithmetic, other casts and
-  // loads of the descriptor of a new object.
+  // loads of the descriptors of new objects and constant globals.
   Choices
 };
 
@@ -2821,6 +2821,14 @@ static bool is_evaluated_type(Type* type, EvalMode mode)
   return (mode == EvalMode::Choices) || type_contains_pointer(type);
 }
 
+static Constant* eval_from_descriptors(const Instruction& inst,
+  EvalState& state)
+{
+  return value_from_descriptors(inst, [&]() -> const DominatorTree& {
+    return state.dominators_of(*inst.getFunction());
+  });
+}
+
 static Constant* eval_const_icmp(const ICmpInst& cmp,
   ArrayRef<Constant*> arg_consts, const DataLayout& DL, unsigned depth,
   EvalState& state)
@@ -2839,7 +2847,7 @@ static Constant* eval_const_icmp(const ICmpInst& cmp,
     return ConstantInt::getFalse(cmp.getType());
 
   if(lhs == nullptr)
-    return nullptr;
+    return eval_from_descriptors(cmp, state);
 
   Constant* folded = ConstantFoldCompareInstOperands(cmp.getPredicate(), lhs,
     rhs, DL);
@@ -3042,8 +3050,11 @@ static Constant* eval_const_choice(const Instruction& inst,
   {
     Constant* value = eval_const_value(op, arg_consts, DL, depth + 1, state);
 
+    // A truncation to one bit can be a test of the lowest bit that InstCombine
+    // rewrote.
     if(value == nullptr)
-      return nullptr;
+      return (isa<TruncInst>(inst) && inst.getType()->isIntegerTy(1)) ?
+        eval_from_descriptors(inst, state) : nullptr;
 
     ops.push_back(value);
   }
@@ -3189,12 +3200,8 @@ static Constant* eval_const_value(const Value* V,
 
     if(state.mode == EvalMode::Choices)
     {
-      auto dominators = [&]() -> const DominatorTree& {
-        return state.dominators_of(*load->getFunction());
-      };
-
-      if(Constant* descriptor = new_object_descriptor(*load, dominators))
-        return descriptor;
+      if(Constant* value = eval_from_descriptors(*load, state))
+        return value;
     }
 
     const Value* ptr = load->getPointerOperand();
@@ -3552,9 +3559,9 @@ using Stage = InlineHeldCheckedTargets::Stage;
 // and also passes an argument that isn't a constant to a call that can keep it
 // (uninlined_call_keeps_arg). The argument doesn't have to be the allocated
 // object. In the second stage, targets can also resolve through comparisons,
-// branches and arithmetic on constants, through loads of a new object's
-// descriptor, and through the calls that InlineHeldCheckedTargets inlines after
-// it releases this one.
+// branches and arithmetic on constants, through loads of the descriptors of new
+// objects and constant globals, and through the calls that
+// InlineHeldCheckedTargets inlines after it releases this one.
 class TargetReachAnalyzer
 {
 public:
