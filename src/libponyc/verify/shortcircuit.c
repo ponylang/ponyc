@@ -5234,6 +5234,11 @@ static void sc_add_callee_info(errorframe_t* frame,
           sc_method_ref_name(error->at));
       break;
 
+    case CONSUMED_FIELD_UNKNOWN_BARE_LAMBDA:
+      ast_error_frame(frame, error->at,
+        "the compiler can't tell which code C can call here");
+      break;
+
     default:
       pony_assert(false);
   }

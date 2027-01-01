@@ -34,6 +34,13 @@ typedef struct instance_t
   // Whether a type argument has lost a viewpoint (drop_viewpoints), or can
   // have, because one of the caller did.
   bool lost_viewpoint;
+  // Whether the type arguments can have open type parameters of the calling
+  // code: they are as written there, without the caller's own type arguments,
+  // or the caller's instance has this set. A result then has to hold for all
+  // type arguments, as in the first run. Only set if they mention a type
+  // parameter that typeparam_can_be_bare accepts, because only an argument of
+  // an FFI call depends on it.
+  bool as_written;
 } instance_t;
 
 static size_t instance_hash(instance_t* i)
@@ -50,6 +57,7 @@ static bool instance_cmp(instance_t* a, instance_t* b)
 {
   return (a->method == b->method) &&
     (a->lost_viewpoint == b->lost_viewpoint) &&
+    (a->as_written == b->as_written) &&
     typeargs_same(a->reify->type_typeargs, b->reify->type_typeargs) &&
     typeargs_same(a->reify->method_typeargs, b->reify->method_typeargs);
 }
@@ -373,9 +381,9 @@ static bool is_limited(ast_t* typeargs)
 // The instance of `method` with the type arguments in `reify`, which this takes
 // over. Returns NULL at a limit.
 static instance_t* get_instance(consumed_field_t* f, ast_t* method,
-  deferred_reification_t* reify, bool lost_viewpoint)
+  deferred_reification_t* reify, bool lost_viewpoint, bool as_written)
 {
-  instance_t key = {method, reify, lost_viewpoint};
+  instance_t key = {method, reify, lost_viewpoint, as_written};
   size_t index = HASHMAP_UNKNOWN;
   instance_t* i = instance_map_get(&f->instances, &key, &index);
 
@@ -819,12 +827,33 @@ static bool check_method(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   return check_body(f, opt, in, method);
 }
 
+// Whether typeparam_can_be_bare is true for a type parameter in `type`. `type`
+// can be NULL.
+static bool mentions_typeparam_that_can_be_bare(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  if((ast_id(type) == TK_TYPEPARAMREF) && typeparam_can_be_bare(type))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(mentions_typeparam_that_can_be_bare(child))
+      return true;
+  }
+
+  return false;
+}
+
 // check_method for `method`, which has the guard `guard` or NULL, with the type
 // arguments of the type in `found` and the method type arguments `typeargs`.
-// `lost_viewpoint` is as in instance_t.
+// `lost_viewpoint` is as in instance_t. `as_written` is too, but before the
+// check for a type parameter that typeparam_can_be_bare accepts.
 static bool check_method_instance(consumed_field_t* f, pass_opt_t* opt,
   ast_t* method_ref, deferred_reification_t* found, ast_t* method,
-  ast_t* guard, ast_t* typeargs, bool lost_viewpoint, size_t param)
+  ast_t* guard, ast_t* typeargs, bool lost_viewpoint, bool as_written,
+  size_t param)
 {
   deferred_reification_t* reify = deferred_reify_dup_for(found,
     ast_childidx(method, 2), typeargs, opt);
@@ -835,7 +864,10 @@ static bool check_method_instance(consumed_field_t* f, pass_opt_t* opt,
     return true;
   }
 
-  instance_t* in = get_instance(f, method, reify, lost_viewpoint);
+  as_written = as_written &&
+    (mentions_typeparam_that_can_be_bare(reify->type_typeargs) ||
+    mentions_typeparam_that_can_be_bare(reify->method_typeargs));
+  instance_t* in = get_instance(f, method, reify, lost_viewpoint, as_written);
 
   if(in == NULL)
     return unresolved_method(f, method_ref);
@@ -874,10 +906,11 @@ static bool drop_viewpoints(ast_t** astp)
 // check_method for each method that a call can run, if `found` is what a lookup
 // gives for it. This doesn't use lookup_reachable_methods, which decides more
 // guards than never_fits does. `lost_viewpoint` is whether `typeargs` or the
-// types that `found` comes from have lost a viewpoint.
+// types that `found` comes from have lost a viewpoint. `as_written` is as for
+// check_method_instance.
 static bool check_method_instances(consumed_field_t* f, pass_opt_t* opt,
   ast_t* method_ref, deferred_reification_t* found, ast_t* typeargs,
-  bool lost_viewpoint, size_t param)
+  bool lost_viewpoint, bool as_written, size_t param)
 {
   ast_free_unattached(found->thistype);
   found->thistype = NULL;
@@ -889,7 +922,7 @@ static bool check_method_instances(consumed_field_t* f, pass_opt_t* opt,
 
   if((group == NULL) || (ast_id(group) != TK_METHODGROUP))
     return check_method_instance(f, opt, method_ref, found, found->ast, NULL,
-      typeargs, lost_viewpoint, param);
+      typeargs, lost_viewpoint, as_written, param);
 
   ast_t* default_method = ast_child(group);
 
@@ -897,22 +930,23 @@ static bool check_method_instances(consumed_field_t* f, pass_opt_t* opt,
     spec = ast_sibling(spec))
   {
     if(!check_method_instance(f, opt, method_ref, found, spec,
-      ast_childidx(spec, 5), typeargs, lost_viewpoint, param))
+      ast_childidx(spec, 5), typeargs, lost_viewpoint, as_written, param))
       return false;
   }
 
   return ast_checkflag(default_method, AST_FLAG_OVERRIDDEN_DEFAULT) ||
     check_method_instance(f, opt, method_ref, found, default_method, NULL,
-      typeargs, lost_viewpoint, param);
+      typeargs, lost_viewpoint, as_written, param);
 }
 
 // Checks the methods that a call of `name` on `type` can run, with the method
 // type arguments `typeargs` or NULL. `method_ref` is the node for an error that
 // isn't in one of those methods. If C makes the call, it's the bare lambda
-// expression passed to C. `param` is as for check_method.
+// expression passed to C. `as_written` is as for check_method_instance. `param`
+// is as for check_method.
 static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* method_ref, ast_t* receiver, ast_t* type,
-  const char* name, ast_t* typeargs, size_t param)
+  const char* name, ast_t* typeargs, bool as_written, size_t param)
 {
   switch(ast_id(type))
   {
@@ -922,7 +956,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
         member = ast_sibling(member))
       {
         if(!check_call_on_type(f, opt, in, method_ref, receiver, member, name,
-          typeargs, param))
+          typeargs, as_written, param))
           return false;
       }
 
@@ -945,7 +979,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
         found = true;
 
         if(check_call_on_type(f, opt, in, method_ref, receiver, member, name,
-          typeargs, param))
+          typeargs, as_written, param))
           return true;
 
         if(first.at == NULL)
@@ -967,14 +1001,14 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
         return unresolved_method(f, method_ref);
 
       bool ok = check_call_on_type(f, opt, in, method_ref, receiver, unfolded,
-        name, typeargs, param);
+        name, typeargs, as_written, param);
       ast_free_unattached(unfolded);
       return ok;
     }
 
     case TK_ARROW:
       return check_call_on_type(f, opt, in, method_ref, receiver,
-        ast_childidx(type, 1), name, typeargs, param);
+        ast_childidx(type, 1), name, typeargs, as_written, param);
 
     case TK_TYPEPARAMREF:
     {
@@ -984,7 +1018,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
         return unresolved_method(f, method_ref);
 
       return check_call_on_type(f, opt, in, method_ref, receiver, constraint,
-        name, typeargs, param);
+        name, typeargs, as_written, param);
     }
 
     default:
@@ -1013,7 +1047,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
           lost_viewpoint = true;
 
         bool ok = check_method_instances(f, opt, method_ref, method, r_typeargs,
-          lost_viewpoint, param);
+          lost_viewpoint, as_written || in->as_written, param);
         ast_free_unattached(r_typeargs);
         deferred_reify_free(method);
 
@@ -1052,6 +1086,7 @@ typedef struct possible_call_t
   ast_t* receiver;
   const char* name;
   ast_t* typeargs;
+  bool as_written;
   size_t param;
 } possible_call_t;
 
@@ -1064,7 +1099,8 @@ static guard_property_t check_possible_type(const guard_possible_type_t* type,
     return GUARD_PROPERTY_UNKNOWN;
 
   if(check_call_on_type(call->f, opt, call->in, call->method_ref,
-    call->receiver, type->type, call->name, call->typeargs, call->param))
+    call->receiver, type->type, call->name, call->typeargs,
+    call->as_written, call->param))
     return GUARD_PROPERTY_HOLDS;
 
   // A concrete type's own method runs, so the error is about that one.
@@ -1090,9 +1126,10 @@ static void possible_type_failed(const guard_possible_type_t* type, void* arg,
 // intersection that the compiler can tell no type satisfies.
 static bool check_possible_types(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* method_ref, ast_t* receiver, ast_t* type,
-  const char* name, ast_t* typeargs, size_t param)
+  const char* name, ast_t* typeargs, bool as_written, size_t param)
 {
-  possible_call_t call = {f, in, method_ref, receiver, name, typeargs, param};
+  possible_call_t call = {f, in, method_ref, receiver, name, typeargs,
+    as_written, param};
   guard_possible_check_t check = {check_possible_type, possible_type_failed,
     possible_type_relevant, &call};
 
@@ -1115,15 +1152,17 @@ static bool check_call_as_written(consumed_field_t* f, pass_opt_t* opt,
   // arguments. Those types can also say more than the ones with the type
   // arguments, because an iftype narrows type parameters. This comes first
   // because type arguments can keep growing in a recursive method.
+  bool has_typeargs = (in != NULL) && (in->reify != NULL);
+
   if(check_call_on_type(f, opt, in, method_ref, receiver, type, name, typeargs,
-    param))
+    has_typeargs, param))
     return true;
 
   ast_t* r_type = NULL;
   ast_t* r_typeargs = NULL;
   bool ok = false;
 
-  if((in != NULL) && (in->reify != NULL))
+  if(has_typeargs)
   {
     r_type = deferred_reify(in->reify, type, opt);
 
@@ -1131,7 +1170,7 @@ static bool check_call_as_written(consumed_field_t* f, pass_opt_t* opt,
       r_typeargs = deferred_reify(in->reify, typeargs, opt);
 
     ok = check_call_on_type(f, opt, in, method_ref, receiver, r_type, name,
-      r_typeargs, param);
+      r_typeargs, false, param);
   }
 
   // This comes last because it can check many more methods, and MAX_INSTANCES
@@ -1139,9 +1178,9 @@ static bool check_call_as_written(consumed_field_t* f, pass_opt_t* opt,
   if(!ok && f->only_possible)
   {
     ok = check_possible_types(f, opt, in, method_ref, receiver, type, name,
-      typeargs, param) ||
+      typeargs, has_typeargs, param) ||
       ((r_type != NULL) && check_possible_types(f, opt, in, method_ref,
-        receiver, r_type, name, r_typeargs, param));
+        receiver, r_type, name, r_typeargs, false, param));
   }
 
   ast_free_unattached(r_type);
@@ -1224,23 +1263,49 @@ static void pick_consumed_iftype_branches(ast_t* iftype_set, ast_t** first,
 }
 
 static bool check_consumed_ffi_lambda(ast_t* expr, ast_t* type,
-  const char* method, void* ctx)
+  const char* method, bool substituted, void* ctx)
 {
   ffi_arg_ctx_t* c = (ffi_arg_ctx_t*)ctx;
+
+  // The type arguments mustn't be applied to a type that already has them.
+  if(substituted)
+    return check_call_on_type(c->f, c->opt, c->in, expr, expr, type, method,
+      NULL, false, METHOD_BODY);
+
   return check_call_as_written(c->f, c->opt, c->in, expr, expr, type, method,
     NULL, METHOD_BODY);
 }
 
+// C can get a bare lambda from `expr` for some type arguments. If the code is
+// read as it's written, this is an error, so that the check with the type
+// arguments decides. Otherwise the type parameter belongs to the code that
+// consumed the field, either its method or its type. No type argument is known
+// for it there, and the value is accepted.
+static bool check_consumed_ffi_open_value(ast_t* expr, ast_t* type, void* ctx)
+{
+  ffi_arg_ctx_t* c = (ffi_arg_ctx_t*)ctx;
+
+  if((c->in == NULL) || c->in->as_written ||
+    (ast_id(type) != TK_TYPEPARAMREF))
+    return found_error(c->f, expr, CONSUMED_FIELD_UNKNOWN_BARE_LAMBDA);
+
+  return true;
+}
+
 // Checks the body of each bare lambda that `arg`, an argument of an FFI call,
-// passes to C, when `arg` or a branch of it has a concrete bare-lambda type. An
-// error is at the lambda expression itself only if the second run stops at a
-// limit. Then has_error returns the first run's error instead.
+// passes to C, when `arg` or a branch of it has a concrete bare-lambda type, or
+// gets one from the type arguments of `in`. An error is at the expression that
+// gives C the value, and not in called code, if the code that C can call isn't
+// known, or if the second run stops at a limit. At a limit,
+// both_runs_have_error returns the first run's error instead.
 static bool check_ffi_arg(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* arg)
 {
   ffi_arg_ctx_t ctx = {f, opt, in};
-  return control_visit_ffi_arg_bare_lambdas(opt, arg,
-    pick_consumed_iftype_branches, check_consumed_ffi_lambda, &ctx);
+  ffi_arg_visitor_t visitor = {(in != NULL) ? in->reify : NULL,
+    pick_consumed_iftype_branches, check_consumed_ffi_lambda,
+    check_consumed_ffi_open_value, &ctx};
+  return control_visit_ffi_arg_bare_lambdas(opt, arg, &visitor);
 }
 
 // Checks the default arguments that `arg` stands for. `arg` is an argument that

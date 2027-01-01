@@ -11421,8 +11421,9 @@ static void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
 // doesn't take one. ponyc doesn't check any of that in the builtin types and
 // methods listed below, which take one for their first type parameter.
 // Don't add one from another package that can take a bare type:
-// can_become_bare in pass/finalisers.c looks only for types in builtin, so a
-// _final could then send a message.
+// typeparam_can_be_bare in expr/control.c accepts only type parameters written
+// in builtin, so a _final could then send a message, and C could use a consumed
+// field.
 bool typeparam_takes(ast_t* typeparam, union_member_t kind)
 {
   // Each use of an alias is checked for what the alias expands to, see

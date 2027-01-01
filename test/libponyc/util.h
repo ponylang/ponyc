@@ -62,6 +62,11 @@ protected:
   // The builtin package source the tests use by default.
   static const char* default_builtin();
 
+  // The default builtin package with `methods` added to Array, and `types`
+  // after the other types. They can use @cb.
+  static std::string builtin_with_array_methods(const std::string& methods,
+    const std::string& types = "");
+
   // Add an additional module source
   void add_module(const char* path, const char* src);
 

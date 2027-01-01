@@ -15,6 +15,7 @@
 #include "../pass/refer.h"
 #include "../pass/sugar.h"
 #include "../pkg/ifdef.h"
+#include "../pkg/package.h"
 #include "../type/assemble.h"
 #include "../type/intersect.h"
 #include "../type/isect.h"
@@ -4974,9 +4975,104 @@ ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set)
   return holds ? left : right;
 }
 
+bool typeparam_can_be_bare(ast_t* type)
+{
+  pony_assert(ast_id(type) == TK_TYPEPARAMREF);
+  ast_t* source = typeparam_source((ast_t*)ast_data(type));
+
+  // A type that takes a method from a trait has its own copy of the method's
+  // type parameters. The method's data is the type that its body is written in.
+  ast_t* method = typeparam_method(source);
+  ast_t* written_in = (method != NULL) ? (ast_t*)ast_data(method) : NULL;
+  return ast_in_builtin((written_in != NULL) ? written_in : source);
+}
+
+typedef bool (*bare_type_fn_t)(ast_t* type, bool substituted, void* arg);
+
+// Calls `fn` for each part of `type` that is a bare type, or that can be one
+// for some type arguments: a type parameter that typeparam_can_be_bare accepts,
+// or an alias that can't be unfolded. `reify` has the type arguments for the
+// type parameters, or is NULL. `substituted` is whether `type` comes from a
+// type argument in `reify`. Returns false if `fn` returns false.
+static bool visit_bare_types(pass_opt_t* opt, ast_t* type, bool substituted,
+  deferred_reification_t* reify, bare_type_fn_t fn, void* arg)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* member = ast_child(type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!visit_bare_types(opt, member, substituted, reify, fn, arg))
+          return false;
+      }
+      return true;
+
+    case TK_ARROW:
+      return visit_bare_types(opt, ast_childidx(type, 1), substituted, reify,
+        fn, arg);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return fn(type, substituted, arg);
+
+      bool ok = visit_bare_types(opt, unfolded, substituted, reify, fn, arg);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if(reify == NULL)
+        return !typeparam_can_be_bare(type) || fn(type, substituted, arg);
+
+      // A type argument can mention the same type parameter, for example when a
+      // method calls another method on `this`. `reify` isn't for that one.
+      ast_t* r_type = deferred_reify_for_check(reify, type, opt);
+      bool ok = visit_bare_types(opt, r_type, true, NULL, fn, arg);
+      ast_free_unattached(r_type);
+      return ok;
+    }
+
+    default:
+      return !is_bare(type, opt) || fn(type, substituted, arg);
+  }
+}
+
+static bool stop_at_bare_type(ast_t* type, bool substituted, void* arg)
+{
+  (void)type;
+  (void)substituted;
+  (void)arg;
+  return false;
+}
+
+typedef struct ffi_value_ctx_t
+{
+  pass_opt_t* opt;
+  ast_t* expr;
+  const ffi_arg_visitor_t* visitor;
+} ffi_value_ctx_t;
+
+static bool visit_ffi_value_type(ast_t* type, bool substituted, void* arg)
+{
+  ffi_value_ctx_t* value = (ffi_value_ctx_t*)arg;
+  const ffi_arg_visitor_t* visitor = value->visitor;
+
+  if((ast_id(type) == TK_TYPEPARAMREF) || (ast_id(type) == TK_TYPEALIASREF))
+    return visitor->on_open(value->expr, type, visitor->ctx);
+
+  const char* method = bare_lambda_method(type, value->opt);
+  return (method == NULL) ||
+    visitor->on_lambda(value->expr, type, method, substituted, visitor->ctx);
+}
+
 static bool visit_loop_breaks(pass_opt_t* opt, ast_t* loop, ast_t* ast,
-  iftype_branches_fn_t pick_branches, ffi_bare_lambda_fn_t on_lambda,
-  void* ctx)
+  const ffi_arg_visitor_t* visitor)
 {
   if(ast == NULL)
     return true;
@@ -4985,28 +5081,25 @@ static bool visit_loop_breaks(pass_opt_t* opt, ast_t* loop, ast_t* ast,
   {
     case TK_BREAK:
       if(break_value_loop(ast) == loop)
-        return visit_loop_breaks(opt, loop, ast_child(ast), pick_branches,
-          on_lambda, ctx) &&
+        return visit_loop_breaks(opt, loop, ast_child(ast), visitor) &&
           control_visit_ffi_arg_bare_lambdas(opt, ast_child(ast),
-            pick_branches, on_lambda, ctx);
+            visitor);
       return true;
 
     case TK_IFTYPE_SET:
     {
       ast_t* first = NULL;
       ast_t* second = NULL;
-      pick_branches(ast, &first, &second, ctx);
-      return visit_loop_breaks(opt, loop, first, pick_branches, on_lambda,
-        ctx) &&
-        visit_loop_breaks(opt, loop, second, pick_branches, on_lambda, ctx);
+      visitor->pick_branches(ast, &first, &second, visitor->ctx);
+      return visit_loop_breaks(opt, loop, first, visitor) &&
+        visit_loop_breaks(opt, loop, second, visitor);
     }
 
     case TK_WHILE:
     case TK_REPEAT:
       // Breaks inside an inner loop's cond or body target the inner loop;
       // only its else clause can break out of `loop`.
-      return visit_loop_breaks(opt, loop, ast_childidx(ast, 2), pick_branches,
-        on_lambda, ctx);
+      return visit_loop_breaks(opt, loop, ast_childidx(ast, 2), visitor);
 
     case TK_NEW:
     case TK_BE:
@@ -5017,7 +5110,7 @@ static bool visit_loop_breaks(pass_opt_t* opt, ast_t* loop, ast_t* ast,
       for(ast_t* child = ast_child(ast); child != NULL;
         child = ast_sibling(child))
       {
-        if(!visit_loop_breaks(opt, loop, child, pick_branches, on_lambda, ctx))
+        if(!visit_loop_breaks(opt, loop, child, visitor))
           return false;
       }
       return true;
@@ -5025,8 +5118,7 @@ static bool visit_loop_breaks(pass_opt_t* opt, ast_t* loop, ast_t* ast,
 }
 
 bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
-  iftype_branches_fn_t pick_branches, ffi_bare_lambda_fn_t on_lambda,
-  void* ctx)
+  const ffi_arg_visitor_t* visitor)
 {
   if((arg == NULL) || (ast_id(arg) == TK_NONE) ||
     ast_checkflag(arg, AST_FLAG_JUMPS_AWAY))
@@ -5043,7 +5135,9 @@ bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
     ast_checkflag(inner, AST_FLAG_JUMPS_AWAY))
     return true;
 
-  if(!is_bare(type, opt))
+  // True if the visit found no part that is bare or can be.
+  if(visit_bare_types(opt, type, false, visitor->reify, stop_at_bare_type,
+    NULL))
     return true;
 
   switch(ast_id(inner))
@@ -5052,34 +5146,32 @@ bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
     {
       ast_t* first = NULL;
       ast_t* second = NULL;
-      pick_branches(inner, &first, &second, ctx);
-      return control_visit_ffi_arg_bare_lambdas(opt, first, pick_branches,
-        on_lambda, ctx) &&
-        control_visit_ffi_arg_bare_lambdas(opt, second, pick_branches,
-          on_lambda, ctx);
+      visitor->pick_branches(inner, &first, &second, visitor->ctx);
+      return control_visit_ffi_arg_bare_lambdas(opt, first, visitor) &&
+        control_visit_ffi_arg_bare_lambdas(opt, second, visitor);
     }
 
     case TK_RECOVER:
       return control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 1),
-        pick_branches, on_lambda, ctx);
+        visitor);
 
     case TK_DISPOSING_BLOCK:
       return control_visit_ffi_arg_bare_lambdas(opt, ast_child(inner),
-        pick_branches, on_lambda, ctx);
+        visitor);
 
     case TK_IF:
     case TK_IFDEF:
       return control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 1),
-        pick_branches, on_lambda, ctx) &&
+        visitor) &&
         control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 2),
-          pick_branches, on_lambda, ctx);
+          visitor);
 
     case TK_TRY:
     case TK_TRY_NO_CHECK:
       return control_visit_ffi_arg_bare_lambdas(opt, ast_child(inner),
-        pick_branches, on_lambda, ctx) &&
+        visitor) &&
         control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 1),
-          pick_branches, on_lambda, ctx);
+          visitor);
 
     case TK_MATCH:
     {
@@ -5090,43 +5182,38 @@ bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
         for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
         {
           if(!control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(c, 2),
-            pick_branches, on_lambda, ctx))
+            visitor))
             return false;
         }
       }
 
       return control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(inner, 2),
-        pick_branches, on_lambda, ctx);
+        visitor);
     }
 
     case TK_WHILE:
     {
       AST_GET_CHILDREN(inner, cond, body, else_clause);
-      return visit_loop_breaks(opt, inner, cond, pick_branches, on_lambda,
-        ctx) &&
-        visit_loop_breaks(opt, inner, body, pick_branches, on_lambda, ctx) &&
-        control_visit_ffi_arg_bare_lambdas(opt, body, pick_branches, on_lambda,
-          ctx) &&
-        control_visit_ffi_arg_bare_lambdas(opt, else_clause, pick_branches,
-          on_lambda, ctx);
+      return visit_loop_breaks(opt, inner, cond, visitor) &&
+        visit_loop_breaks(opt, inner, body, visitor) &&
+        control_visit_ffi_arg_bare_lambdas(opt, body, visitor) &&
+        control_visit_ffi_arg_bare_lambdas(opt, else_clause, visitor);
     }
 
     case TK_REPEAT:
     {
       AST_GET_CHILDREN(inner, body, cond, else_clause);
-      return visit_loop_breaks(opt, inner, body, pick_branches, on_lambda,
-        ctx) &&
-        visit_loop_breaks(opt, inner, cond, pick_branches, on_lambda, ctx) &&
-        control_visit_ffi_arg_bare_lambdas(opt, body, pick_branches, on_lambda,
-          ctx) &&
-        control_visit_ffi_arg_bare_lambdas(opt, else_clause, pick_branches,
-          on_lambda, ctx);
+      return visit_loop_breaks(opt, inner, body, visitor) &&
+        visit_loop_breaks(opt, inner, cond, visitor) &&
+        control_visit_ffi_arg_bare_lambdas(opt, body, visitor) &&
+        control_visit_ffi_arg_bare_lambdas(opt, else_clause, visitor);
     }
 
     default:
     {
-      const char* name = bare_lambda_method(type, opt);
-      return (name == NULL) || on_lambda(arg, type, name, ctx);
+      ffi_value_ctx_t value = {opt, arg, visitor};
+      return visit_bare_types(opt, type, false, visitor->reify,
+        visit_ffi_value_type, &value);
     }
   }
 }
