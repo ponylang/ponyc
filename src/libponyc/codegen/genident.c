@@ -15,7 +15,7 @@
 
 static LLVMValueRef tuple_is_box(compile_t* c, ast_t* left_type,
   reach_type_t* right_type, LLVMValueRef l_value, LLVMValueRef r_value,
-  LLVMValueRef r_desc, bool rhs_boxed, bool check_cardinality);
+  LLVMValueRef r_desc, bool check_cardinality);
 
 static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
   ast_t* right_type, LLVMValueRef l_value, LLVMValueRef r_value);
@@ -542,13 +542,14 @@ static LLVMValueRef may_be_same_struct(compile_t* c, LLVMValueRef desc,
   return result;
 }
 
-// Compares l_field with the element at r_field in a boxed tuple. That element
-// has a concrete type with the descriptor r_field_desc, so a number or a tuple
-// is stored in place.
+// Compares l_field, which isn't a tuple, with the element at r_field in a boxed
+// tuple. That element has a concrete type with the descriptor r_field_desc, so
+// a number or a tuple is stored in place.
 static LLVMValueRef tuple_element_is_box_unboxed_element(compile_t* c,
   ast_t* l_field_type, LLVMValueRef l_field, LLVMValueRef r_field,
   LLVMValueRef r_field_desc, element_kind_t kind)
 {
+  pony_assert(kind != ELEMENT_TUPLE);
   reach_type_t* l_reach = reach_type(c->reach, l_field_type, c->opt);
   int abstract_kinds = (kind == ELEMENT_ABSTRACT) ?
     subtype_kind(l_reach) : SUBTYPE_KIND_NONE;
@@ -590,11 +591,8 @@ static LLVMValueRef tuple_element_is_box_unboxed_element(compile_t* c,
   LLVMMoveBasicBlockAfter(tuple_block, from[0]);
   LLVMPositionBuilderAtEnd(c->builder, tuple_block);
 
-  if(kind == ELEMENT_TUPLE)
+  if((abstract_kinds & SUBTYPE_KIND_TUPLE) != 0)
   {
-    results[1] = tuple_is_box(c, l_field_type, NULL, l_field, r_field,
-      r_field_desc, false, true);
-  } else if((abstract_kinds & SUBTYPE_KIND_TUPLE) != 0) {
     results[1] = abstract_is_raw_tuple(c, l_reach, l_field, r_field,
       r_field_desc);
   }
@@ -605,7 +603,7 @@ static LLVMValueRef tuple_element_is_box_unboxed_element(compile_t* c,
   LLVMMoveBasicBlockAfter(nonbox_block, from[1]);
   LLVMPositionBuilderAtEnd(c->builder, nonbox_block);
 
-  if((kind != ELEMENT_NUMBER) && (kind != ELEMENT_TUPLE))
+  if(kind != ELEMENT_NUMBER)
   {
     // A struct can be at the same address as another one that it's embedded in,
     // and a Pointer can hold any address. A struct's descriptor has the type id
@@ -678,8 +676,6 @@ static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
 
   LLVMValueRef r_field_desc = gendesc_fielddesc(c, r_field_info);
   LLVMBasicBlockRef entry_block = LLVMGetInsertBlock(c->builder);
-  LLVMBasicBlockRef null_block = codegen_block(c, "is_tuple_null_desc");
-  LLVMBasicBlockRef nonnull_block = codegen_block(c, "is_tuple_nonnull_desc");
   LLVMBasicBlockRef continue_block = codegen_block(c, "is_tuple_merge_desc");
 
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
@@ -699,23 +695,37 @@ static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
     LLVMPositionBuilderAtEnd(c->builder, not_bare_block);
   }
 
+  LLVMValueRef field_test;
+
+  if(kind == ELEMENT_TUPLE)
+  {
+    // tuple_is_box compares the element counts. The count is 0 for a non-tuple.
+    tuple_element_t elem = gentagged_tuple_element(c, r_field_ptr,
+      r_field_desc, false);
+    field_test = tuple_is_box(c, l_field_type, NULL, l_field, elem.fields,
+      elem.desc, true);
+    LLVMBuildBr(c->builder, continue_block);
+    LLVMBasicBlockRef tuple_block = LLVMGetInsertBlock(c->builder);
+    LLVMAddIncoming(phi, &field_test, &tuple_block, 1);
+
+    LLVMMoveBasicBlockAfter(continue_block, tuple_block);
+    LLVMPositionBuilderAtEnd(c->builder, continue_block);
+    return phi;
+  }
+
+  LLVMBasicBlockRef null_block = codegen_block(c, "is_tuple_null_desc");
+  LLVMBasicBlockRef nonnull_block = codegen_block(c, "is_tuple_nonnull_desc");
   LLVMValueRef test = LLVMBuildIsNull(c->builder, r_field_desc, "");
   LLVMBuildCondBr(c->builder, test, null_block, nonnull_block);
 
   LLVMPositionBuilderAtEnd(c->builder, null_block);
   LLVMValueRef r_field = LLVMBuildLoad2(c->builder, c->ptr, r_field_ptr,
     "");
-  LLVMValueRef field_test;
 
   switch(kind)
   {
     case ELEMENT_NUMBER:
       field_test = raw_is_box(c, l_field_type, l_field, r_field);
-      break;
-
-    case ELEMENT_TUPLE:
-      field_test = tuple_is_box(c, l_field_type, NULL, l_field, r_field, NULL,
-        true, true);
       break;
 
     case ELEMENT_STRUCT:
@@ -746,9 +756,12 @@ static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
   return phi;
 }
 
+// Compares the tuple l_value with r_value. If r_desc is NULL, r_value is an
+// object or a tagged pointer. Otherwise r_desc is the descriptor of a tuple or
+// of another type, and r_value points to the elements if it's a tuple.
 static LLVMValueRef tuple_is_box(compile_t* c, ast_t* left_type,
   reach_type_t* right_type, LLVMValueRef l_value, LLVMValueRef r_value,
-  LLVMValueRef r_desc, bool rhs_boxed, bool check_cardinality)
+  LLVMValueRef r_desc, bool check_cardinality)
 {
   pony_assert(LLVMGetTypeKind(LLVMTypeOf(l_value)) == LLVMStructTypeKind);
   pony_assert(LLVMGetTypeKind(LLVMTypeOf(r_value)) == LLVMPointerTypeKind);
@@ -803,10 +816,10 @@ static LLVMValueRef tuple_is_box(compile_t* c, ast_t* left_type,
 
   LLVMPositionBuilderAtEnd(c->builder, this_block);
 
-  if(r_desc == NULL)
-  {
-    pony_assert(rhs_boxed);
+  bool rhs_boxed = (r_desc == NULL);
 
+  if(rhs_boxed)
+  {
     if(gentagged_has_any_taggable(c))
     {
       // A tagged pointer is never a tuple.
@@ -1214,7 +1227,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
         // address: the value is never a tuple and has no descriptor to read.
         if((r_right == NULL) || (r_right->bare_method == NULL))
           return tuple_is_box(c, left_type, r_right, l_value, r_value, NULL,
-            true, true);
+            true);
       }
 
       // It can't have the same identity.
@@ -1371,7 +1384,7 @@ void gen_is_tuple_fun(compile_t* c, reach_type_t* t)
   // The callers of __is have already checked the cardinality. Don't recheck it
   // in tuple_is_box().
   LLVMValueRef same_identity = tuple_is_box(c, t->ast_cap, NULL, l_value,
-    r_fields, r_desc, false, false);
+    r_fields, r_desc, false);
   genfun_build_ret(c, same_identity);
 
   codegen_finishfun(c);

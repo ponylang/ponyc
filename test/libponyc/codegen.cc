@@ -2448,7 +2448,8 @@ TEST_F(CodegenTest, UnionTupleDestructureNestedScopeOuterLocalsLifetime)
 
 TEST_F(CodegenTest, DynamicTupleMatchCaptureLifetimeStartInBothBranches)
 {
-  // Dynamic tuple matching emits boxed and inline paths per element.
+  // Dynamic tuple matching emits a boxed and an inline path for each element
+  // that isn't a tuple. An inner tuple has one path for both.
   const char* src =
     "actor Main\n"
     "  fun flat(v: ((U32, U32) | (I32, I32) | None)): U32 =>\n"
@@ -2509,14 +2510,14 @@ TEST_F(CodegenTest, DynamicTupleMatchCaptureLifetimeStartInBothBranches)
   ASSERT_NE(nc, nullptr);
 
   auto na_audit = audit_alloca_lifetime(*nested_fn, na);
-  EXPECT_EQ(na_audit.start_count, 4u);
+  EXPECT_EQ(na_audit.start_count, 2u);
   EXPECT_EQ(na_audit.end_count, 1u);
   EXPECT_FALSE(na_audit.access_while_dead);
   EXPECT_FALSE(na_audit.start_while_alive);
   EXPECT_FALSE(na_audit.end_while_dead);
 
   auto nb_audit = audit_alloca_lifetime(*nested_fn, nb);
-  EXPECT_EQ(nb_audit.start_count, 4u);
+  EXPECT_EQ(nb_audit.start_count, 2u);
   EXPECT_EQ(nb_audit.end_count, 1u);
   EXPECT_FALSE(nb_audit.access_while_dead);
   EXPECT_FALSE(nb_audit.start_while_alive);
@@ -6250,13 +6251,13 @@ TEST_F(CodegenTest, MatchTuplePartialPrefixMatchNeverLifetimesAndOmitsBody)
   EXPECT_EQ(find_entry_alloca(*nested_fn, "s"), nullptr);
   auto nested_a_audit = audit_alloca_lifetime(*nested_fn, nested_a);
   EXPECT_EQ(nested_a_audit.start_count, 2u);
-  EXPECT_EQ(nested_a_audit.end_count, 2u);
+  EXPECT_EQ(nested_a_audit.end_count, 1u);
   EXPECT_FALSE(nested_a_audit.access_while_dead);
   EXPECT_FALSE(nested_a_audit.start_while_alive);
   EXPECT_FALSE(nested_a_audit.end_while_dead);
   auto nested_b_audit = audit_alloca_lifetime(*nested_fn, nested_b);
-  EXPECT_EQ(nested_b_audit.start_count, 4u);
-  EXPECT_EQ(nested_b_audit.end_count, 2u);
+  EXPECT_EQ(nested_b_audit.start_count, 2u);
+  EXPECT_EQ(nested_b_audit.end_count, 1u);
   EXPECT_FALSE(nested_b_audit.access_while_dead);
   EXPECT_FALSE(nested_b_audit.start_while_alive);
   EXPECT_FALSE(nested_b_audit.end_while_dead);
@@ -12827,5 +12828,91 @@ TEST_F(CodegenTest, FieldsOfAClassWithAUnionOfOneClassAsTypeArgument)
       "    h.g.n\n"
       "    h.later()()\n";
     TEST_COMPILE(src.c_str());
+  }
+}
+
+// The code to compare or match a tuple also handles the tuples in it, and each
+// of those can be stored in place or as an object. One more level of nesting
+// adds the code for one more tuple. It doesn't double the code.
+TEST_F(CodegenTest, TupleCodeGrowsLinearlyWithNesting)
+{
+  // $T is a nested tuple type and $P a pattern for it. $U and $N have a union
+  // at each level, $U with None and $N with NoSup. `name` is a part of the name
+  // of the function to measure.
+  struct
+  {
+    const char* name;
+    const char* body;
+  } const cases[] = {
+    // Every reachable tuple type has an `__is` function.
+    {"___is_", "  fun f(x: ($T | None)): Bool => x is None\n"},
+    {"_f_",
+      "  fun f(x: Any val): Bool =>\n"
+      "    match x | $P => true else false end\n"},
+    // The (Any val, U8) can match $T element by element.
+    {"_f_",
+      "  fun f(x: Any val): Bool =>\n"
+      "    match x | let a: ($T | None) => a is None else f((x, U8(1))) end\n"},
+    {"_f_",
+      "  fun f(x: Any val): Bool =>\n"
+      "    match x | let a: $U => a is None else false end\n"},
+    // A value with a NoSup in its type isn't an Any, but it can match one.
+    {"_f_",
+      "  fun f(x: $N): Any val =>\n"
+      "    match x | let a: Any val => a else None end\n"}
+  };
+  size_t const depths[2] = {4, 8};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    size_t largest[2] = {0, 0};
+
+    for(size_t d = 0; d < 2; d++)
+    {
+      std::string value = "U8(1)";
+      std::map<std::string, std::string> parts =
+        {{"$T", "U8"}, {"$P", "let a: U8"}, {"$U", "U8"}, {"$N", "U8"}};
+
+      for(size_t i = 0; i < depths[d]; i++)
+      {
+        value = "(" + value + ", U8(1))";
+        parts["$T"] = "(" + parts["$T"] + ", U8)";
+        parts["$P"] = "(" + parts["$P"] + ", _)";
+        parts["$U"] = "((" + parts["$U"] + ", U8) | None)";
+        parts["$N"] = "((" + parts["$N"] + ", U8) | NoSup)";
+      }
+
+      std::string body = c.body;
+
+      for(auto& part : parts)
+      {
+        size_t at = body.find(part.first);
+
+        if(at != std::string::npos)
+          body.replace(at, part.first.size(), part.second);
+      }
+
+      std::string src =
+        "class \\nosupertype\\ val NoSup\n"
+        "  new val create() => None\n"
+        "primitive P\n" + body +
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f(" + value + ")\n";
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+
+      for(llvm::Function& f : *llvm::unwrap(compile->module))
+      {
+        if(f.getName().contains(c.name))
+          largest[d] = std::max(largest[d], (size_t)f.getInstructionCount());
+      }
+    }
+
+    EXPECT_GT(largest[0], (size_t)0);
+    EXPECT_GT(largest[1], largest[0]);
+    EXPECT_LT(largest[1], 3 * largest[0]);
   }
 }

@@ -1054,3 +1054,73 @@ primitive IB29Run
     if (digestof aliased) == (digestof plain) then
       out.exit(case_label, 1)
     end
+
+class val _IB30C
+  new val create() => None
+
+primitive IB30Run
+  """
+  A tuple in a boxed tuple is stored in place if its type is known there, and as
+  an object if it isn't. Both forms have to compare by their elements.
+  """
+  fun apply(out: _SyncOut) =>
+    let case_label = "identity-nested-tuple-in-boxed-tuple"
+    let a = _IB30C
+    let b = _IB30C
+    let in_place: Any val = (((U8(1), a), U64(2)), U8(3))
+    let inner_object: Any val = (_any((_any((U8(1), a)), U64(2))), U8(3))
+    let middle_object: Any val = (_any(((U8(1), a), U64(2))), U8(3))
+    let leaf_object: Any val = ((_any((U8(1), a)), U64(2)), U8(3))
+    let same = [as Any val: in_place; inner_object; middle_object; leaf_object]
+
+    let other = [as Any val:
+      (((U8(9), a), U64(2)), U8(3))
+      (((U8(1), b), U64(2)), U8(3))
+      (((U8(1), a), U64(9)), U8(3))
+      (((U8(1), a), U64(2)), U8(9))
+      (((U16(1), a), U64(2)), U8(3))
+      ((_any((U8(1), b)), U64(2)), U8(3))
+      (_any((_any((U8(9), a)), U64(2))), U8(3))
+      // An inner tuple of another size.
+      (((U8(1), a, a), U64(2)), U8(3))
+      ((_any((U8(1), a, a)), U64(2)), U8(3))
+      (((U8(1), a), U64(2), a), U8(3))
+      // Something else in the place of an inner tuple.
+      ((U8(1), U64(2)), U8(3))
+      ((_any(U8(1)), U64(2)), U8(3))
+      ((a, U64(2)), U8(3))
+      ((_any(a), U64(2)), U8(3))
+      (_any(U64(2)), U8(3))
+      (None, U8(3))
+    ]
+
+    for (i, x) in same.pairs() do
+      for (j, y) in same.pairs() do
+        if x isnt y then
+          out.push(case_label, "same " + i.string() + " " + j.string())
+        end
+      end
+
+      if not _known(a, x) then
+        out.push(case_label, "known same " + i.string())
+      end
+
+      for (j, y) in other.pairs() do
+        if (x is y) or (y is x) then
+          out.push(case_label, "other " + i.string() + " " + j.string())
+        end
+      end
+    end
+
+    for (j, y) in other.pairs() do
+      if _known(a, y) then
+        out.push(case_label, "known other " + j.string())
+      end
+    end
+
+    out.exit(case_label, 1)
+
+  fun _any(x: Any val): Any val => x
+
+  fun _known(a: _IB30C, x: Any val): Bool =>
+    (((U8(1), a), U64(2)), U8(3)) is x

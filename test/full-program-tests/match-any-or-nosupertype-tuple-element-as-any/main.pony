@@ -10,11 +10,17 @@ type AnyOrS is (Any val | S)
 type AnyBoxOrS is (Any box | S | NoSup)
 type Pairs is ((Any val, Bool) | (AnyOrS, String))
 
+type Byte is (U8 | NoSup)
+type FirstElement is ((Byte, U8) | U16 | (U32, U32))
+type AnyPair is ((Any val, Any val) | None)
+
 primitive Show
   fun apply(x: Any box): String =>
     match x
     | let u: U64 box => u.string()
     | let u: U8 box => u.string()
+    | let u: U16 box => u.string()
+    | let u: U32 box => u.string()
     | let b: Bool box => b.string()
     | let s: String box => s.string()
     | (let a: Any box, let b: Any box) => "(" + Show(a) + "," + Show(b) + ")"
@@ -49,6 +55,21 @@ primitive Match
       "else"
     end
 
+  // The first element of `x` can be stored in place or as an object. It has to
+  // become an Any in both cases, and also when it's a (Byte, U8), whose type
+  // isn't an Any.
+  fun in_place(x: ((FirstElement, Byte) | None)): String =>
+    match x
+    | let pair: AnyPair =>
+      match pair
+      | (let a: Any val, _) => "first " + Show(a)
+      else
+        "none"
+      end
+    else
+      "else"
+    end
+
 actor Main
   new create(env: Env) =>
     let number: S = (7, true)
@@ -68,3 +89,12 @@ actor Main
     env.out.print(Match.any_val((text, 2)))
     let other: AnyBoxOrS = NoSup("o")
     env.out.print(Match.any_box((other, 2)))
+
+    let in_place: (U16, Byte) = (7, U8(1))
+    env.out.print(Match.in_place(in_place))
+    let tuple_in_place: ((U32, U32), Byte) = ((8, 9), U8(1))
+    env.out.print(Match.in_place(tuple_in_place))
+    let as_object: (FirstElement, Byte) = (U16(7), U8(1))
+    env.out.print(Match.in_place(as_object))
+    let nosup_tuple: ((Byte, U8), Byte) = ((U8(5), 6), U8(1))
+    env.out.print(Match.in_place(nosup_tuple))

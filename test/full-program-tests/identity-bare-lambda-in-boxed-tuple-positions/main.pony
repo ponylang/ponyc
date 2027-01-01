@@ -25,6 +25,11 @@ type _Deep is
   | (((Pointer[None], U8), U8), U8)
   | None )
 
+type _TupleOrBare is
+  ( ((U8, U8), U8)
+  | (@{(): I32}, U8)
+  | None )
+
 actor Main
   new create(env: Env) =>
     let f: @{(): I32} = @{(): I32 => 1}
@@ -69,5 +74,11 @@ actor Main
     let df': _Deep = (((f, U8(1)), U8(1)), U8(1))
     let dp: _Deep = (((p, U8(1)), U8(1)), U8(1))
     if (df is df') and (df isnt dp) and (dp isnt df) then code = code or 16 end
+
+    // A tuple in the place of the bare element.
+    let tt: _TupleOrBare = ((U8(1), U8(2)), U8(3))
+    let tt': _TupleOrBare = ((U8(1), U8(2)), U8(3))
+    let tb: _TupleOrBare = (f, U8(3))
+    if (tt is tt') and (tt isnt tb) and (tb isnt tt) then code = code or 32 end
 
     @pony_exitcode(code)
