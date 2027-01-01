@@ -68,9 +68,9 @@ bool verify_disposing_block(ast_t* ast)
   return true;
 }
 
-static bool matches_type_alone(ast_t* pattern, void* arg)
+static bool eq_never_sends(ast_t* pattern, void* arg)
 {
-  return case_expr_matches_type_alone((pass_opt_t*)arg, pattern);
+  return case_expr_takes_only_type((pass_opt_t*)arg, pattern);
 }
 
 void verify_case(pass_opt_t* opt, ast_t* ast)
@@ -78,7 +78,7 @@ void verify_case(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_CASE);
   ast_inheritflags(ast);
 
-  // The eq method of a value that matches on its type alone doesn't send.
-  if(!visit_value_patterns(ast_child(ast), matches_type_alone, opt))
+  // The eq of Bool doesn't send, and neither does one that compares identity.
+  if(!visit_value_patterns(ast_child(ast), eq_never_sends, opt))
     ast_setmightsend(ast);
 }

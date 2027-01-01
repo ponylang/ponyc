@@ -4104,6 +4104,122 @@ TEST_F(SugarExprTest, MatchExhaustivePrimitiveWhoseEqDependsOnATypeArgument)
 }
 
 
+TEST_F(SugarExprTest, MatchExhaustivePrimitiveWhoseEqDependsOnThis)
+{
+  // What eq takes depends on the capability that the pattern has, on the
+  // viewpoint that it's seen through, and on all the members of a union.
+  struct
+  {
+    const char* typeparams;
+    const char* param;
+    const char* value; // The type argument of the value.
+    const char* pattern;
+    bool exhaustive;
+  } cases[] = {
+    {"", "k: K[D box] val", "D box", "k", false},
+    {"", "k: K[D box] box", "D box", "k", true},
+    {"", "k: K[D val] val", "D val", "k", true},
+    // For a union, `this` is a box.
+    {"", "k: (K[D ref] ref | K[D ref] val)", "D ref", "k", false},
+    {"", "k: (K[D ref] val | K[D ref] ref)", "D ref", "k", false},
+    {"", "k: (K[D box] ref | K[D box] val)", "D box", "k", true},
+    {"", "k: (K[D box] val | K[D box] ref)", "D box", "k", true},
+    {"", "k: Both[D ref]", "D ref", "k", false},
+    {"", "k: Both[D val]", "D val", "k", true},
+    // A field also depends on the capability of the object that holds it.
+    {"", "h: Holder[D box] val", "D box", "h.k", false},
+    {"", "h: Holder[D box] ref", "D box", "h.k", true},
+    {"", "h: Holder[D val] val", "D val", "h.k", true},
+    {"[H: Holder[D box] #read]", "h: H", "D box", "h.k", false},
+    {"[H: Holder[D val] #read]", "h: H", "D val", "h.k", true},
+    {"[A: D val]", "h: Holder[A] box", "A", "h.k", true},
+    {"[A: D #read]", "h: Holder[A] box", "A", "h.k", false}};
+
+  // The operand and the pattern can be in a tuple.
+  struct
+  {
+    const char* type_before;
+    const char* pattern_before;
+    const char* type_after;
+    const char* pattern_after;
+  } tuples[] = {
+    {"", "", "", ""},
+    {"(U8, ", "(_, ", ")", ")"},
+    {"((", "((", ", U8), U8)", ", _), _)"}};
+
+  for(auto& c : cases)
+  for(auto& t : tuples)
+  for(bool with_this : {true, false})
+  {
+    std::string src =
+      "class D\n"
+      "primitive K[A]\n"
+      "  fun eq(that: (K[" + std::string(with_this ? "this->A" : "A") +
+      "] box | String)): Bool =>\n"
+      "    this is that\n"
+      "type Both[A] is (K[A] ref | K[A] val)\n"
+      "class Holder[A]\n"
+      "  let k: K[A] box = K[A]\n"
+      "primitive Test\n"
+      "  fun f" + c.typeparams + "(" + c.param + ", x: " + t.type_before +
+      "(K[" + c.value + "] val | String)" + t.type_after + ") =>\n"
+      "    match \\exhaustive\\ x\n"
+      "    | " + t.pattern_before + c.pattern + t.pattern_after + " => None\n"
+      "    | " + t.pattern_before + "let s: String" + t.pattern_after +
+      " => None\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.exhaustive || !with_this)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      TEST_ERRORS_1(src.c_str(),
+        "match marked \\exhaustive\\ is not exhaustive");
+    }
+  }
+}
+
+
+// A `this` in a `fun box` can be a val, so its field can be seen as a val.
+TEST_F(SugarExprTest, MatchExhaustivePrimitiveFieldSeenThroughThis)
+{
+  const char* src =
+    "class D\n"
+    "primitive K[A]\n"
+    "  fun eq(that: K[this->A] box): Bool => this is that\n"
+    "class Holder\n"
+    "  let k: K[D box] box = K[D box]\n"
+    "  let v: K[D val] box = K[D val]\n"
+    "  fun good(x: K[D val] val) =>\n"
+    "    match \\exhaustive\\ x | v => None end\n"
+    "  fun bad(x: K[D box] val) =>\n"
+    "    match \\exhaustive\\ x | k => None end\n";
+
+  TEST_ERRORS_1(src, "match marked \\exhaustive\\ is not exhaustive");
+  DO(check_error_at(0, 10, 5));
+}
+
+
+// When the guard of the specialization holds, K[U8] and K[A] are the same type.
+TEST_F(SugarExprTest, MatchExhaustivePrimitiveWhoseSpecializationNamesAType)
+{
+  const char* src =
+    "primitive K[A]\n"
+    "  fun eq(that: K[U8] box): Bool iftype A <: U8 => this is that\n"
+    "  fun eq(that: K[A] box): Bool => this is that\n"
+    "primitive Test\n"
+    "  fun f[A](x: K[A]) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | K[A] => None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(SugarExprTest, MatchExhaustivePrimitiveWithAnotherCapability)
 {
   // A K tag isn't a T box, but the value that the match passes to eq is.

@@ -1607,3 +1607,64 @@ primitive MP38Run
     let c: MP38C ref = MP38C
     out.push(name, "whole: " + MP38P.whole(((n, c, n, n, n, n, n, c), 5)))
     out.push(name, "whole: " + MP38P.whole(((c, c, n, n, n, n, n, n), 5)))
+
+primitive MP39K[A]
+  fun eq(that: MP39K[this->A] box): Bool => this is that
+
+primitive MP39S[A]
+  fun eq(that: MP39S[U8] box): Bool iftype A <: U8 => this is that
+  fun eq(that: MP39S[A] box): Bool => this is that
+
+class MP39Holder[A]
+  let k: MP39K[A] box = MP39K[A]
+
+  fun field(x: (MP39K[A] box | None)): String =>
+    match x
+    | k => "field"
+    else
+      "else"
+    end
+
+primitive MP39P
+  fun in_union(
+    k: (MP39K[String box] val | MP39K[String box] ref),
+    x: (MP39K[String box] val | String)): String
+  =>
+    match \exhaustive\ x
+    | k => "union"
+    | let s: String => s
+    end
+
+  fun in_holder[H: MP39Holder[String] #read](
+    h: H,
+    x: (MP39K[String] val | String)): String
+  =>
+    match \exhaustive\ x
+    | h.k => "holder"
+    | let s: String => s
+    end
+
+  fun specialized[A](x: (MP39S[A] | String)): String =>
+    match \exhaustive\ x
+    | MP39S[A] => "specialized"
+    | let s: String => s
+    end
+
+primitive MP39Run
+  fun apply(out: _SyncOut) =>
+    let name = "match-primitive-whose-eq-depends-on-this"
+    let k = MP39K[String box]
+    out.push(name, MP39P.in_union(k, k))
+    out.push(name, MP39P.in_union(k, "string"))
+    let h: MP39Holder[String] val = recover MP39Holder[String] end
+    out.push(name, MP39P.in_holder[MP39Holder[String] val](h, MP39K[String]))
+    out.push(name, MP39P.in_holder[MP39Holder[String] ref](MP39Holder[String],
+      MP39K[String]))
+    out.push(name, MP39P.in_holder[MP39Holder[String] val](h, "string"))
+    out.push(name, MP39P.specialized[U8](MP39S[U8]))
+    out.push(name, MP39P.specialized[U16](MP39S[U16]))
+    out.push(name, MP39P.specialized[U8]("string"))
+    // The field of a val takes only an MP39K[String val].
+    let b: MP39Holder[String box] val = recover MP39Holder[String box] end
+    out.push(name, b.field(k))
+    out.push(name, MP39Holder[String box].field(k))
