@@ -27,6 +27,8 @@
 //   parts of a type, `A cap` and `Id[A] cap` are different types.
 // - facts_of in written_type.c. If it misses a part, the compiler accepts a
 //   capability that can't be there.
+// - add_top_parts in this file. If it misses a part, or a capability that one
+//   gets, the compiler takes two different types for the same type.
 // - in_enclosing_arrow_or_alias in flatten.c. If it misses a part, the flatten
 //   pass reduces a viewpoint before a capability set applies under it.
 // - fold_aliases in pass.c, which relies on a single capability replacing a
@@ -81,8 +83,8 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       return;
 
     case TK_TYPEALIASREF:
-      // An alias reference never holds recorded changes: it is unfolded
-      // before any change is made to it. Its capability is where it starts.
+      // An alias reference never holds recorded changes. Its capability is
+      // where it starts.
       type_replace_cap_eph(type, tcap, teph);
       return;
 
@@ -429,7 +431,7 @@ static bool has_recursive_ref(ast_t* type)
 //
 // Also NULL if it uses a type argument that has a recursive alias in it.
 // Putting a capability, `!` or `^` on such an alias, or comparing it with the
-// other members of a union, unfolds it. That can be the alias that is being
+// other members of a union, can unfold it. That can be the alias that is being
 // unfolded now, and then this would never stop.
 static ast_t* unfold_once(ast_t* ref)
 {
@@ -1442,7 +1444,8 @@ static bool is_recursive_ref(ast_t* type)
 }
 
 // Apply a `^` or `!` written without a capability to a reference that an unfold
-// stops at. Returns false if the reference can't be written with it.
+// stops at. Returns false if the reference has a capability or a modifier
+// already.
 static bool modify_ref(ast_t* typealiasref, token_id modifier)
 {
   if(modifier == TK_NONE)
@@ -1455,6 +1458,554 @@ static bool modify_ref(ast_t* typealiasref, token_id modifier)
 
   type_set_eph(typealiasref, modifier);
   return true;
+}
+
+// What is left of an `iso` or a `trn` after some `!` and `^`. A `!` makes an
+// ephemeral one plain, and a plain one a `tag` or a `box`. A `^` makes a plain
+// one ephemeral.
+typedef enum unique_state_t
+{
+  UNIQUE_GONE,
+  UNIQUE_PLAIN,
+  UNIQUE_EPHEMERAL
+} unique_state_t;
+
+// A chain of `!` and `^`: what it makes of an `iso^` or a `trn^`, and of an
+// `iso` or a `trn`. Two chains give the same type for every alias if both
+// fields agree.
+typedef struct modifiers_t
+{
+  unique_state_t of_ephemeral;
+  unique_state_t of_plain;
+} modifiers_t;
+
+static modifiers_t modifiers_of(token_id modifier)
+{
+  switch(modifier)
+  {
+    case TK_ALIASED:
+      return (modifiers_t){UNIQUE_PLAIN, UNIQUE_GONE};
+
+    case TK_EPHEMERAL:
+      return (modifiers_t){UNIQUE_EPHEMERAL, UNIQUE_EPHEMERAL};
+
+    default:
+      return (modifiers_t){UNIQUE_EPHEMERAL, UNIQUE_PLAIN};
+  }
+}
+
+static unique_state_t modify_unique(unique_state_t state, modifiers_t with)
+{
+  switch(state)
+  {
+    case UNIQUE_EPHEMERAL: return with.of_ephemeral;
+    case UNIQUE_PLAIN: return with.of_plain;
+    default: return UNIQUE_GONE;
+  }
+}
+
+// `first`, and then `second`.
+static modifiers_t modifiers_then(modifiers_t first, modifiers_t second)
+{
+  return (modifiers_t){modify_unique(first.of_ephemeral, second),
+    modify_unique(first.of_plain, second)};
+}
+
+// What an `iso` or a `trn` with `eph` is.
+static unique_state_t unique_of(token_id eph)
+{
+  return modify_unique(UNIQUE_PLAIN, modifiers_of(eph));
+}
+
+// What typealias_top_parts finds.
+enum
+{
+  // A part that can be an `iso` or a `trn`, and one that can be an `iso^` or a
+  // `trn^`.
+  TOP_PLAIN = 1 << 0,
+  TOP_EPHEMERAL = 1 << 1,
+
+  // The alias has to be opened to get a capability: it has an intersection, or
+  // it's only a tuple or a bare type.
+  TOP_NEEDS_OPEN = 1 << 2,
+
+  // The alias is only tuples with the same number of elements in a union. With
+  // a capability, they can become one tuple.
+  TOP_TUPLES = 1 << 3,
+
+  // The search couldn't look at each part, so only opening the alias gives the
+  // right type.
+  TOP_UNKNOWN = 1 << 4
+};
+
+// The most parts that one search looks at. Aliases that use the one below them
+// twice double the number with each level.
+#define TOP_PARTS_MAX (1 << 16)
+
+// A reference whose definition is being searched. Its type arguments replace
+// the type parameters in that definition.
+typedef struct alias_args_t
+{
+  ast_t* ref;
+  const struct alias_args_t* outer;
+} alias_args_t;
+
+typedef struct top_parts_t
+{
+  unsigned parts;
+  size_t steps;
+
+  // Outside of other tuples: how many tuples there are, and the number of
+  // elements of each one.
+  size_t tuples;
+  size_t tuple_size;
+
+  // Whether there is a bare type outside of tuples.
+  bool bare;
+
+  // Whether there is any other type outside of tuples, or a tuple with another
+  // number of elements.
+  bool other;
+
+  // Set for the right side of a viewpoint. Its capabilities come from the whole
+  // viewpoint.
+  bool shape_only;
+
+  // For each alias without a type parameter in its type arguments, a bit for
+  // each case of place and modifiers that it was searched in. A repeated one
+  // adds nothing.
+  alias_memo_t* searched;
+  pass_opt_t* opt;
+} top_parts_t;
+
+// Puts `modifier` after `*cap` and `*eph`, a single capability, and gives the
+// form that the result has in a type: an `iso!` is a `tag`.
+static void modify_cap(token_id* cap, token_id* eph, token_id modifier)
+{
+  if((*cap == TK_ISO) || (*cap == TK_TRN))
+  {
+    unique_state_t state = modify_unique(unique_of(*eph),
+      modifiers_of(modifier));
+
+    if(state == UNIQUE_GONE)
+      *cap = (*cap == TK_ISO) ? TK_TAG : TK_BOX;
+
+    *eph = (state == UNIQUE_EPHEMERAL) ? TK_EPHEMERAL : TK_NONE;
+  } else {
+    *eph = TK_NONE;
+  }
+}
+
+static void add_unique(top_parts_t* top, token_id cap, token_id eph,
+  modifiers_t with)
+{
+  if((cap != TK_ISO) && (cap != TK_TRN))
+    return;
+
+  unique_state_t state = modify_unique(unique_of(eph), with);
+
+  if(state == UNIQUE_EPHEMERAL)
+    top->parts |= TOP_EPHEMERAL;
+  else if(state == UNIQUE_PLAIN)
+    top->parts |= TOP_PLAIN;
+}
+
+static void add_cap(top_parts_t* top, token_id cap, token_id eph,
+  modifiers_t with)
+{
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = cap_members(cap, eph, members);
+
+  for(int i = 0; i < count; i++)
+    add_unique(top, members[i].cap, members[i].eph, with);
+}
+
+// Replaces each type parameter of an alias in `*astp`, a viewpoint, by its type
+// argument, except inside the type arguments of other types, which make no
+// difference for the capabilities, and opens the aliases in it. Opening one of
+// those can't need the parts of the alias that is being searched. That alias
+// would refer to itself outside of type arguments, and that isn't valid. Returns
+// false if there is no type argument, or if an alias can't be opened.
+static bool put_alias_args(ast_t** astp, const alias_args_t* args,
+  pass_opt_t* opt)
+{
+  ast_t* type = *astp;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* opened = typealias_unfold(type);
+
+    if(opened == NULL)
+      return false;
+
+    if(!put_alias_args(&opened, args, opt))
+    {
+      ast_free_unattached(opened);
+      return false;
+    }
+
+    ast_replace(astp, opened);
+    return true;
+  }
+
+  if(ast_id(type) == TK_NOMINAL)
+    return true;
+
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    is_alias_typeparam((ast_t*)ast_data(type)))
+  {
+    if(args == NULL)
+      return false;
+
+    ast_t* arg = ast_dup(ast_childidx(ast_childidx(args->ref, 1),
+      ast_index((ast_t*)ast_data(type))));
+
+    if(!put_alias_args(&arg, args->outer, opt))
+    {
+      ast_free_unattached(arg);
+      return false;
+    }
+
+    ast_t* result = reify_typeparamref_typearg(type, arg, opt);
+
+    if(result != arg)
+      ast_free_unattached(arg);
+
+    ast_replace(astp, result);
+    return true;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(!put_alias_args(&c, args, opt))
+      return false;
+  }
+
+  return true;
+}
+
+// Adds the capabilities that a value of `type` can have, a viewpoint or a type
+// parameter that isn't from an alias.
+static void add_possible_caps(top_parts_t* top, ast_t* type, modifiers_t with)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, top->opt))
+  {
+    top->parts |= TOP_UNKNOWN;
+    return;
+  }
+
+  for(int i = 0; i < count; i++)
+    add_unique(top, caps[i], ephs[i], with);
+}
+
+// Sets `own` to the chain of `!` and `^` on `type`, a reference to a type
+// parameter of an alias. If `type` has a capability that replaces the one of
+// the type argument, sets `cap` instead. Returns false if it has other changes.
+static bool typeparam_changes(ast_t* type, modifiers_t* own, cap_member_t* cap)
+{
+  *own = modifiers_of(TK_NONE);
+  *cap = (cap_member_t){TK_NONE, TK_NONE};
+
+  if(type_starts_with_pending_capset(type) || cap_series_has_view(type))
+    return false;
+
+  if(cap_series_empty(type))
+  {
+    *own = modifiers_of(type_eph(type));
+    return true;
+  }
+
+  if(!cap_series_eph_only(type))
+    return cap_series_last_conversion_resolved(type, &cap->cap, &cap->eph);
+
+  token_id modifiers[CAP_MODIFIERS_MAX];
+  int count = cap_series_modifiers(type, modifiers);
+
+  for(int i = 0; i < count; i++)
+    *own = modifiers_then(*own, modifiers_of(modifiers[i]));
+
+  return count >= 0;
+}
+
+// Whether the reference `type` was searched in the same place with the same
+// modifiers before. Records it if not.
+static bool was_searched(top_parts_t* top, ast_t* type, modifiers_t with,
+  bool in_tuple)
+{
+  if(type_has_typeparamref(type))
+    return false;
+
+  // The modifiers make no difference for the shape.
+  unsigned index = top->shape_only ? 0 :
+    (1 + ((unsigned)with.of_ephemeral * 3) + (unsigned)with.of_plain);
+  uintptr_t bit = (uintptr_t)1 << ((index * 2) + (in_tuple ? 1 : 0));
+  const void* found = NULL;
+  alias_memo_get(top->searched, type, &found);
+
+  if(((uintptr_t)found & bit) != 0)
+    return true;
+
+  alias_memo_add(&top->searched, type, (const void*)((uintptr_t)found | bit));
+  return false;
+}
+
+// Adds the TOP_ flags for `type` to `top`. This doesn't unfold anything,
+// because an unfold can put a modifier on the same alias again. `args` has the
+// type arguments for the type parameters in `type`, or is NULL. `with` is the
+// chain of `!` and `^` around it. If `fixed` isn't NULL, each part has that
+// capability in place of its own, and `with` is for that one.
+static void add_top_parts(top_parts_t* top, ast_t* type,
+  const alias_args_t* args, modifiers_t with, const cap_member_t* fixed,
+  bool in_tuple)
+{
+  if((type == NULL) || (++top->steps > TOP_PARTS_MAX))
+  {
+    top->parts |= TOP_UNKNOWN;
+    return;
+  }
+
+  ast_t* next = NULL;
+  modifiers_t own;
+  cap_member_t own_cap;
+  alias_args_t inner;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      top->parts |= TOP_NEEDS_OPEN;
+      // fallthrough
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      if((ast_id(type) == TK_TUPLETYPE) && !in_tuple)
+      {
+        size_t size = ast_childcount(type);
+        top->other = top->other ||
+          ((top->tuples > 0) && (top->tuple_size != size));
+        top->tuples++;
+        top->tuple_size = size;
+        in_tuple = true;
+      }
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        add_top_parts(top, c, args, with, fixed, in_tuple);
+
+      return;
+
+    case TK_TYPEALIASREF:
+      if((fixed == NULL) && was_searched(top, type, with, in_tuple))
+        return;
+
+      own = modifiers_of(type_eph(type));
+      own_cap = (cap_member_t){type_cap(type), type_eph(type)};
+      inner = (alias_args_t){type, args};
+      args = &inner;
+      next = typealias_body((ast_t*)ast_data(type));
+      break;
+
+    case TK_TYPEPARAMREF:
+      if(!is_alias_typeparam((ast_t*)ast_data(type)))
+        break;
+
+      if((args == NULL) || !typeparam_changes(type, &own, &own_cap))
+      {
+        top->parts |= TOP_UNKNOWN;
+        return;
+      }
+
+      next = ast_childidx(ast_childidx(args->ref, 1),
+        ast_index((ast_t*)ast_data(type)));
+      args = args->outer;
+      break;
+
+    default: {}
+  }
+
+  if((ast_id(type) == TK_TYPEALIASREF) || (next != NULL))
+  {
+    // A capability further out replaces this one, and each modifier inside it.
+    if(fixed == NULL)
+    {
+      if(own_cap.cap != TK_NONE)
+        fixed = &own_cap;
+      else
+        with = modifiers_then(own, with);
+    }
+
+    add_top_parts(top, next, args, with, fixed, in_tuple);
+    return;
+  }
+
+  if(is_bare_nominal(type))
+  {
+    top->bare = top->bare || !in_tuple;
+    return;
+  }
+
+  if(ast_id(type) == TK_ARROW)
+  {
+    bool outer = top->shape_only;
+    top->shape_only = true;
+    add_top_parts(top, ast_childidx(type, 1), args, with, fixed, in_tuple);
+    top->shape_only = outer;
+  } else {
+    top->other = top->other || !in_tuple;
+  }
+
+  if(top->shape_only)
+    return;
+
+  if(fixed != NULL)
+  {
+    add_cap(top, fixed->cap, fixed->eph, with);
+    return;
+  }
+
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    add_cap(top, type_cap(type), type_eph(type), with);
+    return;
+  }
+
+  if(ast_id(type) != TK_ARROW)
+  {
+    add_possible_caps(top, type, with);
+    return;
+  }
+
+  ast_t* view = ast_dup(type);
+
+  if(put_alias_args(&view, args, top->opt) && (ast_id(view) == TK_ARROW))
+    add_possible_caps(top, view, with);
+  else
+    top->parts |= TOP_UNKNOWN;
+
+  ast_free_unattached(view);
+}
+
+// The TOP_ flags of `ref`, a reference to a recursive alias, without the
+// capability and the modifier of `ref` itself.
+static unsigned typealias_top_parts(ast_t* ref, pass_opt_t* opt)
+{
+  // Not kept if it depends on a type parameter's constraint, which can change.
+  bool keep = !type_has_typeparamref(ref);
+  ast_t* plain = ref;
+
+  if((type_cap(ref) != TK_NONE) || (type_eph(ref) != TK_NONE))
+  {
+    plain = ast_dup(ref);
+    type_replace_cap_eph(plain, TK_NONE, TK_NONE);
+  }
+
+  unsigned parts;
+
+  if(!keep || !program_alias_parts(plain, &parts))
+  {
+    top_parts_t top;
+    memset(&top, 0, sizeof(top_parts_t));
+    top.opt = opt;
+    add_top_parts(&top, plain, NULL, modifiers_of(TK_NONE), NULL, false);
+    parts = top.parts;
+    alias_memo_free(top.searched);
+
+    if(!top.other && (top.bare != (top.tuples > 0)))
+      parts |= (top.tuples > 1) ? TOP_TUPLES : TOP_NEEDS_OPEN;
+
+    if(keep)
+      program_set_alias_parts(plain, parts);
+  }
+
+  if(plain != ref)
+    ast_free_unattached(plain);
+
+  return parts;
+}
+
+static bool modifiers_agree(modifiers_t a, modifiers_t b, unsigned parts)
+{
+  if((parts & TOP_UNKNOWN) != 0)
+    return false;
+
+  return (((parts & TOP_EPHEMERAL) == 0) ||
+    (a.of_ephemeral == b.of_ephemeral)) &&
+    (((parts & TOP_PLAIN) == 0) || (a.of_plain == b.of_plain));
+}
+
+bool typealias_caps_agree(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  token_id a_cap = type_cap(a);
+  token_id a_eph = type_eph(a);
+  token_id b_cap = type_cap(b);
+  token_id b_eph = type_eph(b);
+
+  if((a_cap == b_cap) && (a_eph == b_eph))
+    return true;
+
+  if((a_cap == TK_NONE) || (b_cap == TK_NONE))
+    return (a_cap == b_cap) && is_recursive_ref(a) &&
+      modifiers_agree(modifiers_of(a_eph), modifiers_of(b_eph),
+        typealias_top_parts(a, opt));
+
+  if(is_cap_set(a_cap) || is_cap_set(b_cap))
+    return false;
+
+  modify_cap(&a_cap, &a_eph, TK_NONE);
+  modify_cap(&b_cap, &b_eph, TK_NONE);
+  return (a_cap == b_cap) && (a_eph == b_eph);
+}
+
+bool typealias_keeps_cap(ast_t* typealiasref, pass_opt_t* opt)
+{
+  return is_recursive_ref(typealiasref) &&
+    ((typealias_top_parts(typealiasref, opt) &
+      (TOP_NEEDS_OPEN | TOP_TUPLES | TOP_UNKNOWN)) == 0);
+}
+
+bool typealias_needs_open(ast_t* typealiasref, pass_opt_t* opt)
+{
+  return (type_cap(typealiasref) != TK_NONE) &&
+    ((typealias_top_parts(typealiasref, opt) & TOP_NEEDS_OPEN) != 0);
+}
+
+ast_t* typealias_modified(ast_t* typealiasref, token_id modifier,
+  pass_opt_t* opt)
+{
+  pony_assert(is_recursive_ref(typealiasref));
+  token_id cap = type_cap(typealiasref);
+  token_id eph = type_eph(typealiasref);
+  modifiers_t with = modifiers_of(modifier);
+
+  if(cap == TK_NONE)
+  {
+    static const token_id forms[] = {TK_NONE, TK_ALIASED, TK_EPHEMERAL};
+    unsigned parts = typealias_top_parts(typealiasref, opt);
+    with = modifiers_then(modifiers_of(eph), with);
+    size_t i = 0;
+
+    while((i < 3) && !modifiers_agree(with, modifiers_of(forms[i]), parts))
+      i++;
+
+    if(i == 3)
+      return NULL;
+
+    eph = forms[i];
+  } else {
+    if(is_cap_set(cap))
+      return NULL;
+
+    modify_cap(&cap, &eph, modifier);
+  }
+
+  if((cap == type_cap(typealiasref)) && (eph == type_eph(typealiasref)))
+    return typealiasref;
+
+  ast_t* modified = ast_dup(typealiasref);
+  type_replace_cap_eph(modified, cap, eph);
+  return modified;
 }
 
 ast_t* typealias_defer_modifier(ast_t* typealiasref, token_id modifier)
@@ -2295,8 +2846,27 @@ static ast_t* unfold_alias(ast_t* typealiasref, unfold_mode_t mode, bool flat,
 
   if((r_alias != NULL) && (ast_id(r_alias) == TK_TYPEALIASREF))
   {
-    while((mod_count > 0) && modify_ref(r_alias, mods[mod_count - 1]))
+    while(mod_count > 0)
+    {
+      token_id mod = mods[mod_count - 1];
+
+      ast_t* modified = ((mod == TK_NONE) ||
+        viewpoint_waits_for_aliases(r_alias)) ? NULL :
+        typealias_modified(r_alias, mod, pass_active_opt());
+
+      if(modified == NULL)
+      {
+        if(!modify_ref(r_alias, mod))
+          break;
+      }
+      else if(modified != r_alias)
+      {
+        ast_free_unattached(r_alias);
+        r_alias = modified;
+      }
+
       mod_count--;
+    }
 
     if(mod_count > 0)
     {

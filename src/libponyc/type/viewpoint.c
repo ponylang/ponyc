@@ -262,10 +262,7 @@ static bool names_recursive_alias(ast_t* type, alias_defs_t* seen,
   return false;
 }
 
-// Whether `type` leads to a recursive alias without going into the type
-// arguments of a nominal type. With `!follow_arrow_left`, follows only the
-// right side of `TK_ARROW` nodes.
-static bool leads_to_recursive_alias(ast_t* type, bool follow_arrow_left)
+bool leads_to_recursive_alias(ast_t* type, bool follow_arrow_left)
 {
   alias_defs_t seen;
   alias_defs_init(&seen, 8);

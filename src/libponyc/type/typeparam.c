@@ -3728,10 +3728,13 @@ ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
       // Array[X val]`, another unfold of `T` would never end. The names pass
       // can't unfold `T` either when it fills in the default type argument of
       // `type E[X, Y = X val] is Array[Y]`. `T val` stands for the same type.
+      // A recursive alias that can have the capability also stays a reference.
+      // Opening it would make the type grow (modify_typearg in reify.c).
       token_id cap;
       token_id eph;
 
-      if(viewpoint_waits_for_aliases(type) &&
+      if((viewpoint_waits_for_aliases(type) ||
+        typealias_keeps_cap(type, opt)) &&
         cap_series_written_result(from, &cap, &eph))
       {
         ast_t* r_type = ast_dup(type);
@@ -3740,7 +3743,12 @@ ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
         return r_type;
       }
 
-      ast_t* unfolded = typealias_unfold(type);
+      // An alias for a recursive one opens only as far as that.
+      ast_t* unfolded = typealias_is_recursive((ast_t*)ast_data(type)) ? NULL :
+        typealias_unfold_keep_recursive(type);
+
+      if(unfolded == NULL)
+        unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return ast_dup(type);

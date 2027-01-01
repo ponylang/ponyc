@@ -2025,6 +2025,29 @@ After:
 
 A recursive type alias and the type that it names are two different types here as well. With `type Tree is (None | (U8, Array[Tree]))`, a call that gets a `Tree` and a `(None | (U8, Array[Tree]))` for the same type parameter also needs the type argument.
 
+The type argument is also needed if another alias or a generic type puts a capability, a `!` or a `^` on the recursive alias.
+
+Before:
+
+```pony
+class Box[X: Any val]
+
+type Vals[X: Any val] is Box[X val]
+type Tree is (None | Box[Tree] val)
+
+primitive Example
+  fun same[T: Any val](x: Box[T], y: Box[T]) => None
+
+  fun apply(x: Vals[Tree], y: Box[(None | Box[Tree] val)]) =>
+    same(x, y)
+```
+
+After:
+
+```pony
+    same[Tree val](x, y)
+```
+
 ## Fix calls on unions and intersections that depend on the order of the types
 
 Two different types are equivalent if each is a subtype of the other, such as two interfaces with the same methods. They can still name parameters differently. If the types in a union or an intersection had the same method with equivalent signatures, a call took its result type and its parameter types from only one of them. So the order of the types could change what a named argument meant. In this example, `shape.area` got `(2, 3)`. With `(Array[HeightFirst] | Array[WidthFirst])`, it got `(3, 2)`:

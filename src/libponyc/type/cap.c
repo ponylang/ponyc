@@ -1699,6 +1699,42 @@ int cap_series_eph_ops(ast_t* type, cap_eph_op_t out[CAP_EPH_OPS_MAX])
   return count;
 }
 
+int cap_series_modifiers(ast_t* type, token_id out[CAP_MODIFIERS_MAX])
+{
+  cap_eph_op_t ops[CAP_EPH_OPS_MAX];
+  int op_count = cap_series_eph_ops(type, ops);
+  int count = 0;
+
+  for(int i = 0; i < op_count; i++)
+  {
+    switch(ops[i])
+    {
+      case CAP_EPH_ALIAS:
+        out[count++] = TK_ALIASED;
+        break;
+
+      case CAP_EPH_CONSUME:
+        out[count++] = TK_EPHEMERAL;
+        break;
+
+      case CAP_EPH_ALIAS_KEEP_EPH:
+        out[count++] = TK_ALIASED;
+        out[count++] = TK_EPHEMERAL;
+        break;
+
+      case CAP_EPH_STRIP:
+        out[count++] = TK_EPHEMERAL;
+        out[count++] = TK_ALIASED;
+        break;
+
+      default:
+        return -1;
+    }
+  }
+
+  return count;
+}
+
 bool cap_series_has_view(ast_t* type)
 {
   for(ast_t* entry = cap_first_change(type); entry != NULL;

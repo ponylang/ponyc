@@ -452,6 +452,16 @@ bool type_is_non_tracking_eph_leaf(ast_t* type);
  */
 int cap_series_eph_ops(ast_t* type, cap_eph_op_t out[CAP_EPH_OPS_MAX]);
 
+// The most `!` and `^` that cap_series_modifiers gives.
+#define CAP_MODIFIERS_MAX (CAP_EPH_OPS_MAX * 2)
+
+/**
+ * Like cap_series_eph_ops, but writes TK_ALIASED and TK_EPHEMERAL for the `!`
+ * and the `^` that the operations consist of. Returns -1 if one of them is
+ * something else.
+ */
+int cap_series_modifiers(ast_t* type, token_id out[CAP_MODIFIERS_MAX]);
+
 /**
  * Write the resolved concrete capability and ephemerality of `type`'s last
  * recorded conversion into `*out_cap` and `*out_eph` (when non-NULL) and

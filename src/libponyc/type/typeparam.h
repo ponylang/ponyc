@@ -483,12 +483,13 @@ ast_t* typeparam_upper_nested_ex(ast_t* typeparamref, bool* imprecise,
 
 /**
  * Return a copy of `type` with the recorded capability changes of `from`
- * appended to each of its nominal types and type parameter references.
- * Type aliases are unfolded, except one that can't be opened yet
- * (viewpoint_waits_for_aliases). If `from` has a written capability, that
- * reference gets it. An arrow gives its right side when `from` has
- * a conversion, and otherwise stays an arrow whose right side gets the
- * changes.
+ * appended to each of its nominal types and type parameter references. Type
+ * aliases are unfolded, except one that can't be opened yet
+ * (viewpoint_waits_for_aliases), and a recursive one that can have a capability
+ * (typealias_keeps_cap). If `from` ends in a written capability, that reference
+ * gets it. If not, a recursive alias is unfolded too. An arrow gives its right
+ * side when `from` has a conversion, and otherwise stays an arrow whose right
+ * side gets the changes.
  */
 ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
 

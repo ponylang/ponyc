@@ -1742,7 +1742,8 @@ static ast_t* add_waiting_alias_step(ast_t* ref, cap_eph_op_t op)
 
   // The reference can't hold another step, but a viewpoint can. `ref->T` is the
   // same type as T. viewpoint_only_steps takes the viewpoint away again.
-  BUILD(arrow, ref, NODE(TK_ARROW, NODE(TK_REF) TREE(ref)));
+  // TREE takes the node that it gets, and the caller still uses `ref`.
+  BUILD(arrow, ref, NODE(TK_ARROW, NODE(TK_REF) TREE(ast_dup(ref))));
   arrow_mods_append(arrow, op, ref);
   ast_setflag(arrow, AST_FLAG_RECORDED_STEPS);
   return arrow;

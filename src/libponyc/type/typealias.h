@@ -173,6 +173,41 @@ bool type_has_errortype(ast_t* ast);
 ast_t* typealias_unfold(ast_t* typealiasref);
 
 /**
+ * `typealiasref`, a reference to a recursive alias, with `modifier`, TK_ALIASED
+ * or TK_EPHEMERAL, without opening the alias. The result can be `typealiasref`
+ * itself, if the modifier makes no difference. If it's another node, the caller
+ * frees it. NULL if no reference stands for the result, such as for `!!` if the
+ * alias has an `iso^`, or if that can't be decided.
+ */
+ast_t* typealias_modified(ast_t* typealiasref, token_id modifier,
+  pass_opt_t* opt);
+
+/**
+ * Whether `a` and `b`, two references to the same alias with the same type
+ * arguments, are the same type with the capability and the `!` or `^` that each
+ * one has. `Tree iso!` is `Tree tag`. With `type Tree is (None | Array[Tree])`,
+ * `Tree!` is `Tree`, because nothing in it can be an `iso` or a `trn`. False if
+ * that can't be decided.
+ */
+bool typealias_caps_agree(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
+ * Whether `typealiasref` is a reference to a recursive alias that can have a
+ * capability without being opened. A tuple has no capability of its own, and
+ * neither does a union of tuples that become one. An intersection has to be
+ * normalized before its members get one, and a bare type always gets a `val`.
+ */
+bool typealias_keeps_cap(ast_t* typealiasref, pass_opt_t* opt);
+
+/**
+ * Whether `typealiasref`, a reference to a recursive alias, has a capability
+ * that it can't have without being opened. This is the opposite of
+ * typealias_keeps_cap, except for an alias that is only tuples in a union.
+ * Those can become one tuple or not, so that alias counts for neither.
+ */
+bool typealias_needs_open(ast_t* typealiasref, pass_opt_t* opt);
+
+/**
  * Returns a new reference that is `typealiasref` with `modifier`, TK_ALIASED or
  * TK_EPHEMERAL, written after it. A later pass can then unfold it.
  *
@@ -410,11 +445,11 @@ void unfold_temp_typeparam_leave();
  * Like typealias_unfold, but stops at a reference to a recursive alias. With
  * `type Tree is (None | Array[Tree])` and `type Doc is Tree`, this gives `Tree`
  * for `Doc`. `typealiasref` itself can't name a recursive alias. Returns NULL
- * if the recursive alias's reference already has a capability, `^` or `!`, and
- * the chain has another `^` or `!` to apply to it. If an alias applies a
+ * if no reference stands for the recursive alias with each `^` and `!` that the
+ * chain has for it (typealias_modified). If an alias applies a
  * capability, `^` or `!` to its type parameter, and the type argument is a
- * recursive alias, this unfolds the recursive alias too. With
- * `type Id[X] is X`, that happens for `Id[Tree] val`.
+ * recursive alias, this unfolds the recursive alias too if no reference stands
+ * for the result (typealias_keeps_cap, typealias_modified).
  */
 ast_t* typealias_unfold_keep_recursive(ast_t* typealiasref);
 
