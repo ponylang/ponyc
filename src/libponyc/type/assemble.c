@@ -1285,12 +1285,13 @@ static ast_t* condition_alts(combine_t* combine, ast_t* type,
 
 // Appends to `all` the combinations of parts that meet `type`, a condition or a
 // constraint: each one is a TK_ISECTTYPE with parts that are neither unions,
-// intersections nor aliases. With COND_PARAMS_BOUND, a type parameter and a
-// viewpoint stand for their upper bounds. Returns false if there are more than
+// intersections nor aliases. `params` says which type parameters and viewpoints
+// stand for other types. `replaced` has the type parameters around `type` that
+// their constraints take the place of. Returns false if there are more than
 // CONDITION_COMBINATIONS_MAX. This counts the combinations that nothing meets
 // too, so the limit doesn't depend on the order of the parts.
 static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
-  ast_t* all)
+  astlist_t* replaced, ast_t* all)
 {
   ast_t* unfolded = NULL;
 
@@ -1299,7 +1300,7 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
     case TK_UNIONTYPE:
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(!add_combinations(opt, m, params, all))
+        if(!add_combinations(opt, m, params, replaced, all))
           return false;
       }
 
@@ -1315,7 +1316,7 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
       {
         ast_t* part = ast_from(type, TK_UNIONTYPE);
         ast_t* next = ast_from(type, TK_UNIONTYPE);
-        ok = add_combinations(opt, m, params, part) &&
+        ok = add_combinations(opt, m, params, replaced, part) &&
           ((ast_childcount(found) * ast_childcount(part)) <=
             CONDITION_COMBINATIONS_MAX);
 
@@ -1349,9 +1350,31 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
       break;
 
     case TK_TYPEPARAMREF:
-      unfolded = (params == COND_PARAMS_BOUND) ?
-        typeparam_upper(type, opt) : NULL;
-      break;
+    {
+      if(params == COND_PARAMS_BOUND)
+        unfolded = typeparam_upper(type, opt);
+
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* root = typeparam_root(def);
+
+      if((params != COND_PARAMS_CONSTRAINT) || !is_plain_typeparamref(type) ||
+        (astlist_find(replaced, root) != NULL))
+        break;
+
+      ast_t* constraint = ast_childidx(def, 1);
+
+      if((ast_id(constraint) == TK_NONE) ||
+        is_own_constraint(constraint, def) ||
+        ((ast_id(constraint) == TK_ISECTTYPE) &&
+          ast_checkflag(constraint, AST_FLAG_MODIFIED_SUBJECT)))
+        break;
+
+      replaced = astlist_push(replaced, root);
+      bool ok = add_combinations(opt, constraint, params, replaced, all);
+      ast_t* popped;
+      astlist_pop(replaced, &popped);
+      return ok;
+    }
 
     case TK_ARROW:
       unfolded = (params == COND_PARAMS_BOUND) ?
@@ -1370,7 +1393,7 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
     return ast_childcount(all) <= CONDITION_COMBINATIONS_MAX;
   }
 
-  bool ok = add_combinations(opt, unfolded, params, all);
+  bool ok = add_combinations(opt, unfolded, params, replaced, all);
   ast_free_unattached(unfolded);
   return ok;
 }
@@ -1573,7 +1596,7 @@ static ast_t* condition_alts(combine_t* combine, ast_t* type,
 
   ast_t* all = ast_from(type, TK_UNIONTYPE);
 
-  if(!add_combinations(combine->opt, type, params, all))
+  if(!add_combinations(combine->opt, type, params, NULL, all))
     combine->limit = CONDITION_TOO_MANY;
 
   combine->work += ast_childcount(all);
@@ -1648,7 +1671,8 @@ static bool parts_have_cap(combine_t* combine, ast_t* parts)
 static bool has_cap(combine_t* combine, ast_t* type)
 {
   ast_t* all = ast_from(type, TK_UNIONTYPE);
-  bool ok = !add_combinations(combine->opt, type, COND_PARAMS_KEEP, all);
+  bool ok = !add_combinations(combine->opt, type, COND_PARAMS_KEEP, NULL,
+    all);
   combine->work += ast_childcount(all);
   ok = ok || (combine->work > CONDITION_WORK_MAX);
 
@@ -1934,6 +1958,22 @@ static bool maybe_only_tuples(ast_t* type)
   astlist_free(tuples);
   alias_memo_free(memo);
   return maybe;
+}
+
+ast_t* type_tuple_alts(pass_opt_t* opt, ast_t* type, size_t count)
+{
+  ast_t* alts = maybe_only_tuples(type) ? tuple_alts(opt, type) : NULL;
+  bool same_count = (alts != NULL) && (ast_child(alts) != NULL);
+
+  for(ast_t* alt = same_count ? ast_child(alts) : NULL; alt != NULL;
+    alt = ast_sibling(alt))
+    same_count = same_count && (ast_childcount(alt) == count);
+
+  if(same_count)
+    return alts;
+
+  ast_free_unattached(alts);
+  return NULL;
 }
 
 ast_t* type_tuple_bound(pass_opt_t* opt, ast_t* type)

@@ -11718,7 +11718,8 @@ TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
   check("oc_s", "oc_i", true);
   check("bl_s", "bl_i", true);
   check("lm_s", "lm_i", true);
-  check("lt_s", "lt_i", true);
+  // Each type argument for A is a (C val, C val).
+  check_true("lt_s", "lt_i");
   check("la_s", "la_i", true);
   check_true("eph_s", "eph_sm");
   check_true("eph_sm", "eph_lg");

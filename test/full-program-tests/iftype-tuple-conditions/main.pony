@@ -273,6 +273,108 @@ primitive Guards
 
   fun apply[A: Any val](a: A): String => "other"
 
+// In the branch, a tuple can be a value of the type parameter.
+primitive Writes
+  fun literal[A](a: A): A =>
+    iftype A <: Pair then (7, 9) else consume a end
+
+  fun swap[A: Any val](a: A): A =>
+    iftype A <: Pair then
+      (let x, let y) = a
+      (y, x)
+    else
+      a
+    end
+
+  fun nested[A](a: A): A =>
+    iftype A <: (Pair, String) then ((1, 2), "n") else consume a end
+
+  fun array[A](a: A): A^ =>
+    iftype A <: (U16, Array[U8] val) then
+      (300, [1; 2; 3])
+    else
+      consume a
+    end
+
+  fun moved[A](a: A): A^ =>
+    iftype A <: (Counter iso, U8) then
+      (recover Counter(41) end, 1)
+    else
+      consume a
+    end
+
+  fun field[A](h: Hold[A]) =>
+    iftype A <: (Counter ref, U8) then
+      let c = Counter(5)
+      h.item = (c, 6)
+      c.inc()
+    end
+
+  fun sums[A: Any val](a: A): String =>
+    var s = ""
+
+    iftype A <: Pair then
+      let all: Array[A] = [(1, 2); a; (3, 4)]
+      for x in all.values() do s = s + (x._1 + x._2).string() + ";" end
+    end
+
+    s
+
+  fun loop[A: Any val](a: A): A =>
+    iftype A <: Pair then
+      var t: A = a
+      while t._1 < 10 do t = (t._1 * 2, t._2 + 1) end
+      t
+    else
+      a
+    end
+
+// A number in a pattern gets the type of the element.
+primitive NumberPatterns
+  fun pair[A: Any val](a: A): String =>
+    iftype A <: Pair then
+      match a
+      | (_, 7) => "seven"
+      | (1, let y: U8) => "one " + y.string()
+      else
+        "other"
+      end
+    else
+      "not a pair"
+    end
+
+  fun sizes[A: Any val](a: A): String =>
+    iftype A <: (String, U16) then
+      match a
+      | ("a", 300) => "a 300"
+      | (let s: String, 5) => s + " 5"
+      else
+        "other"
+      end
+    else
+      "not a pair"
+    end
+
+  // The first element has another layout in each type argument.
+  fun boxed[A: Any val](a: A): String =>
+    iftype A <: (Any val, U8) then
+      match a
+      | (_, 7) => "seven"
+      else
+        "other"
+      end
+    else
+      "not a pair"
+    end
+
+// The type argument of a trait can be a tuple too.
+interface val TakesX[X]
+  fun take[Y: X](y: X): String
+
+class val TakesY[X]
+  new val create() => None
+  fun take[Y: X](y: Y): String => "taken"
+
 actor Main
   let _out: OutStream
 
@@ -348,8 +450,51 @@ actor Main
     _out.print(Operators.cast[(Pair | None)]((3, 4)))
     _out.print(Operators.cast[(Pair | None)](None))
 
+    _print_pair(Writes.literal[Pair]((1, 2)))
+    _print_pair(Writes.swap[Pair]((1, 2)))
+    _out.print(Writes.swap[String]("not swapped"))
+    (let n, let s) = Writes.nested[(Pair, String)](((5, 5), "z"))
+    _print_pair(n)
+    _out.print(s)
+    (let size, let xs) = Writes.array[(U16, Array[U8] val)]((1, [9]))
+    _out.print(size.string() + " " + xs.size().string())
+    (let moved, let one) = Writes.moved[(Counter iso, U8)](
+      (recover Counter(1) end, 2))
+    _out.print((moved.n + one).string())
+    let h = Hold[(Counter ref, U8)]((Counter(1), 2))
+    Writes.field[(Counter ref, U8)](h)
+    _out.print(h.item._1.n.string() + " " + h.item._2.string())
+    _out.print(Writes.sums[Pair]((10, 20)))
+    _print_pair(Writes.loop[Pair]((3, 0)))
+
+    _out.print(NumberPatterns.pair[Pair]((2, 7)))
+    _out.print(NumberPatterns.pair[Pair]((1, 8)))
+    _out.print(NumberPatterns.pair[Pair]((3, 8)))
+    _out.print(NumberPatterns.pair[U8](7))
+    _out.print(NumberPatterns.sizes[(String, U16)](("a", 300)))
+    _out.print(NumberPatterns.sizes[(String, U16)](("b", 5)))
+    _out.print(NumberPatterns.sizes[(String, U16)](("b", 6)))
+    _out.print(NumberPatterns.boxed[((U8, U8) | (String, U8))](("s", 7)))
+    _out.print(NumberPatterns.boxed[((U8, U8) | (String, U8))]((7, 6)))
+    _out.print(NumberPatterns.boxed[(U64, U8)]((1, 7)))
+
+    let takes: TakesX[Pair] = TakesY[Pair]
+    _out.print(takes.take[Pair]((1, 2)))
+    _print_if_takes_pair(TakesY[Pair])
+    _print_if_takes_pair(TakesY[(U8, U16)])
+
     send[(Counter iso, U8)]((recover Counter(6) end, 1))
     send[U8](1)
+
+  fun _print_pair(p: Pair) =>
+    _out.print(p._1.string() + " " + p._2.string())
+
+  fun _print_if_takes_pair(a: Any val) =>
+    match a
+    | let _: TakesX[Pair] => _out.print("takes a pair")
+    else
+      _out.print("takes something else")
+    end
 
   fun tag send[A: Any #send](a: A) =>
     iftype A <: (Counter iso, U8) then

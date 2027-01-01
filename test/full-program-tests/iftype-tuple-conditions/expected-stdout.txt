@@ -49,5 +49,28 @@ true
 true
 7
 none
+7 9
+2 1
+not swapped
+1 2
+n
+300 3
+42
+6 6
+3;30;7;
+12 2
+seven
+one 8
+other
+not a pair
+a 300
+b 5
+other
+seven
+other
+seven
+taken
+takes a pair
+takes something else
 7
 nothing

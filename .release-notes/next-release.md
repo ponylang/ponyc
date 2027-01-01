@@ -26657,7 +26657,7 @@ actor Main
 
 In the `then` branch, `a._1` works too, and you can pass the value to a method that takes a `(U8, U8)`. The tuple can also be an alias or an element of another tuple. If the value can also be something other than a tuple, as in `iftype A <: ((U8, U8) | None)`, use a `match` on it first. All of this works for the condition of a method as well, as in `fun f[A](a: A): U8 iftype A <: (U8, U8)`.
 
-Two things don't work yet. You can't use a tuple such as `(U8(1), U8(2))` as an `A` in that branch. And if you match on the value, a number in a pattern needs a type, so write `(_, U8(7))` and not `(_, 7)`.
+A tuple is also an `A` in that branch, as in `let t: A = (1, 2)`, if each element fits every type that an `A` can have there. With `iftype A <: (Any val, U8)`, no tuple is an `A`, because you don't know the type of the first element. If you match on the value, a number in a pattern gets the type of the element, as in `(_, 7)`. If the condition also allows something other than a tuple, as in `((U8, U8) | None)`, write `(_, U8(7))`.
 
 A tuple still can't be the constraint of a type parameter, as in `[A: (U8, U8)]`.
 

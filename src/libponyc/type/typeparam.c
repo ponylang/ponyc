@@ -4801,6 +4801,148 @@ static ast_t* lower_bound(ast_t* typeparamref, bool nested, bool* imprecise,
   return res;
 }
 
+// A reference to a temporary type parameter for element `index` of the tuple
+// that `ref` stands for. Its constraint is `elem`.
+static ast_t* element_ref(ast_t* ref, ast_t* elem, size_t index,
+  pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  // The name is only for error messages.
+  const char* whole = ast_name(ast_child(def));
+  size_t size = strlen(whole) + 24;
+  char* name = (char*)ponyint_pool_alloc_size(size);
+  snprintf(name, size, "%s._" __zu, whole, index + 1);
+  ast_t* id = ast_from_string(ref, name, opt->strtab);
+  ponyint_pool_free_size(size, name);
+
+  ast_t* elem_def = ast_from(ref, TK_TYPEPARAM);
+  ast_append(elem_def, id);
+  ast_append(elem_def, ast_dup(elem));
+  ast_append(elem_def, ast_from(elem, TK_NONE));
+
+  ast_t* r = ast_dup(ref);
+  ast_t* r_id = ast_child(r);
+  ast_replace(&r_id, ast_dup(id));
+  ast_setdata(r, elem_def);
+  typeparam_set_cap(r);
+  return r;
+}
+
+// Whether `type`, a condition or a constraint, has an `&` in it, also as an
+// element of a tuple.
+static bool has_isect_part(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(has_isect_part(m))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold_nested(type);
+      bool found = (unfolded == NULL) || has_isect_part(unfolded);
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+ast_t* typeparam_elements(ast_t* typeparamref, size_t count, bool* imprecise,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+  *imprecise = false;
+  ast_t* def = (ast_t*)ast_data(typeparamref);
+  eph_map_t chain_map = eph_map_identity();
+  ast_t* constraint = typeparam_constraint_with_eph(def, &chain_map, NULL);
+
+  if((constraint == NULL) || !type_may_have_tuple(constraint))
+    return NULL;
+
+  // With `B: A!`, a `!` has to go to each element of A first. And a narrowing
+  // that isn't finished doesn't say what its type parameter is.
+  if(!eph_map_is_identity(chain_map) || ((ast_id(constraint) == TK_ISECTTYPE) &&
+    ast_checkflag(constraint, AST_FLAG_MODIFIED_SUBJECT)))
+  {
+    *imprecise = true;
+    return NULL;
+  }
+
+  // Each type argument meets the whole condition. So with `B & (U8, U8)`, what
+  // fits everything that meets `(U8, U8)` fits the type argument, whatever B
+  // is. But what doesn't fit all of that can still fit the type argument,
+  // because B can rule some out.
+  *imprecise = has_isect_part(constraint);
+  ast_t* alts = type_condition_alts(opt, constraint, COND_PARAMS_CONSTRAINT,
+    NULL);
+
+  if(alts == NULL)
+  {
+    *imprecise = true;
+    return NULL;
+  }
+
+  ast_t* all = ast_from(typeparamref, TK_UNIONTYPE);
+
+  for(ast_t* alt = ast_child(alts); (all != NULL) && (alt != NULL);
+    alt = ast_sibling(alt))
+  {
+    if((ast_id(alt) != TK_TUPLETYPE) || (ast_childcount(alt) != count))
+    {
+      typeparam_elements_free(all);
+      all = NULL;
+      continue;
+    }
+
+    ast_t* tuple = ast_from(typeparamref, TK_TUPLETYPE);
+
+    for(size_t i = 0; i < count; i++)
+      ast_append(tuple, element_ref(typeparamref, ast_childidx(alt, i), i,
+        opt));
+
+    ast_append(all, tuple);
+  }
+
+  ast_free_unattached(alts);
+
+  if((all != NULL) && (ast_child(all) == NULL))
+  {
+    ast_free_unattached(all);
+    return NULL;
+  }
+
+  return all;
+}
+
+void typeparam_elements_free(ast_t* elements)
+{
+  if(elements == NULL)
+    return;
+
+  for(ast_t* tuple = ast_child(elements); tuple != NULL;
+    tuple = ast_sibling(tuple))
+  {
+    for(ast_t* ref = ast_child(tuple); ref != NULL; ref = ast_sibling(ref))
+      ast_free((ast_t*)ast_data(ref));
+  }
+
+  ast_free_unattached(elements);
+}
+
 ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
 {
   return lower_bound(typeparamref, false, NULL, opt);

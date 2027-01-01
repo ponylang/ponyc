@@ -263,6 +263,16 @@ ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 ast_t* type_tuple_bound(pass_opt_t* opt, ast_t* type);
 
 /**
+ * The tuples that a value of `type` can be, for the same kinds of `type` as
+ * type_tuple_bound: a TK_UNIONTYPE that can have only one member. This is what
+ * the type of a value has to fit, and not what can be read from `type`. So an
+ * element keeps its capability set, and no tuple is left out because it fits
+ * another one. NULL if a value can be something else than a tuple with `count`
+ * elements. The caller frees it with ast_free_unattached.
+ */
+ast_t* type_tuple_alts(pass_opt_t* opt, ast_t* type, size_t count);
+
+/**
  * The most combinations of types that one condition can have, together with the
  * constraint. An `&` of two unions has one for each pair of members.
  */
@@ -297,7 +307,11 @@ typedef enum
   COND_PARAMS_KEEP,
 
   // It stays as it is, but not in an `&` with a tuple. That is only the tuple.
-  COND_PARAMS_DROP
+  COND_PARAMS_DROP,
+
+  // It stands for its constraint, which keeps its capability sets. One with a
+  // `!` or a `^`, and one in an element of a tuple, is as for COND_PARAMS_DROP.
+  COND_PARAMS_CONSTRAINT
 } cond_params_t;
 
 /**

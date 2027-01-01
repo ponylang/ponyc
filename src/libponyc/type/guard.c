@@ -15401,9 +15401,9 @@ guard_rel_t guard_equivalent_types_merge_as_written_3val(ast_t* a, ast_t* b,
 }
 
 // Whether `type` names a type parameter with a lower bound, such as an A in an
-// `iftype A <: F64`, or has a generic lambda type with one of its own, also
-// through aliases. `seen` are the definitions of the aliases and lambda types
-// that have been looked at.
+// `iftype A <: F64`, or one that can stand for a tuple, or has a generic lambda
+// type with one of its own, also through aliases. `seen` are the definitions of
+// the aliases and lambda types that have been looked at.
 static bool guard_names_fixed_typeparam(ast_t* type, astlist_t** seen,
   pass_opt_t* opt)
 {
@@ -15414,7 +15414,7 @@ static bool guard_names_fixed_typeparam(ast_t* type, astlist_t** seen,
     case TK_TYPEPARAMREF:
     {
       ast_t* lower = typeparam_lower(type, opt);
-      bool fixed = lower != NULL;
+      bool fixed = (lower != NULL) || typeparam_names_tuple(type);
       ast_free_unattached(lower);
       return fixed;
     }
