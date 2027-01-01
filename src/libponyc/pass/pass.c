@@ -592,6 +592,9 @@ static bool check_signature_types(ast_t* ast, pass_opt_t* options,
       ok = false;
   }
 
+  if(!ok && (ast_id(ast) == TK_PROVIDES))
+    ast_setflag(ast, AST_FLAG_PROVIDES_REPORTED);
+
   if(ok && (ast_id(ast) == TK_PARAM) &&
     needs_sendable_params(options->check.frame->method, options) &&
     !sendable(ast_childidx(ast, 1), options))

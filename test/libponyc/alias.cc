@@ -5635,6 +5635,115 @@ TEST_F(AliasTest, LiteralProvidesAUnionOfOneType)
     "  fun f() => object is C end\n", "expr", errs));
 }
 
+TEST_F(AliasTest, ProvidesChecksTypeArgumentsOfAnAlias)
+{
+  const char* types[] = {
+    "class K is LIST\n",
+    "struct K is LIST\n",
+    "actor K is LIST\n",
+    "primitive K is LIST\n",
+    "trait K is LIST\n",
+    "interface K is LIST\n",
+    "primitive P\n  fun f() => object is LIST end\n"};
+
+  const char* constraint = "type argument is outside its constraint";
+
+  struct
+  {
+    const char* list;
+    const char* error;
+  } lists[] = {
+    {"Al[Foo]", constraint},
+    {"Id[Al[Foo]]", constraint},
+    {"View[Foo]", constraint},
+    {"Two[A, String]", constraint},
+    {"(Al[Foo] & H[U8])", constraint},
+    {"(H[U8] & Al[Foo])", constraint},
+    // The alias doesn't use the argument.
+    {"Drop[G[Foo]]", constraint},
+    {"Drop[ToBox[(U8, U8)]]", "can't apply a capability to a tuple"},
+    // What the alias stands for has the same mistake. It's one error.
+    {"AlG[Foo]", constraint},
+    {"Id[G[Foo]]", constraint},
+    {"Id[H[G[Foo]]]", constraint},
+    {"(AlG[Foo] & H[U8])", constraint},
+
+    {"Al[A]", NULL},
+    {"Id[Al[A]]", NULL},
+    {"View[A]", NULL},
+    {"Two[A]", NULL},
+    {"(Al[A] & H[U8])", NULL},
+    {"Drop[G[A]]", NULL}};
+
+  for(const char* type : types)
+  {
+    for(auto& l : lists)
+    {
+      std::string decl = type;
+      decl.replace(decl.find("LIST"), 4, l.list);
+      std::string src =
+        "trait T\n"
+        "trait G[Q: A #read]\n"
+        "trait H[Q]\n"
+        "class A\n"
+        "class Foo\n"
+        "type Al[L: A #read] is T\n"
+        "type AlG[L: A #read] is G[L]\n"
+        "type Id[Q: Any #any] is Q\n"
+        "type View[L: A #read] is L->T\n"
+        "type Two[L: A #read, M: (U8 | U16) = U8] is T\n"
+        "type Drop[Q] is T\n"
+        "type ToBox[Q: Any #any] is Q box\n" + decl;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(l.error == NULL)
+      {
+        TEST_VERIFY(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), l.error);
+      }
+    }
+  }
+
+  // The type parameters of the class are the type arguments.
+  const char* generic =
+    "trait T\n"
+    "class A\n"
+    "class Foo\n"
+    "type Al[L: A #read] is T\n"
+    "class Good[X: A #read] is Al[X]\n"
+    "class Bad[X: Foo #read] is Al[X]\n";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(generic, constraint);
+
+  // The class of an object literal is outside the iftype, so the condition
+  // doesn't narrow X in its provides list. A method guard does.
+  std::string prefix =
+    "trait T\n"
+    "trait A\n"
+    "type Al[L: A #read] is T\n"
+    "primitive P\n"
+    "  fun f[X: Any #read]() =>\n";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((prefix +
+    "    iftype X <: A #read then\n"
+    "      object is Al[X] end\n"
+    "      None\n"
+    "    end\n").c_str(), constraint);
+
+  TearDown();
+  SetUp();
+  TEST_VERIFY((prefix +
+    "    None\n"
+    "  fun f[X: Any #read]() iftype X <: A #read =>\n"
+    "    object is Al[X] end\n"
+    "    None\n").c_str());
+}
+
 TEST_F(AliasTest, RepeatedAliasesInProvidesInBoundedTime)
 {
   std::string src =
