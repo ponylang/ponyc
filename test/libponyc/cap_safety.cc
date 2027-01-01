@@ -5954,6 +5954,131 @@ TEST_F(CapSafetyTest, EphemeralTypeParamNarrowedToNonTupleValid)
   TEST_COMPILE(src);
 }
 
+TEST_F(CapSafetyTest, EphemeralTypeParamCountsPartsOfTheCondition)
+{
+  // `(consume h).item` keeps an iso^ if at most one part of an A isn't
+  // sendable. With two, each of them is a val. As an A, it only fits with at
+  // most one.
+  const struct
+  {
+    const char* condition;
+    const char* result;
+    bool fits;
+    const char* typeparams = "A";
+    const char* holder = "Cell[A] iso";
+  } cases[] =
+  {
+    {"A <: (Any val | NonTuple ref)", "A", true, "A: Any #read"},
+    {"A <: (Any val | NonTuple ref)", "A", true, "A: Any #read",
+      "Cell[A] trn"},
+    {"A! <: (Any val | NonTuple ref)", "A", true, "A: Any #read"},
+    {"A <: (Any ref | NonTuple ref)", "A", false, "A: Any #read"},
+    {"A <: (Any ref | NonTuple ref)", "A", false, "A: Any #read",
+      "Cell[A] trn"},
+
+    {"A <: (C val, U8)", "(C val, U8)", true},
+    {"A <: (C ref, U8)", "(C iso^, U8)", true},
+    {"A <: (C ref, U8)", "A", true},
+    {"A <: RefPair", "A", true},
+    {"A <: (C ref, C val)", "(C iso^, C val)", true},
+    {"A <: (C ref, C #share)", "(C iso^, C tag)", true},
+    {"A <: (C ref, C #share)", "(C iso^, C val)", false},
+    {"A <: (C ref, C iso)", "(C iso^, C iso^)", true},
+    {"A <: (C ref, (U8, C val))", "(C iso^, (U8, C val))", true},
+    {"A <: ((C ref, U8) | NonTuple ref)", "((C iso^, U8) | NonTuple iso^)",
+      true},
+    {"A <: ((C ref, Any val) & (Any #any, U8))", "(C iso^, U8)", true},
+
+    {"A <: (C ref, C ref)", "(C val, C val)", true},
+    {"A <: (C ref, C ref)", "(C iso^, C iso^)", false},
+    {"A <: (C ref, C ref)", "A", false},
+    {"A <: (C ref, (U8, C ref))", "A", false},
+    {"A <: ((C ref, C ref) | NonTuple ref)", "A", false},
+
+    // An element can have a part that isn't sendable.
+    {"A <: (U8, C #any)", "A", true},
+    {"A <: (C ref, C #any)", "A", false},
+    {"A! <: (C box, U8)", "A", true},
+    {"A! <: (C box, C box)", "A", false},
+
+    // An element can be a tuple with two such parts.
+    {"A <: (Any ref, U8)", "A", false},
+    {"A <: (Any #read, U8)", "A", false},
+    {"A <: (#read, U8)", "A", false},
+    {"A <: (Any val, U8)", "A", true},
+
+    // Another type parameter says what an element is.
+    {"A <: (B, U8)", "A", false, "A, B"},
+    {"A <: (B, U8)", "A", true, "A, B: NonTuple #any"},
+    {"A <: (B, B)", "A", false, "A, B: NonTuple #any"},
+    {"B <: NonTuple ref then iftype A <: (B, U8)", "A", true, "A, B"},
+    {"B <: NonTuple ref then iftype A <: (B, C ref)", "A", false, "A, B"},
+    {"B <: NonTuple val then iftype A <: (B, C ref)", "A", true, "A, B"},
+
+    // Another type parameter says what an A is.
+    {"B <: (C ref, U8)", "A", true, "B, A: B"},
+    {"B <: (C ref, C ref)", "A", false, "B, A: B"},
+    {"A <: (C ref, U8)", "B", true, "A, B: A", "Cell[B] iso"},
+    {"A <: (C ref, C ref)", "B", false, "A, B: A", "Cell[B] iso"},
+
+    // Next to another part of the same object.
+    {"A <: (C ref, U8)", "(A, C iso^)", false, "A", "Cell[(A, C ref)] iso"},
+    {"A <: (C val, U8)", "(A, C iso^)", true, "A", "Cell[(A, C ref)] iso"}
+  };
+
+  for(const auto& c : cases)
+  {
+    bool nested = strstr(c.condition, " then iftype ") != NULL;
+    std::string src = std::string(
+      "trait NonTuple\n"
+      "  fun tag marker()\n"
+      "class C\n"
+      "type RefPair is (C ref, U8)\n"
+      "class Cell[A]\n"
+      "  var item: A\n"
+      "  new create(a: A) => item = consume a\n"
+      "primitive P\n"
+      "  fun f[") + c.typeparams + "](h: " + c.holder + "): (" + c.result +
+      " | None) =>\n"
+      "    iftype " + c.condition + " then (consume h).item else None end" +
+      (nested ? " else None end\n" : "\n");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.fits)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {"function body isn't the result type", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamCountsPartsOfAGuard)
+{
+  const char* head =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun f[A: Any #read](h: Cell[A] iso): (A | None) => None\n"
+    "  fun f[A: Any #read](h: Cell[A] iso): (A | None)\n"
+    "    iftype A <: (Any ";
+  const char* tail = " | NonTuple ref) => (consume h).item\n";
+
+  DO(test_compile((std::string(head) + "val" + tail).c_str(), "expr"));
+
+  TearDown();
+  SetUp();
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors((std::string(head) + "ref" + tail).c_str(), "expr",
+    errs));
+}
+
 TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithTypeValid)
 {
   // A local with a written type takes the iso^ read.

@@ -2721,8 +2721,12 @@ static unsigned int whole_bound_non_sendable_leaves(ast_t* type,
   return type_can_be_tuple_visited(type, visited, opt) ? 2 : 1;
 }
 
+static unsigned int narrowed_non_sendable_leaves(ast_t* def,
+  const type_visit_t* visited, pass_opt_t* opt);
+
 // The largest number of potentially non-sendable leaves, saturating at 2, of
-// a type argument that fits `bound`, a declared type parameter constraint.
+// a type argument that fits `bound`: a constraint or a condition of a type
+// parameter, or a part of one.
 //
 // A type argument fits a nominal bound only with one of the bound's own
 // capabilities, so a bound whose capabilities are all sendable admits no
@@ -2768,6 +2772,19 @@ static unsigned int bound_non_sendable_leaves(ast_t* bound,
       // check_unguarded_declarations holds; see
       // type_can_be_tuple.
       return is_top_type(bound, true, opt) ? 2 : 1;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      // Only a condition has one. Each element of the type argument fits the
+      // same element here.
+      unsigned int total = 0;
+
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+        total += bound_non_sendable_leaves(child, visited, opt);
+
+      return (total < 2) ? total : 2;
     }
 
     case TK_UNIONTYPE:
@@ -2820,7 +2837,15 @@ static unsigned int bound_non_sendable_leaves(ast_t* bound,
         break;
 
       type_visit_t next = { root, visited };
-      return bound_non_sendable_leaves(constraint, &next, opt);
+      unsigned int declared = bound_non_sendable_leaves(constraint, &next, opt);
+
+      if(declared == 0)
+        return 0;
+
+      // A condition only takes type arguments away.
+      unsigned int narrowed = narrowed_non_sendable_leaves(
+        (ast_t*)ast_data(bound), &next, opt);
+      return (narrowed < declared) ? narrowed : declared;
     }
 
     case TK_TYPEALIASREF:
@@ -2845,16 +2870,38 @@ static unsigned int bound_non_sendable_leaves(ast_t* bound,
   return whole_bound_non_sendable_leaves(bound, visited, opt);
 }
 
+// bound_non_sendable_leaves for the constraint that holds for the narrowing
+// `def`, with the conditions in it. 2 if no iftype or guard narrows `def`, or
+// if this can't be determined. `visited` has the root of `def`.
+static unsigned int narrowed_non_sendable_leaves(ast_t* def,
+  const type_visit_t* visited, pass_opt_t* opt)
+{
+  ast_t* constraint = ast_childidx(def, 1);
+
+  if((def == typeparam_root(def)) || is_own_constraint(constraint, def) ||
+    (typeparam_modified_narrowing(def) != NULL))
+    return 2;
+
+  ast_t* alts = type_condition_alts(opt, constraint, COND_PARAMS_CONSTRAINT,
+    NULL);
+
+  if(alts == NULL)
+    return 2;
+
+  unsigned int count = bound_non_sendable_leaves(alts, visited, opt);
+  ast_free_unattached(alts);
+  return count;
+}
+
 // The largest number of potentially non-sendable leaves, saturating at 2, of
 // a value of a type parameter that isn't sendable.
 static unsigned int count_typeparam_non_sendable_leaves(ast_t* type,
   pass_opt_t* opt)
 {
-  // The count from the whole constraint in scope, including iftype
-  // narrowings of it.
   unsigned int whole = whole_bound_non_sendable_leaves(type, NULL, opt);
 
-  ast_t* root = typeparam_root((ast_t*)ast_data(type));
+  ast_t* def = (ast_t*)ast_data(type);
+  ast_t* root = typeparam_root(def);
   ast_t* constraint = ast_childidx(root, 1);
 
   // A recorded capability change can give the value a capability that isn't
@@ -2862,13 +2909,24 @@ static unsigned int count_typeparam_non_sendable_leaves(ast_t* type,
   if((ast_id(constraint) == TK_NONE) || !cap_series_empty(type))
     return whole;
 
-  // The count from the declared constraint, member by member. A narrowing
-  // only takes type arguments away, so this count holds under every
-  // narrowing, including one on A! or A^. Both counts are upper bounds, so
-  // the lower one is too.
+  // Each of these is an upper bound, so the lowest one is too. A narrowing only
+  // takes type arguments away, so the count from the declared constraint holds
+  // under every narrowing, including one on A! or A^.
   type_visit_t visit = { root, NULL };
-  unsigned int declared = bound_non_sendable_leaves(constraint, &visit, opt);
-  return (declared < whole) ? declared : whole;
+  unsigned int counts[] = {
+    whole,
+    bound_non_sendable_leaves(constraint, &visit, opt),
+    narrowed_non_sendable_leaves(def, &visit, opt)
+  };
+  unsigned int least = counts[0];
+
+  for(size_t i = 1; i < (sizeof(counts) / sizeof(counts[0])); i++)
+  {
+    if(counts[i] < least)
+      least = counts[i];
+  }
+
+  return least;
 }
 
 // Count the maximum simultaneous potentially non-sendable leaf positions in
