@@ -1443,6 +1443,21 @@ primitive CI34Run
 
 type CI34Nested is ((CI34M0 & CI34M2) | (CI34M1 & CI34M2))
 
+// An argument can fit what CI32M0 and CI32M1 both take, or what CI32M2 takes.
+primitive CI36Run
+  fun apply(out: _SyncOut) =>
+    go[((CI32M0 box & CI32M2 box) | (CI32M1 box & CI32M2 box))](CI32A, out)
+    go[CI32A box](CI32A, out)
+
+  fun go[T: ((CI32M0 box | CI32M1 box) & CI32M2 box)](x: T, out: _SyncOut) =>
+    out.push("argument-for-one-group-of-methods", x.f(U16(300)))
+    out.push("argument-for-one-group-of-methods", x.f(recover CI32C(42) end))
+    out.push("argument-for-one-group-of-methods", x.f(U8(7)))
+    let n: (U8 | U16) = if out.any() then U16(301) else U8(8) end
+    out.push("argument-for-one-group-of-methods", x.f(n))
+    let g = x~f(U16(302))
+    out.push("argument-for-one-group-of-methods", g())
+
 interface tag CI35M0
   be f(p: (U16 | String), out: OutStream)
   fun tag m0()

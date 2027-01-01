@@ -38,6 +38,11 @@ void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
   ast_t* type, deferred_reification_t* method, size_t index,
   join_conflict_t conflict);
 
+// Adds what each of the methods that `method` is joined from takes for the
+// parameter at `index`.
+void add_joined_param_info(pass_opt_t* opt, errorframe_t* frame,
+  deferred_reification_t* method, size_t index);
+
 // Whether a match can use the `eq` methods of `type`, a union or an
 // intersection, that `method` is joined from. Reports an error in these cases:
 // - No type joins their results, and a value can have an `eq` that doesn't

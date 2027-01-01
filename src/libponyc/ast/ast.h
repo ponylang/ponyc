@@ -158,8 +158,9 @@ enum
   // iftype_mark_declared_target.
   AST_FLAG_IFTYPE_DECLARED_TARGET = AST_FLAG_IMPORT,
 
-  // The members of a union have methods that take different types for this
-  // parameter of their joined signature (see call_context_param).
+  // The signature is joined from methods of members of a union that take
+  // different types for this parameter. The union can be a member of an
+  // intersection (see methods_that_differ).
   AST_FLAG_TYPES_DIFFER = AST_FLAG_IMPORT,
   // A break of this loop has an error, so its value isn't in the loop's type.
   AST_FLAG_BREAK_ERROR = AST_FLAG_IMPORT,

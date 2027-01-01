@@ -4,6 +4,9 @@ class ref _SyncOut
   fun ref push(label: String, msg: String) =>
     _lines.push(label + ": " + msg)
 
+  fun any(): Bool =>
+    _lines.size() > 0
+
   fun ref exit(label: String, code: I32) =>
     _lines.push(label + ": " + code.string())
 
