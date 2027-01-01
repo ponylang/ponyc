@@ -5437,6 +5437,239 @@ TEST_F(IftypeTest, UnusedBreakValueWhoseClassBreaksItsConstraintIsAccepted)
   TEST_COMPILE(src.c_str());
 }
 
+// The condition would make a value read through `iso^->A` a `B tag` outside the
+// branch. ponyc doesn't use that, because B can be a bare type, and a bare type
+// can only be a `val`. So the value stays an `iso^->A`, and a `val->A` can hold
+// it.
+TEST_F(IftypeTest, ViewpointWhoseSupertypeCantHaveTheCapability)
+{
+  static const struct
+  {
+    const char* method;
+    const char* error;
+  } cases[] =
+  {
+    {"fun f[A, B](h: Hold[A] iso) =>\n"
+      "    let r =\n"
+      "      iftype A! <: (B | None) then (consume h).item else None end\n"
+      "    let s: (val->A | None) = consume r", NULL},
+    {"fun f[A: Any #any, B](h: Hold[A] iso) =>\n"
+      "    let r =\n"
+      "      iftype A! <: (B | None) then (consume h).item else None end\n"
+      "    let s: (val->A | None) = consume r", NULL},
+    {"fun f[A, B](h: Hold[A] iso) =>\n"
+      "    let r = iftype A! <: (B | None) then\n"
+      "        ((consume h).item, U8(1))\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    let s: ((val->A, U8) | None) = consume r", NULL},
+    {"fun f[A, B](h: Hold[A] iso) =>\n"
+      "    let r = iftype A! <: (B | None) then\n"
+      "        iftype B <: C box then (consume h).item else None end\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    let s: (val->A | None) = consume r", NULL},
+
+    // The value is one member of a union.
+    {"fun f[A, B](c: Bool, h: Hold[A] iso, b: B) =>\n"
+      "    let r = iftype A! <: (B | None) then\n"
+      "        if c then (consume h).item else consume b end\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    let s: (val->A | B | None) = consume r", NULL},
+
+    // U can be a `tag` outside, and nothing can be read through that.
+    {"fun f[A, B, U: Hold[A] #any](u: U) =>\n"
+      "    let r = iftype (A!, U) <: ((B | None), Hold[A] iso) then\n"
+      "        (consume u).item\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    let s: (val->A | None) = consume r", NULL},
+
+    // The value is in a local variable first.
+    {"fun f[A, B](h: Hold[A] iso) =>\n"
+      "    let r = iftype A! <: (B | None) then\n"
+      "        let y = (consume h).item\n"
+      "        consume y\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    let s: (val->A | None) = consume r", NULL},
+    {"fun f[A, B](h: Hold[A] iso) =>\n"
+      "    let r = iftype A! <: (B | None) then\n"
+      "        let y = (consume h).item\n"
+      "        y\n"
+      "      else\n"
+      "        None\n"
+      "      end", NULL},
+    {"fun f[A, B](h: Hold[A] iso) =>\n"
+      "    let r = iftype A! <: (B | None) then\n"
+      "        let y = (consume h).item\n"
+      "        y\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    let s: (val->A | None) = consume r",
+      "right side must be a subtype of left side"},
+
+    // The condition narrows two type parameters.
+    {"fun f[A, B, D](h: Hold[A] iso, g: Hold[D] iso, c: Bool) =>\n"
+      "    let r = iftype (A!, D!) <: ((B | None), (B | None)) then\n"
+      "        if c then (consume h).item else (consume g).item end\n"
+      "      else\n"
+      "        None\n"
+      "      end\n"
+      "    let s: (val->A | val->D | None) = consume r", NULL},
+
+    // The value isn't a B outside.
+    {"fun f[A, B](h: Hold[A] iso) =>\n"
+      "    let r =\n"
+      "      iftype A! <: (B | None) then (consume h).item else None end\n"
+      "    let s: (B | None) = consume r",
+      "right side must be a subtype of left side"},
+
+    // The supertype isn't used here either. But it's still an error if ponyc
+    // can't tell whether any type can be a U. The first U is one it can decide.
+    {"fun f[A, B, U: Grow[U8] ref](h: Hold[U->A] iso) =>\n"
+      "    let r =\n"
+      "      iftype A! <: (B | None) then (consume h).item else None end",
+      NULL},
+    {"fun f[A, B, U: (Grow[U8] ref & Loop ref)](h: Hold[U->A] iso) =>\n"
+      "    let r =\n"
+      "      iftype A! <: (B | None) then (consume h).item else None end",
+      "ponyc can't tell if the constraints of the type parameters in"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class C\n"
+      "class Grow[X]\n"
+      "  fun f(): Grow[Array[X]] => Grow[Array[X]]\n"
+      "interface Loop\n"
+      "  fun f(): Loop\n"
+      "class Hold[A]\n"
+      "  var item: A\n"
+      "  new create(a: A) => item = consume a\n"
+      "primitive P\n"
+      "  " + std::string(c.method);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+// Nothing can meet the constraints and conditions here, so there is no value,
+// and no supertype for it. Outside the branch, it has the type that it has
+// without the iftype, and not one with a `C`, which has an `m`.
+TEST_F(IftypeTest, ViewpointThatHasNoValue)
+{
+  static const struct
+  {
+    const char* typeparams;
+    const char* field;
+    const char* value;
+    const char* error;
+  } cases[] =
+  {
+    // A `Hold[A]` is never a `Boxed`.
+    {"A: Any #any, U: (Hold[A] iso & Boxed iso)", "U",
+      "iftype A <: C #read then (consume h).item else C end",
+      "couldn't find 'm' in 'Any'"},
+    {"A: Any #any, U: (Hold[A] iso & Boxed iso)", "U",
+      "iftype A <: C #read then\n"
+      "        let y = (consume h).item\n"
+      "        y\n"
+      "      else\n"
+      "        C\n"
+      "      end", "couldn't find 'm' in 'Any'"},
+
+    // The view is fine by itself, but not in the outer iftype.
+    {"U: String val, A: Any #any", "Hold[U->A] iso",
+      "iftype U <: U8 val then\n"
+      "        iftype A! <: C box then (consume h).item else C end\n"
+      "      else\n"
+      "        C\n"
+      "      end", "couldn't find 'm' in 'Any'"},
+
+    // ponyc can't tell if anything can be a U.
+    {"U: (Grow[U8] ref & Loop ref), A: Any #any", "Hold[U->A] iso",
+      "iftype A! <: C box then (consume h).item else C end",
+      "ponyc can't tell if any type argument for 'A' can meet the constraints"},
+    {"U: Grow[U8] ref, A: Any #any", "Hold[U->A] iso",
+      "iftype A! <: C box then (consume h).item else C end", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Hold[A]\n"
+      "  var item: A\n"
+      "  new create(a: A) => item = consume a\n"
+      "class Boxed\n"
+      "class Grow[X]\n"
+      "  fun f(): Grow[Array[X]] => Grow[Array[X]]\n"
+      "interface Loop\n"
+      "  fun f(): Loop\n"
+      "class C\n"
+      "  fun tag m() => None\n"
+      "primitive P\n"
+      "  fun f[" + std::string(c.typeparams) + "](h: " + c.field + ") =>\n"
+      "    let r =\n"
+      "      " + c.value + "\n"
+      "    r.m()";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else if(strstr(c.error, "find") != NULL) {
+      const char* errs[] = {c.error, "couldn't find m in", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+// The value can still leave the branch if it has no value.
+TEST_F(IftypeTest, ViewpointThatHasNoValueLeavesTheBranch)
+{
+  const char* src =
+    "class Holder[X]\n"
+    "  let f: X\n"
+    "  new ref create(x: X) => f = consume x\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, U: (Holder[A] iso & Boxed iso)](u: U) =>\n"
+    "    let r =\n"
+    "      iftype A <: Foo #read then\n"
+    "        let y = (consume u).f\n"
+    "        y\n"
+    "      else\n"
+    "        None\n"
+    "      end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(IftypeTest, BreakValueLeavesEachEnclosingIftype)
 {
   // The array's type argument is the inner narrowing, which is written as

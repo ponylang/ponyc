@@ -7951,6 +7951,13 @@ typedef struct write_ctx_t
   // supertype.
   bool only_parents;
 
+  // The type comes from settling an arrow, so a supertype in it gets the
+  // capability that the arrow gives. If the supertype can't have that, keep the
+  // fault. The type parameter that the iftype narrows can't replace only the
+  // supertype, because it would get the same capability. write_leaving_arrow
+  // then writes the whole arrow with `only_parents`.
+  bool settled;
+
   // The reasons found so far why there is no type.
   faults_t faults;
 } write_ctx_t;
@@ -7972,6 +7979,16 @@ static bool write_failed(const write_ctx_t* ctx)
 {
   return (ctx->faults.definite.reason != LEAVING_NONE) ||
     (ctx->faults.limit.reason != LEAVING_NONE);
+}
+
+// Replaces the faults of `ctx` with those of `parents`, which wrote the type
+// again with `only_parents`. A supertype that isn't valid or is over a limit
+// doesn't count any more. What ponyc can't decide about the supertypes still
+// counts, because it can change whether they are used.
+static void use_parents(write_ctx_t* ctx, write_ctx_t* parents)
+{
+  faults_add(&parents->faults, &ctx->faults.undecided);
+  ctx->faults = parents->faults;
 }
 
 // Nothing in a view context is the type of a value.
@@ -8530,6 +8547,108 @@ static ast_t* leaving_type(ast_t* original, write_ctx_t* ctx)
   return type;
 }
 
+// The type outside the branch of a value of `original`, as leaving_type gives
+// it. If that type isn't valid, is over a limit, or can't be read through, this
+// tries again with each view at the capability that it has in the branch. NULL
+// if that gives no valid type either. `attempt->faults` has to be empty. It
+// gets the reasons, and what ponyc can't decide about a type that this returns.
+// The caller frees the result.
+static ast_t* arrow_outside(ast_t* original, write_ctx_t* attempt)
+{
+  pass_opt_t* opt = attempt->opt;
+  attempt->settled = true;
+  ast_t* type = leaving_type(original, attempt);
+
+  // Outside, a view by a type parameter can be one that nothing can be read
+  // through: T is an iso in the branch and can be a tag outside. The value then
+  // leaves with the capability that the view has in the branch.
+  if((type != NULL) && (write_failed(attempt) || !can_be_read(type, opt)) &&
+    can_be_read(original, opt))
+  {
+    ast_free_unattached(type);
+    memset(&attempt->faults, 0, sizeof(faults_t));
+    ast_t* fixed = ast_dup(original);
+    fix_views(fixed, false, attempt);
+
+    // A view that can have more than one capability gets their least upper
+    // bound. An outer view and a `!` don't keep the order of capabilities, so
+    // that can give a type that isn't a supertype: for a ref, `(iso^->T)!` is a
+    // tag, and `(iso^->box)!` is a val.
+    if(rel_holds(attempt, guard_is_subtype_3val(original, fixed, opt),
+      true, LEAVING_SUBTYPE, original, fixed))
+    {
+      type = leaving_type(fixed, attempt);
+
+      if((type != NULL) && erases_origin_noting(attempt, original, type))
+      {
+        ast_free_unattached(type);
+        type = NULL;
+      }
+    } else {
+      type = viewpoint_upper(original, opt);
+
+      if((type != NULL) && erases_origin_noting(attempt, original, type))
+      {
+        ast_free_unattached(type);
+        type = NULL;
+      } else if(type != NULL) {
+        write_settled(&type, attempt);
+      }
+    }
+
+    ast_free_unattached(fixed);
+  }
+
+  if((type == NULL) && !write_failed(attempt))
+    write_invalid(attempt);
+
+  if(write_failed(attempt))
+  {
+    ast_free_unattached(type);
+    return NULL;
+  }
+
+  return type;
+}
+
+// The first type parameter in `type` that the iftype `owner` narrows, or NULL.
+static ast_t* first_narrowing(ast_t* type, ast_t* owner)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    typeparam_narrowed_by((ast_t*)ast_data(type), owner))
+    return (ast_t*)ast_data(type);
+
+  ast_t* found = NULL;
+
+  for(ast_t* c = ast_child(type); (found == NULL) && (c != NULL);
+    c = ast_sibling(c))
+    found = first_narrowing(c, owner);
+
+  return found;
+}
+
+// Whether there is no value of `arrow`, which names a narrowing, because
+// nothing meets the constraints and conditions of a type parameter in it. Then
+// no supertype can describe the value. If ponyc can't tell, sets `unknown`.
+static bool has_no_value(ast_t* arrow, write_ctx_t* ctx,
+  leaving_fault_t* unknown)
+{
+  ast_t* narrowing = first_narrowing(arrow, ctx->owner);
+  pony_assert(narrowing != NULL);
+  ast_t* open = NULL;
+  guard_rel_t unsat = guard_component_unsatisfiable(narrowing, arrow,
+    ctx->owner, &open, ctx->opt);
+
+  if(unsat == GUARD_REL_INDETERMINATE)
+  {
+    unknown->reason = LEAVING_CONSTRAINT;
+    unknown->type = ast_name(ast_child(narrowing));
+    unknown->constraint = open;
+  }
+
+  return unsat == GUARD_REL_YES;
+}
+
 // Writes the arrow at `astp`, the type of a value that leaves the branch.
 static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
 {
@@ -8539,65 +8658,32 @@ static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
   ast_t* original = ast_dup(*astp);
   write_ctx_t attempt = *ctx;
   memset(&attempt.faults, 0, sizeof(faults_t));
-  ast_t* type = leaving_type(original, &attempt);
 
-  // Outside, a view by a type parameter can be one that nothing can be read
-  // through: T is an iso in the branch and can be a tag outside. The value then
-  // leaves with the capability that the view has in the branch.
-  if((type != NULL) && (write_failed(&attempt) ||
-    !can_be_read(type, ctx->opt)) &&
-    can_be_read(original, ctx->opt))
+  leaving_fault_t unknown = LEAVING_FAULT_NONE;
+  attempt.only_parents = ctx->only_parents ||
+    has_no_value(original, ctx, &unknown);
+  ast_t* type = arrow_outside(original, &attempt);
+
+  // If the arrow isn't valid with the supertype, use the type parameter that
+  // the iftype narrows. For example, a `B tag` isn't valid if B can be a bare
+  // type.
+  if((attempt.faults.definite.reason != LEAVING_NONE) && !attempt.only_parents)
   {
-    ast_free_unattached(type);
-    memset(&attempt.faults, 0, sizeof(faults_t));
-    ast_t* fixed = ast_dup(original);
-    fix_views(fixed, false, &attempt);
+    write_ctx_t parents = *ctx;
+    parents.only_parents = true;
+    memset(&parents.faults, 0, sizeof(faults_t));
+    type = arrow_outside(original, &parents);
 
-    // A view that can have more than one capability gets their least upper
-    // bound. An outer view and a `!` don't keep the order of capabilities, so
-    // that can give a type that isn't a supertype: for a ref, `(iso^->T)!` is a
-    // tag, and `(iso^->box)!` is a val.
-    if(rel_holds(&attempt, guard_is_subtype_3val(original, fixed, ctx->opt),
-      true, LEAVING_SUBTYPE, original, fixed))
-    {
-      type = leaving_type(fixed, &attempt);
-
-      if((type != NULL) &&
-        erases_origin_noting(&attempt, original, type))
-      {
-        ast_free_unattached(type);
-        type = NULL;
-      }
-    } else {
-      type = viewpoint_upper(original, ctx->opt);
-
-      if((type != NULL) &&
-        erases_origin_noting(&attempt, original, type))
-      {
-        ast_free_unattached(type);
-        type = NULL;
-      } else if(type != NULL) {
-        write_settled(&type, &attempt);
-      }
-    }
-
-    ast_free_unattached(fixed);
+    if(parents.faults.definite.reason == LEAVING_NONE)
+      use_parents(&attempt, &parents);
   }
 
   ast_free_unattached(original);
-
-  if((type == NULL) && !write_failed(&attempt))
-    write_invalid(&attempt);
-
   faults_join(&ctx->faults, &attempt.faults);
+  faults_add(&ctx->faults, &unknown);
 
-  if(write_failed(&attempt))
-  {
-    ast_free_unattached(type);
-    return;
-  }
-
-  ast_replace(astp, type);
+  if(type != NULL)
+    ast_replace(astp, type);
 }
 
 // write_outside, except that the result can be a union with a struct or a bare
@@ -8631,7 +8717,8 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       if(written != NULL)
         cap = written_cap_fault(written, ctx->opt);
 
-      if((written != NULL) && (fault_rank(&cap) != RANK_DEFINITE))
+      if((written != NULL) && ((fault_rank(&cap) != RANK_DEFINITE) ||
+        ctx->settled))
       {
         ast_setflag_tree(written, AST_FLAG_SYNTHESIZED);
       } else {
@@ -8761,12 +8848,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
     ast_replace(astp, original);
     write_parts_outside(astp, &parents, true);
 
-    // The supertypes don't count any more, so it doesn't matter if one isn't
-    // valid or is over a limit. But whether they put a struct or a bare type
-    // there can depend on what ponyc can't decide.
-    faults_add(&parents.faults, &ctx->faults.undecided);
-    ctx->faults = parents.faults;
-
+    use_parents(ctx, &parents);
     return;
   }
 
@@ -10554,6 +10636,30 @@ static guard_rel_t typeparam_allows_bare_leaves(ast_t* def, ast_t* pos,
   return sure ? GUARD_REL_YES : GUARD_REL_INDETERMINATE;
 }
 
+static void explain_undecided_constraint(errorframe_t* frame,
+  const refused_cap_t* refused)
+{
+  if((refused->reason == REFUSED_UNDECIDED_BARE) &&
+    (refused->constraint != NULL))
+    ast_error_frame(frame, refused->constraint,
+      "ponyc can't tell if this constraint excludes bare types");
+
+  if(refused->literal != NULL)
+    ast_error_frame(frame, refused->literal,
+      "this has only the type parameters that it uses, so the constraints of "
+      "others around it don't count");
+}
+
+void typeparam_explain_refused_bare(errorframe_t* frame, ast_t* pos,
+  const refused_cap_t* refused)
+{
+  ast_error_frame(frame, pos,
+    "if '%s' does not need to accept bare types, constrain it to 'Any' "
+    "(for example, '%s: Any #any')",
+    refused->name, refused->name);
+  explain_undecided_constraint(frame, refused);
+}
+
 void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
   ast_t* pos, ast_t* note_pos, const char* op, const char* prep,
   const refused_cap_t* refused, ast_t* expr_type)
@@ -10596,22 +10702,12 @@ void typeparam_error_refused_cap(pass_opt_t* opt, errorframe_t* frame,
       "expression type is %s; if '%s' does not need to accept bare types, "
       "constrain it to 'Any' (for example, '%s: Any #any')",
       ast_print_type(expr_type, opt->strtab), name, name);
-  } else {
-    ast_error_frame(target, note_pos,
-      "if '%s' does not need to accept bare types, constrain it to 'Any' "
-      "(for example, '%s: Any #any')",
-      name, name);
   }
 
-  if((refused->reason == REFUSED_UNDECIDED_BARE) &&
-    (refused->constraint != NULL))
-    ast_error_frame(target, refused->constraint,
-      "ponyc can't tell if this constraint excludes bare types");
-
-  if(refused->literal != NULL)
-    ast_error_frame(target, refused->literal,
-      "this has only the type parameters that it uses, so the constraints of "
-      "others around it don't count");
+  if(!undecided_caps && (expr_type == NULL))
+    typeparam_explain_refused_bare(target, note_pos, refused);
+  else
+    explain_undecided_constraint(target, refused);
 
   if(frame == NULL)
     errorframe_report(&local, opt->check.errors);
@@ -10834,11 +10930,6 @@ bool type_report_refused_cap(pass_opt_t* opt, ast_t* pos, ast_t* type)
 {
   refused_cap_ctx_t ctx = { pos, false, false, NULL, NULL };
   return find_refused_cap(type, &ctx, opt);
-}
-
-bool type_has_refused_cap(ast_t* type, pass_opt_t* opt)
-{
-  return type_report_refused_cap(opt, NULL, type);
 }
 
 // A capability that a type parameter in `type` can't take. If there is none,

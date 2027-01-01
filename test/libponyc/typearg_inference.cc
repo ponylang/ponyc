@@ -14762,3 +14762,290 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_ResultOfAValReceiver)
     DO(check_default_row(src, row.error));
   }
 }
+
+// To infer `Z`, ponyc tries a wider type that has an `A tag` or an `A box` in
+// it. Not every constraint allows that, and sometimes ponyc can't tell. Then it
+// tries both answers, and it's an error if they give different types.
+TEST_F(TypeArgInferenceTest, CapabilityOfATypeParameterThatIsUndecided)
+{
+  // A can be a bare type only if a `Grow[U8]` is a `Loop`. If it isn't, no type
+  // can be a B. ponyc can't tell which is true.
+  static const char* const share = "A: #share, "
+    "B: (Pair[A, Grow[U8] val] val & HasPair[A, Loop val] val)";
+  static const char* const any = "A: #any, "
+    "B: (Pair[A, Grow[U8] val] val & HasPair[A, Loop val] val)";
+  static const char* const maybe_tag =
+    "A: ((C tag | Grow[U8] val) & (C tag | Loop val))";
+
+  static const struct
+  {
+    const char* typeparams;
+    const char* arg_type;
+    const char* call;
+
+    // NULL if it's undecided.
+    const char* inferred;
+  } cases[] =
+  {
+    {any, "(box->A | None)", "W.share(x)", NULL},
+    {any, "(None | box->A)", "W.share(x)", NULL},
+
+    // No viewpoint gets a wider type here, so each member gets the capability.
+    {any, "A", "W.share(x)", NULL},
+    {any, "(A | C iso)", "W.share(x)", NULL},
+    {any, "(box->A | C iso)", "W.share(x)", NULL},
+    {any, "OrIso[A]", "W.share(x)", NULL},
+
+    // Here the answer doesn't matter, because a type that leaves A as it is
+    // fits. For a viewpoint, also inside an alias, ponyc tries that type first.
+    {share, "A", "W.share(x)", "A"},
+    {share, "(box->X | None | A)", "W.share(x)", "(X tag | None | A)"},
+    {share, "(View[X] | A)", "W.share(x)", "(X tag | None | A)"},
+    {share, "(A | View[X])", "W.share(x)", "(A | X tag | None)"},
+    {maybe_tag, "(View[X] | A)", "W.share(x)", "(X tag | None | A)"},
+
+    // A `val` fits, and it's more specific than a `box` or a `tag`.
+    {share, "(A val | C iso)", "W.share(consume x)", "(A val | C val)"},
+
+    // ponyc can't tell if a `Grow[U8]` is a `Loop`, or a `GrowA` a `GrowB`.
+    // That doesn't matter, because only members that are the same type merge.
+    {"A: Grow[U8] ref", "(A | Loop ref | Loop2 ref)", "W.only_box(x)",
+      "(A box | Loop box | Loop2 box)"},
+    {"A: Inv[GrowA[U8] val] ref", "(A | Inv[GrowB[U8] val] val)",
+      "W.only_box(x)", "(A box | Inv[GrowB[U8] val] box)"},
+
+    // A constraint that ponyc can decide.
+    {"A: C tag", "(A | U8)", "W.only_tag(x)", "(A | U8 tag)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Pair[X, Y]\n"
+      "  fun get(): (X, Y) ? => error\n"
+      "interface HasPair[X, Y]\n"
+      "  fun get(): (X, Y) ?\n"
+      "class Grow[X]\n"
+      "  fun f(): Grow[Array[X]] => Grow[Array[X]]\n"
+      "interface Loop\n"
+      "  fun f(): Loop\n"
+      "interface Loop2\n"
+      "  fun f(): Loop2\n"
+      "interface GrowA[X]\n"
+      "  fun f(): GrowA[Array[X]]\n"
+      "interface GrowB[X]\n"
+      "  fun f(): GrowB[Array[X]]\n"
+      "class Inv[X]\n"
+      "class C\n"
+      "type View[X: C #any] is (box->X | None)\n"
+      "type OrIso[X] is (X | C iso)\n"
+      "primitive W\n"
+      "  fun share[Z: #share](z: Z): Inv[Z] => Inv[Z]\n"
+      "  fun only_tag[Z: Any tag](z: Z): Inv[Z] => Inv[Z]\n"
+      "  fun only_box[Z: Any box](z: Z): Inv[Z] => Inv[Z]\n"
+      "class T[X: C #any, " + std::string(c.typeparams) + "]\n"
+      "  fun f(x: " + c.arg_type + ") =>\n"
+      "    let r" + ((c.inferred != NULL) ?
+        (": Inv[" + std::string(c.inferred) + "]") : "") + " = " + c.call;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.inferred != NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {"could not infer the type arguments", NULL};
+      const char* frame[] = {"ponyc can't tell whether to use",
+        "ponyc can't tell if the constraints on 'A' allow bare types",
+        "constrain it to 'Any'",
+        "ponyc can't tell if this constraint excludes bare types",
+        "write the type arguments explicitly", NULL};
+      const char** frames[] = {frame, NULL};
+      DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+    }
+  }
+}
+
+// Each argument can be an iso or a val, but not for the same E and F. So both
+// only fit an `A tag`, and A can't have that if it can be a bare type.
+TEST_F(TypeArgInferenceTest, UndecidedCapabilityThatTwoArgumentsNeed)
+{
+  static const struct
+  {
+    const char* typeparams;
+    const char* error;
+  } cases[] =
+  {
+    {"A: Any #any", NULL},
+    {"A: #any", "the arguments give conflicting types for type parameter 'Z'"},
+    {"A: #any, B: (Pair[A, Grow[U8] val] val & HasPair[A, Loop val] val)",
+      "could not infer the type arguments"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Pair[X, Y]\n"
+      "  fun get(): (X, Y) ? => error\n"
+      "interface HasPair[X, Y]\n"
+      "  fun get(): (X, Y) ?\n"
+      "class Grow[X]\n"
+      "  fun f(): Grow[Array[X]] => Grow[Array[X]]\n"
+      "interface Loop\n"
+      "  fun f(): Loop\n"
+      "class Hold[X]\n"
+      "  var item: X\n"
+      "  new create(x: X) => item = consume x\n"
+      "primitive W\n"
+      "  fun two[Z](a: Z, b: Z) => None\n"
+      "class T[" + std::string(c.typeparams) + ", E: Any #any, F: Any #any]\n"
+      "  fun f(h: Hold[(A, E)] iso, g: Hold[(A, F)] iso) =>\n"
+      "    (let x, _) = (consume h).item\n"
+      "    (let y, _) = (consume g).item\n"
+      "    W.two(x, y)";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+// A viewpoint can have a `tag` even if ponyc can't tell which capabilities A
+// can have.
+TEST_F(TypeArgInferenceTest, ViewpointWithUndecidedCapabilities)
+{
+  static const struct
+  {
+    const char* a;
+    const char* arg_type;
+  } cases[] =
+  {
+    {"((C iso | Grow[U8] box) & (C iso | Loop box))", "iso->A"},
+    {"((C tag | Grow[U8] ref) & (C tag | Loop ref))", "box->A"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Grow[X]\n"
+      "  fun f(): Grow[Array[X]] => Grow[Array[X]]\n"
+      "interface Loop\n"
+      "  fun f(): Loop\n"
+      "class C\n"
+      "primitive W\n"
+      "  fun share[Z: #share](z: Z) => None\n"
+      "class T[A: " + std::string(c.a) + "]\n"
+      "  fun f(x: " + c.arg_type + ") => W.share(x)";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// The wider type has an `A tag` or an `A box` in it, whichever capabilities A
+// can have. It's an error, because ponyc can't tell if that is the same type as
+// A itself.
+TEST_F(TypeArgInferenceTest, UndecidedCapabilitiesOfATypeParameter)
+{
+  for(const char* cap : {"tag", "box"})
+  {
+    std::string member = (strcmp(cap, "tag") == 0) ? "val" : "ref";
+    std::string src =
+      "class Grow[X]\n"
+      "  fun f(): Grow[Array[X]] => Grow[Array[X]]\n"
+      "interface Loop\n"
+      "  fun f(): Loop\n"
+      "class C\n"
+      "primitive W\n"
+      "  fun w[Z: Any " + std::string(cap) + "](z: Z) => None\n"
+      "class T[A: ((C " + cap + " | Grow[U8] " + member + ") & (C " + cap +
+      " | Loop " + member + "))]\n"
+      "  fun f(x: (A | U8)) => W.w(x)";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"because ponyc can't tell which capabilities its "
+      "constraint allows", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+// An answer about one of the type parameters in `xs` would double the number of
+// combinations to try, and for seven of them that's more than ponyc tries for
+// one call. So it may only ask for an answer that matters.
+TEST_F(TypeArgInferenceTest, UndecidedCapabilitiesThatDontMatter)
+{
+  static const struct
+  {
+    const char* set;
+    const char* before;
+    const char* after;
+    const char* error;
+  } cases[] =
+  {
+    // D can be a bare type, so it can't be a `box` or a `tag`.
+    {"#any", "(D | ", ")", "type argument is outside its constraint"},
+    {"#any", "(", " | D)", "type argument is outside its constraint"},
+    {"#any", "(box->", " | box->D)", "type argument is outside its constraint"},
+
+    // A `val` fits.
+    {"#share", "(", " val | C iso)", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string typeparams = "D: #any";
+    std::string zs;
+    std::string params_z;
+    std::string xs;
+    std::string args;
+
+    for(int i = 0; i < 7; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string sep = (i > 0) ? ", " : "";
+      typeparams += ", A" + n + ": " + c.set + ", B" + n + ": (Pair[A" + n +
+        ", Grow[U8] val] val & HasPair[A" + n + ", Loop val] val)";
+      zs += sep + "Z" + n + ": #share";
+      params_z += sep + "z" + n + ": Z" + n;
+      xs += sep + "x" + n + ": " + c.before + "A" + n + c.after;
+      args += sep + "consume x" + n;
+    }
+
+    std::string src =
+      "class Pair[X, Y]\n"
+      "  fun get(): (X, Y) ? => error\n"
+      "interface HasPair[X, Y]\n"
+      "  fun get(): (X, Y) ?\n"
+      "class Grow[X]\n"
+      "  fun f(): Grow[Array[X]] => Grow[Array[X]]\n"
+      "interface Loop\n"
+      "  fun f(): Loop\n"
+      "class C\n"
+      "primitive W\n"
+      "  fun share[" + zs + "](" + params_z + ") => None\n"
+      "class T[" + typeparams + "]\n"
+      "  fun f(" + xs + ") =>\n"
+      "    W.share(" + args + ")";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}

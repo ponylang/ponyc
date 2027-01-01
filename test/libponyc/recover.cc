@@ -13183,24 +13183,6 @@ TEST_F(RecoverTest, CantAutoRecover_UnsatisfiableAndUndecidedViewpointOrigins)
       "its type is valid only where the iftype's condition holds"
     },
     {
-      "class Holder[X]\n"
-      "  let f: X\n"
-      "  new ref create(x: X) => f = consume x\n"
-      "class Boxed\n"
-      "class Foo\n"
-      "  new ref create() => None\n"
-      "primitive P\n"
-      "  fun f[A: Any #any, U: (Holder[A] iso & Boxed iso)](u: U) =>\n"
-      "    let r =\n"
-      "      iftype A <: Foo #read then\n"
-      "        let y = (consume u).f\n"
-      "        y\n"
-      "      else\n"
-      "        None\n"
-      "      end\n",
-      "its type is valid only where the iftype's condition holds"
-    },
-    {
       "class Key\n"
       "class Boxed\n"
       "class Foo\n"
