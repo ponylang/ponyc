@@ -43273,7 +43273,7 @@ TEST_F(VerifyTest, AddressOfInterfaceMethodRejected)
     "  fun ref one(i: I) => a = (Sink(consume a); @foo(addressof i.w); K)";
 
   DO(check_all_errors(src, {
-    {9, 62, CANT_TAKE_ADDRESS_UNKNOWN("w", "a"),
+    {9, 62, CANT_PASS_ADDRESS_UNKNOWN("w", "a"),
       {{9, 34, "'a' is consumed here"}}}}));
 }
 
@@ -43290,7 +43290,7 @@ TEST_F(VerifyTest, AddressOfMethodWithTypeArgsRejected)
     "  fun ref one() => a = (Sink(consume a); @foo(addressof this.g[U8]); K)";
 
   DO(check_all_errors(src, {
-    {8, 63, CANT_TAKE_ADDRESS("g", "a"),
+    {8, 63, CANT_PASS_ADDRESS("g", "a"),
       {{7, 21, INFO_USES_FIELD("a")},
         {8, 30, "'a' is consumed here"}}}}));
 }
@@ -47387,7 +47387,7 @@ TEST_F(VerifyTest, AddressOfMethodFollowsCallRules)
     "  fun ref before(c: C) =>\n"
     "    a = (@f(addressof c.w); Sink(consume a); K)";
 
-  TEST_ERRORS_1(src, CANT_TAKE_ADDRESS("w", "a"));
+  TEST_ERRORS_1(src, CANT_PASS_ADDRESS("w", "a"));
   DO(check_error_info(0, 9, 41, INFO_USES_FIELD("a"), 7, 18));
   DO(check_nth_info(0, 1, "'a' is consumed here", 9, 15));
 }
@@ -47800,7 +47800,7 @@ TEST_F(VerifyTest, BareLambdaAsFFIArgumentWhileConsumedErrorPlaces)
   DO(check_nth_info(1, 1, "'a' is consumed here", 9, 15));
 }
 
-TEST_F(VerifyTest, AddressOfFieldFollowsReadRules)
+TEST_F(VerifyTest, AddressOfFieldFollowsWriteRules)
 {
   const char* src =
     "use @f[None](x: Pointer[K iso] tag)\n"
@@ -47815,8 +47815,476 @@ TEST_F(VerifyTest, AddressOfFieldFollowsReadRules)
     "  fun ref before(c: C) =>\n"
     "    a = (@f(addressof c.a); Sink(consume a); @f(addressof c.b); K)";
 
-  TEST_ERRORS_1(src, CANT_USE("c.a", "a"));
+  TEST_ERRORS_1(src, CANT_PASS_FIELD_ADDRESS("c.a", "a"));
   DO(check_error_info(0, 9, 41, "'a' is consumed here", 9, 15));
+}
+
+TEST_F(VerifyTest, AddressOfMethodBeforeConsumeInLaterArgumentRejected)
+{
+  // C gets the address after all the arguments.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "interface I\n"
+    "  fun ref w()\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun @bare(c: C) => c.a = K\n"
+    "  fun ref g[A]() => a = K\n"
+    "  fun ref method() => a = (@f(addressof this.w, Sink(consume a)); K)\n"
+    "  fun ref bare_fun() => a = (@f(addressof this.bare, Sink(consume a)); "
+      "K)\n"
+    "  fun ref generic() => a = (@f(addressof this.g[U8], Sink(consume a)); "
+      "K)\n"
+    "  fun ref unknown(i: I) => a = (@f(addressof i.w, Sink(consume a)); K)";
+
+  DO(check_all_errors(src, {
+    {12, 45, CANT_PASS_ADDRESS("w", "a"),
+      {{9, 18, INFO_USES_FIELD("a")},
+        {12, 54, "'a' is consumed here"}}},
+    {13, 47, CANT_PASS_ADDRESS("bare", "a"),
+      {{10, 23, INFO_USES_FIELD("a")},
+        {13, 59, "'a' is consumed here"}}},
+    {14, 48, CANT_PASS_ADDRESS("g", "a"),
+      {{11, 21, INFO_USES_FIELD("a")},
+        {14, 59, "'a' is consumed here"}}},
+    {15, 47, CANT_PASS_ADDRESS_UNKNOWN("w", "a"),
+      {{15, 56, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfMethodWhileTwoFieldsConsumedReportedOnce)
+{
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  fun ref w() => a = K; b = K\n"
+    "  fun ref one() =>\n"
+    "    a = (Sink(consume a)\n"
+    "      b = (@f(addressof this.w, Sink(consume b)); K)\n"
+    "      K)";
+
+  DO(check_all_errors(src, {
+    {11, 29, CANT_PASS_ADDRESS("w", "a"),
+      {{8, 18, INFO_USES_FIELD("a")},
+        {10, 15, "'a' is consumed here"},
+        {8, 25, INFO_USES_FIELD("b")},
+        {11, 38, "'b' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfFieldBeforeConsumeInLaterArgumentRejected)
+{
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun make(): C => C\n"
+    "  fun ref same() => a = (@f(addressof a, Sink(consume a)); K)\n"
+    "  fun ref other(c: C) => a = (@f(addressof c.a, Sink(consume a)); K)\n"
+    "  fun ref no_path() => a = (@f(addressof make().a, Sink(consume a)); K)";
+
+  DO(check_all_errors(src, {
+    {8, 39, CANT_PASS_CONSUMED("a"),
+      {{8, 47, "'a' is consumed here"}}},
+    {9, 45, CANT_PASS_FIELD_ADDRESS("c.a", "a"),
+      {{9, 54, "'a' is consumed here"}}},
+    {10, 48, CANT_PASS_FIELD_ADDRESS_NO_PATH("a", "a"),
+      {{10, 57, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfWhatConsumedFieldWasReachedThroughRejected)
+{
+  // C can write another object to the address, and then the consumed field
+  // never gets a new value.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class H\n"
+    "  var r: K iso = K\n"
+    "class C\n"
+    "  var mid: H = H\n"
+    "  fun make(): C => C\n"
+    "  fun root_after(p: H) =>\n"
+    "    var h: H = p\n"
+    "    h.r = (Sink(consume h.r); @f(addressof h); K)\n"
+    "  fun root_before(p: H) =>\n"
+    "    var h: H = p\n"
+    "    h.r = (@f(addressof h, Sink(consume h.r)); K)\n"
+    "  fun tuple_root(p: H) =>\n"
+    "    var t: (H, U8) = (p, 0)\n"
+    "    t._1.r = (@f(addressof t, Sink(consume t._1.r)); K)\n"
+    "  fun ref mid_after() =>\n"
+    "    mid.r = (Sink(consume mid.r); @f(addressof mid); K)\n"
+    "  fun ref mid_before() =>\n"
+    "    mid.r = (@f(addressof mid, Sink(consume mid.r)); K)\n"
+    "  fun ref other_mid(c: C) =>\n"
+    "    mid.r = (@f(addressof c.mid, Sink(consume mid.r)); K)\n"
+    "  fun ref no_path() =>\n"
+    "    mid.r = (@f(addressof make().mid, Sink(consume mid.r)); K)";
+
+  DO(check_all_errors(src, {
+    {12, 44, CANT_PASS_PARENT("h", "h.r"),
+      {{12, 17, "'h.r' is consumed here"}}},
+    {15, 25, CANT_PASS_PARENT("h", "h.r"),
+      {{15, 33, "'h.r' is consumed here"}}},
+    {18, 28, CANT_PASS_PARENT("t", "t._1.r"),
+      {{18, 36, "'t._1.r' is consumed here"}}},
+    {20, 48, CANT_PASS_PARENT("mid", "mid.r"),
+      {{20, 19, "'mid.r' is consumed here"}}},
+    {22, 27, CANT_PASS_PARENT("mid", "mid.r"),
+      {{22, 37, "'mid.r' is consumed here"}}},
+    {24, 28, CANT_PASS_PARENT("c.mid", "mid.r"),
+      {{24, 39, "'mid.r' is consumed here"}}},
+    {26, 33, CANT_PASS_PARENT_NO_PATH("mid", "mid.r"),
+      {{26, 44, "'mid.r' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfOtherPathWithSameNameRejected)
+{
+  // Inside the object literal, `x` is another local.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class Y\n"
+    "  var q: K iso = K\n"
+    "class X\n"
+    "  var q: Y = Y\n"
+    "class W\n"
+    "  var q: X = X\n"
+    "primitive P\n"
+    "  fun parent(x: X, w: W) =>\n"
+    "    x.q.q = (\n"
+    "      Sink(consume x.q.q)\n"
+    "      object\n"
+    "        let b: U8 = (let x: W = w; @f(addressof x.q.q); 0)\n"
+    "      end\n"
+    "      K)\n"
+    "  fun field(x: X, w: X) =>\n"
+    "    x.q.q = (\n"
+    "      Sink(consume x.q.q)\n"
+    "      object\n"
+    "        let b: U8 = (let x: X = w; @f(addressof x.q.q); 0)\n"
+    "      end\n"
+    "      K)";
+
+  DO(check_all_errors(src, {
+    {16, 52, CANT_PASS_PARENT_SAME_NAME("x.q.q"),
+      {{14, 12, "'x.q.q' is consumed here"}}},
+    {23, 52, CANT_PASS_FIELD_ADDRESS_SAME_NAME("x.q.q"),
+      {{21, 12, "'x.q.q' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfLocalConsumedInLaterArgumentRejected)
+{
+  // C gets the address after all the arguments. `x` may be consumed by then.
+  const char* src =
+    "use @f[None](...)\n"
+    "use @g[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "primitive P\n"
+    "  fun always(b: Bool) =>\n"
+    "    var x: K iso = K\n"
+    "    @f(addressof x, Sink(consume x))\n"
+    "  fun in_if(b: Bool) =>\n"
+    "    var x: K iso = K\n"
+    "    @f(addressof x, if b then Sink(consume x) end)\n"
+    "  fun in_match(b: Bool) =>\n"
+    "    var x: K iso = K\n"
+    "    @f(addressof x, match b | true => Sink(consume x) end)\n"
+    "  fun in_try(b: Bool) =>\n"
+    "    var x: K iso = K\n"
+    "    @f(addressof x, try if b then error end; Sink(consume x) end)\n"
+    "  fun nested_call(b: Bool) =>\n"
+    "    var x: K iso = K\n"
+    "    @f(addressof x, @g(Sink(consume x)))\n"
+    "class D\n"
+    "  new create() =>\n"
+    "    var x: K iso = K\n"
+    "    @f(addressof x, Sink(consume x))";
+
+  DO(check_all_errors(src, {
+    {9, 18, CANT_PASS_CONSUMED("x"),
+      {{9, 26, "'x' is consumed here"}}},
+    {12, 18, CANT_PASS_CONSUMED("x"),
+      {{12, 36, "'x' is consumed here"}}},
+    {15, 18, CANT_PASS_CONSUMED("x"),
+      {{15, 44, "'x' is consumed here"}}},
+    {18, 18, CANT_PASS_CONSUMED("x"),
+      {{18, 51, "'x' is consumed here"}}},
+    {21, 18, CANT_PASS_CONSUMED("x"),
+      {{21, 29, "'x' is consumed here"}}},
+    {25, 18, CANT_PASS_CONSUMED("x"),
+      {{25, 26, "'x' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfLocalInCleanupWalkedTwiceReportedOnce)
+{
+  // Two exits lead to the `then` clause: the end of the body, and a `return`
+  // that can't run.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    var x: K iso = K\n"
+    "    try\n"
+    "      try None else return end\n"
+    "    then\n"
+    "      @f(addressof x, Sink(consume x))\n"
+    "    end";
+
+  DO(check_all_errors(src, {
+    {11, 20, CANT_PASS_CONSUMED("x"),
+      {{11, 28, "'x' is consumed here"}}},
+    {9, 11, "try expression never results in an error", {}}}));
+}
+
+TEST_F(VerifyTest, AddressOfMethodInLoopWhileFieldConsumed)
+{
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref outside(b: Bool) =>\n"
+    "    a = (Sink(consume a); while b do @f(addressof this.w) end; K)\n"
+    "  fun ref inside(b: Bool) =>\n"
+    "    a = (while b do @f(addressof this.w, Sink(consume a)) end; K)";
+
+  DO(check_all_errors(src, {
+    {9, 55, CANT_PASS_ADDRESS("w", "a"),
+      {{7, 18, INFO_USES_FIELD("a")},
+        {9, 15, "'a' is consumed here"}}},
+    {11, 38, CANT_PASS_ADDRESS("w", "a"),
+      {{7, 18, INFO_USES_FIELD("a")},
+        {11, 47, "'a' is consumed here"}}},
+    {11, 10, "identifier 'a' is consumed when the loop exits",
+      {{11, 47, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfWithOtherErrorsInArguments)
+{
+  // Each mistake has its own error, and only one.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref consumed_before() => a = (Sink(consume a); @f(addressof a); K)\n"
+    "  fun ref assigned_again() =>\n"
+    "    a = (Sink(consume a); @f(addressof this.w, (a = K; None)); K)\n"
+    "  fun ref other_field(c: C) =>\n"
+    "    a = (Sink(consume a); @f(addressof c.a, (a = K; None)); K)\n"
+    "  fun ref maybe_assigned(b: Bool) =>\n"
+    "    a = (Sink(consume a)\n"
+    "      @f(addressof this.w, (if b then a = K end; None))\n"
+    "      K)\n"
+    "  fun ref earlier_in_argument() =>\n"
+    "    a = (Sink(consume a); @f(this.w(); addressof this.w); K)\n"
+    "  fun @bare(c: C) => c.a = K\n"
+    "  fun ref partial() =>\n"
+    "    a = (Sink(consume a); @f(this~bare()); K)\n"
+    "  fun ref bare_lambda() =>\n"
+    "    a = (Sink(consume a); @f(this.w(); @{(c: C) => c.a = K}); K)";
+
+  DO(check_all_errors(src, {
+    {8, 67, "can't use a consumed local or field in an expression",
+      {{8, 42, "'a' is consumed here"}}},
+    {10, 49, CANT_ASSIGN("a"),
+      {{10, 15, "'a' is consumed here"}}},
+    {12, 46, CANT_ASSIGN("a"),
+      {{12, 15, "'a' is consumed here"}}},
+    {15, 39, CANT_ASSIGN("a"),
+      {{14, 15, "'a' is consumed here"}}},
+    {15, 24, CANT_PASS_ADDRESS("w", "a"),
+      {{7, 18, INFO_USES_FIELD("a")},
+        {14, 15, "'a' is consumed here"}}},
+    {18, 34, CANT_CALL("w", "a"),
+      {{7, 18, INFO_USES_FIELD("a")},
+        {18, 15, "'a' is consumed here"}}},
+    {18, 54, CANT_PASS_ADDRESS("w", "a"),
+      {{7, 18, INFO_USES_FIELD("a")},
+        {18, 15, "'a' is consumed here"}}},
+    {21, 30, CANT_PASS_TO_C("a"),
+      {{19, 23, INFO_USES_FIELD("a")},
+        {21, 15, "'a' is consumed here"}}},
+    {23, 34, CANT_CALL("w", "a"),
+      {{7, 18, INFO_USES_FIELD("a")},
+        {23, 15, "'a' is consumed here"}}},
+    {23, 40, CANT_PASS_TO_C("a"),
+      {{23, 53, INFO_USES_FIELD("a")},
+        {23, 15, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfUnassignedConsumedInLaterArgument)
+{
+  // No error says that C gets something consumed.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = (@f(addressof a, consume a); K)\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    var x: K iso\n"
+    "    @f(addressof x, consume x)";
+
+  DO(check_all_errors(src, {
+    {7, 37, "can't use an undefined variable in an expression", {}},
+    {7, 48, "can't use an undefined variable in an expression", {}},
+    {11, 18, "can't use an undefined variable in an expression", {}},
+    {11, 29, "can't use an undefined variable in an expression", {}}}));
+}
+
+TEST_F(VerifyTest, AddressOfAfterConsumeInEarlierStatementRejected)
+{
+  // Each has a value or an object that is consumed where the `addressof` is
+  // evaluated.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class X\n"
+    "  var v: U32 = 0\n"
+    "  fun ref w() => None\n"
+    "primitive P\n"
+    "  fun take(x: X) => None\n"
+    "  fun field(p: X) =>\n"
+    "    var x: X = p\n"
+    "    take(consume x)\n"
+    "    @f(addressof x.v)\n"
+    "  fun method(p: X) =>\n"
+    "    var x: X = p\n"
+    "    take(consume x)\n"
+    "    @f(addressof x.w)\n"
+    "  fun local(p: X) =>\n"
+    "    var x: X = p\n"
+    "    take(consume x)\n"
+    "    @f(addressof x)";
+
+  DO(check_all_errors(src, {
+    {13, 18, "can't use a consumed local or field in an expression",
+      {{12, 10, "'x' is consumed here"}}},
+    {17, 18, "can't use a consumed local or field in an expression",
+      {{16, 10, "'x' is consumed here"}}},
+    {21, 18, "can't use a consumed local or field in an expression",
+      {{20, 10, "'x' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfInObjectThatLaterArgumentGivesAway)
+{
+  // The object is checked only where the `addressof` is evaluated. The
+  // programmer has to keep it alive and unshared while C has a pointer into it.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class X\n"
+    "  var v: U32 = 0\n"
+    "primitive P\n"
+    "  fun take(x: X iso): X tag => consume x\n"
+    "  fun consumed() =>\n"
+    "    var x: X iso = X\n"
+    "    @f(addressof x.v, take(consume x))\n"
+    "  fun replaced() =>\n"
+    "    var x: X iso = X\n"
+    "    @f(addressof x.v, take(x = X))\n"
+    "class C\n"
+    "  var x: X iso = X\n"
+    "  fun ref give(): X tag => P.take(x = X)\n"
+    "  fun ref replaced_in_method() => @f(addressof x.v, give())";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AddressOfParentInCalledMethodThatJumpsBeforeFFICall)
+{
+  // With these type arguments, the FFI call never runs.
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "class H\n"
+    "  var r: K iso = K\n"
+    "class C\n"
+    "  var mid: H = H\n"
+    "  fun ref g[A]() ? =>\n"
+    "    @f(addressof mid, iftype A <: U8 then error else None end)\n"
+    "  fun ref one() =>\n"
+    "    mid.r = (Sink(consume mid.r); try g[U8]()? end; K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AddressOfWithValueWhereCGetsIt)
+{
+  const char* src =
+    "use @f[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso): K tag => consume k\n"
+    "actor A\n"
+    "  be w() => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var n: U32 = 0\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref call_first() => a = (@f(addressof this.w); Sink(consume a); K)\n"
+    "  fun ref field_first() => a = (@f(addressof a); Sink(consume a); K)\n"
+    "  fun ref unrelated() =>\n"
+    "    var x: U32 = 0\n"
+    "    a = (@f(addressof n, addressof x, Sink(consume a)); K)\n"
+    "  fun ref behavior(b: A) => a = (@f(addressof b.w, Sink(consume a)); K)\n"
+    "  fun ref replaced_field() => @f(addressof this.w, this, a = K)\n"
+    "  fun ref assigned_field() =>\n"
+    "    @f(addressof this.w, (a = (Sink(consume a); K); None))\n"
+    "  fun ref earlier_in_argument() =>\n"
+    "    a = (@f(w(); addressof n, Sink(consume a)); K)\n"
+    "  fun ref one_path(b: Bool) =>\n"
+    "    a = (if b then Sink(consume a) else @f(addressof this.w) end; K)\n"
+    "primitive P\n"
+    "  fun declared_in_argument() => @f(var x: U32 = 1; addressof x)\n"
+    "  fun replaced_local() =>\n"
+    "    var x: K iso = K\n"
+    "    @f(addressof x, x = K)\n"
+    "  fun assigned_local() =>\n"
+    "    var x: K iso = K\n"
+    "    @f(addressof x, Sink(consume x), (x = K; None))\n"
+    "  fun unreachable_until() =>\n"
+    "    var x: K iso = K\n"
+    "    repeat return until @f(addressof x, Sink(consume x)); true end";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, InterfaceBeCallAfterConsumeInArgumentRejected)

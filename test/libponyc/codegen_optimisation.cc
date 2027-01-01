@@ -8588,14 +8588,22 @@ TEST_F(CodegenOptimisationTest, LocalWhoseAddressIsTakenIsARoot)
       "    if n > 5 then @fill(addressof a, 1) end\n"
       "    churn(n)\n"
       "    last = a",
-    // The local is consumed between its `addressof` and the call.
-    "var a = Array[U64]\n"
-      "    churn(n)\n"
-      "    @fill(addressof a, take(consume a))",
+    // The local is consumed and assigned again between its `addressof` and the
+    // call.
     "var a = Array[U64]\n"
       "    churn(n)\n"
       "    @fill(addressof a,\n"
-      "      if n > 5 then take(consume a) else 1 end)"})
+      "      (let r = take(consume a); a = Array[U64]; r))",
+    "var a = Array[U64]\n"
+      "    churn(n)\n"
+      "    @fill(addressof a,\n"
+      "      if n > 5 then\n"
+      "        let r = take(consume a)\n"
+      "        a = Array[U64]\n"
+      "        r\n"
+      "      else\n"
+      "        1\n"
+      "      end)"})
   {
     SCOPED_TRACE(body);
     std::string src = std::string(

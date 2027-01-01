@@ -48,10 +48,10 @@ LLVMValueRef gcroots_new_name(gcroots_t* g, LLVMBuilderRef builder,
 
 // Returns the address of slot, for an `addressof`. This reads the slot where
 // builder is, and not where the address is used: in between, another argument
-// of the same call can consume the local. Code that keeps the address can use
-// the slot later, and the roots don't show that. So if the slot can hold an
-// object, the program has to call ponyint_gc_native_alias first. After that
-// call, the actor doesn't collect during its behaviors.
+// of the same call can consume the local and assign it again. Code that keeps
+// the address can use the slot later, and the roots don't show that. So if the
+// slot can hold an object, the program has to call ponyint_gc_native_alias
+// first. After that call, the actor doesn't collect during its behaviors.
 LLVMValueRef gcroots_take_address(gcroots_t* g, LLVMBuilderRef builder,
   LLVMValueRef slot);
 

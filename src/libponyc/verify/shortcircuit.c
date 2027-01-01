@@ -279,7 +279,10 @@ typedef enum sc_field_use_t
   SC_USE_CALL,
   SC_USE_PATTERN,
   SC_USE_DEFAULT_ARG,
-  SC_USE_FFI_ARG
+  SC_USE_FFI_ARG,
+  // C gets the address of a local or a field, so C can read and write that
+  // local or field.
+  SC_USE_ADDRESS
 } sc_field_use_t;
 
 // What an error for a use of a consumed field is about.
@@ -288,7 +291,7 @@ typedef enum sc_use_group_t
   // A use, a write or a consume of a field that can be the consumed one.
   SC_REPORT_FIELD,
   // A write to, and a consume of, something that the consumed field was reached
-  // through.
+  // through. C can write to what it gets the address of.
   SC_REPORT_PARENT_WRITE,
   SC_REPORT_PARENT_CONSUME,
   // A call of a method, or its address.
@@ -498,7 +501,9 @@ typedef struct sc_ctx_t
   // in a loop condition or a cleanup clause can be walked more than once.
   sc_ast_set_t reported_returns;
   // Reads already reported as consumed or as undefined, so repeated cleanup
-  // walks report each read at most once for each error.
+  // walks report each read at most once for each error. An `addressof` whose
+  // target is in one of these sets gets no second error where C gets the
+  // address.
   sc_ast_set_t reported_consumed_reads;
   sc_ast_set_t reported_undef_reads;
   // Assignment targets already reported as undefined where the assignment's
@@ -1138,10 +1143,11 @@ static bool sc_consume_equal(const sc_consume_t* a, const sc_consume_t* b)
 // Reusing the walk of such a state misses no error that a new walk would add.
 // Each loop-exit error is reported once for its site, part and key
 // (reported_loop_exits), each error for an exit that leaves an assignment once
-// for its site, kind and key (reported_owner_exits), and each consumed read
-// once for its site (reported_consumed_reads). The earlier walk reported them
-// already. So it doesn't matter that a new walk could sort them in another
-// order, by the consumes in its own state (sc_pending_cmp).
+// for its site, kind and key (reported_owner_exits), and each consumed read, or
+// address of something consumed, once for its site (reported_consumed_reads).
+// The earlier walk reported them already. So it doesn't matter that a new walk
+// could sort them in another order, by the consumes in its own state
+// (sc_pending_cmp).
 //
 // Each error for a use of a consumed field is reported once, whatever keys are
 // consumed there (sc_same_use_report). Which consume is in the state also
@@ -5127,24 +5133,31 @@ static void sc_add_direct_use(sc_ctx_t* ctx, errorframe_t* frame,
   bool same_key = has_name && (def == r->def) && (path == r->path);
   // A local in an object literal can have the name of one outside it.
   bool same_name = has_name && !same_key && (strcmp(used_name, name) == 0);
+  bool is_address = ast_id(ast_parent(at)) == TK_ADDRESS;
+  const char* to_c = is_address ? " to C" : "";
 
   switch(report->group)
   {
     case SC_REPORT_PARENT_WRITE:
+    {
+      const char* write = is_address ? "pass the address of" : "assign to";
+
       if(same_name)
         ast_error_frame(frame, at,
-          "can't assign to this '%s' while another '%s' is consumed, because "
-          "the consumed one can be reached through it", used_name, name);
+          "can't %s this '%s'%s while another '%s' is consumed, because the "
+          "consumed one can be reached through it", write, used_name, to_c,
+          name);
       else if(has_name)
         ast_error_frame(frame, at,
-          "can't assign to '%s' while '%s' is consumed, because '%s' can be "
-          "reached through it", used_name, name, name);
+          "can't %s '%s'%s while '%s' is consumed, because '%s' can be "
+          "reached through it", write, used_name, to_c, name, name);
       else
         ast_error_frame(frame, at,
-          "can't assign to field '%s' of this expression while '%s' is "
-          "consumed, because '%s' can be reached through it", used_name, name,
-          name);
+          "can't %s field '%s' of this expression%s while '%s' is consumed, "
+          "because '%s' can be reached through it", write, used_name, to_c,
+          name, name);
       break;
+    }
 
     // Only a field that is reached from a local, a parameter or `this` can be
     // consumed, so the consumed one has a name.
@@ -5162,23 +5175,29 @@ static void sc_add_direct_use(sc_ctx_t* ctx, errorframe_t* frame,
       break;
 
     default:
+    {
+      const char* use = is_address ? "pass the address of" : "use";
+
       // A read or a consume of the consumed field itself is an error of
-      // sc_check_status_read, so this is a write.
+      // sc_check_status_read, and its address is one of sc_check_address, so
+      // this is an assignment.
       if(same_key)
         ast_error_frame(frame, at, "can't assign to '%s' while it's consumed",
           name);
       else if(same_name)
         ast_error_frame(frame, at,
-          "can't use this '%s' while another '%s' is consumed, because the "
-          "compiler can't tell them apart", used_name, name);
+          "can't %s this '%s'%s while another '%s' is consumed, because the "
+          "compiler can't tell them apart", use, used_name, to_c, name);
       else if(has_name)
         ast_error_frame(frame, at,
-          "can't use '%s' while '%s' is consumed, because the compiler can't "
-          "tell them apart", used_name, name);
+          "can't %s '%s'%s while '%s' is consumed, because the compiler can't "
+          "tell them apart", use, used_name, to_c, name);
       else
         ast_error_frame(frame, at,
-          "can't use field '%s' of this expression while '%s' is consumed, "
-          "because the compiler can't tell them apart", used_name, name);
+          "can't %s field '%s' of this expression%s while '%s' is consumed, "
+          "because the compiler can't tell them apart", use, used_name, to_c,
+          name);
+    }
   }
 }
 
@@ -5234,11 +5253,13 @@ static void sc_add_method_use(errorframe_t* frame, ast_t* at,
       unknown ? ", because the compiler can't tell which method runs" : "");
   else if(unknown)
     ast_error_frame(frame, at,
-      "can't take the address of '%s' while '%s' is consumed, because the "
-      "compiler can't tell which method '%s' is here", method, name, method);
+      "can't pass the address of '%s' to C while '%s' is consumed, because "
+      "the compiler can't tell which method '%s' is here", method, name,
+      method);
   else
     ast_error_frame(frame, at,
-      "can't take the address of '%s' while '%s' is consumed", method, name);
+      "can't pass the address of '%s' to C while '%s' is consumed", method,
+      name);
 }
 
 // Reports the error of `pending[i]`. Later items with the same error share it.
@@ -5376,6 +5397,7 @@ static bool sc_field_use_error(sc_ctx_t* ctx, const sc_owned_t* k,
     }
 
     case SC_USE_WRITE:
+    case SC_USE_ADDRESS:
       return consumed_field_write_error(k->field, node, error);
 
     case SC_USE_CONSUME:
@@ -5503,6 +5525,90 @@ static bool sc_check_field_use(sc_ctx_t* ctx, sc_field_use_t use, ast_t* node,
 
   sc_pendings_free(&pending);
   return ok;
+}
+
+// Checks the local or the field `target` in `state`, where C gets its address.
+// It needs a value there, as it does where the `addressof` is evaluated: a
+// later argument can consume it.
+static bool sc_check_address(sc_ctx_t* ctx, ast_t* target,
+  const sc_state_t* state)
+{
+  ast_t* def = NULL;
+  const char* path = NULL;
+  bool has_key = false;
+
+  switch(ast_id(target))
+  {
+    case TK_VARREF:
+      def = (ast_t*)ast_data(target);
+      has_key = def != NULL;
+      break;
+
+    case TK_FVARREF:
+      has_key = sc_field_key(ctx->opt, target, &def, &path);
+      break;
+
+    default:
+      return true;
+  }
+
+  // `target` may have no value where the `addressof` is evaluated, and that is
+  // already reported. A consume of `target` in a later argument has its own
+  // error.
+  if(sc_ast_set_contains(&ctx->reported_undef_reads, target))
+    return false;
+
+  if(has_key && sc_may_be_consumed(sc_state_get(state, def, path)))
+  {
+    if(sc_first_report(ctx, &ctx->reported_consumed_reads, target))
+    {
+      const char* name = sc_key_display_name(ctx, def, path);
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, target,
+        "can't pass the address of '%s' to C while it's consumed", name);
+      sc_add_consume_info(&frame, sc_state_consumed_at(state, def, path), name,
+        ctx->opt);
+      errorframe_report(&frame, ctx->opt->check.errors);
+    }
+
+    return false;
+  }
+
+  return sc_check_field_use(ctx, SC_USE_ADDRESS, target, state);
+}
+
+// Whether `ast` is the last expression of a positional argument of an FFI call,
+// so that sc_check_ffi_arg checks it.
+static bool sc_is_ffi_arg_value(ast_t* ast)
+{
+  ast_t* arg = ast_parent(ast);
+
+  return (ast_id(arg) == TK_SEQ) && (ast_sibling(ast) == NULL) &&
+    (ast_id(ast_parent(arg)) == TK_POSITIONALARGS) &&
+    (ast_id(ast_parent(ast_parent(arg))) == TK_FFICALL);
+}
+
+// Checks what C gets from the positional argument `arg` of an FFI call. `state`
+// is the one after all the arguments, because C can't use any of them before.
+static bool sc_check_ffi_arg(sc_ctx_t* ctx, ast_t* arg,
+  const sc_state_t* state)
+{
+  ast_t* value = (ast_id(arg) == TK_SEQ) ? ast_childlast(arg) : arg;
+
+  // If `value` gives C a bare lambda, C can call it. The position of a partial
+  // application is its `(`, so an error for an argument that is only that is
+  // reported at `arg`, which starts at the receiver.
+  if(ast_id(value) != TK_ADDRESS)
+    return sc_check_field_use(ctx, SC_USE_FFI_ARG,
+      (ast_child(arg) == value) ? arg : value, state);
+
+  ast_t* target = ast_child(value);
+
+  // C can call the method.
+  if(is_method_ref(target))
+    return sc_check_field_use(ctx, SC_USE_CALL, target, state);
+
+  return sc_check_address(ctx, target, state);
 }
 
 // A loop part (a condition or a body) that consumes a variable declared
@@ -7048,7 +7154,9 @@ static bool sc_walk_node(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         !sc_check_status_read(ctx, ast, state, root_def, path))
         return false;
 
+      // sc_check_address checks a field whose address C gets.
       if((ast_id(ast) == TK_FVARREF) &&
+        (ast_id(ast_parent(ast)) != TK_ADDRESS) &&
         !sc_check_field_use(ctx, SC_USE_READ, ast, state))
         ok = false;
 
@@ -7186,12 +7294,14 @@ static bool sc_walk_node(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         }
       }
 
-      // C can call a bare lambda that it gets.
-      for(ast_t* arg = ast_child(positional); arg != NULL;
-        arg = ast_sibling(arg))
+      if(!state->jumps_away)
       {
-        if(!sc_check_field_use(ctx, SC_USE_FFI_ARG, arg, state))
-          ok = false;
+        for(ast_t* arg = ast_child(positional); arg != NULL;
+          arg = ast_sibling(arg))
+        {
+          if(!sc_check_ffi_arg(ctx, arg, state))
+            ok = false;
+        }
       }
 
       if(!state->jumps_away && (ast_id(question) == TK_QUESTION) &&
@@ -7356,6 +7466,9 @@ static bool sc_walk_node(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       return sc_walk(ctx, ast_childidx(ast, 1), state);
 
     case TK_ADDRESS:
+      // sc_check_ffi_arg checks the target. A query can walk code that the expr
+      // pass hasn't checked yet.
+      pony_assert((ctx->query_node != NULL) || sc_is_ffi_arg_value(ast));
       return sc_walk(ctx, ast_child(ast), state);
 
     case TK_FUNREF:
@@ -7364,16 +7477,12 @@ static bool sc_walk_node(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_NEWBEREF:
     case TK_FUNCHAIN:
     case TK_BECHAIN:
-    {
-      // Not a call: sc_walk_call walks a call's receiver itself. The address of
-      // a method follows the rules for a call of the method.
-      bool ok = sc_walk(ctx, ast_child(method_ref_unqualified(ast)), state);
-
-      if(!sc_check_field_use(ctx, SC_USE_CALL, ast, state))
-        ok = false;
-
-      return ok;
-    }
+      // Only the method of an `addressof` gets here, because sc_walk_call walks
+      // a call's receiver itself. sc_check_ffi_arg checks the method, because C
+      // can't call it before the FFI call starts.
+      pony_assert((ctx->query_node != NULL) ||
+        (ast_id(ast_parent(ast)) == TK_ADDRESS));
+      return sc_walk(ctx, ast_child(method_ref_unqualified(ast)), state);
 
     case TK_TUPLEELEMREF:
       return sc_walk(ctx, ast_child(ast), state);
