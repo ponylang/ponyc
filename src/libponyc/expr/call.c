@@ -5891,7 +5891,9 @@ bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
   if(known && (method->others != NULL) &&
     (index < ast_childcount(ast_childidx(method->ast, 3))))
   {
-    *p_type = deferred_reify_needed_param(method, index, ISECT_OF_PARAMS, opt);
+    join_conflict_t conflict;
+    *p_type = deferred_reify_needed_param(method, index, ISECT_OF_PARAMS,
+      &conflict, opt);
 
     // The expression that gets the type can look up names from it.
     if(*p_type != NULL)
@@ -5903,7 +5905,7 @@ bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
       args_can_drop_members(opt, r_type));
 
     if(!ok)
-      report_no_context_type(opt, id, arg, r_type, method, index);
+      report_no_context_type(opt, id, arg, r_type, method, index, conflict);
   }
 
   deferred_reify_free(method);

@@ -310,8 +310,26 @@ static bool takes_lambda_types(ast_t* arg)
   return false;
 }
 
+// Why types don't combine, for the end of an error that names them.
+static const char* why_not_combined(join_conflict_t conflict)
+{
+  switch(conflict)
+  {
+    case JOIN_UNDECIDED:
+      return ", but ponyc can't tell whether those types can be combined into "
+        "one type";
+
+    case JOIN_TOO_MANY:
+      return " that have too many combinations to check";
+
+    default:
+      return " that can't be combined into one type";
+  }
+}
+
 void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
-  ast_t* type, deferred_reification_t* method, size_t index)
+  ast_t* type, deferred_reification_t* method, size_t index,
+  join_conflict_t conflict)
 {
   const char* name = ast_name(id);
   const char* advice;
@@ -339,9 +357,8 @@ void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
 
   errorframe_t frame = NULL;
   ast_error_frame(&frame, arg, "can't get a type for this argument from the "
-    "'%s' methods of %s: they take types for parameter " __zu " that can't be "
-    "combined into one type", name, ast_print_type(type, opt->strtab),
-    index + 1);
+    "'%s' methods of %s: they take types for parameter " __zu "%s", name,
+    ast_print_type(type, opt->strtab), index + 1, why_not_combined(conflict));
   add_joined_info(opt, &frame, method, &index);
   ast_error_frame(&frame, arg, "%s", advice);
   errorframe_report(&frame, opt->check.errors);
@@ -388,11 +405,12 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   if(method->others == NULL)
     return true;
 
-  bool result = deferred_reify_result_conflict(method, opt);
+  join_conflict_t conflict = deferred_reify_result_conflict(method, opt);
+  bool result = conflict != JOIN_OK;
   bool undecided = false;
   size_t index = 0;
 
-  if(result)
+  if(result && (conflict < JOIN_UNDECIDED))
   {
     // The pattern only needs a Bool, so the other results don't matter.
     ast_t* bool_result;
@@ -416,11 +434,11 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
     if(param == NULL)
       return true;
 
-    if(deferred_reify_param_conflict(method, index, opt) == TK_NONE)
+    if(deferred_reify_param_conflict(method, index, opt) == JOIN_OK)
       return true;
 
     ast_t* needed = deferred_reify_needed_param(method, index,
-      ISECT_OF_EQ_PARAMS, opt);
+      ISECT_OF_EQ_PARAMS, &conflict, opt);
 
     if(needed != NULL)
     {
@@ -432,8 +450,8 @@ bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
 
   errorframe_t frame = NULL;
   ast_error_frame(&frame, pattern, "can't match on this pattern: the 'eq' "
-    "methods of %s %s types that can't be combined into one type",
-    ast_print_type(type, opt->strtab), result ? "return" : "take");
+    "methods of %s %s types%s", ast_print_type(type, opt->strtab),
+    result ? "return" : "take", why_not_combined(conflict));
 
   if(undecided)
     ast_error_frame(&frame, pattern,
@@ -486,14 +504,19 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
   const char* type_name = ast_print_type(type, opt->strtab);
   errorframe_t frame = NULL;
 
-  if(settled && deferred_reify_result_conflict(method, opt))
+  join_conflict_t result = settled ?
+    deferred_reify_result_conflict(method, opt) : JOIN_OK;
+
+  if(result != JOIN_OK)
   {
     ast_error_frame(&frame, id, "can't use '%s' of %s: the '%s' methods return "
-      "types that can't be combined into one type", name, type_name, name);
+      "types%s", name, type_name, name, why_not_combined(result));
     add_joined_info(opt, &frame, method, NULL);
 
     if(ast_id(type) == TK_ISECTTYPE)
       ast_error_frame(&frame, id, "give the receiver one of the types first");
+    else
+      ast_error_frame(&frame, id, "match on the receiver first");
 
     errorframe_report(&frame, opt->check.errors);
     return false;
@@ -516,9 +539,9 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
     param = ast_sibling(param))
   {
     size_t i = index++;
-    token_id conflict = deferred_reify_param_conflict(method, i, opt);
+    join_conflict_t conflict = deferred_reify_param_conflict(method, i, opt);
 
-    if(conflict == TK_NONE)
+    if(conflict == JOIN_OK)
       continue;
 
     ast_t* arg = is_call ? arg_for_param(user, param, i) : NULL;
@@ -534,11 +557,11 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
       if(is_call && !is_partial)
         continue;
 
-      if(is_partial && (conflict == TK_UNIONTYPE) &&
+      if(is_partial && (conflict == JOIN_CONFLICT_SOME) &&
         (ast_id(ast_child(method->ast)) != TK_AT))
         advice = "pass an argument for this parameter, or give the receiver "
           "one of the types first";
-    } else if(conflict == TK_UNIONTYPE) {
+    } else if(conflict == JOIN_CONFLICT_SOME) {
       // An argument with a type of its own is checked against what each member
       // takes (arg_fits_param). One without gets a type from
       // call_context_param, unless it can rule out members.
@@ -550,14 +573,15 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
     }
 
     ast_error_frame(&frame, id, "can't %s '%s' of %s%s: the '%s' methods take "
-      "types for parameter " __zu " that can't be combined into one type",
+      "types for parameter " __zu "%s",
       is_address ? "take the address of" :
       (is_partial ? "partially apply" : "call"), name, type_name,
-      (arg != NULL) ? " with this argument" : "", name, i + 1);
+      (arg != NULL) ? " with this argument" : "", name, i + 1,
+      why_not_combined(conflict));
     add_joined_info(opt, &frame, method, &i);
 
     // In an intersection, no argument helps.
-    if((advice == NULL) && (conflict == TK_ISECTTYPE))
+    if((advice == NULL) && (conflict == JOIN_CONFLICT_EACH))
       advice = "give the receiver one of the types first";
 
     if(advice != NULL)

@@ -31,17 +31,23 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
 /**
  * Reports that `arg`, an argument that takes its type from the parameter at
  * `index` of `method`, can't get one, because the methods of the members of
- * `type` take types that don't combine. `id` has the name of the method.
+ * `type` take types that don't combine. `conflict` says why. `id` has the name
+ * of the method.
  */
 void report_no_context_type(pass_opt_t* opt, ast_t* id, ast_t* arg,
-  ast_t* type, deferred_reification_t* method, size_t index);
+  ast_t* type, deferred_reification_t* method, size_t index,
+  join_conflict_t conflict);
 
 // Whether a match can use the `eq` methods of `type`, a union or an
-// intersection, that `method` is joined from. Reports an error if no type joins
-// their results and a value can have an `eq` that doesn't return a Bool, or if
-// none of their parameter types says what a value needs. If the results or the
-// parameter types have no joined type, this puts the one that the match uses in
-// `r_method`. `pattern` is the pattern that has the type.
+// intersection, that `method` is joined from. Reports an error in these cases:
+// - No type joins their results, and a value can have an `eq` that doesn't
+//   return a Bool.
+// - ponyc can't tell whether their results join, or the results have too many
+//   combinations to check.
+// - None of their parameter types says what a value needs.
+// If the results or the parameter types have no joined type, this puts the one
+// that the match uses in `r_method`. `pattern` is the pattern that has the
+// type.
 bool check_joined_eq(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   deferred_reification_t* method, ast_t* r_method);
 
