@@ -683,8 +683,21 @@ static int uifset_parts(pass_opt_t* opt, ast_t* type, lit_chain_t* chain,
     }
 
     case TK_TYPEPARAMREF:
-      if(chain->cardinality != CHAIN_CARD_BASE) // Incorrect cardinality
+      if(chain->cardinality == CHAIN_CARD_ARRAY) // Incorrect cardinality
         return UIF_NO_TYPES;
+
+      if(chain->cardinality != CHAIN_CARD_BASE)
+      {
+        // A condition can say that each type argument is a tuple.
+        ast_t* tuples = type_tuple_alts(opt, type, chain->cardinality);
+
+        if(tuples == NULL)
+          return UIF_NO_TYPES;
+
+        int r = uifset_parts(opt, tuples, chain, undecided);
+        ast_free_unattached(tuples);
+        return r;
+      }
 
       return uifset_formal_param(opt, type, chain, undecided);
 

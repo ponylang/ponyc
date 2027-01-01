@@ -1443,11 +1443,7 @@ TEST_F(IftypeTest, TupleConditionOfOneTypeParameter)
     {"A <: (#read, U8)", "(let x, _) = h.item", "this element has no type"},
     {"A <: (Array[A] ref, U8)", "None", NULL},
     {"A <: (box->C ref, U8)", "None",
-      "arrow types can't be used as type constraints"},
-
-    // A tuple isn't an A. It can have other elements than that A.
-    {"A <: (Any val, U8)", "let t: A = (U8(1), U8(2))",
-      "right side must be a subtype of left side"}
+      "arrow types can't be used as type constraints"}
   };
 
   for(const auto& c : cases)
@@ -2020,6 +2016,214 @@ TEST_F(IftypeTest, TypeOutsideATupleConditionWithALargeElement)
       SetUp();
       TEST_ERROR(src.c_str(), "function body isn't the result type");
     }
+  }
+}
+
+
+// A tuple is an A if each element fits each type that the same element of a
+// type argument can have.
+TEST_F(IftypeTest, TupleForATypeParameterWithATupleCondition)
+{
+  const char* no = "right side must be a subtype of left side";
+  const struct
+  {
+    const char* typeparams;
+    const char* condition;
+    const char* body;
+    const char* error;
+  } cases[] =
+  {
+    {"A", "A <: Pair", "let t: A = (U8(1), U8(2))", NULL},
+    {"A", "A <: Pair", "let p: Pair = (1, 2); let t: A = p", NULL},
+    {"A", "A <: Pair", "let t: A! = (U8(1), U8(2))", NULL},
+    {"A", "A <: Pair", "let t: A = (U8(1), U16(2))", no},
+    {"A", "A <: Pair", "let t: A = (U8(1), U8(2), U8(3))", no},
+    {"A", "A <: (Pair, C ref)", "let t: A = ((U8(1), U8(2)), C)", NULL},
+    {"A, B: A", "A <: Pair", "let t: B = (U8(1), U8(2))", NULL},
+    {"A, B: U8", "A <: (B, U8)", "let t: A = (U8(1), U8(2))", NULL},
+    {"A", "A <: ((U8, Any val) & (Any val, U8))", "let t: A = (U8(1), U8(2))",
+      NULL},
+
+    // The type argument can be a part of the condition.
+    {"A", "A <: ((U8 | U16), U8)", "let t: A = (U8(1), U8(2))", no},
+    {"A", "A <: (Any val, U8)", "let t: A = (U8(1), U8(2))", no},
+    {"A", "A <: (Pair | None)", "let t: A = (U8(1), U8(2))", no},
+    {"A", "A <: (Pair | (U16, U16))", "let t: A = (U8(1), U8(2))", no},
+    {"A, B", "A <: (B, U8)", "let b: B! = b'; let t: A = (b, U8(2))", no},
+    {"A, B: A", "A <: (B, U8)", "let t: A = (U8(1), U8(2))", no},
+    {"A, B: A!", "A <: Pair", "let t: B = (U8(1), U8(2))", no},
+
+    // Each type argument for A meets the tuple too, whatever B is.
+    {"A, B", "A <: (B & (U8, U8))", "let t: A = (U8(1), U8(2))", NULL},
+    {"B: Any val, A: B", "A <: Pair", "let t: A = (U8(1), U8(2))", NULL},
+    {"B: Any val, A: B", "A <: Pair", "let t: B = (U8(1), U8(2))", no},
+
+    {"B: Any val, A: B", "A <: (C #any, U8)", "let t: A = (v, U8(1))", NULL},
+    {"B: Any val, A: B", "A <: (C #any, U8)", "let t: A = (r, U8(1))", no},
+
+    // A tuple has to fit each one that A can be.
+    {"A", "A <: ((C val, U8) | (C box, U8))", "let t: A = (v, U8(1))", NULL},
+    {"A", "A <: ((C val, U8) | (C box, U8))", "let t: A = (r, U8(1))", no},
+    {"A", "A <: ((U8, U8) | (U8, U8, U8))", "let t: A = (U8(1), U8(2))", no},
+
+    // Each element has its own capability.
+    {"A", "A <: (C ref, C iso)", "let t: A = (r, recover iso C end)", NULL},
+    {"A", "A <: (C ref, C iso)", "let t: A = (r, r)", no},
+    {"A", "A <: (C iso, U8)", "let t: A = (consume i, U8(1))", NULL},
+    {"A", "A <: (C iso, U8)", "let t: A = (i, U8(1))", no},
+    {"A", "A <: (C iso, U8)", "let t: A! = (i, U8(1))", NULL},
+    {"A", "A <: (C #read, U8)", "let t: A = (r, U8(1))", no},
+    {"A", "A <: (C #read, U8)", "let t: A = (v, U8(1))", no},
+    {"A", "A <: (C #read, U8)", "let t: A = (consume i, U8(1))", NULL},
+    {"A: Any val", "A <: (C #any, U8)", "let t: A = (v, U8(1))", NULL},
+    {"A: Any val", "A <: (C #any, U8)", "let t: A = (r, U8(1))", no},
+    {"A", "A^ <: (C iso^, U8)", "let t: A = (consume i, U8(1))", NULL},
+    {"A", "A^ <: (C iso^, U8)", "let t: A = (r, U8(1))", no},
+    {"A", "A! <: (C tag, U8)", "let t: A = (i, U8(1))", no},
+
+    // As a type argument.
+    {"A", "A <: (C ref, U8)", "Is[A, (C ref, U8)]", NULL},
+    {"A", "A <: (C ref, U8)", "Is[(C ref, U8), A]", NULL},
+    {"A", "A <: (C ref, U8)", "Is[A, (C val, U8)]",
+      "type argument is outside its constraint"},
+    {"A", "A <: (C #read, C iso)", "Is[A, (C val, C iso)]",
+      "type argument is outside its constraint"},
+
+    // Literals.
+    {"A", "A <: Pair", "let t: A = (1, 2)", NULL},
+    {"A", "A <: Pair", "let t: (A | None) = (1, 2)", NULL},
+    {"A", "A <: Pair", "let t: val->A = (1, 2)", NULL},
+    {"A", "A <: Pair", "let t: (A | (U16, U16)) = (1, 2)",
+      "Multiple possible types for literal"},
+    {"A", "A <: ((U8, U8) | (U8, U8, U8))", "match a | (7, _) => None end",
+      "could not infer literal type"},
+    {"A", "A <: ({(U8): U8} val, U8)", "let t: A = ({(x) => x}, 2)",
+      "every type argument. A._1 is the first element"},
+    {"A", "A <: (Pair, U16)", "let t: A = ((1, 2), 300)", NULL},
+    {"A", "A <: Pair", "let t: A = (1, 300)", "out of range"},
+    {"A", "A <: (Pair | None)", "let t: A = (1, 2)",
+      "could not infer literal type"},
+    {"A", "A <: Pair", "match a | (_, 7) => None | (1, _) => None end", NULL},
+    {"A", "A <: Pair", "match a | (7, _, _) => None end",
+      "could not infer literal type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(TUPLE_CONDITION_TYPES
+      "class Is[X, Y: X]\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[") + c.typeparams + "](a: A, r: C ref, v: C val, i: C iso" +
+      ((strstr(c.body, "b'") != NULL) ? ", b': B!" : "") + ") =>\n"
+      "    iftype " + c.condition + " then " + c.body + "; None end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors, c.error));
+    }
+  }
+}
+
+
+// An array literal in the tuple gets the capability that the element needs.
+TEST_F(IftypeTest, ArrayForAnElementOfATupleCondition)
+{
+  for(const char* cap : {"ref", "val", "iso", "#read", "#share", "#any"})
+  {
+    for(const char* tuple : {"fun f[A](a: A) =>\n    iftype A <: (Array[U8] CAP"
+      ", U8) then let t: A = ([1], 2) end",
+      "fun f[A](a: A): A^ =>\n    iftype A <: (Array[U8] CAP, U8) then "
+      "([1], 2) else consume a end"})
+    {
+      std::string src = std::string("primitive P\n  ") + tuple + "\n";
+      src.replace(src.find("CAP"), 3, cap);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+}
+
+
+// Outside an iftype, the type argument of a trait can make a type parameter a
+// tuple.
+TEST_F(IftypeTest, TupleForATypeParameterOfATraitWithATuple)
+{
+  const char* src =
+    "interface val W[X]\n"
+    "  fun m[Y: X](y: X): None\n"
+    "class val K[X]\n"
+    "  new val create() => None\n"
+    "  fun m[Y: X](y: Y): None => None\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let w: W[(U8, U8)] = K[(U8, U8)]\n";
+
+  DO(test_compile(src, "expr"));
+
+  TearDown();
+  SetUp();
+  std::string other = src;
+  other += "    let x: W[(U8, U8)] = K[(U8, U16)]\n";
+  TEST_ERROR(other.c_str(), "right side must be a subtype of left side");
+}
+
+
+// B can rule out a (D, U8), so each type argument for Y is a (C, U8). If ponyc
+// leaves out B, it can't say that a K[S, T] isn't an I[S, T].
+TEST_F(IftypeTest, TupleThatOnlyATypeParameterNextToItAllows)
+{
+  const char* src =
+    "class val C\n"
+    "class val D\n"
+    "type S is ((C | D), U8)\n"
+    "type T is (C, U8)\n"
+    "interface val I[X, Z]\n"
+    "  fun m[B: Z, Y: (B & X)](y: Z): None\n"
+    "class val K[X, Z]\n"
+    "  new val create() => None\n"
+    "  fun m[B: Z, Y: (B & X)](y: Y): None => None\n"
+    "primitive P\n"
+    "  fun f(i: I[S, T], k: K[S, T]) => None\n";
+
+  DO(test_compile(src, "expr"));
+  ast_t* params = ast_childidx(lookup_member("P", "f"), 3);
+  ast_t* i = ast_childidx(ast_child(params), 1);
+  ast_t* k = ast_childidx(ast_childidx(params, 1), 1);
+  bool stopped = false;
+  bool ok = is_subtype_noting_guard(k, i, &stopped, &opt);
+  ASSERT_TRUE(ok || stopped);
+}
+
+
+// In the branch, an A and the tuple are the same type, so a union of two types
+// that only differ in these is one type, in each order.
+TEST_F(IftypeTest, TypesWithATypeParameterAndItsTupleJoin)
+{
+  for(const char* branches : {"then (hp, r) else (ha, r)",
+    "then (ha, r) else (hp, r)"})
+  {
+    std::string src = std::string(TUPLE_CONDITION_TYPES
+      "primitive P\n"
+      "  fun f[A](r: C ref, ha: Hold[A], hp: Hold[Pair]) =>\n"
+      "    let q = iftype A <: Pair then\n"
+      "      if true ") + branches + " end\n"
+      "    else\n"
+      "      (ha, r)\n"
+      "    end\n"
+      "    let z: (Hold[A], C) = q\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
   }
 }
 

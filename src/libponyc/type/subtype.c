@@ -9907,6 +9907,45 @@ static bool is_x_sub_lower_bound(ast_t* sub, ast_t* super, ast_t* lower,
   return ok;
 }
 
+// Whether the tuple `sub` is a subtype of the type parameter `super`, if a
+// condition or a type argument makes `super` a tuple. Otherwise, sets
+// `*is_elements` to false. Each element of a type argument has its own type and
+// its own capability. So each element of `sub` is compared with a type
+// parameter for that element.
+static bool is_tuple_sub_elements(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* is_elements, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  // T1 <: A1
+  // T2 <: A2
+  // ---
+  // (T1, T2) <: A      (each type argument for A is an (A1, A2))
+  subtype_temp_typeparam_enter();
+  bool imprecise;
+  ast_t* elements = typeparam_elements(super, ast_childcount(sub), &imprecise,
+    opt);
+  *is_elements = elements != NULL;
+  bool ok = elements != NULL;
+
+  for(ast_t* tuple = ok ? ast_child(elements) : NULL; ok && (tuple != NULL);
+    tuple = ast_sibling(tuple))
+    ok = is_tuple_sub_tuple(sub, tuple, check_cap, errorf, opt);
+
+  if(!ok && (elements != NULL) && (errorf != NULL))
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: each element has to fit that element of "
+      "every type argument. %s._1 is the first element",
+      ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+      ast_name(ast_child(super)));
+
+  if(!ok && imprecise && sound_refutation)
+    subtype_record_refutation_stop();
+
+  subtype_temp_typeparam_leave();
+  typeparam_elements_free(elements);
+  return ok;
+}
+
 static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -9931,6 +9970,16 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   }
 
   stops_t before = stops_now();
+
+  if(ast_id(sub) == TK_TUPLETYPE)
+  {
+    bool is_elements;
+    bool fits = is_tuple_sub_elements(sub, super, check_cap, &is_elements,
+      errorf, opt);
+
+    if(is_elements)
+      return fits;
+  }
 
   // N k <: lowerbound(A k')
   // ---

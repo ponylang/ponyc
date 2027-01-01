@@ -329,14 +329,25 @@ bool is_one_of_types(ast_t* type)
   return (ast_id(type) == TK_UNIONTYPE) && (ast_data(type) == &one_of_types);
 }
 
+// Adds a copy of `elem` to the union `elems`, unless it has the same type.
+static void add_expected_elem(ast_t* elem, ast_t* elems, pass_opt_t* opt)
+{
+  for(ast_t* e = ast_child(elems); e != NULL; e = ast_sibling(e))
+  {
+    if(type_same_tree(e, elem) || guard_types_merge(e, elem, opt))
+      return;
+  }
+
+  ast_append(elems, ast_dup(elem));
+}
+
 // Adds the element at `index` of each tuple with `count` elements in `type` to
 // `elems`, a union. Each element is folded on its own (see fold_as_expected),
 // because a type from one tuple doesn't make one from another tuple redundant.
+// An element of a type parameter isn't folded at all.
 // One that is the same type as an element in `elems` isn't added. There is no
-// case for a viewpoint, because one on a tuple is moved to its elements, and
-// none for an intersection, because check_isect_types rejects one with a tuple
-// in it. A type parameter gives no elements, even if a condition says that it's
-// a tuple.
+// case for an intersection, because check_isect_types rejects one with a tuple
+// in it.
 static void add_tuple_elems(ast_t* type, size_t count, size_t index,
   ast_t* elems, pass_opt_t* opt)
 {
@@ -349,19 +360,11 @@ static void add_tuple_elems(ast_t* type, size_t count, size_t index,
 
       ast_t* elem = ast_childidx(type, index);
       ast_t* folded = fold_as_expected(elem, NULL, opt);
+      add_expected_elem(folded, elems, opt);
 
-      for(ast_t* e = ast_child(elems); e != NULL; e = ast_sibling(e))
-      {
-        if(type_same_tree(e, folded) || guard_types_merge(e, folded, opt))
-        {
-          if(folded != elem)
-            ast_free_unattached(folded);
+      if(folded != elem)
+        ast_free_unattached(folded);
 
-          return;
-        }
-      }
-
-      ast_append(elems, (folded != elem) ? folded : ast_dup(elem));
       return;
     }
 
@@ -379,6 +382,24 @@ static void add_tuple_elems(ast_t* type, size_t count, size_t index,
         add_tuple_elems(unfolded, count, index, elems, opt);
 
       ast_free_unattached(unfolded);
+      return;
+    }
+
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      // A condition can say that each type argument is a tuple with `count`
+      // elements. These aren't folded: with `((C val, U8) | (C box, U8))`, the
+      // type argument can be either one.
+      ast_t* tuples = type_tuple_alts(opt, type, count);
+
+      if(tuples == NULL)
+        return;
+
+      for(ast_t* t = ast_child(tuples); t != NULL; t = ast_sibling(t))
+        add_expected_elem(ast_childidx(t, index), elems, opt);
+
+      ast_free_unattached(tuples);
       return;
     }
 
@@ -835,14 +856,21 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       if(antecedent == NULL)
         return NULL;
 
+      // An iftype around this expression can make a type parameter in the type
+      // a tuple. The type can come from outside that iftype.
+      ast_t* narrowed = typeparam_current(opt, antecedent, parent);
+
       // Tuples that only differ in capabilities can be one tuple.
-      ast_t* folded = fold_antecedent(antecedent, opt);
+      ast_t* folded = fold_antecedent(narrowed, opt);
       ast_t* elems = ast_from(antecedent, TK_UNIONTYPE);
       add_tuple_elems(folded, ast_childcount(parent), ast_index(ast), elems,
         opt);
 
-      if(folded != antecedent)
+      if(folded != narrowed)
         ast_free_unattached(folded);
+
+      if(narrowed != antecedent)
+        ast_free_unattached(narrowed);
 
       if(antecedent_owner != NULL)
         ast_free_unattached(antecedent_owner);

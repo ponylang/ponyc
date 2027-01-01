@@ -694,6 +694,33 @@ bool typeparamref_possible_caps(ast_t* typeparamref, token_id* caps,
   token_id* ephs, int* count);
 
 /**
+ * For a type parameter that a condition or a type argument makes a tuple with
+ * `count` elements: a TK_UNIONTYPE that has a TK_TUPLETYPE for each such tuple
+ * that the type argument can be. A tuple fits each type argument if it fits
+ * each of these.
+ *
+ * Each element is a reference to a temporary type parameter that has the
+ * element of the condition as its constraint. The reference also has the
+ * recorded capability changes and the `!` or `^` of `typeparamref`.
+ *
+ * NULL if the type argument can be something else, or if this can't be worked
+ * out. Sets `*imprecise` to true if it can't be worked out, or if a tuple that
+ * doesn't fit the result can still fit each type argument. Otherwise, sets it
+ * to false.
+ *
+ * Call this between subtype_temp_typeparam_enter and
+ * subtype_temp_typeparam_leave. Free the result with typeparam_elements_free
+ * after that.
+ */
+ast_t* typeparam_elements(ast_t* typeparamref, size_t count, bool* imprecise,
+  pass_opt_t* opt);
+
+/**
+ * Frees the result of typeparam_elements, which can be NULL.
+ */
+void typeparam_elements_free(ast_t* elements);
+
+/**
  * If a type T is a subtype of the lower bounds of a typeparamref, it is a
  * subtype of the typeparamref, except in these two cases:
  *
@@ -707,7 +734,8 @@ bool typeparamref_possible_caps(ast_t* typeparamref, token_id* caps,
  *   same is true of each type parameter inside the lower bounds, such as W! in
  *   (Any tag & W!).
  *
- * Returns null if there are no lower bounds.
+ * Returns null if there are no lower bounds. A type parameter that stands for a
+ * tuple has none. See typeparam_elements for that.
  */
 ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt);
 
