@@ -40,7 +40,13 @@ cmake --preset x86-64-debug \
 # Full build: this compiles the instrumented ponyc and links the self-hosted
 # tools (pony-lsp/pony-lint/pony-doc) under sanitizers, exercising the embedded
 # LLD link of programs that bundle the C++ runtime (libponyc-standalone.a).
-cmake --build --preset x86-64-debug --parallel 2
+#
+# The instrumented ponyc needs up to 8.5 GB to compile a tool, and the VM has
+# 12 GB. So the tools are built one at a time, after everything that doesn't
+# need that ponyc.
+cmake --build --preset x86-64-debug --parallel 2 \
+  --target ponyc libponyc.tests libponyrt.tests
+cmake --build --preset x86-64-debug --parallel 1
 
 # The sanitizer suffix order is fixed by CMake (address, then undefined, then
 # pool_memalign), independent of the use= order above; derive the output dir
