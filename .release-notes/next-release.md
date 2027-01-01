@@ -26597,3 +26597,19 @@ primitive Calls
 
 The compiler now accepts this method in the default release build. It can still reject a method if the branches make objects of different types, or an object and a number, and a case that can run for only one of them depends on its type again, for example to call a method of a trait. With `--thin-lto`, the compiler still rejects this method, because the case that never runs keeps an object. It does so even if `go` makes only one `Box` to match on.
 
+## Fix compiler crash when a recursive type alias passes itself through several aliases
+
+`ponyc` could crash or run out of memory if a recursive type alias passed itself through several levels of aliases, and one of them used its type parameter with a `!` or a `^`:
+
+```pony
+class Box[X]
+
+type Wrap[X, Y] is (X | Box[Y!])
+type Twice[X, Y] is Wrap[Wrap[X, Y], Y]
+type Nested[X, Y] is Twice[Twice[X, Y], Y]
+
+type Tree is Nested[None, Tree]
+```
+
+This compiles now.
+
