@@ -103,6 +103,263 @@ protected:
   }
 };
 
+// Each class C has a finaliser. `flagged` is whether it has
+// PONY_FINAL_NEEDS_NO_REFS.
+TEST_F(CodegenEmbedTest, FinaliserThatNeedsNoRefsIsFlagged)
+{
+  struct
+  {
+    const char* name;
+    const char* source;
+    bool flagged;
+  } cases[] = {
+    {"reads no field",
+      "class C\n"
+      "  let a: Array[U8] = Array[U8]\n"
+      "  fun _final() => @use_number(1)\n", true},
+    {"reads a number",
+      "class C\n"
+      "  let n: U64 = 1\n"
+      "  let a: Array[U8] = Array[U8]\n"
+      "  fun _final() => @use_number(n)\n", true},
+    {"reads a union of one primitive",
+      "class C\n"
+      "  let n: (U64 ref | U64 val) = 1\n"
+      "  let a: Array[U8] = Array[U8]\n"
+      "  fun _final() => let m = n\n", true},
+    {"doesn't read its Pointer",
+      "class C\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  let n: U64 = 1\n"
+      "  fun _final() => @use_number(n)\n", true},
+    {"embeds an Array, whose Pointer it can't read",
+      "class C\n"
+      "  embed a: Array[U8] = Array[U8]\n"
+      "  let n: U64 = 1\n"
+      "  fun _final() => @use_number(n)\n", true},
+    {"reads a number of an embedded object",
+      "class Inner\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  let n: U64 = 1\n"
+      "class C\n"
+      "  embed e: Inner = Inner\n"
+      "  fun _final() => @use_number(e.n)\n", true},
+    {"inherits it from a trait",
+      "trait T\n"
+      "  fun _final() => @use_number(1)\n"
+      "class C is T\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  new create() => None\n", true},
+    {"has only that of an embedded object, which reads a number",
+      "class Inner\n"
+      "  let n: U64 = 1\n"
+      "  fun _final() => @use_number(n)\n"
+      "class C\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  embed e: Inner = Inner\n"
+      "  new create() => None\n", true},
+
+    {"reads a Pointer only in an ifdef branch that isn't compiled",
+      "class C\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  let n: U64 = 1\n"
+      "  fun _final() =>\n"
+      "    ifdef \"no_such_flag\" then @use_pointer(p)\n"
+      "    else @use_number(n) end\n", true},
+    {"reads a field of another object",
+      "class Other\n"
+      "  let a: Array[U8] = Array[U8]\n"
+      "class C\n"
+      "  let n: U64 = 1\n"
+      "  fun _final() => let a = Other.a\n", true},
+
+    {"reads a Pointer",
+      "class C\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  fun _final() => @use_pointer(p)\n", false},
+    {"reads a Pointer after a number, in a branch",
+      "class C\n"
+      "  var n: U64 = 1\n"
+      "  var p: Pointer[U8] = Pointer[U8]\n"
+      "  fun _final() => if n > 0 then @use_pointer(p) end\n", false},
+    {"reads a Pointer through an alias",
+      "type Raw is Pointer[U8]\n"
+      "class C\n"
+      "  let p: Raw = Pointer[U8]\n"
+      "  fun _final() => @use_pointer(p)\n", false},
+    {"takes the address of a Pointer",
+      "use @use_address[None](p: Pointer[Pointer[U8] tag] tag)\n"
+      "class C\n"
+      "  var p: Pointer[U8] = Pointer[U8]\n"
+      "  fun _final() => @use_address(addressof p)\n", false},
+    {"gives the address in a Pointer as a number",
+      "class C\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  fun _final() => @use_size(digestof p)\n", false},
+    {"reads the Pointer of an embedded object without a finaliser",
+      "class Inner\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  embed e: Inner = Inner\n"
+      "  fun _final() => @use_pointer(e.p)\n", false},
+    {"reads the Pointer of an embedded struct",
+      "struct Inner\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  embed e: Inner = Inner\n"
+      "  fun _final() => @use_pointer(e.p)\n", false},
+    {"reads the Pointer of an object embedded in an embedded one",
+      "class Inmost\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  new create() => None\n"
+      "class Inner\n"
+      "  embed i: Inmost = Inmost\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  embed e: Inner = Inner\n"
+      "  fun _final() => @use_pointer(e.i.p)\n", false},
+    {"reads no Pointer, but that of an embedded object does",
+      "class Inner\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  fun _final() => @use_pointer(p)\n"
+      "class C\n"
+      "  embed e: Inner = Inner\n"
+      "  fun _final() => @use_number(1)\n", false},
+    {"has only that of an object two levels down, which reads a Pointer",
+      "class Inmost\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  fun _final() => @use_pointer(p)\n"
+      "class Inner\n"
+      "  embed i: Inmost = Inmost\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  embed e: Inner = Inner\n"
+      "  new create() => None\n", false},
+    {"takes the address of a number",
+      "use @use_address[None](p: Pointer[U64] tag)\n"
+      "class C\n"
+      "  var n: U64 = 1\n"
+      "  let a: Array[U8] = Array[U8]\n"
+      "  fun _final() => @use_address(addressof n)\n", false},
+    {"takes the address of a number in an embedded struct",
+      "use @use_address[None](p: Pointer[U64] tag)\n"
+      "struct Inner\n"
+      "  var n: U64 = 1\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  embed e: Inner = Inner\n"
+      "  fun _final() => @use_address(addressof e.n)\n", false},
+    {"gives the object to C",
+      "use @use_object[None](o: C tag)\n"
+      "class C\n"
+      "  let a: Array[U8] = Array[U8]\n"
+      "  fun _final() => @use_object(this)\n", false},
+    {"gives the object to C in another method",
+      "use @use_object[None](o: C tag)\n"
+      "class C\n"
+      "  let a: Array[U8] = Array[U8]\n"
+      "  fun _final() => give()\n"
+      "  fun tag give() => @use_object(this)\n", false},
+    {"captures a Pointer in a lambda",
+      "class C\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  fun _final() => {()(p) => @use_pointer(p) }()\n", false},
+    {"captures a Pointer in an object literal",
+      "class C\n"
+      "  let p: Pointer[U8] = Pointer[U8]\n"
+      "  fun _final() =>\n"
+      "    object\n"
+      "      let q: Pointer[U8] tag = p\n"
+      "      fun apply() => @use_pointer(q)\n"
+      "    end.apply()\n", false}
+  };
+
+  for(auto& test : cases)
+  {
+    SCOPED_TRACE(test.name);
+    std::string src = std::string(
+      "use @use_number[None](n: U64)\n"
+      "use @use_size[None](n: USize)\n"
+      "use @use_pointer[None](p: Pointer[U8] tag)\n") + test.source +
+      "actor Main\n"
+      "  new create(env: Env) => C\n";
+    TEST_COMPILE(src.c_str());
+    reach_type_t* t = reach_type_name(compile->reach, "C", &opt);
+    ASSERT_NE(nullptr, t);
+    ASSERT_NE(nullptr, ((compile_type_t*)t->c_type)->final_fn);
+    EXPECT_EQ(test.flagged,
+      (flags_of("C") & PONY_FINAL_NEEDS_NO_REFS) != 0);
+  }
+}
+
+// Each instantiation of a generic class gets the flag only if its own
+// finaliser doesn't need what the object refers to.
+TEST_F(CodegenEmbedTest, FinaliserFlagIsPerInstantiation)
+{
+  const char* src =
+    "use @use_number[None](n: U64)\n"
+    "use @use_pointer[None](p: Pointer[U8] tag)\n"
+    "class C[A]\n"
+    "  let p: Pointer[U8] = Pointer[U8]\n"
+    "  new create() => None\n"
+    "  fun _final() iftype A <: U8 => @use_pointer(p)\n"
+    "  fun _final() => @use_number(1)\n"
+    "class D[A]\n"
+    "  let p: Pointer[A] = Pointer[A]\n"
+    "  let n: U64 = 1\n"
+    "  new create() => None\n"
+    "  fun _final() => @use_number(n)\n"
+    "class E[A]\n"
+    "  let p: Pointer[U8] = Pointer[U8]\n"
+    "  new create() => None\n"
+    "  fun _final() =>\n"
+    "    iftype A <: U8 then @use_pointer(p) else @use_number(1) end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    E[U8]\n"
+    "    E[U16]\n"
+    "    C[U8]\n"
+    "    C[U16]\n"
+    "    D[U8]\n"
+    "    D[Array[U8]]\n";
+  TEST_COMPILE(src);
+
+  EXPECT_EQ(0, flags_of("C_U8_val") & PONY_FINAL_NEEDS_NO_REFS);
+  EXPECT_NE(0, flags_of("C_U16_val") & PONY_FINAL_NEEDS_NO_REFS);
+  EXPECT_NE(0, flags_of("D_U8_val") & PONY_FINAL_NEEDS_NO_REFS);
+  EXPECT_NE(0, flags_of("D_Array_U8_val_ref") & PONY_FINAL_NEEDS_NO_REFS);
+  EXPECT_EQ(0, flags_of("E_U8_val") & PONY_FINAL_NEEDS_NO_REFS);
+  EXPECT_NE(0, flags_of("E_U16_val") & PONY_FINAL_NEEDS_NO_REFS);
+}
+
+// The _final of an actor or a primitive can read anything. Only an object in a
+// heap needs the flag, and only if it has a finaliser.
+TEST_F(CodegenEmbedTest, OnlyAClassWithAFinaliserGetsTheFinaliserFlag)
+{
+  const char* src =
+    "use @use_number[None](n: U64)\n"
+    "primitive P\n"
+    "  fun _final() => @use_number(1)\n"
+    "class C\n"
+    "  let n: U64 = 1\n"
+    "actor Main\n"
+    "  let a: Array[U8] = Array[U8]\n"
+    "  new create(env: Env) =>\n"
+    "    C\n"
+    "    P\n"
+    "  fun _final() => @use_number(1)\n";
+  TEST_COMPILE(src);
+
+  for(const char* name : {"P", "C", "Main"})
+  {
+    SCOPED_TRACE(name);
+    EXPECT_EQ(0, flags_of(name) & PONY_FINAL_NEEDS_NO_REFS);
+  }
+}
+
 TEST_F(CodegenEmbedTest, ProgramWithoutEmbedUsesPlainTraces)
 {
   const char* src =

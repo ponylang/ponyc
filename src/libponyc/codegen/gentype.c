@@ -923,7 +923,33 @@ static void route_at_no_size(compile_t* c, reach_type_t* root,
   }
 }
 
-// Records the PONY_EMBED_* flags (gc/embedflags.h) of each type.
+// Whether a finaliser that runs for an object of type t needs what the object
+// refers to (final_needs_refs in reach.h). The finalisers that run are the
+// _final of t and those of its embedded fields, at any depth
+// (call_embed_finalisers in genfun.c).
+static bool finalisers_need_refs(compile_t* c, reach_type_t* t)
+{
+  // A type that embeds an object with a finaliser has one too.
+  if(((compile_type_t*)t->c_type)->final_fn == NULL)
+    return false;
+
+  reach_method_t* m = reach_method(t, TK_BOX, c->str__final, NULL, c->opt);
+  pony_assert(m != NULL);
+
+  if(m->final_needs_refs)
+    return true;
+
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    if(t->fields[i].embed && finalisers_need_refs(c, t->fields[i].type))
+      return true;
+  }
+
+  return false;
+}
+
+// Records the PONY_EMBED_* flags and PONY_FINAL_NEEDS_NO_REFS
+// (gc/embedflags.h) of each type.
 static void compute_embed_flags(compile_t* c)
 {
   size_t i = HASHMAP_BEGIN;
@@ -932,6 +958,12 @@ static void compute_embed_flags(compile_t* c)
   while((t = reach_types_next(&c->reach->types, &i)) != NULL)
   {
     compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+    // Only a class instance is an object that a collection can keep for its
+    // finaliser.
+    if((t->underlying == TK_CLASS) && (c_t->final_fn != NULL) &&
+      !finalisers_need_refs(c, t))
+      c_t->embed_flags |= PONY_FINAL_NEEDS_NO_REFS;
 
     for(uint32_t f = 0; f < t->field_count; f++)
     {

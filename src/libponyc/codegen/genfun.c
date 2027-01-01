@@ -584,6 +584,8 @@ static void add_dispatch_case(compile_t* c, reach_type_t* t,
   ponyint_pool_free_size(params_buf_size, param_types);
 }
 
+// If finalisers_need_refs in gentype.c doesn't look at each finaliser that this
+// calls, the collector can free what one of them uses.
 static void call_embed_finalisers(compile_t* c, reach_type_t* t,
   ast_t* call_location, LLVMValueRef obj)
 {

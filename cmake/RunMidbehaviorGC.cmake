@@ -142,6 +142,18 @@ foreach(mode debug release)
     file(REMOVE "${trace}")
     execute_process(
         COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            dropped-finalizer --ponymaxthreads=2 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _SendsParent _run TRUE)
+    check_behavior_sweeps("${trace}" _SendsChild _run TRUE)
+    check_behavior_sweeps("${trace}" _DropsReceived receive TRUE)
+    check_behavior_sweeps("${trace}" _DropsOuter _run TRUE)
+    check_behavior_sweeps("${trace}" _DropsPointerHolder _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
             recursion --ponymaxthreads=1 --ponynoscale
             --ponytracingcategories=actor_behavior,actor_gc
         WORKING_DIRECTORY "${dir}"

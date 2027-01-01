@@ -157,6 +157,12 @@ struct reach_method_t
   // loop.
   bool has_loop;
 
+  // The method is a `_final`, and the parts of its body that reach traverses
+  // use `this` for something other than to read a primitive field of the object
+  // or of an object embedded in it. What the object refers to has to stay alive
+  // until the method has run.
+  bool final_needs_refs;
+
   // One entry per distinct receiver type and method among the calls in the
   // body that gencall_gc_routable accepts and that aren't compiled inline.
   reach_callee_t* gc_callees;
