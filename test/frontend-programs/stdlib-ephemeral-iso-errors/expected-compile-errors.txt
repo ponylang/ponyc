@@ -9,7 +9,7 @@ main.pony:22:9: type argument is outside its constraint
 main.pony:23:17: type argument is outside its constraint
     main.pony:23:10: C iso^ is ephemeral, and the type parameter doesn't allow iso^
 main.pony:29:17: argument not assignable to parameter
-    main.pony:29:17: argument type is {box(C iso): Bool} box^
+    main.pony:29:17: argument type is {(C iso): Bool} ref^
     main.pony:29:17: parameter C iso^ is not a supertype of C iso!
 main.pony:32:25: type argument is outside its constraint
     main.pony:32:10: Stringable ref is not in constraint #share: ref is not in constraint #share
