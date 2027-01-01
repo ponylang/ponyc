@@ -4971,7 +4971,7 @@ static std::vector<std::string> each_order_below_views(const std::string& use,
     programs.push_back(src + "primitive Q\n"
       "  fun q[T: Boxed #read, U: T, V: Boxed #read, S: Boxed #any,\n"
       "    Y: Any val, N: (Key val & Boxed val), E: (Bx val & Tx1[U8] val),\n"
-      "    Z: K #read]() =>\n"
+      "    Z: K #read, G: I1 #read]() =>\n"
       "    iftype " + condition + " then\n"
       "      try\n"
       "        let x = Get[(" + type + ")]()?\n"
@@ -5161,7 +5161,7 @@ TEST_F(JoinedSignatureTest, LimitOnCasesDoesNotDependOnOrder)
     "(B1, B2, B3) <: ((Boxed val | Boxed box), (Boxed val | Boxed box), "
     "(Boxed val | Boxed box))"))
   {
-    src = with(src, "Z: K #read]", "Z: K #read,\n"
+    src = with(src, "G: I1 #read]", "G: I1 #read,\n"
       "    O3: Boxed #read, O4: Boxed #read, B1: Boxed #read,\n"
       "    B2: Boxed #read, B3: Boxed #read]");
     DO(check(src, NULL));
@@ -5187,4 +5187,192 @@ TEST_F(JoinedSignatureTest, AdviceForAReceiverThatIsATypeParameter)
     "give the receiver one of the types first", NULL};
   const char** frames[] = {frame, NULL};
   DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// Each position of a tuple can have a value in some case of a viewpoint while
+// no case has one for all positions. Then a parameter doesn't need the tuple.
+TEST_F(JoinedSignatureTest, TuplesWithoutAValueInAnyCase)
+{
+  static const char* const any = "Y <: Any val";
+  static const char* const ref_or_val = "S <: (Boxed ref | Boxed val)";
+  static const char* const no = "that can't be combined into one type";
+  static const char* const unknown = ", but ponyc can't tell whether those "
+    "types can be combined into one type";
+
+  static const struct
+  {
+    std::vector<std::string> types;
+    const char* error;
+    const char* condition;
+  } cases[] =
+  {
+    // The first position needs a val, and the second one a ref.
+    {{"(S->I1 ref, S->I1 ref)", "(I2 val, I2 ref)"}, NULL, ref_or_val},
+    {{"(S->I1 ref, S->I1 ref)", "(I2 val, Any tag)", "(Any tag, I2 ref)"}, NULL,
+      ref_or_val},
+
+    // Only the first and the last position exclude each other.
+    {{"(S->I1 ref, U8, S->I1 ref)", "(I2 val, U8, I2 ref)"}, NULL, ref_or_val},
+
+    // At least one of the two positions is inside of a nested tuple.
+    {{"((S->I1 ref, U8), S->I1 ref)", "((I2 val, U8), I2 ref)"}, NULL,
+      ref_or_val},
+    {{"((S->I1 ref, U8), (U8, S->I1 ref))", "((I2 val, U8), (U8, I2 ref))"},
+      NULL, ref_or_val},
+
+    // The viewpoint is above the tuple, or the origins always have the same
+    // capability, or the elements are a type parameter that is always a K.
+    {{"S->(I1 ref, I1 ref)", "(I2 val, I2 ref)"}, NULL, ref_or_val},
+    {{"(T->I1 ref, U->I1 ref)", "(I2 val, I2 ref)"}, NULL,
+      "T <: (Boxed ref | Boxed val)"},
+    {{"(Z, Z)", "(I1 val, I1 ref)"}, NULL, "Z <: (K ref | K val)"},
+
+    // A G can be a (K ref | K val). Then a (G, G) can have a K val and a K ref.
+    {{"(G, G)", "(I2 val, I2 ref)"}, no, "G <: (I1 ref | I1 val)"},
+    {{"((G, U8), G)", "((I2 val, U8), I2 ref)"}, no, "G <: (I1 ref | I1 val)"},
+    {{"(G, S->I1 ref)", "(I2 val, I2 ref)"}, no,
+      "(G, S) <: ((I1 ref | I1 val), (Boxed ref | Boxed val))"},
+
+    // An element is a union. No part of it has a value next to the other
+    // position.
+    {{"(((S->I1 ref, U8) | S->I1 ref), S->I1 ref)",
+      "(((I2 val, U8) | I2 val), I2 ref)"}, NULL, ref_or_val},
+    {{"((S->I1 ref | S->I3 ref), S->I1 ref)", "(I2 val, I2 ref)"}, NULL,
+      ref_or_val},
+
+    // An interface without methods is part of each position of the tuple next
+    // to it.
+    {{"((I1 val, I1 ref), U8)", "(S->Any ref, U8)"}, NULL, ref_or_val},
+    {{"((I1 val, U8), I1 ref)", "(S->Any ref, S->I2 ref)"}, NULL, ref_or_val},
+
+    // The members of an element that is an intersection count too.
+    {{"((S->I1 ref & S->I3 ref), S->I1 ref)", "(I2 val, I2 ref)"}, NULL,
+      ref_or_val},
+
+    // ponyc can't tell whether the last position has a value. That doesn't
+    // matter.
+    {{"(S->I1 ref, S->I1 ref, Ex1[U8] val)", "(I2 val, I2 ref, Ex2[U8] val)"},
+      NULL, ref_or_val},
+    {{"(S->I1 ref, S->I1 ref, E->I1 ref)", "(I2 val, I2 ref, I2 box)"}, NULL,
+      ref_or_val},
+
+    // If there is no case, the tuple isn't one without a value.
+    {{"(N->I1 ref, N->I1 ref)", "(I2 val, I2 ref)"}, no, any},
+    {{"(E->I1 ref, E->I1 ref)", "(I2 val, I2 ref)"}, unknown, any},
+
+    // The last position has a conflict of its own. That doesn't matter either.
+    {{"(S->I1 ref, S->I1 ref, Array[W] val)", "(I2 val, I2 ref, Array[H] val)"},
+      NULL, ref_or_val},
+
+    // Both positions have a value in the same case.
+    {{"(S->I1 ref, S->I1 ref)", "(I2 val, I2 val)"}, no, ref_or_val},
+    {{"(S->I1 ref, S->I1 ref)", "(I2 ref, I2 ref)"}, no, ref_or_val},
+    {{"(T->I1 ref, T->I1 ref)", "(I2 val, I2 box)"}, no, any},
+    {{"((S->I1 ref, U8), S->I1 ref)", "((I2 val, U8), I2 val)"}, no,
+      ref_or_val},
+    {{"((I1 val, U8), I1 val)", "(S->Any ref, S->I2 ref)"}, no, ref_or_val},
+    {{"(((S->I1 ref, U8) | S->I1 ref), S->I1 ref)",
+      "(((I2 val, U8) | I2 ref), I2 ref)"}, no, ref_or_val},
+
+    // T and V can have different capabilities.
+    {{"(T->I1 ref, V->I1 ref)", "(I2 val, I2 ref)"}, no, any},
+
+    // The S->I1 ref goes with the I2 ref of the union if S is a ref, and with
+    // the I2 val if S is a val.
+    {{"(S->I1 ref, S->I1 ref)", "((I2 val | I2 ref), (I2 val | I2 ref))"}, no,
+      ref_or_val},
+    {{"(S->I1 ref, S->I1 ref)", "((I2 val | I2 ref), I2 ref)"}, no, ref_or_val}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const std::string& src : each_order_below_views("par", c.types, "",
+      c.condition))
+      DO(check(src, c.error));
+
+    for(const std::string& src : each_order_below_views("eq", c.types, "",
+      c.condition))
+      DO(check(src, c.error));
+
+    // A result can't drop a tuple because of capabilities, even if there is a
+    // U8 left.
+    std::vector<std::string> results;
+
+    for(const std::string& type : c.types)
+      results.push_back("(U8 | " + type + ")");
+
+    for(const std::string& src : each_order_below_views("ret", results, "",
+      c.condition))
+      DO(check(src, "combined into one type"));
+  }
+}
+
+// If a tuple has no value, the argument gets its type from the other parts.
+TEST_F(JoinedSignatureTest, TypeThatIsLeftNextToATupleWithoutAValue)
+{
+  for(std::string src : each_order_below_views("par",
+    {"({(U8): U8} val | (S->I1 ref, S->I1 ref))",
+    "({(U8): U8} val | (I2 val, I2 ref))"}, "",
+    "S <: (Boxed ref | Boxed val)"))
+    DO(check(with(src, "x.f(1)", "x.f({(n) => n})"), NULL));
+}
+
+// The cases of all positions multiply: 3 for each Boxed #read, so 729 for 6
+// positions and 2,187 for 7. The cases with a value count too, so the limit is
+// the same for an I2 val and an I2 ref.
+TEST_F(JoinedSignatureTest, LimitOnCasesOfAllPositions)
+{
+  for(const char* other : {"I2 val", "I2 ref"})
+  {
+    for(int count : {6, 7})
+    {
+      std::string params;
+      std::string views;
+      std::string others;
+
+      for(int i = 0; i < count; i++)
+      {
+        std::string name = "O" + std::to_string(i);
+        std::string comma = (i == 0) ? "" : ", ";
+        params += comma + name + ": Boxed #read";
+        views += comma + name + "->I1 ref";
+        others += comma + other;
+      }
+
+      std::string first = "M0[(" + views + ")]";
+      std::string second = "M1[(" + others + ")]";
+
+      for(const std::string& type : {first + " | " + second,
+        second + " | " + first})
+        DO(check(std::string(prelude) + combination_types + "class Boxed\n"
+          "interface M0[X: Any #any]\n  fun f(p: (U8 | X))\n  fun m0()\n"
+          "interface M1[X: Any #any]\n  fun f(p: (U8 | X))\n  fun m1()\n"
+          "primitive Q\n"
+          "  fun q[" + params + "](x: (" + type + ")) =>\n    x.f(1)\n",
+          (count == 6) ? "that can't be combined into one type" :
+          "that have too many combinations to check"));
+    }
+  }
+}
+
+// A position that always has a value doesn't add cases, also inside of a nested
+// tuple.
+TEST_F(JoinedSignatureTest, LimitIgnoresPositionsThatAlwaysHaveAValue)
+{
+  const std::string views = "T->V->O1->O2->O3->O4->";
+
+  static const struct { const char* a; const char* b; } cases[] =
+  {
+    {"(S->I1 ref, %I1 ref, S->I1 ref)", "(I2 val, %I3 ref, I2 ref)"},
+    {"((S->I1 ref, %I1 ref), S->I1 ref)", "((I2 val, %I3 ref), I2 ref)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(std::string src : each_order_below_views("par", {with(c.a, "%", views),
+      with(c.b, "%", views)}, "", "S <: (Boxed ref | Boxed val)"))
+      DO(check(with(src, "G: I1 #read]", "G: I1 #read,\n"
+        "    O1: Boxed #read, O2: Boxed #read, O3: Boxed #read,\n"
+        "    O4: Boxed #read]"), NULL));
+  }
 }
