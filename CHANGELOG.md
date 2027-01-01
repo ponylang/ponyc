@@ -911,6 +911,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject a discarded `addressof` in an FFI argument ([PR #9815](https://github.com/ponylang/ponyc/pull/9815))
 - Accept a tuple as the condition for a single type parameter ([PR #9811](https://github.com/ponylang/ponyc/pull/9811))
 - Accept a tuple for a type parameter whose type argument is a tuple ([PR #9820](https://github.com/ponylang/ponyc/pull/9820))
+- Reject unsafe uses of `addressof` while a variable or a field is consumed ([PR #9821](https://github.com/ponylang/ponyc/pull/9821))
 
 ### Added
 
