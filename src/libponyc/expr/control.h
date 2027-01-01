@@ -669,23 +669,57 @@ typedef void (*iftype_branches_fn_t)(ast_t* iftype_set, ast_t** first,
   ast_t** second, void* ctx);
 
 /**
- * Callback for a concrete bare lambda (`type`, method `method`) found at `expr`
- * by `control_visit_ffi_arg_bare_lambdas`. Return false to stop visiting.
+ * Callback for a concrete bare lambda that `expr` can give C. `type` is its
+ * type, and `method` is the name of its method. `substituted` is whether `type`
+ * comes from a type argument in `reify`. If not, it's the type that `expr` has,
+ * without `reify` applied. Return false to stop visiting.
  */
 typedef bool (*ffi_bare_lambda_fn_t)(ast_t* expr, ast_t* type,
-  const char* method, void* ctx);
+  const char* method, bool substituted, void* ctx);
 
 /**
- * Visits concrete bare lambdas produced by `arg`, an argument of an FFI call.
- * When `arg` has a bare type, descends through sequences, `iftype`, `recover`,
- * `with`, `if`, `ifdef`, `try`, `match`, `while`, `repeat`, and loop `break`
- * values (selecting `iftype` branches with `pick_branches`). Calls `on_lambda`
- * on any other expression with a concrete bare-lambda type. Returns false if
- * `on_lambda` returns false.
+ * Callback for `expr`, which can give C a bare lambda for some type arguments.
+ * `type` is the part of its type that decides it: a type parameter that
+ * typeparam_can_be_bare accepts, or an alias that can't be unfolded. Return
+ * false to stop visiting.
+ */
+typedef bool (*ffi_open_value_fn_t)(ast_t* expr, ast_t* type, void* ctx);
+
+typedef struct ffi_arg_visitor_t
+{
+  // The type arguments to apply to the types in the argument, or NULL to use
+  // those types as they are.
+  deferred_reification_t* reify;
+  iftype_branches_fn_t pick_branches;
+  ffi_bare_lambda_fn_t on_lambda;
+  ffi_open_value_fn_t on_open;
+  void* ctx;
+} ffi_arg_visitor_t;
+
+/**
+ * Whether `type`, a TK_TYPEPARAMREF, has to be treated as a possible bare
+ * lambda. That's so for each type parameter written in the builtin package,
+ * also in a type's copy of a method that it takes from a trait there.
+ *
+ * typeparam_takes accepts only some of those, and builtin code mustn't pass an
+ * accepted one on as a type argument for another one. ponyc doesn't check that,
+ * so this doesn't rely on it inside builtin. It does rely on it for a type
+ * parameter in another package, such as that of a type's own version of a
+ * method in a builtin trait.
+ */
+bool typeparam_can_be_bare(ast_t* type);
+
+/**
+ * Visits the values that `arg`, an argument of an FFI call, can give C, if
+ * their types are bare or can be for some type arguments. Goes into sequences,
+ * `iftype`, `recover`, `with`, `if`, `ifdef`, `try`, `match`, `while`,
+ * `repeat`, and loop `break` values. `pick_branches` selects the branches of an
+ * `iftype`. Calls `on_lambda` or `on_open` for any other expression, once for
+ * each part of its type that it applies to. Returns false if a callback returns
+ * false.
  */
 bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
-  iftype_branches_fn_t pick_branches, ffi_bare_lambda_fn_t on_lambda,
-  void* ctx);
+  const ffi_arg_visitor_t* visitor);
 
 PONY_EXTERN_C_END
 

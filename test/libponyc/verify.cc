@@ -2,8 +2,10 @@
 #include <platform.h>
 
 #include "consumed_field_errors.h"
+#include "open_ffi_args.h"
 #include "util.h"
 #include <type/assemble.h>
+#include <algorithm>
 #include <string>
 #include <string.h>
 #include <vector>
@@ -49426,4 +49428,227 @@ TEST_F(VerifyTest, RecursiveAliasAsTypeArgumentWhileFieldConsumed)
     TearDown();
     SetUp();
   }
+}
+
+// A program that calls `call` while field `a` is consumed. `f` in it is a bare
+// lambda that uses the field if `uses` is true.
+static std::string bare_arg_while_consumed(const std::string& call, bool uses)
+{
+  return std::string(
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive P\n"
+    "  fun @uses() => C.a = K\n"
+    "  fun @doesnt_use() => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  new create() => None\n"
+    "  fun ref t() =>\n"
+    "    let f = P~") + (uses ? "uses" : "doesnt_use") + "()\n"
+    "    let r = [f]\n"
+    "    a = (Sink(consume a); " + call + "; K)\n";
+}
+
+TEST_F(VerifyTest, OpenFFIArgWhileFieldConsumed)
+{
+  std::string builtin = builtin_with_array_methods(open_ffi_arg_method_source,
+    open_ffi_arg_types);
+
+  for(const char* method : open_ffi_arg_methods)
+  {
+    SCOPED_TRACE(method);
+    std::string call = std::string("r.") + method + "(f)";
+    set_builtin(builtin.c_str());
+    std::string src = bare_arg_while_consumed(call, true);
+    std::string msg = std::string("can't call '") + method +
+      "' while 'a' is consumed";
+
+    DO(check_all_errors(src.c_str(), {
+      {13, 28, msg.c_str(),
+        {{5, 19, INFO_USES_FIELD("a")},
+          {13, 15, "'a' is consumed here"}}}}));
+    TearDown();
+    SetUp();
+
+    // The type argument decides, so a bare lambda that doesn't use the field
+    // is fine.
+    set_builtin(builtin.c_str());
+    DO(test_compile(bare_arg_while_consumed(call, false).c_str(), "verify"));
+    TearDown();
+    SetUp();
+
+    // So is a type argument that isn't a bare lambda.
+    set_builtin(builtin.c_str());
+    DO(test_compile(bare_arg_while_consumed(
+      std::string("[as U8: 1].") + method + "(1)", true).c_str(), "verify"));
+    TearDown();
+    SetUp();
+
+    // A bare lambda type doesn't say which method C can call, so there is none
+    // to check. That's also so for an FFI argument of this type.
+    set_builtin(builtin.c_str());
+    DO(test_compile(bare_arg_while_consumed(
+      std::string("[as @{()}: f].") + method + "(f)", true).c_str(),
+      "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, OpenFFIArgInMethodFromTraitWhileFieldConsumed)
+{
+  // The type outside of builtin has its own copy of the trait's method, and of
+  // its type parameter.
+  std::string builtin = builtin_with_array_methods(
+    provided_ffi_arg_method_source, provided_ffi_arg_types);
+
+  for(const char* name : provided_ffi_arg_methods)
+  {
+    for(const char* user : provided_ffi_arg_user_names)
+    {
+      std::string method = std::string("via_") + name;
+      std::string call = "r." + method + "[" + user + "](" + user + ", f)";
+      SCOPED_TRACE(call);
+      std::string msg = "can't call '" + method + "' while 'a' is consumed";
+
+      set_builtin(builtin.c_str());
+      std::string src = bare_arg_while_consumed(call, true) +
+        provided_ffi_arg_users;
+      DO(test_expected_error_with_frame(src.c_str(), "verify", msg.c_str(),
+        INFO_USES_FIELD("a")));
+      TearDown();
+      SetUp();
+
+      set_builtin(builtin.c_str());
+      src = bare_arg_while_consumed(call, false) + provided_ffi_arg_users;
+      TEST_COMPILE(src.c_str());
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+// Methods `f0` to `f<levels>` that take an `a` of type A. The last one gives it
+// to C. Each of the others calls the next one twice, with another type argument
+// for X, so the last one is read with 2^levels of them.
+static std::string doubling_open_ffi_arg_methods(int levels)
+{
+  std::string methods;
+
+  for(int i = 0; i < levels; i++)
+  {
+    std::string next = "f" + std::to_string(i + 1);
+    methods += "  fun f" + std::to_string(i) + "[X](a: A, b: Bool) =>\n"
+      "    if b then " + next + "[Grow[X, U8]](consume a, b)\n"
+      "    else " + next + "[Grow[U8, X]](consume a, b) end\n";
+  }
+
+  return methods + "  fun f" + std::to_string(levels) +
+    "[X](a: A, b: Bool) => @cb(a)\n";
+}
+
+TEST_F(VerifyTest, OpenFFIArgReadWithTooManyTypeArguments)
+{
+  // The compiler stops before it has read the last method with all of its type
+  // arguments. It rejects the call, although the lambda doesn't use the field.
+  std::string builtin = builtin_with_array_methods(
+    doubling_open_ffi_arg_methods(10), "class Grow[A, B]\n");
+  size_t at = builtin.find("@cb(a)") + strlen("@cb(");
+  size_t line = 1 + std::count(builtin.begin(), builtin.begin() + at, '\n');
+  size_t pos = at - builtin.rfind('\n', at);
+
+  set_builtin(builtin.c_str());
+  std::string src = bare_arg_while_consumed("r.f0[U8](f, true)", false);
+  DO(check_all_errors(src.c_str(), {
+    {13, 31, CANT_CALL("f0", "a"),
+      {{line, pos, INFO_UNKNOWN_BARE_LAMBDA},
+        {13, 15, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, OpenFFIArgOutsideBuiltinWithTooManyTypeArguments)
+{
+  // The compiler treats only a type parameter in builtin as a possible bare
+  // lambda, so these methods are safe for all type arguments.
+  std::string src = "use @cb[None](...)\n" +
+    bare_arg_while_consumed("G[U8].f0[U8](1, true)", true) +
+    "class Grow[A, B]\n"
+    "class G[A]\n"
+    "  new create() => None\n" + doubling_open_ffi_arg_methods(10);
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, OpenFFIArgInMethodThatConsumesField)
+{
+  // The type parameter is that of the type whose method consumes the field. The
+  // call to plain has it as a type argument.
+  std::string builtin = builtin_with_array_methods(
+    "  var k: K iso = K\n"
+    "  fun plain(a: A) => @cb(a)\n"
+    "  fun outer(a: A) => plain(consume a)\n"
+    "  fun ref direct(a: A) => k = (Sink(consume k); @cb(a); K)\n"
+    "  fun ref calls(a: A) => k = (Sink(consume k); plain(consume a); K)\n"
+    "  fun ref calls_outer(a: A) =>\n"
+    "    k = (Sink(consume k); outer(consume a); K)\n",
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n");
+  set_builtin(builtin.c_str());
+  DO(test_compile("class C\n", "verify"));
+}
+
+TEST_F(VerifyTest, TypeArgumentOfFFIArgGetsTypeArgumentsOnce)
+{
+  // In plain, A is the type of the lambda, and that type mentions the A of the
+  // Array that `consumes` is in. With the type argument applied to it again, A
+  // in the lambda is the lambda's own type, which isn't a String, so the lambda
+  // seems safe.
+  std::string builtin = builtin_with_array_methods(
+    "  var k: K iso = K\n"
+    "  fun plain(a: A) => @cb(a)\n"
+    "  fun ref consumes() =>\n"
+    "    let f = @{(x: Array[A]) =>\n"
+    "      iftype A <: String val then Array[U8].k = K end }\n"
+    "    let r = [f]\n"
+    "    k = (Sink(consume k); r.plain(f); K)\n",
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n");
+  set_builtin(builtin.c_str());
+  test_expected_error_with_frame("class C\n", "verify", CANT_CALL("plain", "k"),
+    INFO_USES_FIELD("k"));
+}
+
+TEST_F(VerifyTest, BareLambdaTypeGetsTypeArgumentsOnce)
+{
+  // With Wrap[A] for A, x is a Wrap[A], and its apply calls foo on an A, which
+  // can be any type that has foo.
+  // With that type argument applied twice, x is a Wrap[Wrap[A]], and its apply
+  // calls the foo of Wrap.
+  const char* src =
+    "use @cb[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface HasFoo\n"
+    "  fun foo()\n"
+    "  fun apply()\n"
+    "class Wrap[A: HasFoo]\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = consume a\n"
+    "  fun apply() => _a.foo()\n"
+    "  fun foo() => None\n"
+    "class Foo[A: HasFoo]\n"
+    "  var a: K iso = K\n"
+    "  fun m() => @cb(@{(x: A) => x()})\n"
+    "  fun ref once(f: Foo[Wrap[A]]) =>\n"
+    "    a = (Sink(consume a); f.m(); K)\n"
+    "  fun ref twice(f: Foo[Wrap[Wrap[A]]]) =>\n"
+    "    a = (Sink(consume a); f.m(); K)\n";
+
+  DO(check_all_errors(src, {
+    {17, 28, CANT_CALL("m", "a"),
+      {{11, 20, "the compiler can't tell which method 'foo' is here"},
+        {17, 15, "'a' is consumed here"}}}}));
 }

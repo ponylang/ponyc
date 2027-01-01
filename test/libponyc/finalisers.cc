@@ -7,6 +7,7 @@
 #include <codegen/genopt.h>
 
 #include "util.h"
+#include "open_ffi_args.h"
 
 
 #define TEST_COMPILE(src) DO(test_compile(src, "final"))
@@ -1737,44 +1738,97 @@ TEST_F(FinalisersTest, TypeArgumentsOfTypeThatCreateActor)
 
 TEST_F(FinalisersTest, BareLambdaAsTypeArgumentOfArray)
 {
-  // No method of the real Array passes an element to C.
-  std::string builtin = std::string("use @cb[None](...)\n") +
-    default_builtin();
-  std::string create = "  new create(len: USize = 0) => true\n";
-  size_t pos = builtin.find(create);
-  ASSERT_NE(pos, std::string::npos);
-  builtin.insert(pos + create.size(),
-    "  fun to_c(a: A) => @cb(a)\n"
-    "  fun alias_to_c(a: Same[A]) => @cb(a)\n"
-    "  fun viewpoint_to_c(a: this->A) => @cb(a)\n");
-  builtin += "\ntype Same[A] is A\n";
-  set_builtin(builtin.c_str());
+  std::string source = open_ffi_arg_method_source;
+  // init is the only method of Array whose type parameter typeparam_takes
+  // accepts.
+  source += "  new init[B](from: B, len: USize) => @cb(from)\n";
+  source += provided_ffi_arg_method_source;
+  std::string types = std::string(open_ffi_arg_types) + provided_ffi_arg_types;
+  std::string builtin = builtin_with_array_methods(source, types);
 
-  for(const char* method : {"to_c", "alias_to_c", "viewpoint_to_c"})
+  std::vector<std::string> calls = {
+    // The bare lambda is a type argument of the method.
+    "Array[U8].init(f, 1)"
+  };
+
+  for(const char* method : open_ffi_arg_methods)
+    calls.push_back(std::string("[f].") + method + "(f)");
+
+  // A type outside of builtin has its own copy of the trait's method, and of
+  // its type parameter.
+  for(const char* method : provided_ffi_arg_methods)
   {
-    SCOPED_TRACE(method);
-    std::string prefix = std::string(
+    for(const char* user : provided_ffi_arg_user_names)
+      calls.push_back(std::string("[f].via_") + method + "[" + user + "](" +
+        user + ", f)");
+  }
+
+  for(const std::string& call : calls)
+  {
+    SCOPED_TRACE(call);
+    std::string prefix = std::string(provided_ffi_arg_users) +
       "actor A\n"
       "primitive P\n"
       "  fun @sends() => A\n"
       "  fun @doesnt_send() => None\n"
       "class C\n"
-      "  fun _final() =>\n");
+      "  fun _final() =>\n";
 
-    std::string src = prefix + "    let f = P~sends()\n"
-      "    [f]." + method + "(f)\n";
+    set_builtin(builtin.c_str());
+    std::string src = prefix + "    let f = P~sends()\n    " + call + "\n";
     TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
     TearDown();
     SetUp();
-    set_builtin(builtin.c_str());
 
-    src = prefix + "    let f = P~doesnt_send()\n"
-      "    [f]." + method + "(f)\n";
+    set_builtin(builtin.c_str());
+    src = prefix + "    let f = P~doesnt_send()\n    " + call + "\n";
     DO(test_compile(src.c_str(), "final"));
     TearDown();
     SetUp();
-    set_builtin(builtin.c_str());
   }
+}
+
+TEST_F(FinalisersTest, BareLambdaTypeAsTypeArgumentOfArray)
+{
+  // The type argument doesn't say which method C can call, so there is none to
+  // check. That's also so for an FFI argument of this type.
+  std::string builtin = builtin_with_array_methods(open_ffi_arg_method_source,
+    open_ffi_arg_types);
+
+  for(const char* method : open_ffi_arg_methods)
+  {
+    SCOPED_TRACE(method);
+    set_builtin(builtin.c_str());
+    std::string src = std::string(
+      "actor A\n"
+      "primitive P\n"
+      "  fun @sends() => A\n"
+      "class C\n"
+      "  fun _final() =>\n"
+      "    let f: @{()} = P~sends()\n"
+      "    [as @{()}: f].") + method + "(f)\n";
+    DO(test_compile(src.c_str(), "final"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(FinalisersTest, OpenFFIArgInFinalOfGenericType)
+{
+  // The type parameter is that of the type whose _final it is, so no type
+  // argument is known for it, and the compiler accepts the value.
+  std::string builtin = builtin_with_array_methods("",
+    "class Direct[A]\n"
+    "  new create() => None\n"
+    "  fun tag get(): A^ ? => error\n"
+    "  fun _final() => try @cb(get()?) end\n"
+    "class Calls[A]\n"
+    "  new create() => None\n"
+    "  fun tag get(): A^ ? => error\n"
+    "  fun tag to_c(a: A) => @cb(a)\n"
+    "  fun _final() => try to_c(get()?) end\n");
+  set_builtin(builtin.c_str());
+  DO(test_compile("class C\n", "final"));
 }
 
 TEST_F(FinalisersTest, ArgumentOfCallThatDoesntSendCreatesActor)

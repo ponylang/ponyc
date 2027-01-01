@@ -5,7 +5,6 @@
 #include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/subtype.h"
-#include "../type/typealias.h"
 #include "../type/reify.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
@@ -603,33 +602,6 @@ static int check_named_method_send(pass_opt_t* opt, ast_t* type,
   return r;
 }
 
-// Whether `type`, written in the builtin package, is a bare lambda for some
-// type arguments. Outside of that package, only an alias and the interface of a
-// lambda type in one can have a bare lambda as a type argument, and neither has
-// a method body. See typeparam_takes.
-static bool can_become_bare(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEPARAMREF:
-      return true;
-
-    case TK_ARROW:
-      return can_become_bare(ast_childidx(type, 1));
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-      bool r = (unfolded == NULL) || can_become_bare(unfolded);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default:
-      return false;
-  }
-}
-
 typedef struct ffi_send_ctx_t
 {
   pass_opt_t* opt;
@@ -656,12 +628,28 @@ static void pick_final_iftype_branches(ast_t* iftype_set, ast_t** first,
 }
 
 static bool check_final_ffi_lambda(ast_t* expr, ast_t* type,
-  const char* method, void* ctx)
+  const char* method, bool substituted, void* ctx)
 {
   (void)expr;
+  (void)substituted;
   ffi_send_ctx_t* c = (ffi_send_ctx_t*)ctx;
   c->result |= check_named_method_send(c->opt, type, method, NULL, NULL,
     c->check);
+  return true;
+}
+
+static bool check_final_ffi_open_value(ast_t* expr, ast_t* type, void* ctx)
+{
+  (void)expr;
+  ffi_send_ctx_t* c = (ffi_send_ctx_t*)ctx;
+
+  // The TYPEARGS_ALL check has the type arguments of each method that the
+  // _final calls, and decides. A type parameter that is still open there
+  // belongs to the type that has the _final. No type argument is known for it,
+  // and the value is accepted.
+  if((c->check->used != TYPEARGS_ALL) || (ast_id(type) != TK_TYPEPARAMREF))
+    c->result |= FINAL_MAY_SEND;
+
   return true;
 }
 
@@ -674,17 +662,12 @@ static int check_ffi_call_send(pass_opt_t* opt, ast_t* ast,
 {
   AST_GET_CHILDREN(ast, id, typeargs, positional);
   ffi_send_ctx_t ctx = {opt, check, FINAL_NO_SEND};
-  bool check_builtin_param = (check->used == TYPEARGS_NONE) &&
-    ast_in_builtin(ast);
+  // `ast` already has the type arguments that this check uses.
+  ffi_arg_visitor_t visitor = {NULL, pick_final_iftype_branches,
+    check_final_ffi_lambda, check_final_ffi_open_value, &ctx};
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
-  {
-    control_visit_ffi_arg_bare_lambdas(opt, arg, pick_final_iftype_branches,
-      check_final_ffi_lambda, &ctx);
-
-    if(check_builtin_param && can_become_bare(ast_type(arg)))
-      ctx.result |= FINAL_MAY_SEND;
-  }
+    control_visit_ffi_arg_bare_lambdas(opt, arg, &visitor);
 
   return ctx.result;
 }

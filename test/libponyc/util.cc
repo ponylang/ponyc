@@ -422,6 +422,19 @@ const char* PassTest::default_builtin()
   return _builtin;
 }
 
+
+std::string PassTest::builtin_with_array_methods(const std::string& methods,
+  const std::string& types)
+{
+  std::string builtin = std::string("use @cb[None](...)\n") +
+    default_builtin();
+  std::string create = "  new create(len: USize = 0) => true\n";
+  size_t pos = builtin.find(create);
+  pony_assert(pos != std::string::npos);
+  builtin.insert(pos, methods);
+  return builtin + "\n" + types;
+}
+
 void PassTest::set_builtin(const char* src)
 {
   _builtin_src = src;

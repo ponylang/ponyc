@@ -30,6 +30,9 @@ typedef enum consumed_field_error_kind_t
   // It refers to a method of a trait or an interface, so the method that runs
   // isn't known.
   CONSUMED_FIELD_UNKNOWN_METHOD,
+  // It is a value that C gets and that is a bare lambda for some type
+  // arguments, so the code that C can call isn't known.
+  CONSUMED_FIELD_UNKNOWN_BARE_LAMBDA,
   // Internal error: it refers to a method that its receiver doesn't have. The
   // check also uses this when it stops at a limit, but doesn't report it then.
   CONSUMED_FIELD_UNRESOLVED_METHOD,
@@ -45,6 +48,8 @@ typedef enum consumed_field_error_kind_t
 // - a TK_CONSUME for CONSUMED_FIELD_PARENT_CONSUME
 // - a method reference for CONSUMED_FIELD_UNKNOWN_METHOD and
 //   CONSUMED_FIELD_UNRESOLVED_METHOD
+// - an FFI argument, or an expression that gives one its value, for
+//   CONSUMED_FIELD_UNKNOWN_BARE_LAMBDA
 // - a TK_IFTYPE_SET for CONSUMED_FIELD_IFTYPE_SOURCE
 typedef struct consumed_field_error_t
 {

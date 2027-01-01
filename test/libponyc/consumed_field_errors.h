@@ -104,5 +104,7 @@
   "the compiler can't tell which method '" method "' is here"
 #define INFO_UNKNOWN_LOOP_METHODS \
   "the compiler can't tell which methods this loop calls"
+#define INFO_UNKNOWN_BARE_LAMBDA \
+  "the compiler can't tell which code C can call here"
 
 #endif
