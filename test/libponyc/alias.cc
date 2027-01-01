@@ -5571,6 +5571,205 @@ TEST_F(AliasTest, MatchOnTypeParameterWithFewRepeatsTakesLittleWork)
   ASSERT_LT(work, (size_t)(256 * 256));
 }
 
+// The bounds of the type parameters B0, B1, ... Each one is `link`, with the
+// next type parameter in place of `1` and the one after that in place of `2`.
+// At the end, `last` is in place of both.
+static std::string bound_chain(size_t length, const char* link,
+  const char* last)
+{
+  std::string result;
+
+  for(size_t i = 0; i < length; i++)
+  {
+    result += (i == 0) ? "B0: " : ", B" + std::to_string(i) + ": ";
+
+    for(const char* c = link; *c != '\0'; c++)
+    {
+      size_t next = i + (size_t)(*c - '0');
+
+      if((*c != '1') && (*c != '2'))
+        result += *c;
+      else if(next < length)
+        result += "B" + std::to_string(next);
+      else
+        result += last;
+    }
+  }
+
+  return result;
+}
+
+TEST_F(AliasTest, MatchOnTypeParameterWithRepeatedBoundsInBoundedTime)
+{
+  // With twice the work for each link, none of these would end.
+  struct
+  {
+    const char* last;
+    const char* method;
+  } const cases[] = {
+    {"T ref", "(b: B0): U8 => match b | let c: C => 1 else 2 end"},
+    {"T ref", "(b: B0): U8 => match \\exhaustive\\ b | let t: T ref => 1 end"},
+    {"T ref", "(b: B0): U8 => match (b, b) | (let c: C, _) => 1 else 2 end"},
+    {"Any ref", "(b: B0): U8 => match b | let t: T ref => 1 else 2 end"},
+    {"Any ref", "(b: B0): T ref ? => b as T ref"}
+  };
+
+  for(auto& c : cases)
+  for(const char* link : {"(1 & 1)", "(1 & (1 & Any ref))"})
+  {
+    std::string src =
+      "trait T\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "primitive P\n"
+      "  fun f[" + bound_chain(30, link, c.last) + "]" + c.method + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(AliasTest, WrongMatchOnTypeParameterWithRepeatedBoundsHasShortError)
+{
+  struct
+  {
+    const char* method;
+    const char* error;
+  } const cases[] = {
+    {"(b: B0): U8 => match b | let d: D => 1 else 2 end",
+      "this pattern can never match"},
+    {"(b: B0): U8 => match b | let c: C val => 1 else 2 end",
+      "this capture violates capabilities, because the match would need to "
+      "differentiate by capability at runtime instead of matching on type "
+      "alone"},
+    {"(b: B0): C val ? => b as C val",
+      "this capture violates capabilities, because the match would need to "
+      "differentiate by capability at runtime instead of matching on type "
+      "alone"}
+  };
+
+  for(auto& c : cases)
+  {
+    size_t notes[2];
+    size_t const lengths[2] = {5, 30};
+
+    for(size_t i = 0; i < 2; i++)
+    {
+      std::string src =
+        "class C\n"
+        "class D\n"
+        "primitive P\n"
+        "  fun f[" + bound_chain(lengths[i], "(1 & 1)", "C ref") + "]" +
+        c.method + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+      notes[i] = 0;
+
+      for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+        e = e->frame)
+        notes[i]++;
+    }
+
+    // Each link can add its own notes, but not those of the next links again.
+    EXPECT_LT((size_t)0, notes[0]);
+    EXPECT_LE(notes[1], 8 * notes[0]);
+  }
+}
+
+TEST_F(AliasTest, MatchOnTypeParameterExpandsEachBoundOnce)
+{
+  // Each bound names the next two type parameters, so the number of ways to get
+  // to a type parameter grows with every link.
+  size_t work[2];
+  size_t const lengths[2] = {8, 16};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src =
+      "trait T\n"
+      "class C is T\n"
+      "  new ref create() => None\n"
+      "primitive P\n"
+      "  fun f[" + bound_chain(lengths[i], "(1 & 2)", "T ref") + "](b: B0)\n"
+      "    : U8\n"
+      "  =>\n"
+      "    match b | let c: C => 1 else 2 end\n";
+    TearDown();
+    SetUp();
+    size_t before = match_combined_count();
+    DO(test_compile(src.c_str(), "verify"));
+    work[i] = match_combined_count() - before;
+  }
+
+  ASSERT_LT((size_t)0, work[0]);
+  ASSERT_LT(work[1], 3 * work[0]);
+}
+
+TEST_F(AliasTest, MatchOnTypeParameterWithTwoDifferentBounds)
+{
+  // Only a Bool fits both B and C. To find that the two cases cover it, the
+  // compiler has to split both type parameters.
+  for(const char* second : {"    | false => 2\n", ""})
+  {
+    std::string src = std::string(
+      "class val C1\n"
+      "class val C2\n"
+      "primitive P\n"
+      "  fun f[A: (B & C), B: (Bool | C1), C: (Bool | C2)](a: A): U8 =>\n"
+      "    match \\exhaustive\\ a\n"
+      "    | true => 1\n") + second +
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(strstr(second, "false") != NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {"match marked \\exhaustive\\ is not exhaustive",
+        NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+TEST_F(AliasTest, MatchOnTypeParameterWithRepeatedBoundsNeedsEachCase)
+{
+  // The chain ends in (T1 | T2), so the match needs a case for each trait.
+  for(const char* link : {"1", "(1 & 1)", "(1 & 2)"})
+  for(bool complete : {true, false})
+  {
+    std::string src =
+      "trait val T1\n"
+      "  fun a(): U8\n"
+      "trait val T2\n"
+      "  fun b(): U8\n"
+      "primitive P\n"
+      "  fun f[" + bound_chain(6, link, "(T1 | T2)") + "](b: B0): U8 =>\n"
+      "    match \\exhaustive\\ b\n"
+      "    | let t: T1 => 1\n" +
+      (complete ? "    | let t: T2 => 2\n" : "") +
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(complete)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {"match marked \\exhaustive\\ is not exhaustive",
+        NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
 TEST_F(AliasTest, IftypeGuardWithRepeatedAliasesInBoundedTime)
 {
   // For the call, the compiler checks whether every member of A40 is `Any`.

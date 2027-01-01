@@ -461,6 +461,23 @@ static ast_t* bound_with_bool_values(ast_t* type, pass_opt_t* opt)
   return result;
 }
 
+// Adds `member` to the intersection `isect`, unless it's there already. Takes
+// ownership of `member`.
+static void isect_add(ast_t* isect, ast_t* member)
+{
+  for(ast_t* child = ast_child(isect); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(type_same_tree(child, member))
+    {
+      ast_free_unattached(member);
+      return;
+    }
+  }
+
+  ast_append(isect, member);
+}
+
 // The type of the values of `type` that `alt` allows, as an intersection.
 // `type` is a type parameter or a viewpoint of one, and `alt` is an alternative
 // of its bound. With keep_type, `type` is in the intersection too, for the
@@ -482,11 +499,11 @@ static ast_t* narrow_to_alternative(ast_t* type, ast_t* alt, bool keep_type,
       (ast_id(member) == TK_BOOL_FALSE);
 
     if(is_value)
-      ast_append(result, ast_dup(member));
+      isect_add(result, ast_dup(member));
 
     ast_t* whole = ast_dup(member);
     matchtype_restore_bool(whole);
-    ast_append(result, viewpoint_view_as(type, whole, opt));
+    isect_add(result, viewpoint_view_as(type, whole, opt));
     ast_free_unattached(whole);
 
     member = (member == alt) ? NULL : ast_sibling(member);
@@ -604,11 +621,76 @@ static bool have_distinct_concrete(ast_t* a, ast_t* b)
   return is_distinct_concrete_nominal(a, b);
 }
 
-// expand_type_alternatives, but `params` says what a type parameter gives. An
-// intersection in the bound of a type parameter gives combinations too. Sets
-// `*left_out` if it leaves out a combination. `left_out` can be NULL.
-static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
-  params_t params, bool* left_out, pass_opt_t* opt)
+// The alternatives of a type parameter, or of a viewpoint of one. NULL if there
+// are too many.
+typedef struct expanded_param_t
+{
+  ast_t* type;
+  ast_t* alternatives;
+  struct expanded_param_t* next;
+} expanded_param_t;
+
+typedef struct expansion_t
+{
+  size_t max_alternatives;
+  params_t params;
+
+  // Whether a combination was left out.
+  bool left_out;
+
+  // What was expanded already. The bounds of type parameters can name each
+  // other, and every path to one would expand it again.
+  expanded_param_t* expanded;
+} expansion_t;
+
+static ast_t* expand_type(ast_t* type, expansion_t* e, pass_opt_t* opt);
+
+// Replaces `type`, a type parameter or a viewpoint of one, as `e->params` says.
+static ast_t* expand_param(ast_t* type, expansion_t* e, pass_opt_t* opt)
+{
+  for(expanded_param_t* p = e->expanded; p != NULL; p = p->next)
+  {
+    if(type_same_tree(p->type, type))
+      return (p->alternatives != NULL) ? ast_dup(p->alternatives) : NULL;
+  }
+
+  ast_t* bound = NULL;
+
+  if(e->params == PARAMS_BOUND)
+    bound = bound_of_param(type, opt);
+  else if(e->params != PARAMS_WHOLE)
+    bound = bound_with_bool_values(type, opt);
+
+  if(bound == NULL)
+    return single_alternative(type);
+
+  ast_t* alts = expand_type(bound, e, opt);
+  ast_free_unattached(bound);
+  ast_t* result = NULL;
+
+  if(alts != NULL)
+  {
+    result = ast_from(type, TK_UNIONTYPE);
+
+    for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+      ast_append(result, (e->params == PARAMS_BOUND) ?
+        view_bound_member(type, alt, opt) :
+        narrow_to_alternative(type, alt, e->params == PARAMS_NARROW, opt));
+
+    ast_free_unattached(alts);
+  }
+
+  expanded_param_t* p = POOL_ALLOC(expanded_param_t);
+  p->type = ast_dup(type);
+  p->alternatives = (result != NULL) ? ast_dup(result) : NULL;
+  p->next = e->expanded;
+  e->expanded = p;
+  return result;
+}
+
+// expand_type_alternatives, but `e->params` says what a type parameter gives.
+// An intersection in the bound of a type parameter gives combinations too.
+static ast_t* expand_type(ast_t* type, expansion_t* e, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -620,8 +702,7 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* child_alts = expand_alternatives(child, max_alternatives,
-          params, left_out, opt);
+        ast_t* child_alts = expand_type(child, e, opt);
 
         if(child_alts == NULL)
         {
@@ -639,7 +720,8 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         ast_free_unattached(child_alts);
 
         if(ast_childcount(result) >
-          ((params == PARAMS_BOUND) ? BOUND_MAX_MEMBERS : max_alternatives))
+          ((e->params == PARAMS_BOUND) ? BOUND_MAX_MEMBERS :
+            e->max_alternatives))
         {
           ast_free_unattached(result);
           return NULL;
@@ -653,7 +735,7 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
     case TK_TUPLETYPE:
     {
       // Only the bound of a type parameter can have a union in an intersection.
-      if(params == ((ast_id(type) == TK_ISECTTYPE) ? PARAMS_WHOLE :
+      if(e->params == ((ast_id(type) == TK_ISECTTYPE) ? PARAMS_WHOLE :
         PARAMS_BOUND))
         return single_alternative(type);
 
@@ -666,8 +748,7 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* child_alts = expand_alternatives(child, max_alternatives,
-          params, left_out, opt);
+        ast_t* child_alts = expand_type(child, e, opt);
 
         if(child_alts == NULL)
         {
@@ -678,7 +759,7 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         // The first member has nothing to combine with yet. A later one can
         // still rule out most of its alternatives.
         size_t limit = (child == ast_child(type)) ?
-          ast_childcount(child_alts) : max_alternatives;
+          ast_childcount(child_alts) : e->max_alternatives;
         ast_t* new_result = ast_from(type, TK_UNIONTYPE);
         size_t count = 0;
 
@@ -703,13 +784,15 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
             ast_t* combined = ast_dup(partial);
 
             // Keep intersections flat.
-            if((ast_id(type) == TK_ISECTTYPE) && (ast_id(alt) == TK_ISECTTYPE))
+            if(ast_id(type) == TK_TUPLETYPE)
             {
+              ast_append(combined, ast_dup(alt));
+            } else if(ast_id(alt) == TK_ISECTTYPE) {
               for(ast_t* member = ast_child(alt); member != NULL;
                 member = ast_sibling(member))
-                ast_append(combined, ast_dup(member));
+                isect_add(combined, ast_dup(member));
             } else {
-              ast_append(combined, ast_dup(alt));
+              isect_add(combined, ast_dup(alt));
             }
 
             ast_append(new_result, combined);
@@ -736,42 +819,15 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
         }
       }
 
-      if(skipped && (left_out != NULL))
-        *left_out = true;
+      if(skipped)
+        e->left_out = true;
 
       return result;
     }
 
     case TK_TYPEPARAMREF:
     case TK_ARROW:
-    {
-      ast_t* bound = NULL;
-
-      if(params == PARAMS_BOUND)
-        bound = bound_of_param(type, opt);
-      else if(params != PARAMS_WHOLE)
-        bound = bound_with_bool_values(type, opt);
-
-      if(bound == NULL)
-        return single_alternative(type);
-
-      ast_t* alts = expand_alternatives(bound, max_alternatives,
-        params, left_out, opt);
-      ast_free_unattached(bound);
-
-      if(alts == NULL)
-        return NULL;
-
-      ast_t* result = ast_from(type, TK_UNIONTYPE);
-
-      for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
-        ast_append(result, (params == PARAMS_BOUND) ?
-          view_bound_member(type, alt, opt) :
-          narrow_to_alternative(type, alt, params == PARAMS_NARROW, opt));
-
-      ast_free_unattached(alts);
-      return result;
-    }
+      return expand_param(type, e, opt);
 
     case TK_TYPEALIASREF:
     {
@@ -780,8 +836,7 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
       if(unfolded == NULL)
         return single_alternative(type);
 
-      ast_t* result = expand_alternatives(unfolded, max_alternatives,
-        params, left_out, opt);
+      ast_t* result = expand_type(unfolded, e, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -789,6 +844,29 @@ static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
     default:
       return single_alternative(type);
   }
+}
+
+// expand_type for one whole type. Sets `*left_out` if it leaves out a
+// combination. `left_out` can be NULL.
+static ast_t* expand_alternatives(ast_t* type, size_t max_alternatives,
+  params_t params, bool* left_out, pass_opt_t* opt)
+{
+  expansion_t e = {max_alternatives, params, false, NULL};
+  ast_t* result = expand_type(type, &e, opt);
+
+  while(e.expanded != NULL)
+  {
+    expanded_param_t* p = e.expanded;
+    e.expanded = p->next;
+    ast_free_unattached(p->type);
+    ast_free_unattached(p->alternatives);
+    POOL_FREE(expanded_param_t, p);
+  }
+
+  if(e.left_out && (left_out != NULL))
+    *left_out = true;
+
+  return result;
 }
 
 ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives,
