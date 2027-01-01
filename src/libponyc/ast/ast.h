@@ -374,15 +374,20 @@ ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right);
  * the tuple elements around the arrow's leaf. Whether an `iso^` or `trn^` left
  * side adapts the leaf as `val` depends on these elements. The context holds
  * the leaf, or TK_NONE when the leaf is the arrow's right side. Then it holds
- * TK_VIEWSEGs, innermost first, each for a run of tuple levels between inner
- * arrows on the path from the right side down to the leaf. A segment holds its
- * gate: the leaf adapted through the inner arrows between it and that segment's
- * tuple levels, or TK_NONE when no inner arrow lies between them. After the
- * gate comes either a TK_VIEWSIBS or a TK_VIEWFORCED. A TK_VIEWSIBS lists the
- * types in the other elements of the segment's tuple levels that can be
- * non-sendable, once each. A nested tuple, a union or an alias there is listed
- * as its parts. The order has no meaning. A TK_VIEWFORCED means that one of
- * them is non-sendable at every instantiation.
+ * TK_VIEWSEGs, each for some of the tuples around the leaf. A segment holds its
+ * gate: a type that is non-sendable wherever the segment counts, or TK_NONE
+ * when the segment always counts. After the gate comes either a TK_VIEWSIBS or
+ * a TK_VIEWFORCED. A TK_VIEWSIBS lists the types in the other elements of the
+ * segment's tuples that can be non-sendable, once each. A nested tuple, a union
+ * or an alias there is listed as its parts. The order has no meaning. A
+ * TK_VIEWFORCED stands for a sibling that is non-sendable at every
+ * instantiation. An arrow inside a sibling also gets one where its own siblings
+ * can't change the downgrade of the arrow that holds the sibling.
+ * viewpoint_settle gives one to some arrows that keep their left origin.
+ *
+ * viewpoint_type evaluates an inner arrow before an outer one adapts what the
+ * inner one gives. So each context that it makes has at most one segment, which
+ * has no gate.
  */
 ast_t* ast_arrow_view_ctx(ast_t* arrow);
 

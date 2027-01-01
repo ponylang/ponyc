@@ -849,25 +849,10 @@ static __pony_thread_local size_t unfold_depth;
 // How many scopes are open on this thread (unfold_scope_begin).
 static __pony_thread_local size_t unfold_scopes;
 
-typedef struct same_tree_env_t
-{
-  const type_tree_hook_t* hook;
-  bool ignore_nominal_names;
-} same_tree_env_t;
-
 bool type_unresolved_apart(ast_t* a, ast_t* b)
 {
   return (ast_data(a) == NULL) && (ast_data(b) == NULL) &&
     (ast_source(a) != ast_source(b));
-}
-
-static bool type_same_tree_impl(ast_t* a, ast_t* b,
-  const type_tree_hook_t* hook, bool ignore_nominal_names);
-
-static bool same_tree_type(ast_t* a, ast_t* b, void* env)
-{
-  same_tree_env_t* e = (same_tree_env_t*)env;
-  return type_same_tree_impl(a, b, e->hook, e->ignore_nominal_names);
 }
 
 static bool type_same_tree_impl(ast_t* a, ast_t* b,
@@ -946,15 +931,6 @@ static bool type_same_tree_impl(ast_t* a, ast_t* b,
         }
       }
       break;
-
-    case TK_ARROW:
-    {
-      same_tree_env_t env = {hook, ignore_nominal_names};
-
-      if(!viewpoint_arrow_same_marks(a, b, same_tree_type, &env))
-        return false;
-      break;
-    }
 
     case TK_THISTYPE:
       if(ast_checkflag(a, AST_FLAG_ENCLOSING_THIS) !=

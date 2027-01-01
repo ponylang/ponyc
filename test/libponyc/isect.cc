@@ -5484,20 +5484,21 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "type Alias is BoxIf[val->(I1 ref & I2 box)]\n"
     "class User\n  fun f(x: Alias) => None\n" MAIN);
 
-  // Top-down arrow deferral is preserved across modifying alias type
+  // A nested viewpoint reduces the same way across modifying alias type
   // arguments, unreduced outer arrows, reify_default, and
-  // reduce_deferred_arrows.
+  // reduce_deferred_arrows. T^->(iso->(C ref, C ref)) is a pair of C iso^.
   VALID(DEF_DEFS
     "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
-    "class BoxAny[A: Any #any]\n"
+    "class BoxAny[A: Any #any*]\n"
     "class User[T: C iso]\n"
-    "  fun g(x: BoxAny[IsoView[T, iso->(Id[C ref], Id[C ref])]]) => None\n"
-    MAIN);
+    "  fun g(x: BoxAny[IsoView[T, iso->(Id[C ref], Id[C ref])]]):\n"
+    "    BoxAny[(C iso^, C iso^)] box => x\n" MAIN);
   VALID(DEF_DEFS
     "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
-    "class BoxAny[A: Any #any]\n"
+    "class BoxAny[A: Any #any*]\n"
     "class User[T: C iso]\n"
-    "  fun g(x: BoxAny[IsoView[T, iso->(C ref, C ref)]]) => None\n" MAIN);
+    "  fun g(x: BoxAny[IsoView[T, iso->(C ref, C ref)]]):\n"
+    "    BoxAny[(C iso^, C iso^)] box => x\n" MAIN);
   VALID(DEF_DEFS
     "type R[X: Any #any] is\n"
     "  (None | {(): ((X & I1 val),\n"
@@ -5505,32 +5506,43 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "class User\n  fun f(x: R[I2 val]) => None\n" MAIN);
   VALID(DEF_DEFS
     "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
-    "type MaybeAlias[A: Any #any] is (None | A!)\n"
-    "class BoxAny[A: Any #any]\n"
+    "type MaybeAlias[A: Any #any*] is (None | A!)\n"
+    "class BoxAny[A: Any #any*]\n"
     "class User[T: C iso]\n"
     "  fun f(x: BoxAny[T^->MaybeAlias[IsoView[T, iso->(Id[C ref],\n"
-    "    Id[C ref])]]]) => None\n" MAIN);
+    "    Id[C ref])]]]): BoxAny[(None | (C iso^, C iso^))] box => x\n" MAIN);
   VALID(DEF_DEFS
     "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
-    "type Mod[X: Any #any] is X!\n"
+    "type Mod[X: Any #any*] is X!\n"
     "class User[T: C iso]\n"
     "  fun f(x: ref->Mod[IsoView[T, iso->(Id[C ref], Id[C ref])]]):\n"
-    "    (C val, C val) => x\n" MAIN);
+    "    (C iso, C iso) => x\n" MAIN);
   VALID(DEF_DEFS
     "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
-    "type Mod[X: Any #any] is X!\n"
+    "type Mod[X: Any #any*] is X!\n"
+    "class User[T: C iso]\n"
+    "  fun f(x: Mod[IsoView[T, Both[(ref->(Id[I1 ref], Id[I1 ref]) |\n"
+    "    Any val), I2 val]]]) => None\n" MAIN);
+  // Two I1 iso don't fold into an Any val, as they don't when they are written
+  // out.
+  INVALID(DEF_DEFS
+    "type IsoView[T: C #any, X: Any #any] is T iso^->X\n"
+    "type Mod[X: Any #any*] is X!\n"
     "class User[T: C iso]\n"
     "  fun f(x: Mod[IsoView[T, Both[(iso->(Id[I1 ref], Id[I1 ref]) |\n"
-    "    Any val), I2 val]]]) => None\n" MAIN);
+    "    Any val), I2 val]]]) => None\n" MAIN,
+    KIND("((I1 iso, I1 iso) | Any val)", "a union type"));
   VALID(DEF_DEFS
     "type Rec is (None | Array[Rec] val)\n"
-    "class BoxAny[A: Any #any]\n"
+    "class BoxAny[A: Any #any*]\n"
     "class User[T: C iso]\n"
-    "  fun f(x: BoxAny[T iso^->(iso->(C ref, C ref), Rec)]) => None\n" MAIN);
+    "  fun f(x: BoxAny[T iso^->(iso->(C ref, C ref), Rec)]):\n"
+    "    BoxAny[((C iso^, C iso^), Rec)] box => x\n" MAIN);
   VALID(DEF_DEFS
-    "class BoxDef[A: Any #any, B: Any #any = A]\n"
+    "class BoxDef[A: Any #any*, B: Any #any* = A]\n"
     "class User[T: C iso]\n"
-    "  fun f(x: BoxDef[T^->(iso->(C ref, C ref))]) => None\n" MAIN);
+    "  fun f(x: BoxDef[T^->(iso->(C ref, C ref))]):\n"
+    "    BoxDef[(C iso^, C iso^), (C iso^, C iso^)] box => x\n" MAIN);
   VALID(DEF_DEFS
     "type Rec is (None | Array[box->Rec])\n"
     "class BoxAny[T: Any #any]\n"
@@ -5542,12 +5554,12 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "    Caller.f[box->Rec](b)\n" MAIN);
   VALID(DEF_DEFS
     "class MK\n"
-    "type Mod[X: Any #any] is X!\n"
+    "type Mod[X: Any #any*] is X!\n"
     "type Outer[B: Any #any] is Mod[ref->(B->Both[I1 ref, I2 box])]\n"
     "class User\n  fun f(x: Outer[val->MK ref]) => None\n" MAIN);
   INVALID(DEF_DEFS
     "class MK\n"
-    "type Mod[X: Any #any] is X!\n"
+    "type Mod[X: Any #any*] is X!\n"
     "type Outer[B: Any #any] is Mod[ref->(B->Both[I1 ref, I2 box])]\n"
     "class User\n  fun f(x: Outer[ref->MK ref]) => None\n" MAIN,
     CAPS("I1 ref", "I2 box"));

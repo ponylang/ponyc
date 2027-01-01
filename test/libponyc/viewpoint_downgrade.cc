@@ -9,7 +9,9 @@
 
 #include "util.h"
 
+#include <algorithm>
 #include <cstring>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -93,6 +95,15 @@ static const size_t pair_lines = 16;
 static std::string with_pair(const char* src)
 {
   return std::string(pair_src) + src;
+}
+
+// `src` with `cap` in place of each `@`.
+static std::string with_cap(std::string src, const char* cap)
+{
+  for(size_t at = src.find('@'); at != std::string::npos; at = src.find('@'))
+    src.replace(at, 1, cap);
+
+  return src;
 }
 
 #define COMPILE_AT(pass, src) DO(test_compile(with_pair(src).c_str(), pass))
@@ -2372,7 +2383,9 @@ TEST_F(ViewpointDowngradeTest, ErrorNamesTheSiblings)
     "    (consume h).pair._2\n",
     5, "function body isn't the result type");
   ASSERT_TRUE(first_error_frame_has(
-    "is an element of a tuple that also holds A #any"));
+    "is an element of a tuple. Another element is non-sendable where "
+    "A #any is. Where String ref is non-sendable too, an iso^-> or a trn^-> "
+    "makes it a val"));
 
   // The check looks at A as a trn, as a ref and as a whole. Each of those has
   // the same siblings, and the error names each sibling once.
@@ -2389,8 +2402,20 @@ TEST_F(ViewpointDowngradeTest, ErrorNamesTheSiblings)
     "    let x = (consume h).p._1\n"
     "    o.push(x)\n",
     11, "argument not assignable to parameter");
-  ASSERT_EQ(1u, first_error_frame_count("a tuple that also holds B #any"));
-  ASSERT_EQ(1u, first_error_frame_count("a tuple that also holds C #any"));
+  ASSERT_EQ(1u, first_error_frame_count("non-sendable where B #any is"));
+  ASSERT_EQ(1u, first_error_frame_count("non-sendable where C #any is"));
+
+  // The tuple holds a box->B and no B #any. The note says only that the second
+  // element is non-sendable where B is.
+  REJECT_AT("expr",
+    "class Viewed[A, B]\n"
+    "  let p: (A, box->B)\n"
+    "  new create() ? => error\n"
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](h: Viewed[A, B] iso): A iso^ =>\n"
+    "    (consume h).p._1\n",
+    6, "function body isn't the result type");
+  ASSERT_EQ(1u, first_error_frame_count("non-sendable where B #any is"));
 }
 
 TEST_F(ViewpointDowngradeTest, MethodOnReceiverThatCanBeValRejected)
@@ -2651,24 +2676,20 @@ TEST_F(ViewpointDowngradeTest, SubstitutedInnerViewpointBlocksSiblings)
     "    let x: W->C = f[Origin iso, W->C, String ref]()?._1\n");
 }
 
-TEST_F(ViewpointDowngradeTest, EarlierInnerViewpointDoesntBlockSiblings)
+TEST_F(ViewpointDowngradeTest, InnerViewpointIsEvaluatedFirst)
 {
-  // The pair is inside both viewpoints. Each element is adapted by itself, so
-  // the inner iso-> doesn't make the pair sendable first.
+  // U^->(A, B) is evaluated before T^-> adapts it. An inner iso-> makes both
+  // elements sendable, so neither is a val. An inner ref-> leaves two String
+  // ref, so both are a val.
   const char* src =
     "primitive P\n"
-    "  fun f[T: Origin iso, U: Origin iso, A: Any #any, B: Any #any]():\n"
+    "  fun f[T: Origin iso, U: Origin @, A: Any #any, B: Any #any]():\n"
     "    T^->(U->(A, B)) ? => error\n"
     "  fun g() ? =>\n"
-    "    let x: String @ =\n"
-    "      f[Origin iso, Origin iso, String ref, String ref]()?._1\n";
-  std::string with_val = src;
-  with_val.replace(with_val.find('@'), 1, "val");
-  COMPILE_AT("verify", with_val.c_str());
-
-  std::string with_iso = src;
-  with_iso.replace(with_iso.find('@'), 1, "iso");
-  REJECT_AT("expr", with_iso.c_str(), 5,
+    "    let x: String iso =\n"
+    "      f[Origin iso, Origin @, String ref, String ref]()?._1\n";
+  COMPILE_AT("verify", with_cap(src, "iso").c_str());
+  REJECT_AT("expr", with_cap(src, "ref").c_str(), 5,
     "right side must be a subtype of left side");
 }
 
@@ -2769,24 +2790,19 @@ TEST_F(ViewpointDowngradeTest, BoxMethodOnReceiverThatCanBeValGivesVal)
     "    x.get()\n");
 }
 
-TEST_F(ViewpointDowngradeTest, ReducedInnerViewpointStillCountsItsLeaf)
+TEST_F(ViewpointDowngradeTest, InnerViewpointDecidesWhetherItsLeafCounts)
 {
-  // The inner iso-> makes the first element a String iso, but the pair is read
-  // through both viewpoints, each element by itself, so it is a val where B
-  // isn't sendable. The context keeps the String ref that the pair held.
+  // The first element is a String iso through an inner iso->, so it stays an
+  // iso^ whatever B is. Through an inner ref-> it is a String ref, which is a
+  // val where B isn't sendable.
   const char* src =
     "primitive P\n"
-    "  fun f[T: Origin iso, U: Origin iso, B: Any #any]():\n"
+    "  fun f[T: Origin iso, U: Origin @, B: Any #any]():\n"
     "    T^->(U->(String ref, B)) ? => error\n"
     "  fun g[B: Any #any]() ? =>\n"
-    "    let x: String @ = f[Origin iso, Origin iso, B]()?._1\n";
-  std::string with_val = src;
-  with_val.replace(with_val.find('@'), 1, "val");
-  COMPILE_AT("verify", with_val.c_str());
-
-  std::string with_iso = src;
-  with_iso.replace(with_iso.find('@'), 1, "iso");
-  REJECT_AT("expr", with_iso.c_str(), 5,
+    "    let x: String iso = f[Origin iso, Origin @, B]()?._1\n";
+  COMPILE_AT("verify", with_cap(src, "iso").c_str());
+  REJECT_AT("expr", with_cap(src, "ref").c_str(), 5,
     "right side must be a subtype of left side");
 }
 
@@ -4396,8 +4412,8 @@ TEST_F(ViewpointDowngradeTest, AliasedSiblingBehindAViewIsTheSameSibling)
     5, "function body isn't the result type");
 }
 
-// The gate of the segment, which is the element beside B, is non-sendable for
-// the same type arguments in each of these.
+// The element beside B is non-sendable for the same type arguments in each of
+// these.
 TEST_F(ViewpointDowngradeTest, SameElementBehindARefView)
 {
   for(const char* con : {"ref", "#read", "#any"})
@@ -4574,69 +4590,142 @@ TEST_F(ViewpointDowngradeTest, ChainOfReadsFitsItsOwnType)
     "right side must be a subtype of left side");
 }
 
-static bool has_view_ctx(ast_t* ast)
+static size_t count_view_ctxs(ast_t* ast)
 {
-  if(ast_id(ast) == TK_VIEWCTX)
-    return true;
+  size_t count = (ast_id(ast) == TK_VIEWCTX) ? 1 : 0;
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(has_view_ctx(child))
-      return true;
-  }
+    count += count_view_ctxs(child);
 
-  return false;
+  return count;
 }
 
-// Counts the gates in `type` that are an arrow. None of them can have a view
-// context.
-static void check_gates(ast_t* type, size_t* arrow_gates)
+static std::string nested_views(size_t depth, bool distinct,
+  const char* innermost = "A")
 {
-  if(ast_id(type) == TK_VIEWCTX)
-  {
-    for(ast_t* seg = ast_childidx(type, 1); seg != NULL; seg = ast_sibling(seg))
-    {
-      ast_t* gate = ast_child(seg);
-      EXPECT_FALSE(has_view_ctx(gate));
+  std::string type = innermost;
 
-      if(ast_id(gate) == TK_ARROW)
-        (*arrow_gates)++;
-    }
-  }
+  for(size_t i = 0; i < depth; i++)
+    type = "Nest[T^, " + type + ", B" +
+      (distinct ? std::to_string(i) : std::string("0")) + "]";
 
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-    check_gates(child, arrow_gates);
+  return type;
 }
 
-// A gate in a view context is an arrow, but has no view context itself. If it
-// had, the size of the type would more than double at each level.
+// Each level of a nested viewpoint has the types of the levels inside it as
+// siblings. If each of those listed its own siblings in full, the type would
+// grow by a larger factor at each level. It grows by about two times, or three
+// with an intersection at the end.
 TEST_F(ViewpointDowngradeTest, DeeplyNestedViewpoints)
 {
-  COMPILE_AT("expr",
-    "primitive P\n"
-    "  fun f[T: Origin iso, A: Any #any, B: Any #any](\n"
-    "    x: T^->(T^->(T^->(A, B), B), B))\n"
-    "  =>\n"
-    "    None\n");
-  size_t arrow_gates = 0;
-  check_gates(type_of("x"), &arrow_gates);
-  EXPECT_LT((size_t)0, arrow_gates);
-
-  std::string type = "A";
-
-  for(int i = 0; i < 12; i++)
-    type = "Nest[T^, " + type + ", B]";
-
-  std::string src =
+  const char* nest =
     "type Nest[U: Any #any*, X: Any #any*, B: Any #any*] is U->(X, B)\n"
-    "primitive P\n"
-    "  fun mk[T: Origin iso, A: Any #any, B: Any #any](): " + type +
-    " ? => error\n"
-    "  fun f[T: Origin iso, A: Any #any, B: Any #any]() ? =>\n"
-    "    let x = mk[T, A, B]()?\n"
-    "    let y = consume x\n";
+    "primitive P\n";
+  const char* params = "A: Any #any, B0: Any #any, B1: Any #any,\n"
+    "    B2: Any #any, B3: Any #any, B4: Any #any";
 
-  COMPILE_AT("expr", src.c_str());
+  auto program = [&](const char* origin, size_t depth, bool distinct)
+  {
+    return std::string(nest) + "  fun mk[T: Origin " + origin + ", " + params +
+      "](): " + nested_views(depth, distinct) + " ? => error\n"
+      "  fun f[T: Origin " + origin + ", " + params + "]() ? =>\n"
+      "    let x = mk[T, A, B0, B1, B2, B3, B4]()?\n"
+      "    let y = consume x\n";
+  };
+
+  for(bool distinct : {false, true})
+  {
+    SCOPED_TRACE(distinct ? "distinct siblings" : "one sibling");
+    size_t counts[2];
+
+    for(size_t i = 0; i < 2; i++)
+    {
+      COMPILE_AT("expr", program("trn", 3 + i, distinct).c_str());
+      counts[i] = count_view_ctxs(type_of("y"));
+    }
+
+    EXPECT_LT((size_t)0, counts[0]);
+    EXPECT_LT(counts[1], counts[0] * 3);
+  }
+
+  // Each element is a view with the other element as its sibling. What a
+  // sibling counts as has to match the element that it came from.
+  size_t views[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string type = nested_views(3 + i, false, "U^->A");
+
+    for(size_t at = type.find(", B0]"); at != std::string::npos;
+      at = type.find(", B0]"))
+      type.replace(at, 5, ", U^->B0]");
+
+    std::string tps = "[T: Origin trn, U: Origin trn, A: Any #any, "
+      "B0: Any #any]";
+    std::string src = std::string(nest) + "  fun mk" + tps + "(): " + type +
+      " ? => error\n"
+      "  fun f" + tps + "() ? =>\n"
+      "    let x = mk[T, U, A, B0]()?\n"
+      "    let y = consume x\n";
+
+    COMPILE_AT("expr", src.c_str());
+    views[i] = count_view_ctxs(type_of("y"));
+  }
+
+  EXPECT_LT((size_t)0, views[0]);
+  EXPECT_LT(views[1], views[0] * 3);
+
+  COMPILE_AT("expr", program("iso", 12, false).c_str());
+
+  // Both members of an intersection list the same siblings.
+  size_t counts[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string type = nested_views(3 + i, false,
+      "(V->Left ref & V->Right ref)");
+    std::string src = std::string(nest) +
+      "  fun mk[T: Origin trn, V: Origin #read, B0: Any #any](): " + type +
+      " ? => error\n"
+      "  fun f[T: Origin trn, V: Origin #read, B0: Any #any]() ? =>\n"
+      "    let x = mk[T, V, B0]()?\n"
+      "    let y = consume x\n"
+      "interface Left\n"
+      "  fun left() => None\n"
+      "interface Right\n"
+      "  fun right() => None\n";
+
+    COMPILE_AT("expr", src.c_str());
+    counts[i] = count_view_ctxs(type_of("y"));
+  }
+
+  EXPECT_LT((size_t)0, counts[0]);
+  EXPECT_LT(counts[1], counts[0] * 4);
+}
+
+// Each viewpoint here gives a sendable type. If the compiler listed the
+// capabilities of a right side twice, the time would double at each level.
+TEST_F(ViewpointDowngradeTest, DeeplyNestedViewpointsOfASendableType)
+{
+  struct
+  {
+    const char* origin;
+    const char* leaf;
+  } cases[] = {{"iso", "A"}, {"trn", "iso->A"}};
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.origin);
+    std::string type = c.leaf;
+
+    for(size_t i = 0; i < 40; i++)
+      type = "T^->(" + type + ")";
+
+    std::string tps = std::string("[T: Origin ") + c.origin + ", A: Any #any]";
+    COMPILE_AT("expr", ("primitive P\n"
+      "  fun mk" + tps + "(): " + type + " ? => error\n"
+      "  fun f" + tps + "(): " + type + " ? => mk[T, A]()?\n").c_str());
+  }
 }
 
 // The type of the last read has a viewpoint in the left side of a viewpoint at
@@ -4877,30 +4966,35 @@ TEST_F(ViewpointDowngradeTest, ExceptIsoBesideNonSendableSiblingCompiles)
 
 TEST_F(ViewpointDowngradeTest, ExceptIsoPreservesSoundness)
 {
-  // Inner iso-> arrows separate `leaf` from `right`, so `right` having cap
-  // `iso` doesn't guarantee `leaf` is sendable: instantiating A to String ref
-  // or (String ref, String ref) downgrades T^ to val, so returning iso^ must
-  // be rejected.
-  REJECT_AT("expr",
-    "interface Maker[T: Origin trn, A: (String iso | String ref),\n"
+  // An inner viewpoint is evaluated first, so what the outer one adapts is
+  // A beside B through the inner one. Through an inner iso-> both are
+  // sendable, and A is an iso^ for each type argument. Through an inner ref->
+  // A is a val where it is a String ref, so returning iso^ must be rejected.
+  // T^ is an iso^, so nothing but the downgrade keeps A from being an iso^.
+  const char* inner =
+    "interface Maker[T: Origin iso, A: (String iso | String ref),\n"
     "  B: String ref]\n"
-    "  fun make(): T^->(iso->(A, B))\n"
+    "  fun make(): T^->(@->(A, B))\n"
     "primitive P\n"
-    "  fun to_iso[T: Origin trn, A: (String iso | String ref),\n"
+    "  fun to_iso[T: Origin iso, A: (String iso | String ref),\n"
     "    B: String ref](m: Maker[T, A, B]): String iso^\n"
     "  =>\n"
-    "    m.make()._1\n",
-    8, "function body isn't the result type");
+    "    m.make()._1\n";
+  COMPILE_AT("expr", with_cap(inner, "iso").c_str());
+  REJECT_AT("expr", with_cap(inner, "ref").c_str(), 8,
+    "function body isn't the result type");
 
-  REJECT_AT("expr",
-    "interface Maker[T: Origin trn, A: Any ref, B: String ref]\n"
-    "  fun make(): T^->((iso->A), B)\n"
+  const char* inner_element =
+    "interface Maker[T: Origin iso, A: Any ref, B: String ref]\n"
+    "  fun make(): T^->((@->A), B)\n"
     "primitive P\n"
-    "  fun to_iso[T: Origin trn, A: Any ref, B: String ref](\n"
+    "  fun to_iso[T: Origin iso, A: Any ref, B: String ref](\n"
     "    m: Maker[T, A, B]): Any iso^\n"
     "  =>\n"
-    "    m.make()._1\n",
-    7, "function body isn't the result type");
+    "    m.make()._1\n";
+  COMPILE_AT("expr", with_cap(inner_element, "iso").c_str());
+  REJECT_AT("expr", with_cap(inner_element, "ref").c_str(), 7,
+    "function body isn't the result type");
 
   // (U->I1 ref & U->I2 ref) beside B: Any box downgrades to val when U is ref,
   // so returning I1 iso^ is rejected.
@@ -5041,7 +5135,7 @@ TEST_F(ViewpointDowngradeTest, ExceptIsoPreservesSoundness)
   ASSERT_TRUE(first_error_frame_has(
     "the subtype can adapt ephemeral iso^/trn^ viewpoints as val->"));
   ASSERT_TRUE(first_error_frame_has(
-    "is an element of a tuple that also holds A"));
+    "is an element of a tuple. Another element is non-sendable where A"));
 
   REJECT_AT("expr",
     "primitive P\n"
@@ -5723,4 +5817,1067 @@ TEST_F(ViewpointDowngradeTest, IntersectionCaptureOfMemberOfConstraint)
 
   REJECT_AT("expr", (traits + "  fun f[A: (Origin iso | RefCls ref)" +
     method).c_str(), 10, "this pattern can never match");
+}
+
+// Two types that have the same first element beside B and beside a view of B. A
+// view through a box, a trn or a ref is sendable exactly where B is. A view
+// through a val always is.
+TEST_F(ViewpointDowngradeTest, SiblingThroughAViewThatKeepsItNonSendable)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](a: Two[A, B] iso,\n"
+    "    b: Two[A, @->B] iso)\n"
+    "  =>\n"
+    "    var r = (consume b).pair._1\n"
+    "    r = (consume a).pair._1\n"
+    "  fun g[A: Any #any, B: Any #any](a: Two[A, B] iso,\n"
+    "    b: Two[A, @->B] iso)\n"
+    "  =>\n"
+    "    var r = (consume a).pair._1\n"
+    "    r = (consume b).pair._1\n";
+
+  for(const char* cap : {"box", "ref", "box->box"})
+  {
+    SCOPED_TRACE(cap);
+    COMPILE_AT("verify", with_cap(src, cap).c_str());
+  }
+
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun f[A: Any #any, B: Any #any](a: Two[A, B] iso,\n"
+    "    b: Two[A, val->B] iso)\n"
+    "  =>\n"
+    "    var r = (consume b).pair._1\n"
+    "    r = (consume a).pair._1\n",
+    6, "right side must be a subtype of left side");
+
+  // A trn type parameter as the left side.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[V: Origin trn, A: Any #any, B: Any #any](a: Two[A, B] iso,\n"
+    "    b: Two[A, V->B] iso)\n"
+    "  =>\n"
+    "    var r = (consume b).pair._1\n"
+    "    r = (consume a).pair._1\n");
+
+  // The leaf is the view here, and B is beside it.
+  COMPILE_AT("verify",
+    "primitive P\n"
+    "  fun f[B: Any ref](a: Two[box->B, B] iso): val->B =>\n"
+    "    (consume a).pair._1\n");
+}
+
+// A B whose constraint is A has A's capability where the constraint is a class,
+// so both elements are sendable or neither is. A union with members of two
+// capabilities meets a constraint that is an interface or a trait, so there A
+// can be non-sendable where B is sendable.
+TEST_F(ViewpointDowngradeTest, SiblingWhoseConstraintIsTheLeaf)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: @ #read, B: A](h: Two[A, B] iso): @ val =>\n"
+    "    let x = (consume h).pair._1\n"
+    "    let y = x\n"
+    "    y\n";
+
+  COMPILE_AT("verify", with_cap(std::string("class K\n") + src, "K").c_str());
+
+  for(const char* kind : {"interface", "trait"})
+  {
+    SCOPED_TRACE(kind);
+    REJECT_AT("expr",
+      with_cap(std::string(kind) + " K\n" + src, "K").c_str(), 6,
+      "function body isn't the result type");
+  }
+}
+
+// U^->X is two String val, which are sendable, where U is a trn and X is two
+// String ref. So U^->X isn't always non-sendable, and a generic use of it
+// beside another element gives what the written type gives.
+TEST_F(ViewpointDowngradeTest, ViewThroughATrnOfATypeArgumentThatIsAPair)
+{
+  const char* defs =
+    "primitive P\n"
+    "  fun written[T: Origin iso, U: Origin trn]():\n"
+    "    T^->(Origin ref, U^->(Origin ref, Origin ref)) ? => error\n"
+    "  fun generic[T: Origin iso, U: Origin trn, X: Any ref]():\n"
+    "    T^->(Origin ref, U^->X) ? => error\n"
+    "  fun in_union[T: Origin iso, U: Origin trn, X: Any ref]():\n"
+    "    T^->(Origin ref, (U^->X | None)) ? => error\n"
+    "  fun pair[T: Origin iso, X: Any ref]():\n"
+    "    T^->(Origin ref, X) ? => error\n"
+    "  fun f() ? =>\n"
+    "    let x: Origin iso = ";
+
+  for(const char* call : {
+    "written[Origin iso, Origin trn]()?._1\n",
+    "generic[Origin iso, Origin trn, (Origin ref, Origin ref)]()?._1\n",
+    "in_union[Origin iso, Origin trn, (Origin ref, Origin ref)]()?._1\n"})
+  {
+    SCOPED_TRACE(call);
+    COMPILE_AT("verify", (std::string(defs) + call).c_str());
+  }
+
+  // One trn^ beside the element, or a pair of ref, makes it a val.
+  for(const char* call : {
+    "generic[Origin iso, Origin trn, Origin ref]()?._1\n",
+    "in_union[Origin iso, Origin trn, Origin ref]()?._1\n",
+    "pair[Origin iso, (Origin ref, Origin ref)]()?._1\n"})
+  {
+    SCOPED_TRACE(call);
+    REJECT_AT("expr", (std::string(defs) + call).c_str(), 11,
+      "right side must be a subtype of left side");
+  }
+
+  // The body can't take the element for a val, which would let a caller turn a
+  // shared Origin val into an iso.
+  REJECT_AT("expr",
+    "primitive P\n"
+    "  fun forge[T: Origin iso, U: Origin trn, X: Any ref](o: Origin val):\n"
+    "    T^->(Origin ref, (U^->X | None))\n"
+    "  =>\n"
+    "    (o, None)\n",
+    5, "function body isn't the result type");
+}
+
+// What a member of each capability is through each origin.
+static std::string view_cap(const std::string& origin,
+  const std::string& member)
+{
+  static const std::map<std::string, std::vector<std::string>> table = {
+    // iso, trn, ref, val, box, tag, iso^, trn^
+    {"iso^", {"iso^", "iso^", "iso^", "val", "val", "tag", "iso^", "iso^"}},
+    {"iso", {"iso", "iso", "iso", "val", "tag", "tag", "iso^", "iso"}},
+    {"trn^", {"iso^", "trn^", "trn^", "val", "val", "tag", "iso^", "trn^"}},
+    {"trn", {"iso", "trn", "trn", "val", "box", "tag", "iso^", "trn"}},
+    {"ref", {"iso", "trn", "ref", "val", "box", "tag", "iso^", "trn^"}},
+    {"val", {"val", "val", "val", "val", "val", "tag", "val", "val"}},
+    {"box", {"tag", "box", "box", "val", "box", "tag", "tag", "box"}}};
+  static const std::vector<std::string> members =
+    {"iso", "trn", "ref", "val", "box", "tag", "iso^", "trn^"};
+
+  size_t i = std::find(members.begin(), members.end(), member) -
+    members.begin();
+  return table.at(origin).at(i);
+}
+
+static bool cap_is_non_sendable(const std::string& cap)
+{
+  return (cap == "ref") || (cap == "trn") || (cap == "trn^") || (cap == "box");
+}
+
+// A pair through an origin: an iso^ or a trn^ adapts two elements that aren't
+// sendable as val.
+static std::pair<std::string, std::string> view_pair(const std::string& origin,
+  const std::pair<std::string, std::string>& pair)
+{
+  bool down = (origin.back() == '^') && cap_is_non_sendable(pair.first) &&
+    cap_is_non_sendable(pair.second);
+  std::string through = down ? "val" : origin;
+  return {view_cap(through, pair.first), view_cap(through, pair.second)};
+}
+
+// Each combination of two origins and two elements. The type arguments replace
+// type parameters that leave the viewpoint open, and EphemBox matches only an
+// equal type.
+TEST_F(ViewpointDowngradeTest, NestedViewpointMatchesItsTwoSteps)
+{
+  static const std::vector<std::string> caps =
+    {"iso", "trn", "ref", "val", "box", "tag"};
+
+  for(std::string outer : {"iso", "trn"})
+  {
+    SCOPED_TRACE(outer + "^");
+    std::string src = "primitive P\n";
+    size_t n = 0;
+
+    for(std::string inner :
+      {"iso^", "iso", "trn^", "trn", "ref", "val", "box"})
+    {
+      bool eph = inner.back() == '^';
+      std::string inner_cap = eph ? inner.substr(0, inner.size() - 1) : inner;
+      std::string id = inner_cap + (eph ? "_e" : "");
+      src += "  fun mk_" + id + "[T: Origin " + outer + ", U: Origin " +
+        inner_cap + ", A: Any #any, B: Any #any]():\n    EphemBox[T^->(U" +
+        (eph ? "^" : "") + "->(A, B))] ? => error\n";
+
+      for(const std::string& a : caps)
+      {
+        for(const std::string& b : caps)
+        {
+          auto r = view_pair(outer + "^", view_pair(inner, {a, b}));
+          src += "  fun f" + std::to_string(n++) + "(): EphemBox[(String " +
+            r.first + ", String " + r.second + ")] ? =>\n    mk_" + id +
+            "[Origin " + outer + ", Origin " + inner_cap + ", String " + a +
+            ", String " + b + "]()?\n";
+        }
+      }
+    }
+
+    COMPILE_AT("expr", src.c_str());
+  }
+}
+
+// Two elements of a pair can be one object. None of these can give two iso^
+// for it, or one that matches a type with two.
+TEST_F(ViewpointDowngradeTest, NestedViewpointDoesntForgeUniqueElements)
+{
+  const char* shared =
+    "class Shared\n"
+    "  var pair: (String ref, String ref)\n"
+    "  new iso create() => let s: String ref = String; pair = (s, s)\n"
+    "  fun get(): this->(String ref, String ref) => pair\n"
+    "class Out\n"
+    "  var p: Shared iso\n"
+    "  new iso create(p': Shared iso) => p = consume p'\n"
+    "class In[U]\n"
+    "  var pair: U\n"
+    "  new create(u: U) => pair = consume u\n"
+    "  fun get(): this->U => pair\n"
+    "class OutOf[U]\n"
+    "  var p: In[U] iso\n"
+    "  new iso create(p': In[U] iso) => p = consume p'\n"
+    "primitive P\n";
+  struct forge_case_t
+  {
+    const char* src;
+    const char* msg;
+  };
+
+  const char* body = "function body isn't the result type";
+  const char* arg = "argument not assignable to parameter";
+
+  const forge_case_t cases[] = {
+    // Read through both objects, and through a consumed or a live one.
+    {"  fun f(o: Out iso): (String iso^, String iso^) =>\n"
+      "    (consume o).p.pair\n", body},
+    {"  fun f[T: Origin iso, U: Any #any](o: OutOf[U] iso): T^->(T->U) =>\n"
+      "    (consume o).p.pair\n", body},
+    {"  fun f(p: Shared iso): (String iso^, String iso^) =>\n"
+      "    (consume p).get()\n", body},
+    {"  fun f[T: Origin iso, U: Any #any](p: In[U] iso): T^->(T->U) =>\n"
+      "    (consume p).get()\n", body},
+
+    // Store a pair where its type is the inner viewpoint, for an outer iso^->
+    // to adapt later.
+    {"  fun f(p: Shared iso): Cell[iso->(String ref, String ref)] =>\n"
+      "    Cell[iso->(String ref, String ref)](p.pair)\n", arg},
+    {"  fun f(p: Shared iso): Cell[iso->(String ref, String ref)] =>\n"
+      "    Cell[iso->(String ref, String ref)]((consume p).pair)\n", arg},
+    {"  fun f[T: In[(String ref, String ref)] iso](p: T):\n"
+      "    Cell[T->(String ref, String ref)] =>\n"
+      "    Cell[T->(String ref, String ref)](p.pair)\n", arg},
+
+    // An inner viewpoint that leaves both elements non-sendable.
+    {"  fun f(c: Cell[ref->(String ref, String ref)] iso):\n"
+      "    (String iso^, String iso^) => (consume c).item\n", body},
+    {"  fun f(c: Cell[trn->(String ref, String ref)] iso):\n"
+      "    (String iso^, String iso^) => (consume c).item\n", body}};
+
+  for(const forge_case_t& c : cases)
+  {
+    SCOPED_TRACE(c.src);
+    std::string src = std::string(shared) + c.src;
+    size_t last = std::count(src.begin(), src.end(), '\n');
+    REJECT_AT("expr", src.c_str(), last, c.msg);
+  }
+}
+
+// Replacing a type parameter gives the same type as writing its type argument.
+// EphemBox matches only an equal type. A `!` or a `^` on a String ref changes
+// nothing, and how a viewpoint came to give a capability doesn't matter.
+TEST_F(ViewpointDowngradeTest, SubstitutedElementIsTheWrittenOne)
+{
+  struct shape_t
+  {
+    const char* params;
+    const char* args;
+    const char* type;
+  };
+
+  const shape_t shapes[] = {
+    {"U: Origin #read, V: Origin iso", "U, V", "V^->((U->@^), @)"},
+    {"U: Origin #read, V: Origin iso", "U, V", "V^->((U->(@^, @)), @)"},
+    {"U: Origin #read, V: Origin iso", "U, V", "V^->((U->@!), @^)"},
+    {"U: Origin trn, V: Origin trn, C: Any trn", "U, V, C",
+      "V^->((U^->C), @!)"},
+    {"U: Origin trn, C: Any #read", "U, C", "U^->((U->@!), C)"},
+    {"U: Origin trn, C: Any #read", "U, C", "U^->((U^->@), C)"},
+    {"U: Origin trn, C: Any #read", "U, C", "U^->(C, (U^->@!))"}};
+
+  for(const shape_t& s : shapes)
+  {
+    SCOPED_TRACE(s.type);
+    std::string params = s.params;
+    std::string open = with_cap(s.type, "A");
+    std::string written = with_cap(s.type, "String ref");
+    std::string src =
+      "primitive P\n"
+      "  fun g[" + params + ", A: Any #any](): EphemBox[" + open + "] ? =>\n"
+      "    error\n"
+      "  fun f[" + params + "](): EphemBox[" + written + "] ? =>\n"
+      "    g[" + s.args + ", String ref]()?\n";
+
+    COMPILE_AT("expr", src.c_str());
+  }
+}
+
+// A trn! is a box, and a trn^-> makes that a val. So a `!` on a trn does change
+// what a sibling or a leaf through a trn^-> is.
+TEST_F(ViewpointDowngradeTest, AliasedTrnElementIsntTheTrn)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[U: Origin trn, C: Any #read]():\n"
+    "    EphemBox[U^->(String trn, C)] ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[U: Origin trn, C: Any #read]():\n"
+    "    EphemBox[U^->(String trn!, C)] ?\n"
+    "  =>\n"
+    "    g[U, C]()?\n";
+
+  REJECT_AT("expr", src, 9, "function body isn't the result type");
+}
+
+// An origin that is an iso^ or a trn^ for one type argument and a ref for
+// another. Of a pair, the ref keeps two elements non-sendable, so the outer
+// origin adapts them as val. The iso^ or the trn^ leaves at most one. Beside
+// another element, a trn^ can leave a view non-sendable, as a ref does.
+TEST_F(ViewpointDowngradeTest, NestedViewpointThroughAnOriginOfTwoCaps)
+{
+  static const std::vector<std::string> caps =
+    {"iso", "trn", "ref", "val", "box", "tag"};
+  static const std::vector<std::pair<std::string, std::string>> shapes = {
+    {"pair", "T^->(U^->(A, B))"},
+    {"one", "T^->((U^->A), B)"},
+    {"same", "T^->((U^->A), A)"}};
+
+  for(std::string inner : {"iso", "trn"})
+  {
+    SCOPED_TRACE(inner + " or ref");
+    std::string params = "[T: Origin trn, U: Origin #any, A: Any #any, "
+      "B: Any #any]()";
+    std::string src = "primitive P\n";
+
+    for(const auto& shape : shapes)
+    {
+      src +=
+        "  fun " + shape.first + params + ": None ? => error\n"
+        "  fun " + shape.first + params + ":\n"
+        "    EphemBox[" + shape.second + "]\n"
+        "    iftype U <: (Origin " + inner + " | Origin ref) ?\n"
+        "  =>\n"
+        "    error\n";
+    }
+
+    size_t n = 0;
+
+    for(const std::string& arg : {inner, std::string("ref")})
+    {
+      std::string origin = (arg == "ref") ? arg : (arg + "^");
+
+      for(const std::string& a : caps)
+      {
+        for(const std::string& b : caps)
+        {
+          for(const auto& shape : shapes)
+          {
+            auto r = view_pair("trn^", (shape.first == "pair") ?
+              view_pair(origin, {a, b}) : std::make_pair(view_cap(origin, a),
+              (shape.first == "same") ? a : b));
+            src += "  fun f" + std::to_string(n++) + "(): EphemBox[(String " +
+              r.first + ", String " + r.second + ")] ? =>\n    " + shape.first +
+              "[Origin trn, Origin " + arg + ", String " + a + ", String " +
+              b + "]()?\n";
+          }
+        }
+      }
+    }
+
+    COMPILE_AT("expr", src.c_str());
+  }
+}
+
+// An element beside a trn^-> of its own type parameter. If that type parameter
+// has one non-sendable leaf, both are non-sendable, and if it has more, each
+// downgrades by itself. A box is the exception: a trn^-> makes it a val with or
+// without a sibling.
+TEST_F(ViewpointDowngradeTest, ElementBesideAnEphemeralTrnViewOfItself)
+{
+  for(const char* type :
+    {"T^->((T^->A), A)", "T^->((U^->A), A)", "T^->((T^->(U^->A)), A)"})
+  {
+    SCOPED_TRACE(type);
+
+    for(const char* cap : {"trn", "ref", "#read"})
+    {
+      std::string src =
+        "primitive P\n"
+        "  fun f[T: Origin trn, U: Origin trn, A: Any " + std::string(cap) +
+        "](a: val->A):\n"
+        "    " + type + "\n"
+        "  =>\n"
+        "    (a, a)\n";
+
+      COMPILE_AT("expr", src.c_str());
+    }
+  }
+
+  // With another sibling inside, U^->A is a val where B isn't sendable. Then
+  // the outer A is a trn^.
+  const char* src =
+    "primitive P\n"
+    "  fun f[T: Origin trn, U: Origin trn, A: Any trn, B: Any #read]\n"
+    "    (a: val->A, b: val->B): T^->((U^->(A, B)), A)\n"
+    "  =>\n"
+    "    ((a, b), a)\n";
+
+  REJECT_AT("expr", src, 5, "function body isn't the result type");
+}
+
+// The same for an alias of the type parameter, where it can't be a trn. An A!
+// is a box where A is a trn, and U^-> makes that a val, so the A beside it is a
+// trn^.
+TEST_F(ViewpointDowngradeTest, ElementBesideAnEphemeralTrnViewOfItsAlias)
+{
+  const char* decls =
+    "type View[L: Origin #any*, R: Any #any*] is L->R\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, V: Origin #read, U: Origin trn,\n"
+    "    A: (Any @ | Any ref)](a: val->A):\n"
+    "    (T^->((U^->A!), A), View[V->Origin trn^, (U^->A!, A)])\n"
+    "  =>\n"
+    "    ((a, a), (a, a))\n"
+    "  fun whole[T: Origin trn, U: Origin trn, A: (Any @ | Any ref)]\n"
+    "    (a: val->A): T^->((U^->A!), A)\n"
+    "  =>\n"
+    "    (a, a)\n"
+    "  fun split[V: Origin #read, U: Origin trn, A: (Any @ | Any ref)]\n"
+    "    (a: val->A): View[V->Origin trn^, (U^->A!, A)]\n"
+    "  =>\n"
+    "    (a, a)\n";
+
+  COMPILE_AT("expr", with_cap(decls, "box").c_str());
+
+  std::string src = with_pair(with_cap(decls, "trn").c_str());
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+// Two elements of one type are non-sendable at the same instantiations.
+TEST_F(ViewpointDowngradeTest, TwoElementsOfOneViewedType)
+{
+  const char* decls =
+    "primitive P\n"
+    "  fun f[T: Origin iso, U: Origin trn, A: Any trn](a: val->A):\n"
+    "    T^->((U^->A), (U^->A@))\n"
+    "  =>\n"
+    "    (a, a)\n";
+
+  COMPILE_AT("expr", with_cap(decls, "").c_str());
+
+  // U^->A! is a val, so the other one is an iso^.
+  REJECT_AT("expr", with_cap(decls, "!").c_str(), 5,
+    "function body isn't the result type");
+}
+
+// Each part of an Any ref is non-sendable, and so is each part of an A trn. If
+// the type argument is a pair, one of T^->A and T^->(A trn) doesn't make the
+// other a val, but the pair does that by itself.
+//
+// With an Any #read, the type argument can be a (C ref, C val), which has one
+// non-sendable part. Its A trn has two, so T^->(A trn) is sendable, and the
+// C ref beside it is a C trn^. With a C val, T^->A is sendable, and the C trn
+// beside it is a C trn^.
+TEST_F(ViewpointDowngradeTest, ElementBesideAViewThatConvertsItsType)
+{
+  const char* decls =
+    "primitive P\n"
+    "  fun m[T: Origin trn, A: @](): T^->(A, T^->(A trn)) ? => error\n"
+    "  fun f[T: Origin trn, A: @](x: val->A): T^->(A, T^->(A trn)) ? =>\n"
+    "    (x, m[T, A]()?._2)\n";
+
+  const char* converted =
+    "primitive P\n"
+    "  fun m[T: Origin trn, A: @](): T^->(A trn, T^->A) ? => error\n"
+    "  fun f[T: Origin trn, A: @](x: val->(A trn)): T^->(A trn, T^->A) ? =>\n"
+    "    (x, m[T, A]()?._2)\n";
+
+  const char* both =
+    "primitive P\n"
+    "  fun m[T: Origin trn, A: @](): T^->((T^->A trn), (T^->A trn)) ? =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, A: @](): T^->(A trn, (T^->A trn)) ? =>\n"
+    "    m[T, A]()?\n";
+
+  for(const char* bound : {"Any ref", "(Any ref | Any trn)"})
+  {
+    SCOPED_TRACE(bound);
+    COMPILE_AT("expr", with_cap(decls, bound).c_str());
+    COMPILE_AT("expr", with_cap(converted, bound).c_str());
+    COMPILE_AT("expr", with_cap(both, bound).c_str());
+  }
+
+  // A trn^->box is a val, so T^->A doesn't make the A trn a val.
+  COMPILE_AT("expr", with_cap(decls, "(Any ref | Any box)").c_str());
+  REJECT_AT("expr", with_cap(converted, "(Any ref | Any box)").c_str(), 4,
+    "function body isn't the result type");
+
+  for(const char* bound : {"Any #read", "Any #alias", "Any #any"})
+  {
+    SCOPED_TRACE(bound);
+    REJECT_AT("expr", with_cap(decls, bound).c_str(), 4,
+      "function body isn't the result type");
+    REJECT_AT("expr", with_cap(converted, bound).c_str(), 4,
+      "function body isn't the result type");
+  }
+}
+
+// An `A trn` is an A where A is always a trn, and the compiler writes it that
+// way after it evaluates the viewpoints. The type of make() still has to be the
+// one that f() returns.
+TEST_F(ViewpointDowngradeTest, ElementBesideAConversionThatChangesNothing)
+{
+  const std::pair<const char*, const char*> types[] = {
+    {"trn",
+      "H^->((H^->((T^->((H^->A trn), String ref))"
+      ", (T^->A))), (H^->A trn))"},
+    {"trn", "H^->((H^->((T^->((H^->A), String ref)), (T^->A))), (H^->A trn))"},
+    {"ref",
+      "T^->((T^->((T^->A ref), "
+      "(T^->((H^->A^), String ref)))), (T^->A^))"}};
+
+  for(const auto& type : types)
+  {
+    SCOPED_TRACE(type.second);
+    std::string params =
+      std::string("[T: Origin trn, H: Origin trn, A: Any ") + type.first + "]";
+    std::string src =
+      "primitive P\n"
+      "  fun make" + params + "():\n"
+      "    " + type.second + " ?\n"
+      "  =>\n"
+      "    error\n"
+      "  fun f" + params + "():\n"
+      "    " + type.second + " ?\n"
+      "  =>\n"
+      "    make[T, H, A]()?\n";
+    COMPILE_AT("expr", src.c_str());
+  }
+}
+
+// A T^-> inside a T^-> changes nothing. Without the inner one, the A trn in two
+// of these tuples is one sibling. The type of make() has to be the one that f()
+// returns, whether the compiler has evaluated it once or twice.
+TEST_F(ViewpointDowngradeTest, ElementBesideAViewThatIsShorterInside)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun make[T: Origin trn, V: Origin #read, A: Any #any]():\n"
+    "    T^->(T^->((T^->(T^->((T^->A trn), (V->String ref), A))),\n"
+    "      (T^->A trn))) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, V: Origin #read, A: Any #any]():\n"
+    "    T^->(T^->((T^->(T^->((T^->A trn), (V->String ref), A))),\n"
+    "      (T^->A trn))) ?\n"
+    "  =>\n"
+    "    make[T, V, A]()?\n";
+
+  COMPILE_AT("expr", src);
+}
+
+// H^->(H^->(V->A!)) has the form of H^->(V->A), which is never non-sendable
+// beside a V->A. So it isn't a sibling of the C trn. The type of make() has to
+// be the one that f() returns, whether the compiler has evaluated it once or
+// twice.
+TEST_F(ViewpointDowngradeTest, ElementBesideAFormThatIsNeverNonSendable)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun make[T: Origin trn, H: Origin trn, V: Origin #read,\n"
+    "    A: (Any ref | Any box)]():\n"
+    "    H^->((V->A trn),\n"
+    "      (T^->(C trn, (H^->((V->(A, C ref)), (H^->(V->A!))))))) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, H: Origin trn, V: Origin #read,\n"
+    "    A: (Any ref | Any box)]():\n"
+    "    H^->((V->A trn),\n"
+    "      (T^->(C trn, (H^->((V->(A, C ref)), (H^->(V->A!))))))) ?\n"
+    "  =>\n"
+    "    make[T, H, V, A]()?\n";
+
+  COMPILE_AT("expr", src);
+}
+
+// A B beside a B, read through a T^->, is always sendable, so the C ref has no
+// non-sendable element beside it in the outer tuple. The type of make() after
+// (B, B) takes the place of A has to be the type that f() returns.
+TEST_F(ViewpointDowngradeTest, ElementBesideAViewOfTwoEqualElements)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun make[T: Origin trn, A: Any #any]():\n"
+    "    T^->((T^->(T^->A)), C ref) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, B: Any #any]():\n"
+    "    T^->((T^->(T^->(B, B))), C ref) ?\n"
+    "  =>\n"
+    "    make[T, (B, B)]()?\n";
+
+  COMPILE_AT("expr", src);
+}
+
+// Each level has a T^->A beside the next level. The type of make() has to be
+// the one that f() returns at every depth.
+TEST_F(ViewpointDowngradeTest, DeeplyNestedViewMatchesItself)
+{
+  std::string type = "B";
+
+  for(int depth = 1; depth <= 7; depth++)
+  {
+    SCOPED_TRACE(depth);
+    type = "T^->((T^->A), " + type + ")";
+    std::string params = "[T: Origin trn, A: Any #any, B: Any #any]";
+    std::string src =
+      "primitive P\n"
+      "  fun make" + params + "(): " + type + " ? =>\n"
+      "    error\n"
+      "  fun f" + params + "(): " + type + " ? =>\n"
+      "    make[T, A, B]()?\n";
+    COMPILE_AT("expr", src.c_str());
+  }
+}
+
+// G can be a ref in the iftype. Then the two C trn give two non-sendable
+// elements, and the B beside them is a val. A G^-> that is ephemeral only for
+// some type arguments must still count as non-sendable.
+TEST_F(ViewpointDowngradeTest, ElementBesideAViewThatIsNotAlwaysEphemeral)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun make[T: Origin trn, G: Origin #any, B: Any #any](): None ? =>\n"
+    "    error\n"
+    "  fun make[T: Origin trn, G: Origin #any, B: Any #any]():\n"
+    "    T^->(B, (G^->(C trn, C trn)))\n"
+    "    iftype G <: (Origin trn | Origin ref) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, G: Origin #any, B: Any #any](): None ? =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, G: Origin #any, B: Any #any]():\n"
+    "    T^->B\n"
+    "    iftype G <: (Origin trn | Origin ref) ?\n"
+    "  =>\n"
+    "    make[T, G, B]()?._1\n";
+
+  REJECT_AT("expr", src, 16, "function body isn't the result type");
+}
+
+// T^->A downgrades in the inner tuple where B is non-sendable. The outer A is
+// beside that same B, so it downgrades there too.
+TEST_F(ViewpointDowngradeTest, ElementBesideAViewWithTheSameSibling)
+{
+  const char* decls =
+    "primitive P\n"
+    "  fun whole[T: Origin trn, A: Any #read, B: Any #read, D: Any #read]():\n"
+    "    T^->((T^->(A, B)), A, @) ? => error\n"
+    "  fun f[T: Origin trn, A: Any #read, B: Any #read, D: Any #read]\n"
+    "    (a: val->A): T^->((T^->(A, B)), A, @) ?\n"
+    "  =>\n"
+    "    (whole[T, A, B, D]()?._1, a, whole[T, A, B, D]()?._3)\n";
+
+  COMPILE_AT("expr", with_cap(decls, "B").c_str());
+  REJECT_AT("expr", with_cap(decls, "D").c_str(), 7,
+    "function body isn't the result type");
+}
+
+// Where A isn't an iso, the String ref beside U^->A makes it a val if U is a
+// trn. Then nothing beside the outer A is non-sendable, so the outer A is a
+// trn^. The A of one() always has a String ref beside it, so it is a val there.
+TEST_F(ViewpointDowngradeTest, ElementBesideAViewThatAlwaysDowngrades)
+{
+  const char* decls =
+    "primitive P\n"
+    "  fun one[T: Origin trn, A: (String iso | String &)]():\n"
+    "    T^->(A, String ref) ? => error\n"
+    "  fun all[T: Origin trn, U: Origin #any, A: (String iso | String &)]():\n"
+    "    None ? => error\n"
+    "  fun all[T: Origin trn, U: Origin #any, A: (String iso | String &)]():\n"
+    "    T^->((U^->(A, String ref)), A)\n"
+    "    iftype U <: (Origin trn | Origin ref) ?\n"
+    "  => error\n"
+    "  fun f[T: Origin trn, U: Origin #any, A: (String iso | String &)]():\n"
+    "    None ? => error\n"
+    "  fun f[T: Origin trn, U: Origin #any, A: (String iso | String &)]():\n"
+    "    T^->((U^->(A, String ref)), A)\n"
+    "    iftype U <: (Origin trn | Origin ref) ?\n"
+    "  =>\n"
+    "    (all[T, U, A]()?._1, @)\n";
+
+  for(const char* cap : {"ref", "trn"})
+  {
+    SCOPED_TRACE(cap);
+    std::string src = decls;
+
+    for(size_t at = src.find('&'); at != std::string::npos; at = src.find('&'))
+      src.replace(at, 1, cap);
+
+    COMPILE_AT("expr", with_cap(src, "all[T, U, A]()?._2").c_str());
+    REJECT_AT("expr", with_cap(src, "one[T, A]()?._1").c_str(), 16,
+      "function body isn't the result type");
+  }
+}
+
+// What an inner trn-> does to an element or its sibling doesn't change which
+// of them downgrade: a C trn and a C ref are both non-sendable.
+TEST_F(ViewpointDowngradeTest, InnerTrnViewDowngradesLikeTheWrittenPair)
+{
+  for(const char* outer : {"iso", "trn"})
+  {
+    for(const char* left : {"trn", "O"})
+    {
+      for(const char* pair : {"(String ref, A)", "(A, String ref)",
+        "(String ref, String ref, A)"})
+      {
+        SCOPED_TRACE(std::string(outer) + "^->(" + left + "->" + pair + ")");
+        std::string viewed = std::string("T^->(") + left + "->" + pair + ")";
+        std::string written = std::string("T^->") + pair;
+        std::string params = std::string("[T: Origin ") + outer +
+          ", O: Origin trn, A: Any #any]";
+        std::string src =
+          "primitive P\n"
+          "  fun viewed" + params + "(): " + viewed + " ? => error\n"
+          "  fun written" + params + "(): " + written + " ? => error\n"
+          "  fun f" + params + "(): " + written + " ? => viewed[T, O, A]()?\n"
+          "  fun g" + params + "(): " + viewed + " ? => written[T, O, A]()?\n";
+
+        COMPILE_AT("expr", src.c_str());
+      }
+    }
+  }
+}
+
+// A view below a trn^-> counts the same with and without a trn-> or a trn^->
+// inside it. For the trn^->, that needs a left side that adapts a pair as val:
+// B can be a pair of ref, which a ref-> keeps and a trn^-> makes sendable.
+TEST_F(ViewpointDowngradeTest, SiblingWithAnInnerTrnView)
+{
+  const char* decls =
+    "interface box Gives[X: Any #any*]\n"
+    "  fun box get(): X ?\n"
+    "primitive Make\n"
+    "  fun apply[X: Any #any*](): Gives[X] ? => error\n"
+    "type View[L: Any #any*, R: Any #any*] is L->R\n"
+    "primitive P\n"
+    "  fun f[S: Origin iso, T: Origin &, U: Origin trn, A: String ref,\n"
+    "    B: Any #read]() ?\n"
+    "  =>\n"
+    "    iftype T <: @ then\n"
+    "      let a: Gives[S^->(A, T^->(%))] =\n"
+    "        Make[S^->(A, T^->B)]()?\n"
+    "      let b: Gives[S^->(A, T^->B)] =\n"
+    "        Make[S^->(A, T^->(%))]()?\n"
+    "    end\n";
+
+  auto program = [&](const char* origin, const char* inner)
+  {
+    std::string src = with_cap(decls, origin);
+    src.replace(src.find('&'), 1, (origin[0] == '(') ? "#any" : "trn");
+
+    for(size_t at = src.find('%'); at != std::string::npos; at = src.find('%'))
+      src.replace(at, 1, inner);
+
+    return src;
+  };
+
+  const char* mixed = "(Origin trn | Origin ref)";
+  COMPILE_AT("expr", program("Origin trn", "U->B").c_str());
+  COMPILE_AT("expr", program("Origin trn", "U^->B").c_str());
+  COMPILE_AT("expr", program(mixed, "U->B").c_str());
+
+  std::string src = with_pair(program(mixed, "U^->B").c_str());
+  DO(expect_errors_at(src.c_str(), "expr",
+    {{pair_lines + 11, "right side must be a subtype of left side"},
+      {pair_lines + 13, "right side must be a subtype of left side"}}));
+
+  // A U! is a box, and a trn^-> makes what a box sees a val.
+  const char* alias =
+    "  fun g[S: Origin iso, T: Origin trn, U: Origin trn, A: String ref,\n"
+    "    B: Any trn]() ?\n"
+    "  =>\n"
+    "    let a: Gives[S^->(A, T^->View[U!, B])] =\n"
+    "      Make[S^->(A, T^->B)]()?\n";
+
+  REJECT_AT("expr", (program("Origin trn", "U->B") + alias).c_str(), 19,
+    "right side must be a subtype of left side");
+}
+
+// A box that a trn^-> makes sendable is a sibling only without the trn^->. A
+// class is never a pair, so nothing else can differ here.
+TEST_F(ViewpointDowngradeTest, SiblingWithAnInnerTrnViewOfABox)
+{
+  const char* decls =
+    "class C\n"
+    "interface box Gives[X: Any #any*]\n"
+    "  fun box get(): X ?\n"
+    "primitive Make\n"
+    "  fun apply[X: Any #any*](): Gives[X] ? => error\n"
+    "primitive P\n"
+    "  fun f[S: Origin iso, T: Origin #any, U: Origin trn, A: C ref,\n"
+    "    B: C #read]() ?\n"
+    "  =>\n"
+    "    iftype T <: (Origin trn | Origin ref) then\n"
+    "      let a: Gives[S^->(A, T^->B)] =\n"
+    "        Make[S^->(A, T^->(@->B))]()?\n"
+    "    end\n";
+
+  COMPILE_AT("expr", with_cap(decls, "U").c_str());
+  REJECT_AT("expr", with_cap(decls, "U^").c_str(), 11,
+    "right side must be a subtype of left side");
+
+  // A view of a trn^ can be a box too.
+  const char* view =
+    "class C\n"
+    "type View[L: Origin #any*, R: Any #any*] is L->R\n"
+    "interface box Gives[X: Any #any*]\n"
+    "  fun box get(): X ?\n"
+    "primitive Make\n"
+    "  fun apply[X: Any #any*](): Gives[X] ? => error\n"
+    "primitive P\n"
+    "  fun f[S: Origin iso, V: Origin #read, U: Origin trn, A: C ref,\n"
+    "    B: C #read]() ?\n"
+    "  =>\n"
+    "    let a: Gives[S^->(A, View[V->Origin trn^, B])] =\n"
+    "      Make[S^->(A, View[V->Origin trn^, @->B])]()?\n";
+
+  COMPILE_AT("expr", with_cap(view, "U").c_str());
+  REJECT_AT("expr", with_cap(view, "U^").c_str(), 11,
+    "right side must be a subtype of left side");
+}
+
+// Each left side makes a ref and a trn both sendable or neither, so they are
+// the same sibling. A trn! is a box, which an iso^-> or a trn^-> makes a val.
+TEST_F(ViewpointDowngradeTest, SiblingThatIsARefOrATrn)
+{
+  const char* decls =
+    "class C\n"
+    "interface box Gives[X: Any #any*]\n"
+    "  fun box get(): X ?\n"
+    "primitive Make\n"
+    "  fun apply[X: Any #any*](): Gives[X] ? => error\n"
+    "primitive P\n"
+    "  fun nested[S: Origin iso, T: Origin trn, A: C #any]() ? =>\n"
+    "    let a: Gives[T^->(C ref, T^->(A, C @))] =\n"
+    "      Make[T^->(C ref, T^->(A, C ref))]()?\n"
+    "    let b: Gives[S^->(C ref, T^->(A, C ref))] =\n"
+    "      Make[S^->(C ref, T^->(A, C @))]()?\n";
+  const char* mixed =
+    "  fun mixed[S: Origin iso, T: Origin #any, A: C #any]() ? =>\n"
+    "    iftype T <: (Origin trn | Origin ref) then\n"
+    "      let a: Gives[S^->(A, T^->C @)] =\n"
+    "        Make[S^->(A, T^->C ref)]()?\n"
+    "      let b: Gives[S^->(C ref, T^->(A, C @))] =\n"
+    "        Make[S^->(C ref, T^->(A, C ref))]()?\n"
+    "    end\n";
+
+  for(const char* cap : {"trn", "trn^"})
+  {
+    SCOPED_TRACE(cap);
+    COMPILE_AT("expr", (with_cap(decls, cap) + with_cap(mixed, cap)).c_str());
+  }
+
+  std::string src =
+    with_pair((with_cap(decls, "ref") + with_cap(mixed, "trn!")).c_str());
+  DO(expect_errors_at(src.c_str(), "expr",
+    {{pair_lines + 14, "right side must be a subtype of left side"},
+      {pair_lines + 16, "right side must be a subtype of left side"}}));
+}
+
+// A `^` on a sibling inside a trn^-> changes nothing: a trn^ counts like a
+// trn, and an iso^ like an iso. An A! can be a trn!, which is a box, so it
+// isn't an A.
+TEST_F(ViewpointDowngradeTest, SiblingThatIsConsumed)
+{
+  const char* decls =
+    "class C\n"
+    "interface box Gives[X: Any #any*]\n"
+    "  fun box get(): X ?\n"
+    "primitive Make\n"
+    "  fun apply[X: Any #any*](): Gives[X] ? => error\n"
+    "primitive P\n"
+    "  fun f[T: Origin trn, A: C @, B: C #any]() ? =>\n"
+    "    let a: Gives[T^->(C ref, T^->(%, B))] =\n"
+    "      Make[T^->(C ref, T^->(A, B))]()?\n";
+
+  for(const char* con : {"trn", "#any"})
+  {
+    SCOPED_TRACE(con);
+
+    for(const char* sibling : {"A^", "A!"})
+    {
+      SCOPED_TRACE(sibling);
+      std::string src = with_cap(decls, con);
+      src.replace(src.find('%'), 1, sibling);
+
+      if(sibling[1] == '^')
+        COMPILE_AT("expr", src.c_str());
+      else
+        REJECT_AT("expr", src.c_str(), 8,
+          "right side must be a subtype of left side");
+    }
+  }
+}
+
+// An intersection is one value, so a viewpoint of one has at most one
+// non-sendable leaf, also where the members are empty interfaces.
+TEST_F(ViewpointDowngradeTest, NestedViewpointOfAnIntersection)
+{
+  for(const char* isect : {"(E1 @ & E2 @)", "(E1 @ & Any @)", "(I1 @ & I2 @)"})
+  {
+    for(const char* type : {"View[V->Origin trn^, View[V->Origin trn^, %]]",
+      "View[V->Origin trn^, (View[V->Origin trn^, %], U8)]._1",
+      "T^->(View[V->Origin trn^, %])"})
+    {
+      std::string shape = type;
+      bool element = shape.find("._1") != std::string::npos;
+
+      if(element)
+        shape.erase(shape.find("._1"));
+
+      shape.replace(shape.find("%"), 1, isect);
+      SCOPED_TRACE(shape);
+
+      std::string src =
+        "interface E1\n"
+        "interface E2\n"
+        "interface I1\n"
+        "  fun i1(): None\n"
+        "interface I2\n"
+        "  fun i2(): None\n"
+        "type View[L: Origin #any*, R: Any #any*] is L->R\n"
+        "primitive P\n"
+        "  fun f[T: Origin iso, V: Origin #read](x: " +
+        with_cap(isect, "val") + "):\n"
+        "    " + with_cap(shape, "ref") + "\n"
+        "  =>\n"
+        "    " + (element ? "(x, 0)" : "x") + "\n";
+
+      REJECT_AT("expr", src.c_str(), 12,
+        "function body isn't the result type");
+    }
+  }
+}
+
+// A type argument for X can be a pair. An iso-> gives two iso for it, which the
+// outer viewpoint adapts as iso^. A ref-> gives two ref, which the outer one
+// adapts as val.
+TEST_F(ViewpointDowngradeTest, NestedViewpointOfAnIntersectionConstraint)
+{
+  const char* decls =
+    "primitive P\n"
+    "  fun f[T: Origin iso, B: Origin @, A1: Any ref, A2: Any ref,\n"
+    "    X: (A1 & A2)](x: T^->(B->X)): X\n"
+    "  =>\n"
+    "    x\n";
+
+  COMPILE_AT("expr", with_cap(decls, "iso").c_str());
+  REJECT_AT("expr", with_cap(decls, "ref").c_str(), 5,
+    "function body isn't the result type");
+}
+
+// An iftype that makes an origin a ref doesn't change the type of a value that
+// leaves it.
+TEST_F(ViewpointDowngradeTest, SiblingThroughAnOriginThatAnIftypeNarrows)
+{
+  const char* src =
+    "class Both[X, Y]\n"
+    "  let p: (X, Y)\n"
+    "  new create(p': (X, Y)) => p = consume p'\n"
+    "primitive P\n"
+    "  fun f[T: Origin iso, U: Origin #read, X: Any #any, A: Any #any]\n"
+    "    (h: Both[X, U->A] iso): T^->(X, U->A)\n"
+    "  =>\n"
+    "    let r = iftype U <: Origin ref then\n"
+    "      (consume h).p\n"
+    "    else\n"
+    "      (consume h).p\n"
+    "    end\n"
+    "    consume r\n";
+
+  COMPILE_AT("expr", src);
+}
+
+// An A beside a view of itself that is sendable stays a trn^. A box->A is a box
+// where A is a trn, and a trn^-> makes that a val. An iso^->A is an iso^.
+TEST_F(ViewpointDowngradeTest, ElementBesideASendableViewOfItself)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[T: Origin trn, U: Origin #any, A: Any trn](): None ? => error\n"
+    "  fun g[T: Origin trn, U: Origin #any, A: Any trn]():\n"
+    "    EphemBox[T^->((T^->(U->A)), A)]\n"
+    "    iftype U <: (Origin ref | Origin box) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun through_ref(): EphemBox[(String val, String val)] ? =>\n"
+    "    g[Origin trn, Origin ref, String trn]()?\n"
+    "  fun through_box(): EphemBox[(String val, String trn^)] ? =>\n"
+    "    g[Origin trn, Origin box, String trn]()?\n"
+    "  fun h[T: Origin trn, U: Origin #any, A: Any trn](): None ? => error\n"
+    "  fun h[T: Origin trn, U: Origin #any, A: Any trn]():\n"
+    "    EphemBox[T^->((U^->A), A)]\n"
+    "    iftype U <: (Origin iso | Origin trn) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun through_trn(): EphemBox[(String val, String val)] ? =>\n"
+    "    h[Origin trn, Origin trn, String trn]()?\n"
+    "  fun through_iso(): EphemBox[(String iso^, String trn^)] ? =>\n"
+    "    h[Origin trn, Origin iso, String trn]()?\n";
+
+  COMPILE_AT("expr", src);
+}
+
+// A trn^-> of a trn^ is a trn^ again, and of a pair it is a pair of val.
+TEST_F(ViewpointDowngradeTest, RepeatedEphemeralTrnViewIsOneView)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[T: Origin trn, A: Any trn](): T^->(T^->A) ? => error\n"
+    "  fun f[T: Origin trn, A: Any trn](): T^->A ? => g[T, A]()?\n";
+
+  COMPILE_AT("expr", src);
+}
+
+// Through an origin that is a trn^, a val or a box, a String trn sibling is
+// non-sendable where a String trn! one is a val.
+TEST_F(ViewpointDowngradeTest, AliasedTrnSiblingIsntTheTrn)
+{
+  const char* decls =
+    "type View[L: Origin #any*, R: Any #any*] is L->R\n"
+    "primitive P\n"
+    "  fun g[T: Origin trn, V: Origin #read, A: Any ref]():\n"
+    "    T^->(View[V->Origin trn^, String trn], A) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[T: Origin trn, V: Origin #read, A: Any ref]():\n"
+    "    T^->(View[V->Origin trn^, String trn@], A) ?\n"
+    "  =>\n"
+    "    (recover String end, g[T, V, A]()?._2)\n";
+
+  COMPILE_AT("expr", with_cap(decls, "").c_str());
+  REJECT_AT("expr", with_cap(decls, "!").c_str(), 10,
+    "function body isn't the result type");
 }

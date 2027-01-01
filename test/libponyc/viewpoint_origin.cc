@@ -9424,17 +9424,21 @@ TEST_F(ViewpointOriginTest, SettleUnsatOriginForcesViewContext)
     "class Key\n"
     "class Boxed\n"
     "class Foo\n"
+    "interface I1\n"
+    "interface I2\n"
     "primitive P\n"
     "  fun f[U: (Key iso & Boxed iso), A: Any #any, X: Foo #any,\n"
     "    W: Foo #read](\n"
     "    p_var: U^->(Foo ref, A),\n"
     "    p_always: U^->(Foo ref, A),\n"
     "    p_iso: U^->(X, A),\n"
-    "    p_leaf: U^->(W->X, A))\n"
+    "    p_view: U^->(W->X, A),\n"
+    "    p_leaf: U^->((W->I1 ref & W->I2 ref), A))\n"
     "  =>\n"
     "    iftype A <: (Foo ref | Foo val) then\n"
     "      let e_var = p_var._1\n"
     "      let e_iso = p_iso._1\n"
+    "      let e_view = p_view._1\n"
     "      let e_leaf = p_leaf._1\n"
     "    end\n"
     "    iftype A <: Foo ref then\n"
@@ -9447,14 +9451,14 @@ TEST_F(ViewpointOriginTest, SettleUnsatOriginForcesViewContext)
   {
     const char* name;
     viewpoint_downgrade_t expected;
-    bool expect_leaf;
   };
 
   const settle_case_t cases[] = {
-    {"e_var", VIEWPOINT_DOWNGRADE_ALWAYS, false},
-    {"e_always", VIEWPOINT_DOWNGRADE_ALWAYS, false},
-    {"e_iso", VIEWPOINT_DOWNGRADE_EXCEPT_ISO, false},
-    {"e_leaf", VIEWPOINT_DOWNGRADE_VARIES, true},
+    {"e_var", VIEWPOINT_DOWNGRADE_ALWAYS},
+    {"e_always", VIEWPOINT_DOWNGRADE_ALWAYS},
+    {"e_iso", VIEWPOINT_DOWNGRADE_EXCEPT_ISO},
+    {"e_view", VIEWPOINT_DOWNGRADE_VARIES},
+    {"e_leaf", VIEWPOINT_DOWNGRADE_ALWAYS},
   };
 
   for(const auto& c : cases)
@@ -9462,6 +9466,10 @@ TEST_F(ViewpointOriginTest, SettleUnsatOriginForcesViewContext)
     SCOPED_TRACE(c.name);
     ast_t* ty = type_of(c.name);
     ASSERT_NE((void*)NULL, ty);
+
+    if(ast_id(ty) == TK_ISECTTYPE)
+      ty = ast_child(ty);
+
     ASSERT_ID(TK_ARROW, ty);
 
     bool changed = false;
@@ -9472,11 +9480,12 @@ TEST_F(ViewpointOriginTest, SettleUnsatOriginForcesViewContext)
     ast_t* ctx = ast_arrow_view_ctx(settled);
     ASSERT_NE((void*)NULL, ctx);
 
-    if(c.expect_leaf)
-      EXPECT_NE(TK_NONE, ast_id(ast_child(ctx)));
-
     ast_t* seg = ast_childidx(ctx, 1);
     ASSERT_NE((void*)NULL, seg);
+
+    // Each member of the intersection has the whole intersection as its leaf.
+    EXPECT_EQ(strcmp(c.name, "e_leaf") == 0,
+      ast_id(ast_child(ctx)) != TK_NONE);
     EXPECT_EQ(TK_VIEWFORCED, ast_id(ast_childidx(seg, 1)));
     EXPECT_EQ(c.expected, viewpoint_arrow_downgrade(settled, &opt));
     ast_free_unattached(settled);

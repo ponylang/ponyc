@@ -558,8 +558,8 @@ RULE(view_mods, ONE_OR_MORE(cap_entry), TK_VIEWMODS);
 // when the leaf is the arrow's right side.
 RULE(view_ctx, CHILD(type, none) ZERO_OR_MORE(view_seg), TK_VIEWCTX);
 
-// Child 0 is the gate, or TK_NONE when no inner arrow lies between the
-// segment's tuple levels and the leaf.
+// Child 0 is the gate (ast_arrow_view_ctx in ast.h), or TK_NONE when the
+// segment always counts.
 RULE(view_seg, CHILD(type, none) CHILD(view_sibs, view_forced), TK_VIEWSEG);
 
 RULE(view_sibs, ONE_OR_MORE(type), TK_VIEWSIBS);

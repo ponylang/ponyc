@@ -7991,26 +7991,103 @@ TEST_F(CapSafetyTest, EphemeralLookupNestedThisTrnArrowReceiverRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralRightNestedIsoArrowTupleRejected)
+// An inner viewpoint is evaluated before the outer one. An inner iso-> gives
+// two String iso, which are sendable, so an outer iso^-> or trn^-> gives two
+// String iso^. An inner ref-> leaves two String ref that can be one object, so
+// each of them is a val.
+TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerArrowPair)
 {
-  const char* src =
-    "class Pair\n"
-    "  var pair: (String ref, String ref)\n"
-    "  new iso create() => let s: String ref = String; pair = (s, s)\n"
-    "class Outer\n"
-    "  var p: Pair iso\n"
-    "  new iso create(p': Pair iso) => p = consume p'\n"
-    "primitive Helper\n"
-    "  fun bad[T: Outer iso, B: Pair iso, U](): T^->(B->U) ? => error\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    try\n"
-    "      (let a: String val, let b: String ref) =\n"
-    "        Helper.bad[Outer iso, Pair iso, (String ref, String ref)]()?\n"
-    "    end\n";
+  struct view_case_t
+  {
+    const char* name;
+    const char* params;
+    const char* args;
+    const char* view;
+    const char* pair;
+  };
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  // `@` is the capability of the inner viewpoint.
+  const view_case_t cases[] = {
+    {"pair", "B: Pair @", "B", "B->(String ref, String ref)",
+      "(String iso^, String iso^)"},
+    {"type argument", "B: Pair @, U: Any #any", "B, (String ref, String ref)",
+      "B->U", "(String iso^, String iso^)"},
+    {"tuple", "B: Pair @", "B", "(U8, (B->(String ref, String ref)))",
+      "(U8, (String iso^, String iso^))"},
+    {"union", "B: Pair @", "B", "((B->(String ref, String ref)) | None)",
+      "((String iso^, String iso^) | None)"},
+    {"union of counts", "B: Pair @", "B",
+      "(B->(String ref | (String ref, String ref)))",
+      "(String iso^ | (String iso^, String iso^))"},
+    {"alias of a viewpoint", "B: Pair @", "B", "(ViewPair[B] | None)",
+      "((String iso^, String iso^) | None)"},
+    {"alias of a pair", "B: Pair @", "B", "(B->PairRef)",
+      "(String iso^, String iso^)"},
+    {"alias of a tuple", "B: Pair @", "B", "Wrapped",
+      "((String iso^, String iso^), U32)"},
+    {"viewpoint as an alias argument", "B: Pair @", "B",
+      "Id[@->(String ref, String ref)]", "(String iso^, String iso^)"},
+    {"three levels", "B: Pair @, V: Mid ref", "B, V",
+      "(V->(B->(String ref, String ref)))", "(String iso^, String iso^)"},
+    {"three levels, iso in the middle", "B: Pair ref, V: Mid @", "B, V",
+      "(V->(B->(String ref, String ref)))", "(String iso^, String iso^)"},
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* outer : {"iso", "trn"})
+    {
+      for(const char* inner : {"iso", "ref"})
+      {
+        SCOPED_TRACE(std::string(c.name) + ": " + outer + "^-> over " + inner +
+          "->");
+        bool type_arg = strchr(c.params, 'U') != NULL;
+        bool valid = strcmp(inner, "iso") == 0;
+        std::string pair = c.pair;
+
+        // Without the downgrade the two String ref are two String trn^ here. A
+        // String iso^ result rejects those too. A String trn^ result rejects
+        // them only if they are a val.
+        if(!valid && (strcmp(outer, "trn") == 0))
+        {
+          for(size_t at = pair.find("iso^"); at != std::string::npos;
+            at = pair.find("iso^"))
+            pair.replace(at, 4, "trn^");
+        }
+
+        std::string caller_params = type_arg ? "B: Pair @" : c.params;
+        std::string src =
+          "class Pair\n"
+          "class Mid\n"
+          "class Outer\n"
+          "type Id[X: Any #any] is X\n"
+          "type PairRef is (String ref, String ref)\n"
+          "type ViewPair[B: Pair @] is B->(String ref, String ref)\n"
+          "type Wrapped is (@->(String ref, String ref), U32)\n"
+          "primitive Helper\n"
+          "  fun get[T: Outer " + std::string(outer) + ", " + c.params +
+          "]():\n"
+          "    T^->" + c.view + " ? => error\n"
+          "  fun read[T: Outer " + outer + ", " + caller_params + "]():\n"
+          "    " + pair + " ? => get[T, " + c.args + "]()?\n";
+
+        for(size_t at = src.find('@'); at != std::string::npos;
+          at = src.find('@'))
+          src.replace(at, 1, inner);
+
+        errors_free(opt.check.errors);
+        opt.check.errors = errors_alloc();
+
+        if(valid)
+        {
+          DO(test_compile(src.c_str(), "expr"));
+        } else {
+          const char* errs[] = {"function body isn't the result type", NULL};
+          DO(test_expected_errors(src.c_str(), "expr", errs));
+        }
+      }
+    }
+  }
 }
 
 TEST_F(CapSafetyTest, EphemeralRightNestedIsoArrowSingleElementValid)
@@ -8662,20 +8739,6 @@ TEST_F(CapSafetyTest, EphemeralUnionLeftViewpointRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerIsoUnionRejected)
-{
-  const char* src =
-    "class Pair\n"
-    "class Outer\n"
-    "primitive Helper\n"
-    "  fun bad[T: Outer iso, B: Pair iso](\n"
-    "    x: T^->((B->(String ref, String ref)) | None)):\n"
-    "    ((String val, String ref) | None) => x\n";
-
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
 TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerIsoUnionPerBranchValid)
 {
   const char* src =
@@ -8683,45 +8746,17 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerIsoUnionPerBranchValid)
     "class Outer\n"
     "primitive Helper\n"
     "  fun ok[T: Outer iso, B: Pair iso](\n"
-    "    x: (String iso | (String val, String val))):\n"
+    "    x: (String iso | (String iso, String iso))):\n"
     "    T^->(String ref | (B->(String ref, String ref))) => consume x\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let r1: (String iso | (String val, String val)) =\n"
+    "    let r1: (String iso | (String iso, String iso)) =\n"
     "      Helper.ok[Outer iso, Pair iso](recover iso String end)\n"
-    "    let r2: (String iso | (String val, String val)) =\n"
-    "      Helper.ok[Outer iso, Pair iso]((\"a\", \"b\"))\n";
+    "    let r2: (String iso | (String iso, String iso)) =\n"
+    "      Helper.ok[Outer iso, Pair iso](\n"
+    "        (recover iso String end, recover iso String end))\n";
 
   TEST_COMPILE(src);
-}
-
-TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerIsoTupleRejected)
-{
-  const char* src =
-    "class Pair\n"
-    "class Outer\n"
-    "primitive Helper\n"
-    "  fun bad[T: Outer iso, B: Pair iso](\n"
-    "    x: T^->(U8, (B->(String ref, String ref)))):\n"
-    "    (U8, (String val, String ref)) => x\n";
-
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
-TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerIsoAliasRejected)
-{
-  const char* src =
-    "class Pair\n"
-    "class Outer\n"
-    "type IsoPair[B: Pair iso] is B->(String ref, String ref)\n"
-    "primitive Helper\n"
-    "  fun bad[T: Outer iso, B: Pair iso](\n"
-    "    x: T^->(IsoPair[B] | None)):\n"
-    "    ((String val, String ref) | None) => x\n";
-
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerArrowSendablePreservedValid)
@@ -8734,31 +8769,17 @@ TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerArrowSendablePreservedValid)
     "    x: (String iso, String val, String val)):\n"
     "    T^->(ref->(String iso, String ref, String ref)) => consume x\n"
     "  fun ok_iso[T: Outer iso, B: Pair iso](\n"
-    "    x: (String iso, String val, String val)):\n"
+    "    x: (String iso, String iso, String iso)):\n"
     "    T^->(B->(String iso, String ref, String ref)) => consume x\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    (let a1: String iso, let b1: String val, let c1: String val) =\n"
     "      Helper.ok_ref[Outer iso]((recover iso String end, \"b\", \"c\"))\n"
-    "    (let a2: String iso, let b2: String val, let c2: String val) =\n"
-    "      Helper.ok_iso[Outer iso, Pair iso]((recover iso String end, \"b\", \"c\"))\n";
+    "    (let a2: String iso, let b2: String iso, let c2: String iso) =\n"
+    "      Helper.ok_iso[Outer iso, Pair iso]((recover iso String end,\n"
+    "        recover iso String end, recover iso String end))\n";
 
   TEST_COMPILE(src);
-}
-
-TEST_F(CapSafetyTest, EphemeralOuterArrowOverMultiLevelInnerArrowRejected)
-{
-  const char* src =
-    "class Pair\n"
-    "class Mid\n"
-    "class Outer\n"
-    "primitive Helper\n"
-    "  fun bad[T: Outer iso, V: Mid ref, B: Pair iso](\n"
-    "    x: T^->(V->(B->(String ref, String ref)))):\n"
-    "    (String val, String ref) => x\n";
-
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(CapSafetyTest, EphemeralLeftNestedArrowGenericReadMatchValid)
@@ -8981,32 +9002,6 @@ TEST_F(CapSafetyTest, EphemeralAliasBareModifierArrowRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, EphemeralTupleAliasInnerIsoRejected)
-{
-  const char* src =
-    "type Wrapped is (iso->(String ref, String ref), U32)\n"
-    "class Outer\n"
-    "primitive Helper\n"
-    "  fun bad[T: Outer iso](x: T^->Wrapped): ((String val, String ref), U32) =>\n"
-    "    x\n";
-
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
-TEST_F(CapSafetyTest, EphemeralIdAliasTypeArgInnerIsoRejected)
-{
-  const char* src =
-    "type Id[X: Any #any] is X\n"
-    "class Outer\n"
-    "primitive Helper\n"
-    "  fun bad[T: Outer iso](x: T^->Id[iso->(String ref, String ref)]):\n"
-    "    (String val, String ref) => x\n";
-
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
 TEST_F(CapSafetyTest, EphemeralAliasDeferredArrowInBodyAndNominalValid)
 {
   const char* src =
@@ -9088,9 +9083,9 @@ TEST_F(CapSafetyTest, EphemeralThreeLevelInnerArrowSendablePreservedValid)
     "class Outer\n"
     "primitive Helper\n"
     "  fun ok1[T: Outer iso, V: Mid ref, B: Pair iso](\n"
-    "    x: (String iso, String val, String val)):\n"
+    "    x: (String iso, String iso, String iso)):\n"
     "    T^->(V->(B->(String iso, String ref, String ref))) => consume x\n"
-    "  fun ok2[T: Outer iso, B: Mid iso, C: Pair ref](\n"
+    "  fun ok2[T: Outer iso, B: Mid ref, C: Pair ref](\n"
     "    x: ((String iso, String val), String val)):\n"
     "    T^->(B->((C->(String iso, String ref)), String ref)) => consume x\n"
     "  fun ok3[T: Outer iso, B: Mid iso, C: Pair iso](\n"
@@ -9098,11 +9093,12 @@ TEST_F(CapSafetyTest, EphemeralThreeLevelInnerArrowSendablePreservedValid)
     "    T^->(B->((C->(String iso, String ref)), String ref)) => consume x\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    (let a1: String iso, let b1: String val, let c1: String val) =\n"
+    "    (let a1: String iso, let b1: String iso, let c1: String iso) =\n"
     "      Helper.ok1[Outer iso, Mid ref, Pair iso](\n"
-    "        (recover iso String end, \"b\", \"c\"))\n"
+    "        (recover iso String end, recover iso String end,\n"
+    "          recover iso String end))\n"
     "    ((let a2: String iso, let b2: String val), let c2: String val) =\n"
-    "      Helper.ok2[Outer iso, Mid iso, Pair ref](\n"
+    "      Helper.ok2[Outer iso, Mid ref, Pair ref](\n"
     "        ((recover iso String end, \"b\"), \"c\"))\n"
     "    ((let a3: String iso, let b3: String iso), let c3: String iso) =\n"
     "      Helper.ok3[Outer iso, Mid iso, Pair iso](\n"
@@ -9247,33 +9243,6 @@ TEST_F(CapSafetyTest, EphemeralAliasBareModifierUnderOuterArrowRejected)
 
   const char* errs[] = {
     "function body isn't the result type",
-    "function body isn't the result type",
-    "function body isn't the result type",
-    "function body isn't the result type",
-    NULL
-  };
-  DO(test_expected_errors(src, "expr", errs));
-}
-
-TEST_F(CapSafetyTest, EphemeralOuterArrowOverInnerChainAliasUnionIsectRejected)
-{
-  const char* src =
-    "class Pair\n"
-    "class Outer\n"
-    "type PairRef is (String ref, String ref)\n"
-    "primitive Helper\n"
-    "  fun bad_alias[T: Outer iso, B: Pair iso](x: T^->(B->PairRef)):\n"
-    "    (String val, String ref) ? =>\n"
-    "    iftype T <: Outer iso then x else error end\n"
-    "  fun bad_union[T: Outer iso, B: Pair iso](\n"
-    "    x: T^->(B->(String ref | (String ref, String ref)))):\n"
-    "    (String iso^ | (String val, String ref)) ? =>\n"
-    "    iftype T <: Outer iso then x else error end\n"
-    "  fun bad_isect[T: Outer iso, B: Pair iso, A1: Any ref, A2: Any ref,\n"
-    "    X: (A1 & A2)](x: T^->(B->X)): X ? =>\n"
-    "    iftype T <: Outer iso then x else error end\n";
-
-  const char* errs[] = {
     "function body isn't the result type",
     "function body isn't the result type",
     "function body isn't the result type",

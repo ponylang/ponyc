@@ -366,9 +366,8 @@ static void record_visit(ast_t** typep, void* env)
     ast_replace(typep, ast_dup(r->with));
 }
 
-// The iterator visits the leaf, then each segment's gate and siblings,
-// innermost segment first. It skips absent slots, and visits only the gate of
-// a forced segment.
+// The iterator visits the leaf, then each segment's gate and siblings. It skips
+// absent slots, and visits only the gate of a forced segment.
 TEST_F(ViewpointContextTest, EachTypeVisitsSlots)
 {
   const char* src =
