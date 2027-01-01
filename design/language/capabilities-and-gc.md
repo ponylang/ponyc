@@ -247,25 +247,29 @@ primitive BareAndParamCapExample
   fun same[W](a: W, b: W): W => a
 
   fun bare_caps(f: Fn): (Fn val, Fn box, Fn tag) =>
-    // Valid: Pony keeps `val` on resolved concrete bare type `Fn` for compatible `val`, `box`, and `tag`:
+    // Valid: Pony keeps `val` on resolved concrete bare type `Fn`
+    // for compatible `val`, `box`, and `tag`:
     let a: Array[Fn tag] = Array[Fn val]
     let ft: Fn tag = f
     let _: U8 = ft(1)
     (f, f, f)
 
   fun keep_val[T](x: T val): (T val, T val) =>
-    // Valid: Pony defines `T val` even on plain `[T]` (every leaf takes exact capability `val`):
+    // Valid: Pony defines `T val` even on plain `[T]`
+    // (every leaf takes exact capability `val`):
     (x, x)
 
   // Deferred (not yet specified under Deferred bare-type-leaves boundary):
   // fun deferred_tag[T](x: T): T tag => consume tag x
 
   fun to_tag[T: Any #any](x: T): T tag =>
-    // Valid: Pony excludes bare-type leaves under `[T: Any #any]`, so `consume tag` compiles directly:
+    // Valid: Pony excludes bare-type leaves under `[T: Any #any]`,
+    // so `consume tag` compiles directly:
     consume tag x
 
   fun freeze_non_bare[T: Any #any](x: T iso): T val =>
-    // Valid: Pony excludes bare-type leaves under `[T: Any #any]`, so `T iso` and `consume val` compile directly:
+    // Valid: Pony excludes bare-type leaves under `[T: Any #any]`,
+    // so `T iso` and `consume val` compile directly:
     consume val x
 
   fun direct_and_alias[T: Any #read, A: T val, B: Id[T] val](
@@ -277,14 +281,21 @@ primitive BareAndParamCapExample
     m: MakeRead[String])
     : (RecLam[T val], T val)
   =>
-    // Valid: `RecLam[T val]`, `RecLam[Id[T] val]`, and `WrapRec[T val].ok()` have identical normalized semantic types
-    // and matching captured constructability (`Any #read`), so they merge order-independently:
+    // Valid: `RecLam[T val]`, `RecLam[Id[T] val]`, and `WrapRec[T val].ok()`
+    // have identical normalized semantic types
+    // and matching captured constructability (`Any #read`),
+    // so they merge order-independently:
     let merged = same(same(r1, r2), WrapRec[T val].ok())
     let v: ToVal[T] = iftype A <: T val then a else b end
     (merged, v)
 
-  fun written_and_canon[T: String val, U: String iso](t: T, u: U): (T val, U iso^) =>
-    // Valid: Pony canonicalizes `T val` to unmodified `T` and canonicalizes `U iso^` and `Id[U] iso^` to `U^`:
+  fun written_and_canon[T: String val, U: String iso](
+    t: T,
+    u: U)
+    : (T val, U iso^)
+  =>
+    // Valid: Pony canonicalizes `T val` to unmodified `T`
+    // and canonicalizes `U iso^` and `Id[U] iso^` to `U^`:
     let t2: ToVal[T] = t
     (t2, consume u)
 
