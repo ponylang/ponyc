@@ -291,6 +291,11 @@ ast_t* type_tuple_alts(pass_opt_t* opt, ast_t* type, size_t count);
   LIMIT_TEXT(CONDITION_WORK_MAX) " combinations of types, with those of the " \
   "elements of tuples"
 
+/**
+ * The most constraints of type parameters that take part in the combinations.
+ */
+#define CONSTRAINT_LOOKUPS_MAX 128
+
 // The value of the macro `limit` as a string literal.
 #define LIMIT_TEXT(limit) LIMIT_TEXT_OF(limit)
 #define LIMIT_TEXT_OF(value) #value
@@ -303,8 +308,14 @@ typedef enum
   // It stands for its upper bound.
   COND_PARAMS_BOUND,
 
-  // It stays as it is, also in an `&` with a tuple: `B & (U8, U8)`.
+  // It stays as it is, also in an `&` with a tuple: `B & (U8, U8)`. Its
+  // constraint counts for the elements too. With `B: Any val`, the C in
+  // `B & (C #any, U8)` is a C val. An element of a tuple is as for
+  // COND_PARAMS_STAY.
   COND_PARAMS_KEEP,
+
+  // As COND_PARAMS_KEEP, without its constraint.
+  COND_PARAMS_STAY,
 
   // It stays as it is, but not in an `&` with a tuple. That is only the tuple.
   COND_PARAMS_DROP,
@@ -324,9 +335,10 @@ typedef enum
  * ast_free_unattached.
  *
  * NULL if `type` is over CONDITION_COMBINATIONS_MAX, also in an element of a
- * tuple, or over CONDITION_WORK_MAX. Then `*limit` (if `limit` isn't NULL) is
- * the text for an error message. This doesn't depend on the order of the types
- * in an `&` or a union. It can depend on the order of the elements of a tuple.
+ * tuple, over CONDITION_WORK_MAX, or over CONSTRAINT_LOOKUPS_MAX. Then `*limit`
+ * (if `limit` isn't NULL) is the text for an error message. This doesn't depend
+ * on the order of the types in an `&` or a union. It can depend on the order of
+ * the elements of a tuple.
  */
 ast_t* type_condition_alts(pass_opt_t* opt, ast_t* type, cond_params_t params,
   const char** limit);

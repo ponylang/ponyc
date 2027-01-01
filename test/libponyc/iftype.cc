@@ -1972,6 +1972,156 @@ TEST_F(IftypeTest, TypeOutsideAConditionWithTuplesInConstraints)
 }
 
 
+// The constraint of a type parameter next to a tuple counts for each element.
+TEST_F(IftypeTest, TupleConditionWithTheConstraintOfAnotherTypeParameter)
+{
+  const struct
+  {
+    const char* function;
+    const char* error;
+  } cases[] =
+  {
+    {"[B: Any val, A: B](a: A) =>\n"
+      "    iftype A <: (C #any, U8) then let t: (C val, U8) = a; take(a) end",
+      NULL},
+    {"[B: Any val, A: B](a: A) =>\n"
+      "    iftype A <: (C #any, U8) then let b: B = a end", NULL},
+    {"[B: Any #read, A: B](a: A) =>\n"
+      "    iftype A <: (C #any, U8) then let t: (C val, U8) = a end",
+      "right side must be a subtype of left side"},
+
+    // Two type parameters that are tuples.
+    {"[A, A2, B: (A & A2)](b: B) =>\n"
+      "    iftype A <: (C val, Any val) then\n"
+      "      iftype A2 <: (Any val, U8) then\n"
+      "        let t: (C val, U8) = b; let a: A = b\n"
+      "      end\n"
+      "    end", NULL},
+    {"[A, A2, B: (A | A2)](b: B) =>\n"
+      "    iftype A <: (C val, Any val) then\n"
+      "      iftype A2 <: (Any val, U8) then let t: (C val, U8) = b end\n"
+      "    end", "right side must be a subtype of left side"},
+
+    // A chain of constraints.
+    {"[X: Any val, B: X, A: B](a: A) =>\n"
+      "    iftype A <: (C #any, U8) then let t: (C val, U8) = a end", NULL},
+
+    // A condition on B only counts in its branch.
+    {"[B, A: B](a: A) =>\n"
+      "    iftype A <: (C #any, U8) then\n"
+      "      iftype B <: Any val then None\n"
+      "      else let t: (C val, U8) = a end\n"
+      "    end", "right side must be a subtype of left side"},
+
+    // An iso is an alias until the value is consumed.
+    {"[B: Any iso, A: B](a: A) =>\n"
+      "    iftype A <: (C #any, C #any) then let t: (C iso, C iso) = a end",
+      "right side must be a subtype of left side"},
+    {"[B: Any iso, A: B](a: A) =>\n"
+      "    iftype A <: (C #any, C #any) then\n"
+      "      let t: (C iso, C iso) = consume a\n"
+      "    end", NULL},
+    {"[B, A: B](a: A) =>\n"
+      "    iftype B^ <: Any iso^ then\n"
+      "      iftype B <: Any #any then\n"
+      "        iftype A <: (C #any, C #any) then\n"
+      "          let t: (C iso, C iso) = a\n"
+      "        end\n"
+      "      end\n"
+      "    end", "right side must be a subtype of left side"},
+
+    // The type parameters name each other.
+    {"[A, B](a: A) =>\n"
+      "    iftype A <: (B & (C val, Any val)) then\n"
+      "      iftype B <: (A & (Any val, U8)) then\n"
+      "        let t: (C val, Any val) = a\n"
+      "      end\n"
+      "    end", NULL},
+
+    // Each element can have its own capability, also through another type
+    // parameter.
+    {"[B, A: (B & Any #any)](h: Hold[A] box) =>\n"
+      "    iftype B <: (C #any, C ref) then\n"
+      "      match h.item | (let x: C val, _) => None end\n"
+      "    end", "this capture violates capabilities"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(TUPLE_CONDITION_TYPES
+      "primitive P\n"
+      "  fun take(t: (C val, U8)) => None\n"
+      "  fun f") + c.function + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors, c.error));
+    }
+  }
+}
+
+
+// The constraint of B adds combinations. Over the limit, the condition still
+// counts without it.
+TEST_F(IftypeTest, TupleConditionWithALargeConstraintOfAnotherTypeParameter)
+{
+  std::string constraint = "(Any ref";
+  std::string first;
+  std::string tags = "(";
+  std::string classes;
+
+  for(int n = 0; n < 12; n++)
+  {
+    std::string c = "C" + std::to_string(n);
+    constraint += " | " + c + " val";
+    first += ((n > 0) ? " | (" : "((") + c + " #any, Any #any)";
+    tags += ((n > 0) ? " | " : "") + c + " tag";
+    classes += "class " + c + "\n";
+  }
+
+  std::string src = classes +
+    "class D\n"
+    "primitive P\n"
+    "  fun f[B: " + constraint + "), A: B](a: A) =>\n"
+    "    iftype A <: (" + first + ") & (Any #any, D ref)) then\n"
+    "      let t: (" + tags + "), D) = a\n"
+    "    end\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+
+// Type parameters that share their constraints don't multiply the work. With
+// this many, their constraints don't count for the elements.
+TEST_F(IftypeTest, TupleConditionWithSharedConstraintsTakesLittleWork)
+{
+  std::string params = "X0: Any val, Y0: Any val";
+  const int count = 14;
+
+  for(int n = 1; n < count; n++)
+  {
+    std::string both = "(X" + std::to_string(n - 1) + " & Y" +
+      std::to_string(n - 1) + ")";
+    params += ", X" + std::to_string(n) + ": " + both;
+    params += ", Y" + std::to_string(n) + ": " + both;
+  }
+
+  std::string last = std::to_string(count - 1);
+  std::string src = "class C\n"
+    "primitive P\n"
+    "  fun f[" + params + ", A: (X" + last + " & Y" + last + ")](a: A) =>\n"
+    "    iftype A <: (C val, U8) then let t: (C val, U8) = a end\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+
 // A large element isn't worked out completely. That doesn't mean that nothing
 // meets it, so the tuple stays in the type outside.
 TEST_F(IftypeTest, TypeOutsideATupleConditionWithALargeElement)

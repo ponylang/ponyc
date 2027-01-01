@@ -3496,7 +3496,8 @@ static bool may_have_tuple(ast_t* type, astlist_t** defs)
   return false;
 }
 
-// Whether `type` has an `&` with a tuple in it, outside of type arguments.
+// Whether `type` has an `&` with a tuple in it, outside of type arguments. The
+// tuple can be in the constraint of a type parameter in the `&`.
 // `in_isect` is whether it's in an `&` itself. `memo` is only for aliases in an
 // `&`.
 static bool has_tuple_in_isect(ast_t* type, bool in_isect, alias_memo_t** memo)
@@ -3511,6 +3512,10 @@ static bool has_tuple_in_isect(ast_t* type, bool in_isect, alias_memo_t** memo)
     case TK_ISECTTYPE:
       in_isect = true;
       break;
+
+    case TK_TYPEPARAMREF:
+      // Its constraint can have a tuple, also from a condition.
+      return in_isect && type_may_have_tuple(type);
 
     case TK_UNIONTYPE:
       break;
@@ -3589,9 +3594,8 @@ static __pony_thread_local astlist_t* combining = NULL;
 // `&` combined, if one has a tuple in it. Nothing has the type
 // `(C, Any) & (Any, D)`, but a type argument that meets it is a `(C, D)`. NULL
 // if there is nothing to combine, if no type argument meets `type`, or if it
-// can't be done. In the last case, sets `*why_not` to the reason. An `&` of two
-// type parameters that are both tuples stays as it is. The caller frees the
-// result.
+// can't be done. In the last case, sets `*why_not` to the reason. The caller
+// frees the result.
 static ast_t* combine_tuples(ast_t* def, ast_t* type, cond_params_t params,
   const char** why_not, pass_opt_t* opt)
 {
@@ -3617,6 +3621,15 @@ static ast_t* combine_tuples(ast_t* def, ast_t* type, cond_params_t params,
 
   combining = astlist_push(combining, def);
   ast_t* alts = type_condition_alts(opt, type, params, why_not);
+
+  // The constraints of type parameters next to a tuple add combinations.
+  // Without them, the result says less, but it's still right.
+  if((alts == NULL) && (params == COND_PARAMS_KEEP))
+  {
+    *why_not = NULL;
+    alts = type_condition_alts(opt, type, COND_PARAMS_STAY, why_not);
+  }
+
   ast_t* popped;
   combining = astlist_pop(combining, &popped);
 

@@ -1286,12 +1286,14 @@ static ast_t* condition_alts(combine_t* combine, ast_t* type,
 // Appends to `all` the combinations of parts that meet `type`, a condition or a
 // constraint: each one is a TK_ISECTTYPE with parts that are neither unions,
 // intersections nor aliases. `params` says which type parameters and viewpoints
-// stand for other types. `replaced` has the type parameters around `type` that
-// their constraints take the place of. Returns false if there are more than
+// stand for other types. `replaced` has the type parameters whose constraints
+// are around `type`. `lookups` is how many more constraints it can look at.
+// Without that limit, type parameters that share their constraints would double
+// the work with each level. Returns false if there are more than
 // CONDITION_COMBINATIONS_MAX. This counts the combinations that nothing meets
 // too, so the limit doesn't depend on the order of the parts.
 static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
-  astlist_t* replaced, ast_t* all)
+  astlist_t* replaced, size_t* lookups, ast_t* all)
 {
   ast_t* unfolded = NULL;
 
@@ -1300,7 +1302,7 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
     case TK_UNIONTYPE:
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(!add_combinations(opt, m, params, replaced, all))
+        if(!add_combinations(opt, m, params, replaced, lookups, all))
           return false;
       }
 
@@ -1316,7 +1318,7 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
       {
         ast_t* part = ast_from(type, TK_UNIONTYPE);
         ast_t* next = ast_from(type, TK_UNIONTYPE);
-        ok = add_combinations(opt, m, params, replaced, part) &&
+        ok = add_combinations(opt, m, params, replaced, lookups, part) &&
           ((ast_childcount(found) * ast_childcount(part)) <=
             CONDITION_COMBINATIONS_MAX);
 
@@ -1357,7 +1359,8 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
       ast_t* def = (ast_t*)ast_data(type);
       ast_t* root = typeparam_root(def);
 
-      if((params != COND_PARAMS_CONSTRAINT) || !is_plain_typeparamref(type) ||
+      if(((params != COND_PARAMS_CONSTRAINT) && (params != COND_PARAMS_KEEP)) ||
+        !is_plain_typeparamref(type) ||
         (astlist_find(replaced, root) != NULL))
         break;
 
@@ -1369,10 +1372,25 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
           ast_checkflag(constraint, AST_FLAG_MODIFIED_SUBJECT)))
         break;
 
+      if(*lookups == 0)
+        return false;
+
+      (*lookups)--;
+      ast_t* last = ast_childlast(all);
       replaced = astlist_push(replaced, root);
-      bool ok = add_combinations(opt, constraint, params, replaced, all);
+      bool ok = add_combinations(opt, constraint, COND_PARAMS_CONSTRAINT,
+        replaced, lookups, all);
       ast_t* popped;
       astlist_pop(replaced, &popped);
+
+      // `type` says all that the type parameters in its constraint say.
+      if(params == COND_PARAMS_KEEP)
+      {
+        for(ast_t* parts = (last != NULL) ? ast_sibling(last) : ast_child(all);
+          parts != NULL; parts = ast_sibling(parts))
+          ast_add(parts, ast_dup(type));
+      }
+
       return ok;
     }
 
@@ -1393,7 +1411,7 @@ static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
     return ast_childcount(all) <= CONDITION_COMBINATIONS_MAX;
   }
 
-  bool ok = add_combinations(opt, unfolded, params, replaced, all);
+  bool ok = add_combinations(opt, unfolded, params, replaced, lookups, all);
   ast_free_unattached(unfolded);
   return ok;
 }
@@ -1510,7 +1528,7 @@ static ast_t* meet_all(combine_t* combine, ast_t* parts, cond_params_t params)
 
     if((ast_id(p) == TK_TYPEPARAMREF) || (ast_id(p) == TK_ARROW))
     {
-      if(params == COND_PARAMS_KEEP)
+      if((params == COND_PARAMS_KEEP) || (params == COND_PARAMS_STAY))
         ast_append(kept, ast_dup(p));
 
       continue;
@@ -1544,8 +1562,8 @@ static ast_t* meet_all(combine_t* combine, ast_t* parts, cond_params_t params)
   } else {
     // A value of an element has the type parameter as its type, and not the
     // bound of that.
-    cond_params_t in_elem = (params == COND_PARAMS_KEEP) ?
-      COND_PARAMS_KEEP : COND_PARAMS_DROP;
+    cond_params_t in_elem = ((params == COND_PARAMS_KEEP) ||
+      (params == COND_PARAMS_STAY)) ? COND_PARAMS_STAY : COND_PARAMS_DROP;
     size_t count = ast_childcount(tuple);
     met = ast_dup(tuple);
 
@@ -1596,7 +1614,9 @@ static ast_t* condition_alts(combine_t* combine, ast_t* type,
 
   ast_t* all = ast_from(type, TK_UNIONTYPE);
 
-  if(!add_combinations(combine->opt, type, params, NULL, all))
+  size_t lookups = CONSTRAINT_LOOKUPS_MAX;
+
+  if(!add_combinations(combine->opt, type, params, NULL, &lookups, all))
     combine->limit = CONDITION_TOO_MANY;
 
   combine->work += ast_childcount(all);
@@ -1671,8 +1691,9 @@ static bool parts_have_cap(combine_t* combine, ast_t* parts)
 static bool has_cap(combine_t* combine, ast_t* type)
 {
   ast_t* all = ast_from(type, TK_UNIONTYPE);
-  bool ok = !add_combinations(combine->opt, type, COND_PARAMS_KEEP, NULL,
-    all);
+  size_t lookups = CONSTRAINT_LOOKUPS_MAX;
+  bool ok = !add_combinations(combine->opt, type, COND_PARAMS_STAY, NULL,
+    &lookups, all);
   combine->work += ast_childcount(all);
   ok = ok || (combine->work > CONDITION_WORK_MAX);
 
