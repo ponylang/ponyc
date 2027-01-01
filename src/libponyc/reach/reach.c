@@ -4996,11 +4996,38 @@ static void reachable_result(reach_t* r, deferred_reification_t* reify,
   ast_free_unattached(type);
 }
 
+// Whether `self`, a TK_THIS, is there to read a primitive field of the object,
+// or of an object embedded in it. addressof doesn't read the field: code that
+// has the address can get at the fields around it.
+static bool reads_primitive_field(deferred_reification_t* reify, ast_t* self,
+  pass_opt_t* opt)
+{
+  ast_t* read = ast_parent(self);
+
+  while(ast_id(read) == TK_EMBEDREF)
+    read = ast_parent(read);
+
+  if((ast_id(read) != TK_FLETREF) && (ast_id(read) != TK_FVARREF))
+    return false;
+
+  if(ast_id(ast_parent(read)) == TK_ADDRESS)
+    return false;
+
+  ast_t* type = deferred_reify(reify, ast_type(read), opt);
+  ast_t* primitive = one_primitive(type, opt);
+  bool is_primitive = primitive != NULL;
+  ast_free_unattached(primitive);
+  ast_free_unattached(type);
+  return is_primitive;
+}
+
 static void reachable_expr(reach_t* r, reach_method_t* m,
   ast_t* ast, pass_opt_t* opt)
 {
   deferred_reification_t* reify = m->fun;
   Stack* stack = NULL;
+  // m->name has the receiver's capability in it, so it isn't "_final".
+  bool is_final = strcmp(ast_name(ast_childidx(m->fun->ast, 1)), "_final") == 0;
 
   while(ast != NULL)
   {
@@ -5059,6 +5086,11 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         ast_free_unattached(type);
         break;
       }
+
+      case TK_THIS:
+        if(is_final && !reads_primitive_field(reify, ast, opt))
+          m->final_needs_refs = true;
+        break;
 
       // The result is the old value, as the type of the assignment expression.
       case TK_ASSIGN:

@@ -173,11 +173,12 @@ actor _Case
 
 actor _FilesCase
   """
-  Holds each File and Directory until it has collected. A discarded object with
-  a finaliser can stop collection until the behavior ends.
+  Uses files and directories, and then drops each File and Directory. They have
+  finalizers that use `this` only to read primitive fields, so they don't stop
+  collection.
   """
   embed _scratch: _Scratch = _Scratch
-  embed _held: Array[(File | Directory)] = Array[(File | Directory)]
+  var _collected_with_open_file: Bool = false
 
   new create(env: Env) =>
     _run(env)
@@ -198,6 +199,9 @@ actor _FilesCase
     else
       _Failed(env, "files: no temporary directory")
     end
+    if not _collected_with_open_file then
+      _Failed(env, "files: no collection with an open file")
+    end
     if not _scratch.reuses_storage() then
       _Failed(env, "files: no collection")
     end
@@ -205,16 +209,18 @@ actor _FilesCase
   fun ref _use_file(dir: FilePath) ? =>
     let path = dir.join("file")?
     let file = File(path)
-    _held.push(file)
     if not file.write("first\n") then error end
-    file.queue("second\n")
-    file.print("third")
+    file.print("second")
+    file.queue("third\n".clone())
+    // Only the file refers to the write that waits in it.
+    _collected_with_open_file = _scratch.reuses_storage()
     if not file.flush() then error end
     file.sync()
     file.datasync()
     file.seek_start(0)
     if file.read_string(5) != "first" then error end
     if file.read(1).size() != 1 then error end
+    if file.read_string(13) != "second\nthird\n" then error end
     if file.size() != 19 then error end
     if not file.set_length(6) then error end
     if file.errno() isnt FileOK then error end
@@ -229,7 +235,6 @@ actor _FilesCase
     if linked then dir.join("link")?.remove() end
     ifdef not windows then if not (owned and linked) then error end end
     let read_only = OpenFile(path) as File
-    _held.push(read_only)
     if read_only.read_string(5) != "first" then error end
     read_only.dispose()
     if not path.rename(dir.join("renamed")?) then error end
@@ -237,7 +242,6 @@ actor _FilesCase
   fun ref _use_directory(dir: FilePath) ? =>
     if not dir.join("made/inner")?.mkdir() then error end
     let directory = Directory(dir)?
-    _held.push(directory)
     if directory.entries()?.size() != 2 then error end
     ifdef not windows then _use_relative(directory)? end
     directory.dispose()
@@ -246,13 +250,10 @@ actor _FilesCase
   fun ref _use_relative(directory: Directory) ? =>
     if not directory.mkdir("below") then error end
     let below: Directory = directory.open("below")?
-    _held.push(below)
     let new_file: File = directory.create_file("below/new")?
-    _held.push(new_file)
     new_file.print("text")
     new_file.dispose()
     let old_file: File = below.open_file("new")?
-    _held.push(old_file)
     if old_file.read_string(4) != "text" then error end
     old_file.dispose()
     let info = below.infoat("new")?

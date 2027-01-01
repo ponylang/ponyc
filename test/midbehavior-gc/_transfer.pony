@@ -87,6 +87,9 @@ actor \nodoc\ _Owner
     let reused = _scratch.reuses_storage()
     if not reused then @pony_exitcode(29) end
 
+primitive \nodoc\ _ScratchLength
+  fun apply(): USize => 8192
+
 class \nodoc\ _Scratch
   var _buffer: Array[U64] = Array[U64]
 
@@ -95,7 +98,7 @@ class \nodoc\ _Scratch
     var reused = false
     var i: U64 = 0
     while i < 128 do
-      _buffer = Array[U64].init(i, 8192)
+      _buffer = Array[U64].init(i, _ScratchLength())
       let id = digestof _buffer
       if ids.contains(id) then reused = true end
       ids.push(id)

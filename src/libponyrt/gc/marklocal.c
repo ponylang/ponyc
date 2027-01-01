@@ -1,4 +1,5 @@
 #include "marklocal.h"
+#include "embedflags.h"
 #include "gc.h"
 #include "sections.h"
 #include "frames.h"
@@ -337,6 +338,15 @@ static bool reached_readable(local_mark_t* mark, void* p)
 static bool retain_finaliser(void* arg, void* p, bool traceable)
 {
   local_mark_t* mark = (local_mark_t*)arg;
+  pony_type_t* type = *(pony_type_t**)p;
+  // Keep the object without reading its fields if there are none to trace, or
+  // if its finaliser doesn't need what they refer to.
+  if((type->trace == NULL) ||
+    ((type->embed_flags & PONY_FINAL_NEEDS_NO_REFS) != 0))
+  {
+    queue_object(&mark->ctx, p, type, PONY_TRACE_OPAQUE);
+    return !mark->refused;
+  }
   if(!traceable)
   {
     // A readable reference to the object itself can't exist until every
@@ -344,14 +354,6 @@ static bool retain_finaliser(void* arg, void* p, bool traceable)
     // kept and traced.
     if(reached_readable(mark, p))
       return !mark->refused;
-    // An object whose type has no fields to trace is kept without reading any
-    // of them.
-    pony_type_t* type = *(pony_type_t**)p;
-    if(type->trace == NULL)
-    {
-      queue_object(&mark->ctx, p, type, PONY_TRACE_OPAQUE);
-      return !mark->refused;
-    }
     // No poll runs while a class constructor is running, so no constructor
     // finishing later in this behavior makes this finaliser traceable.
     mark->ctx.current->gc_wait_finaliser = GC_WAIT_FOR_BOUNDARY;
@@ -359,7 +361,7 @@ static bool retain_finaliser(void* arg, void* p, bool traceable)
   }
   // Keeping an object for its finaliser does not give this actor permission
   // to read fields that another actor may be changing.
-  if(queue_object(&mark->ctx, p, *(pony_type_t**)p, PONY_TRACE_MUTABLE) &&
+  if(queue_object(&mark->ctx, p, type, PONY_TRACE_MUTABLE) &&
     !mark->private_finalisers)
   {
     if(has_shared_objects(&mark->ctx.current->gc))

@@ -893,6 +893,29 @@ class FinaliserBoundary : public LocalGc,
   public testing::WithParamInterface<size_t>
 {
 protected:
+  // The finaliser of an object of this type doesn't need what the object refers
+  // to.
+  _pony_type_t flagged{};
+
+  void SetUp() override
+  {
+    LocalGc::SetUp();
+    flagged = test_type((uint32_t)GetParam(), trace_node, nullptr,
+      PONY_FINAL_NEEDS_NO_REFS);
+    flagged.final = final_node;
+  }
+
+  // Sends an object to another actor. While that actor has it, a collection
+  // doesn't read the fields of an object that only its finaliser needs.
+  void share_an_object()
+  {
+    pony_actor_t peer{};
+    Node* shared = node();
+    pony_gc_send(ctx, &peer);
+    pony_trace(ctx, shared);
+    pony_send_done(ctx);
+  }
+
   Node* finalisable()
   {
     finalised = 0;
@@ -1016,6 +1039,140 @@ TEST_P(FinaliserBoundary, UntraceableFinaliserWithNothingToTraceIsKept)
   EXPECT_FALSE(traceable);
   EXPECT_NE(resource, ponyint_heap_alloc(&actor, &actor.heap, GetParam(),
     TRACK_NO_FINALISERS));
+}
+
+TEST_P(FinaliserBoundary, FinaliserThatNeedsNoRefsIsKeptWithoutItsFields)
+{
+  flagged.trace = [](pony_ctx_t*, void*) {
+    ADD_FAILURE() << "traced the fields of an object that only its finaliser "
+      "needs";
+  };
+  share_an_object();
+
+  for(bool constructed : {true, false})
+  {
+    SCOPED_TRACE(constructed);
+    // Free what the round before this one left.
+    actor.heap.next_gc = 0;
+    ASSERT_TRUE(poll());
+    Node* resource = finalisable();
+    resource->type = &flagged;
+    Node* child = resource->child;
+    if(constructed)
+      ponyint_gc_final_ready(ctx, resource);
+    size_t used = actor.heap.used;
+
+    // The second collection finds the field pointing at freed memory.
+    for(int i = 0; i < 2; i++)
+    {
+      SCOPED_TRACE(i);
+      actor.heap.next_gc = 0;
+      EXPECT_TRUE(poll());
+      EXPECT_EQ(GC_WAIT_NONE, actor.gc_wait_finaliser);
+      EXPECT_EQ(used - HEAP_MIN, actor.heap.used);
+      EXPECT_EQ(0u, finalised);
+    }
+
+    EXPECT_EQ(child, node());
+    ponyint_heap_final(&actor.heap);
+    EXPECT_EQ(1u, finalised);
+  }
+}
+
+TEST_P(FinaliserBoundary, FinaliserThatNeedsNoRefsDoesNotHideAReadableRoot)
+{
+  Node* resource = finalisable();
+  resource->type = &flagged;
+  ponyint_gc_final_ready(ctx, resource);
+  size_t used = actor.heap.used;
+  actor.heap.next_gc = 0;
+  EXPECT_TRUE(poll(trace_frame, resource));
+  EXPECT_EQ(used, actor.heap.used);
+  EXPECT_EQ(0u, finalised);
+}
+
+TEST_P(FinaliserBoundary, FinaliserThatNeedsRefsKeepsThem)
+{
+  // The finaliser of `holder` needs what `holder` refers to. That is
+  // `resource`, whose own finaliser doesn't need what `resource` refers to. A
+  // collection can visit either one first, so this tries both orders.
+  for(bool flagged_first : {true, false})
+  {
+    SCOPED_TRACE(flagged_first);
+    Node* first = finalisable();
+    Node* second = finalisable();
+    Node* resource = flagged_first ? first : second;
+    Node* holder = flagged_first ? second : first;
+    resource->type = &flagged;
+    holder->child = resource;
+    ponyint_gc_final_ready(ctx, first);
+    ponyint_gc_final_ready(ctx, second);
+    size_t used = actor.heap.used;
+    actor.heap.next_gc = 0;
+    EXPECT_TRUE(poll());
+    EXPECT_EQ(0u, finalised);
+    // Only the first child of `holder` is garbage.
+    EXPECT_EQ(used - HEAP_MIN, actor.heap.used);
+    ponyint_heap_final(&actor.heap);
+    EXPECT_EQ(2u, finalised);
+    actor.heap.next_gc = 0;
+    ASSERT_TRUE(poll());
+    ASSERT_EQ(0u, actor.heap.used);
+  }
+}
+
+TEST_P(FinaliserBoundary, SharedObjectThatOnlyAnotherActorReadsKeepsItsFields)
+{
+  // The finaliser doesn't need the fields, but the other actor can read them.
+  pony_actor_t peer{};
+  for(int mutability : {PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE})
+  {
+    SCOPED_TRACE(mutability);
+    // A message doesn't trace the fields of an immutable object that can't
+    // refer to an actor.
+    flagged.might_reference_actor = mutability == PONY_TRACE_MUTABLE;
+    Node* resource = finalisable();
+    resource->type = &flagged;
+    ponyint_gc_final_ready(ctx, resource);
+    pony_gc_send(ctx, &peer);
+    pony_traceunknown(ctx, resource, mutability);
+    pony_send_done(ctx);
+    size_t used = actor.heap.used;
+    actor.heap.next_gc = 0;
+    EXPECT_TRUE(poll());
+    EXPECT_EQ(used, actor.heap.used);
+    EXPECT_EQ(0u, finalised);
+  }
+}
+
+TEST_P(FinaliserBoundary, FinaliserWithNothingToTraceIsKeptWhileSharing)
+{
+  flagged.trace = NULL;
+  flagged.embed_flags = 0;
+  Node* resource = finalisable();
+  resource->type = &flagged;
+  ponyint_gc_final_ready(ctx, resource);
+  share_an_object();
+  size_t used = actor.heap.used;
+  actor.heap.next_gc = 0;
+  EXPECT_TRUE(poll());
+  // The type has no trace function, so the collection doesn't find the child.
+  EXPECT_EQ(used - HEAP_MIN, actor.heap.used);
+  EXPECT_EQ(0u, finalised);
+}
+
+TEST_P(FinaliserBoundary, OneFinaliserThatNeedsRefsStillWaits)
+{
+  share_an_object();
+  Node* resource = finalisable();
+  resource->type = &flagged;
+  ponyint_gc_final_ready(ctx, resource);
+  Node* other = finalisable();
+  ponyint_gc_final_ready(ctx, other);
+  actor.heap.next_gc = 0;
+  EXPECT_FALSE(poll());
+  EXPECT_EQ(GC_WAIT_FOR_BOUNDARY, actor.gc_wait_finaliser);
+  EXPECT_EQ(0u, finalised);
 }
 
 TEST_P(FinaliserBoundary, InteriorMarkLeavesAFinaliserUntraceable)

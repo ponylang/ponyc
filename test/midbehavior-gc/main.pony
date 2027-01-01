@@ -106,6 +106,7 @@ actor \nodoc\ Main
     | "call-positions" => _CallPositions
     | "replaced-local" => _ReplacedLocal
     | "consumed-field" => _ConsumedField
+    | "dropped-finalizer" => _DroppedFinalizer()
     | "" | "check-finalizers" => _churn(43, true)
     else
       // An unknown mode fails instead of passing by running the default churn.
