@@ -111,47 +111,22 @@ static bool eq_compares_identity(ast_t* method, pass_opt_t* opt)
       ast_name(ast_child(ast_child(params))));
 }
 
-// Whether `method`, a definition of eq in the group of `eq`, takes the
-// primitive `type` with any capability. If `type` has type parameters, eq must
-// take it for every type argument.
-static bool eq_takes(deferred_reification_t* eq, ast_t* method, ast_t* type,
-  pass_opt_t* opt)
-{
-  ast_t* param = ast_child(ast_childidx(method, 3));
-  ast_t* param_type = deferred_reify(eq, ast_childidx(param, 1), opt);
-
-  // The match checks the capability separately, and an iso^ fits each one.
-  // This doesn't use is_subtype_ignore_cap, which accepts a type parameter if
-  // its constraint takes the primitive. A type argument doesn't have to.
-  ast_t* value = replace_cap_and_ephemeral(type, TK_ISO, TK_EPHEMERAL);
-  bool r = is_subtype(value, param_type, NULL, opt);
-  ast_free_unattached(value);
-  ast_free_unattached(param_type);
-  return r;
-}
-
 // Whether `type` is one primitive (one_primitive) whose eq compares identity.
-// Then a value pattern of the type takes no value of another type. If
-// `takes_all` is set, it must also take each value of the type.
-static bool is_identity_primitive(pass_opt_t* opt, ast_t* type, bool takes_all)
+// Then a value pattern of the type takes no value of another type.
+static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
 {
   // A value pattern matches on structural equality. A primitive that isn't a
   // machine word has one value. So if its eq compares identity, as the one that
   // the compiler adds does, eq is true for that value and no other.
   //
-  // The match calls eq only for a value that eq takes, so the pattern takes
-  // each value of the type only if eq takes the primitive. The match can also
-  // call a specialization of eq in place of the definition without a guard. So
-  // this checks each definition that the type arguments can select.
-  //
-  // In a generic method, a pattern can have the type of a type parameter. Then
-  // the match calls eq only for a value that the eq of the constraint takes. So
-  // for reified types, use takes_identity_primitive instead of takes_all.
+  // The match can call a specialization of eq in place of the definition
+  // without a guard. So this checks each definition that the type arguments can
+  // select.
   if(is_typecheck_error(type))
     return false;
 
-  // The members of a union are the same primitive, so they have the same eq.
-  // Their capabilities make no difference to it, or to eq_takes.
+  // The members of a union are the same primitive, so they have the same
+  // definitions of eq. Their capabilities make no difference to the bodies.
   ast_t* primitive = one_primitive(type, opt);
 
   if((primitive == NULL) || is_machine_word(primitive))
@@ -163,24 +138,76 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type, bool takes_all)
   // Not every primitive has an eq function.
   deferred_reification_t* eq = lookup_try(opt, NULL, primitive,
     stringtab(opt->strtab, "eq"), false);
+  ast_free_unattached(primitive);
 
   if(eq == NULL)
-  {
-    ast_free_unattached(primitive);
     return false;
-  }
 
   astlist_t* methods = lookup_reachable_methods(opt, eq, NULL);
   bool r = true;
 
   for(astlist_t* m = methods; r && (m != NULL); m = astlist_next(m))
-    r = (eq_compares_identity(astlist_data(m), opt) &&
-      (!takes_all || eq_takes(eq, astlist_data(m), primitive, opt))) ||
+    r = eq_compares_identity(astlist_data(m), opt) ||
       guard_never_holds(astlist_data(m), opt);
 
   astlist_free(methods);
   deferred_reify_free(eq);
+  return r;
+}
+
+// The `eq` of `pattern` for structural equality, or NULL if the lookup finds
+// none that it can use. With `errors`, it reports why. A match supplies the
+// first argument of `eq`, so it doesn't use a default for that one.
+// check_eq_later_params looks at the other ones, and a bad default of theirs is
+// reported first.
+static deferred_reification_t* lookup_eq(pass_opt_t* opt, ast_t* pattern,
+  ast_t* pattern_type, bool errors)
+{
+  const char* name = stringtab(opt->strtab, "eq");
+  deferred_reification_t* fun = lookup_call_skip_defaults(opt, pattern,
+    pattern_type, name, NULL, errors, false);
+
+  if((fun == NULL) || (ast_id(fun->ast) != TK_FUN) ||
+    (ast_childcount(ast_childidx(fun->ast, 3)) < 2))
+    return fun;
+
+  deferred_reify_free(fun);
+  return lookup_call(opt, pattern, pattern_type, name, NULL, errors, false);
+}
+
+// Whether the match calls the eq of `pattern` for each value of the pattern's
+// type, whatever the type arguments are. is_identity_primitive is true for the
+// type. The match calls eq only for a value that fits the type of eq's
+// parameter, so that type must take the primitive.
+static bool eq_takes_own_type(pass_opt_t* opt, ast_t* pattern)
+{
+  // The type of the parameter can depend on `this`: on the capability of the
+  // pattern, on the viewpoint that it's seen through, and on every member of a
+  // union. So look up eq on the type of the pattern, not on the primitive. A
+  // specialization takes the same type when its guard holds.
+  ast_t* type = ast_type(pattern);
+  deferred_reification_t* eq = lookup_eq(opt, pattern, type, false);
+
+  if(eq == NULL)
+    return false;
+
+  // make_pattern_type reports an error for any other eq, and then nothing asks
+  // what the pattern takes.
+  pony_assert(ast_id(eq->ast) == TK_FUN);
+  ast_t* method = deferred_reify_method_def(eq, eq->ast, opt);
+  ast_t* param = ast_child(ast_childidx(method, 3));
+  pony_assert(param != NULL);
+
+  // The match checks the capability separately, and an iso^ fits each one. This
+  // doesn't use is_subtype_ignore_cap, which accepts a type parameter if its
+  // constraint takes the primitive. A type argument doesn't have to.
+  ast_t* primitive = one_primitive(type, opt);
+  ast_t* value = replace_cap_and_ephemeral(primitive, TK_ISO, TK_EPHEMERAL);
+  bool r = is_subtype(value, ast_childidx(param, 1), NULL, opt);
+  ast_free_unattached(value);
   ast_free_unattached(primitive);
+  ast_free_unattached(method);
+  deferred_reify_free(eq);
   return r;
 }
 
@@ -190,18 +217,18 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type, bool takes_all)
 static bool takes_identity_primitive(ast_t* expr_type, ast_t* pattern_type,
   pass_opt_t* opt)
 {
-  return is_identity_primitive(opt, expr_type, false) &&
+  return is_identity_primitive(opt, expr_type) &&
     is_subtype_ignore_cap(expr_type, pattern_type, NULL, opt);
 }
 
 // Whether each part of a case expression matches on its type, or is a primitive
-// that takes each value of its type.
+// whose eq compares identity. With `takes_all`, such a primitive must also take
+// each value of its type.
 //
-// With `expr_type` and `pattern_type`, the reified types of the case expression
-// and of its case, this uses takes_identity_primitive for a primitive, and
-// `takes_all` has no effect. If both are NULL, it uses
-// is_identity_primitive(opt, type, takes_all) with the types as written, so the
-// answer is for every type argument.
+// `expr_type` and `pattern_type` are the reified types of the case expression
+// and of its case. With them, this uses takes_identity_primitive for a
+// primitive, as if `takes_all` is set. If both are NULL, this uses the types as
+// written, so the answer is for every type argument.
 static bool only_identity_parts(pass_opt_t* opt, ast_t* case_expr,
   ast_t* expr_type, ast_t* pattern_type, bool takes_all)
 {
@@ -257,7 +284,8 @@ static bool only_identity_parts(pass_opt_t* opt, ast_t* case_expr,
   if(expr_type != NULL)
     return takes_identity_primitive(expr_type, pattern_type, opt);
 
-  return is_identity_primitive(opt, ast_type(case_expr), takes_all);
+  return is_identity_primitive(opt, ast_type(case_expr)) &&
+    (!takes_all || eq_takes_own_type(opt, case_expr));
 }
 
 bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
@@ -1897,25 +1925,6 @@ bool expr_cases(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// The `eq` of `pattern` for structural equality, or NULL after an error if the
-// lookup reports one. A match supplies the first argument of `eq`, so it
-// doesn't use a default for that one. check_eq_later_params looks at the other
-// ones, and a bad default of theirs is reported first.
-static deferred_reification_t* lookup_eq(pass_opt_t* opt, ast_t* pattern,
-  ast_t* pattern_type)
-{
-  const char* name = stringtab(opt->strtab, "eq");
-  deferred_reification_t* fun = lookup_call_skip_defaults(opt, pattern,
-    pattern_type, name, NULL, true, false);
-
-  if((fun == NULL) || (ast_id(fun->ast) != TK_FUN) ||
-    (ast_childcount(ast_childidx(fun->ast, 3)) < 2))
-    return fun;
-
-  deferred_reify_free(fun);
-  return lookup_call(opt, pattern, pattern_type, name, NULL, true, false);
-}
-
 // Checks that each eq that can run for the pattern can do that with only the
 // value that's matched, because its other parameters have default arguments.
 static bool check_eq_later_params(pass_opt_t* opt, ast_t* pattern, ast_t* type)
@@ -2114,7 +2123,7 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern, bool element)
   }
 
   // Structural equality, pattern.eq(match).
-  deferred_reification_t* fun = lookup_eq(opt, pattern, pattern_type);
+  deferred_reification_t* fun = lookup_eq(opt, pattern, pattern_type, true);
 
   if(fun == NULL)
   {

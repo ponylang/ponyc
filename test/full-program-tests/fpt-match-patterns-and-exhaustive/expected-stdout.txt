@@ -178,3 +178,13 @@ match-tuple-with-many-unions: nested: false 4
 match-tuple-with-many-unions: nested: last
 match-tuple-with-many-unions: whole: object 5
 match-tuple-with-many-unions: whole: number
+match-primitive-whose-eq-depends-on-this: union
+match-primitive-whose-eq-depends-on-this: string
+match-primitive-whose-eq-depends-on-this: holder
+match-primitive-whose-eq-depends-on-this: holder
+match-primitive-whose-eq-depends-on-this: string
+match-primitive-whose-eq-depends-on-this: specialized
+match-primitive-whose-eq-depends-on-this: specialized
+match-primitive-whose-eq-depends-on-this: string
+match-primitive-whose-eq-depends-on-this: else
+match-primitive-whose-eq-depends-on-this: field
