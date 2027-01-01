@@ -98,3 +98,17 @@ number-union-parameters-of-two-traits: true
 number-union-parameters-of-two-traits: 1.5
 number-union-parameters-of-two-traits: 7
 tuple-with-nosupertype-in-a-union-and-any: tuple 3
+union-of-intersections-with-a-common-member: U16 300
+union-of-intersections-with-a-common-member: class 42
+union-of-intersections-with-a-common-member: U8 7
+common-member-with-another-signature: U16 300
+common-member-with-another-signature: U16 300
+common-member-with-another-signature: 301
+common-member-with-another-signature: 1 7
+common-member-with-another-signature: 302
+common-member-with-another-signature: 5 U8 1
+union-with-members-that-no-object-has: U16 77
+union-with-members-that-no-object-has: U16 77
+union-with-members-that-no-object-has: U16 77
+behavior-of-a-common-member: 300
+behavior-of-a-common-member: 7
