@@ -23820,27 +23820,7 @@ fun f[A: Any val, N: U8](n: N): (Array[String] | Array[U8]) =>
 
 A branch only counts if its value is a number. An `Any val` used to count as every number type, so a literal next to an `Any val` and a `U16` was an error in one order and a `U16` in another. Now it's always a `U16`.
 
-Two kinds of programs that worked in 0.78.2 are errors as well. The first one has an `if` in a branch, and one side of the `if` has a type that can't be used outside of the `iftype`:
-
-```pony
-interface val Marker
-interface val Tiny
-  fun tiny(): U8
-class val Only[T: Tiny]
-  new val create() => None
-
-primitive P
-  fun f[T: Any val](c: Bool): (U8 | U16 | Marker) =>
-    iftype T <: String then
-      1
-    elseif T <: Tiny then
-      if c then Only[T] else U16(3) end
-    else
-      None
-    end
-```
-
-Write `U16(1)` instead of `1` here. The second one is a call with a tuple, where the type of the parameter has a type parameter with a default in it:
+A call with a tuple that worked in 0.78.2 can be an error as well. It's one where the type of the parameter has a type parameter with a default in it:
 
 ```pony
 class C[A: (U8 | String)]
@@ -23985,7 +23965,7 @@ primitive P
 
 The same goes for a literal in a branch of an `iftype`, even if another branch has a number type. It also goes for a literal that would get the type of a type parameter whose constraint has a type like `Nested[None]` in it, unless some number type fits the constraint for certain. A literal like `1.5` also needs a type parameter that can't be an integer type, and you get the error if `ponyc` can't tell.
 
-In an `if`, `match`, `try` or loop, a literal takes its type from the other values first. If one of those has a type like `Nested[None]`, and nothing closer to the literal gives it a type, you get the error too. That's so even if only one number type fits the type that you declared.
+In an `if`, `match`, `try` or loop, a literal takes its type from the other values first. If one of those is such a type parameter, and nothing closer to the literal gives it a type, you get the error too. That's so even if only one number type fits the type that you declared. A value with a type like `Nested[None]` itself gives the literal no type.
 
 ## Fix wrong capabilities for a type parameter with an `&` in its constraint
 

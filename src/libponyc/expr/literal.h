@@ -20,14 +20,13 @@ typedef struct lit_place_t
 /// than one, in the order to try them.
 ///
 /// `type` is the type of the other branches of `control`, a control expression,
-/// and `is_iftype` is whether that's an `iftype`. Then it's the union from
-/// iftype_sibling_types. Otherwise it can be a union with the types from
-/// control_undecided_types. Whoever fills this in frees `type`. If `too_large`
-/// is true, one of those types is too large to work out
-/// (control_value_too_large), `type` is NULL, and a literal that gets this far
-/// has no type. `at` is the link of `control` in the chain of tuples and
-/// arrays, or NULL for the head of the chain. `place` is the place of the value
-/// that the chain is for, as in lit_siblings_t.
+/// from control_sibling_types, and `is_iftype` is whether that's an `iftype`.
+/// Whoever fills this in frees `type`. If `too_large` is true, one of those
+/// types is too large to work out (control_value_too_large), `type` is NULL,
+/// and a literal that gets this far has no type. `at` is the link of `control`
+/// in the chain of tuples and arrays, or NULL for the head of the chain.
+/// `place` is the place of the value that the chain is for, as in
+/// lit_siblings_t.
 typedef struct lit_fallback_t
 {
   ast_t* type;

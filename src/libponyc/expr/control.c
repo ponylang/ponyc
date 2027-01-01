@@ -1197,7 +1197,9 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
 
   ast_settype(ast, type);
 
-  if(!literal_unify_control(ast, opt))
+  // The literals in an elseif can take a type from every branch of the chain.
+  // So only the `if` or the `ifdef` at its start does this.
+  if(!control_is_elseif(ast) && !literal_unify_control(ast, opt))
     return false;
 
   if(ast_id(ast) == TK_IFDEF)
@@ -3153,10 +3155,7 @@ static ast_t* type_after_recover(pass_opt_t* opt, ast_t* control, ast_t* type,
   return result;
 }
 
-// Whether `control` is an `elseif` with what follows it. That's a node of its
-// own, and the else clause of the node before it. An `if` in an `else` is in a
-// TK_SEQ. An `ifdef` can have become a TK_IF (resolve_ifdef).
-static bool is_elseif(ast_t* control)
+bool control_is_elseif(ast_t* control)
 {
   if(ast_id(control) == TK_IFTYPE_SET)
     return iftype_is_elseif(control);
@@ -3178,7 +3177,7 @@ bool control_union_decided(pass_opt_t* opt, ast_t* control)
 
   // The branches of an elseif are branches of the whole control structure, and
   // another one of those can make both types redundant.
-  if(is_elseif(control))
+  if(control_is_elseif(control))
     return true;
 
   // An intersection that isn't valid has an error where it's written, and can
@@ -4019,84 +4018,91 @@ static size_t array_literal_depth(ast_t* ast)
   return (ast_id(ast) == TK_ARRAY) ? depth + 1 : depth;
 }
 
-// Adds to the union `types` the type that each branch of the iftype `set` has
-// outside `iftype`, which is `set` or an iftype that `set` is a branch of.
-// Leaves out a branch with a literal that has no type yet, also when another
-// part of the branch has a type. `depth` is as for
-// literal_drop_number_supertypes.
-static void add_branch_types(pass_opt_t* opt, ast_t* iftype, ast_t* set,
-  size_t depth, ast_t* types)
+typedef struct sibling_types_t
 {
-  AST_GET_CHILDREN(set, left_control, right);
-  ast_t* branches[] = {ast_childidx(left_control, 2), right};
+  ast_t* control;
 
-  for(size_t i = 0; i < 2; i++)
+  // As for literal_drop_number_supertypes.
+  size_t depth;
+
+  // A union of the types so far.
+  ast_t* types;
+} sibling_types_t;
+
+// Adds the type that `branch` has outside the control expression to the types
+// in `ctx`. If the value of `branch` is a control expression, this adds the
+// type of each of its branches. Leaves out a value with a literal that has no
+// type yet, also when another part of the value has a type.
+static bool add_branch_types(pass_opt_t* opt, ast_t* branch,
+  ast_t* narrowing_store, void* ctx)
+{
+  (void)narrowing_store;
+  sibling_types_t* siblings = (sibling_types_t*)ctx;
+  ast_t* type = ast_type(branch);
+
+  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY) || is_typecheck_error(type))
+    return true;
+
+  // The type of a control expression can have the declared type of what takes
+  // its value in place of a branch's own type, and it joins the types of the
+  // branches. A `recover` around it has that type too, and the capability of
+  // the `recover` makes no difference for a number.
+  ast_t* value = branch_value(branch);
+
+  while(ast_id(value) == TK_RECOVER)
+    value = branch_value(ast_childidx(value, 1));
+
+  ast_t* inner = control_of_value(value, opt);
+
+  if(inner != NULL)
   {
-    if(ast_checkflag(branches[i], AST_FLAG_JUMPS_AWAY) ||
-      is_typecheck_error(ast_type(branches[i])))
-      continue;
+    // A nested control expression that may have no value gives no type to the
+    // literals in the other branches. An elseif is part of this expression.
+    ast_t* inner_type = ast_type(inner);
 
-    // The type of an iftype can have the declared type of what takes its value
-    // in place of a branch's own type. A `recover` around the iftype has that
-    // type too, and the capability of the `recover` makes no difference for a
-    // number.
-    ast_t* value = branch_value(branches[i]);
+    if(is_type_literal(inner_type))
+      inner_type = ast_type(inner_type);
 
-    while((ast_id(value) == TK_RECOVER) && !is_type_literal(ast_type(value)))
-      value = branch_value(ast_childidx(value, 1));
+    if((inner == branch) || !may_have_no_value(inner_type))
+      for_each_control_branch(opt, inner, add_branch_types, siblings);
 
-    ast_t* inner = iftype_of_value(value);
-
-    if(inner != NULL)
-    {
-      // A nested control expression that may have no value gives no type to the
-      // literals in the other branches. An elseif is part of this iftype.
-      ast_t* inner_type = ast_type(inner);
-
-      if(is_type_literal(inner_type))
-        inner_type = ast_type(inner_type);
-
-      if((inner != branches[i]) && may_have_no_value(inner_type))
-        continue;
-
-      add_branch_types(opt, iftype, inner, depth, types);
-      continue;
-    }
-
-    ast_t* type = ast_type(branches[i]);
-
-    if((type == NULL) || is_type_literal(type))
-      continue;
-
-    ast_t* written = ast_dup(type);
-
-    for(ast_t* p = typeparam_then_iftype(branches[i], iftype);
-      (p != NULL) && (written != NULL); p = typeparam_then_iftype(p, iftype))
-    {
-      ast_t* outer = write_parts_outside(opt, written, p, NULL);
-      ast_free_unattached(written);
-      written = outer;
-    }
-
-    if(written != NULL)
-      written = literal_drop_number_supertypes(opt, written, depth);
-
-    if(written != NULL)
-      add_type_once(types, written);
+    return true;
   }
+
+  if((type == NULL) || is_type_literal(type))
+    return true;
+
+  ast_t* written = ast_dup(type);
+
+  for(ast_t* p = typeparam_then_iftype(branch, siblings->control);
+    (p != NULL) && (written != NULL);
+    p = typeparam_then_iftype(p, siblings->control))
+  {
+    ast_t* outer = write_parts_outside(opt, written, p, NULL);
+    ast_free_unattached(written);
+    written = outer;
+  }
+
+  if(written != NULL)
+    written = literal_drop_number_supertypes(opt, written, siblings->depth);
+
+  if(written != NULL)
+    add_type_once(siblings->types, written);
+
+  return true;
 }
 
-ast_t* iftype_sibling_types(pass_opt_t* opt, ast_t* iftype)
+ast_t* control_sibling_types(pass_opt_t* opt, ast_t* control)
 {
-  ast_t* types = ast_from(iftype, TK_UNIONTYPE);
-
   // Only a literal in an array literal looks at the element type of an Array.
-  add_branch_types(opt, iftype, iftype, array_literal_depth(iftype), types);
+  sibling_types_t siblings = {control, array_literal_depth(control),
+    ast_from(control, TK_UNIONTYPE)};
+  for_each_control_branch(opt, control, add_branch_types, &siblings);
 
-  if(ast_child(types) != NULL)
-    return types;
+  if(ast_child(siblings.types) != NULL)
+    return siblings.types;
 
-  ast_free_unattached(types);
+  ast_free_unattached(siblings.types);
   return NULL;
 }
 
@@ -4104,17 +4110,13 @@ typedef struct undecided_parts_t
 {
   ast_t* control;
 
-  // The types of the branches that have a part that ponyc can't decide, as
-  // write_parts_outside writes them, or NULL.
-  ast_t* types;
-
   // The first value with such a part, the iftype that it leaves, and why ponyc
   // can't decide it. `value` is NULL if there is none.
   ast_t* value;
   ast_t* owner;
   leaving_fault_t fault;
 
-  // If this isn't NULL, only a value for whose type it returns true counts.
+  // Only a value for whose type this returns true counts.
   undecided_part_fn needs;
   void* env;
 } undecided_parts_t;
@@ -4134,20 +4136,6 @@ static void keep_undecided_part(ast_t** type, const part_fault_t* keep)
 
   for(ast_t* elem = ast_child(*type); elem != NULL; elem = ast_sibling(elem))
     keep_undecided_part(&elem, keep);
-}
-
-// The entries that the undecided parts of `type` have as their data don't live
-// as long as the type.
-static void clear_undecided_parts(ast_t* type)
-{
-  if(ast_id(type) == TK_NONE)
-    ast_setdata(type, NULL);
-
-  if(ast_id(type) != TK_TUPLETYPE)
-    return;
-
-  for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
-    clear_undecided_parts(elem);
 }
 
 static bool add_undecided_parts(pass_opt_t* opt, ast_t* branch,
@@ -4185,7 +4173,7 @@ static bool add_undecided_parts(pass_opt_t* opt, ast_t* branch,
 
   part_fault_t* found = (written != NULL) ? faults : NULL;
 
-  while((found != NULL) && (parts->needs != NULL))
+  while(found != NULL)
   {
     ast_t* alone = ast_dup(written);
     keep_undecided_part(&alone, found);
@@ -4205,16 +4193,7 @@ static bool add_undecided_parts(pass_opt_t* opt, ast_t* branch,
     parts->fault = found->fault;
   }
 
-  if(found != NULL)
-  {
-    if(parts->types == NULL)
-      parts->types = ast_from(parts->control, TK_UNIONTYPE);
-
-    clear_undecided_parts(written);
-    ast_append(parts->types, written);
-  } else {
-    ast_free_unattached(written);
-  }
+  ast_free_unattached(written);
 
   while(faults != NULL)
   {
@@ -4226,7 +4205,7 @@ static bool add_undecided_parts(pass_opt_t* opt, ast_t* branch,
   return true;
 }
 
-static undecided_parts_t find_undecided_parts(pass_opt_t* opt, ast_t* control,
+bool control_report_undecided(pass_opt_t* opt, ast_t* control, ast_t* literal,
   undecided_part_fn needs, void* env)
 {
   undecided_parts_t parts;
@@ -4235,19 +4214,6 @@ static undecided_parts_t find_undecided_parts(pass_opt_t* opt, ast_t* control,
   parts.needs = needs;
   parts.env = env;
   for_each_control_branch(opt, control, add_undecided_parts, &parts);
-  return parts;
-}
-
-ast_t* control_undecided_types(pass_opt_t* opt, ast_t* control)
-{
-  return find_undecided_parts(opt, control, NULL, NULL).types;
-}
-
-bool control_report_undecided(pass_opt_t* opt, ast_t* control, ast_t* literal,
-  undecided_part_fn needs, void* env)
-{
-  undecided_parts_t parts = find_undecided_parts(opt, control, needs, env);
-  ast_free_unattached(parts.types);
 
   if(parts.value == NULL)
     return false;
