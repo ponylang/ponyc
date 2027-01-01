@@ -1371,16 +1371,30 @@ static void settle_nested(infer_record_t* rec, pass_opt_t* opt)
   rec->pinned.arg = first->arg;
 }
 
-// A check that has no answer (see is_subtype_noting_guard), and the answer that
-// the current resolution uses for it.
+typedef enum question_kind_t
+{
+  // Whether `type` is a subtype of `other`.
+  QUESTION_SUBTYPE,
+
+  // Whether `type` meets `other`, the constraint of `typeparam`.
+  QUESTION_CONSTRAINT,
+
+  // Whether `type` and `other` agree (see typeargs_agree). The order of the two
+  // doesn't matter.
+  QUESTION_AGREE
+} question_kind_t;
+
+// A check that has no answer (see is_subtype_noting_guard and typeargs_agree),
+// and the answer that the current resolution uses for it.
 typedef struct question_t
 {
-  // NULL if the check is whether `type` is a subtype of `super`. Otherwise it's
-  // whether `type` meets `super`, the constraint of this type parameter.
+  question_kind_t kind;
+
+  // For QUESTION_CONSTRAINT, the type parameter. NULL for the other kinds.
   ast_t* typeparam;
 
   ast_t* type;
-  ast_t* super;
+  ast_t* other;
   bool answer;
 
   // The question before this one.
@@ -1446,42 +1460,52 @@ static void remove_idle_eph(ast_t* type)
   }
 }
 
-// The question in `questions` for this check, or NULL. For the check of a
-// constraint, the type and the constraint have to match. `typeparam` can be a
-// copy. An argument is checked as an ephemeral value and as its alias. That's
-// one question if the types only differ in a `^` that has no effect.
-static question_t* find_question(question_t* questions, ast_t* typeparam,
-  ast_t* type, ast_t* super)
+// Whether the types of `q` are `type` and `other`, in that order.
+static bool question_names(question_t* q, ast_t* type, ast_t* other)
+{
+  return type_assume_same(q->type, type, true) &&
+    type_assume_same(q->other, other, true);
+}
+
+// The question in `questions` for this check, or NULL. The check of a
+// constraint is the same question for every type parameter that has that
+// constraint. Whether two types agree is the same question in either order. An
+// argument is checked as an ephemeral value and as its alias. That's one
+// question if the types only differ in a `^` that has no effect.
+static question_t* find_question(question_t* questions, question_kind_t kind,
+  ast_t* type, ast_t* other)
 {
   if(questions == NULL)
     return NULL;
 
   type = ast_dup(type);
-  super = ast_dup(super);
+  other = ast_dup(other);
   remove_idle_eph(type);
-  remove_idle_eph(super);
+  remove_idle_eph(other);
   question_t* q = questions;
 
-  while((q != NULL) && (((q->typeparam != NULL) != (typeparam != NULL)) ||
-    !type_assume_same(q->type, type, true) ||
-    !type_assume_same(q->super, super, true)))
+  while((q != NULL) && ((q->kind != kind) ||
+    !(question_names(q, type, other) ||
+    ((kind == QUESTION_AGREE) && question_names(q, other, type)))))
     q = q->next;
 
   ast_free_unattached(type);
-  ast_free_unattached(super);
+  ast_free_unattached(other);
   return q;
 }
 
 // Adds a question to `questions`, with the answer "no".
-static void add_question(question_t** questions, ast_t* typeparam, ast_t* type,
-  ast_t* super)
+static void add_question(question_t** questions, question_kind_t kind,
+  ast_t* typeparam, ast_t* type, ast_t* other)
 {
+  pony_assert((kind == QUESTION_CONSTRAINT) == (typeparam != NULL));
   question_t* q = POOL_ALLOC(question_t);
+  q->kind = kind;
   q->typeparam = typeparam;
   q->type = ast_dup(type);
-  q->super = ast_dup(super);
+  q->other = ast_dup(other);
   remove_idle_eph(q->type);
-  remove_idle_eph(q->super);
+  remove_idle_eph(q->other);
   q->answer = false;
   q->next = *questions;
   *questions = q;
@@ -1492,7 +1516,7 @@ static void free_newest_question(question_t** questions)
   question_t* q = *questions;
   *questions = q->next;
   ast_free_unattached(q->type);
-  ast_free_unattached(q->super);
+  ast_free_unattached(q->other);
   POOL_FREE(question_t, q);
 }
 
@@ -1517,24 +1541,35 @@ static bool next_answers(question_t** questions)
   return true;
 }
 
-// Adds to `frame` why `question` has no answer. `error_at` is where to report
-// that, except for the check of a constraint.
+// Adds to `frame` which check `question` is, at `error_at`, or at the
+// constraint for the check of a constraint. For a subtype or a constraint, also
+// adds why it has no answer.
 static void explain_question(question_t* question, ast_t* error_at,
   errorframe_t* frame, pass_opt_t* opt)
 {
   const char* type = ast_print_type(question->type, opt->strtab);
 
-  if(question->typeparam != NULL)
+  switch(question->kind)
   {
-    ast_error_frame(frame, ast_childidx(question->typeparam, 1),
-      "ponyc can't tell whether %s is inside the constraint of '%s'", type,
-      ast_name(ast_child(question->typeparam)));
-    is_subtype_constraint(question->type, question->super, frame, opt);
-  } else {
-    ast_error_frame(frame, error_at,
-      "ponyc can't tell whether %s is a subtype of %s", type,
-      ast_print_type(question->super, opt->strtab));
-    is_subtype(question->type, question->super, frame, opt);
+    case QUESTION_SUBTYPE:
+      ast_error_frame(frame, error_at,
+        "ponyc can't tell whether %s is a subtype of %s", type,
+        ast_print_type(question->other, opt->strtab));
+      is_subtype(question->type, question->other, frame, opt);
+      break;
+
+    case QUESTION_CONSTRAINT:
+      ast_error_frame(frame, ast_childidx(question->typeparam, 1),
+        "ponyc can't tell whether %s is inside the constraint of '%s'", type,
+        ast_name(ast_child(question->typeparam)));
+      is_subtype_constraint(question->type, question->other, frame, opt);
+      break;
+
+    case QUESTION_AGREE:
+      ast_error_frame(frame, error_at,
+        "ponyc can't tell whether %s and %s are the same type", type,
+        ast_print_type(question->other, opt->strtab));
+      break;
   }
 }
 
@@ -1570,7 +1605,8 @@ static ast_t* undecided_member(ast_t* sub, ast_t* super, pass_opt_t* opt)
 static bool is_subtype_answered(ast_t* sub, ast_t* super,
   question_t** questions, pass_opt_t* opt)
 {
-  question_t* question = find_question(*questions, NULL, sub, super);
+  question_t* question = find_question(*questions, QUESTION_SUBTYPE, sub,
+    super);
 
   if(question != NULL)
     return question->answer;
@@ -1589,7 +1625,7 @@ static bool is_subtype_answered(ast_t* sub, ast_t* super,
       return is_subtype_answered(sub, member, questions, opt);
   }
 
-  add_question(questions, NULL, sub, super);
+  add_question(questions, QUESTION_SUBTYPE, NULL, sub, super);
   return ok;
 }
 
@@ -2544,8 +2580,8 @@ static bool meets_constraint_answered(ast_t* typeparam, ast_t* typearg,
 {
   ast_t* constraint = reify(ast_childidx(typeparam, 1), typeparams, typeargs,
     opt, true);
-  question_t* question = find_question(*questions, typeparam, typearg,
-    constraint);
+  question_t* question = find_question(*questions, QUESTION_CONSTRAINT,
+    typearg, constraint);
   bool ok;
 
   if(question != NULL)
@@ -2557,7 +2593,8 @@ static bool meets_constraint_answered(ast_t* typeparam, ast_t* typearg,
       typeargs, &stopped, opt);
 
     if(stopped)
-      add_question(questions, typeparam, typearg, constraint);
+      add_question(questions, QUESTION_CONSTRAINT, typeparam, typearg,
+        constraint);
   }
 
   ast_free_unattached(constraint);
@@ -2781,9 +2818,20 @@ typedef struct
   // expression fits by itself, or a literal takes the type of another branch.
   bool loose;
 
-  // The checks without an answer. `records` and the resolution have to use the
-  // same list.
+  // The checks without an answer that the result can depend on. `records` and
+  // the resolution have to use the same list.
   question_t** questions;
+
+  // The pairs of types that typeargs_agree has no answer for. It can be slow to
+  // find that out, so every resolution of the call uses this list. Nothing uses
+  // the `answer` of these.
+  question_t* undecided_pairs;
+
+  // The pairs that agree_answered has opened an alias for, and that agree with
+  // the current answers. An alias can name a second one twice, the second one a
+  // third one twice, and so on. So there can be too many types to compare each
+  // of them again. Nothing uses the `answer` of these either.
+  question_t* agreed_pairs;
 } infer_call_t;
 
 // Appends to `trial`, which holds type arguments for the first of
@@ -3921,49 +3969,398 @@ static bool typeargs_are_valid(infer_call_t* call, ast_t* typeargs,
   return valid;
 }
 
-// Whether the call treats two type arguments for the same type parameter as the
-// same. Two equivalent types can differ: in an `iftype Q <: U8`, a literal can
-// be a U8, but not a (U8 | Q). If ponyc can't tell whether two equivalent types
-// do, this is true.
-static bool typeargs_agree(ast_t* typearg, ast_t* other, pass_opt_t* opt)
+// Whether the call treats two types as the same type argument, or as the same
+// part of one. GUARD_REL_INDETERMINATE if ponyc can't tell. Two equivalent
+// types can differ: in an `iftype Q <: U8`, a literal can be a U8, but not a
+// (U8 | Q).
+static guard_rel_t typeargs_agree(infer_call_t* call, ast_t* typearg,
+  ast_t* other, pass_opt_t* opt)
+{
+  if(type_same_tree(typearg, other))
+    return GUARD_REL_YES;
+
+  if(find_question(call->undecided_pairs, QUESTION_AGREE, typearg, other) !=
+    NULL)
+    return GUARD_REL_INDETERMINATE;
+
+  bool stopped = false;
+  bool equivalent = is_eqtype_exact_noting_guard(typearg, other, &stopped, opt);
+
+  if(!equivalent && !stopped)
+    return GUARD_REL_NO;
+
+  // What a recursive alias names can be too much to compare. But if two uses of
+  // it have the same type arguments, they are the same type.
+  if(equivalent && guard_equivalent_types_merge_as_written(typearg, other, opt))
+    return GUARD_REL_YES;
+
+  // Even if ponyc can't tell whether the two are equivalent, their structure
+  // can show that they differ. It can't show that they are the same type,
+  // because this comparison assumes that they are equivalent.
+  guard_rel_t agree = guard_equivalent_types_agree_3val(typearg, other, opt);
+
+  if(!equivalent && (agree != GUARD_REL_NO))
+    agree = GUARD_REL_INDETERMINATE;
+
+  // Two types that agree count as the same if ponyc can't tell whether they
+  // have the same viewpoint origins (ponylang/ponyc#9633).
+  if((agree == GUARD_REL_YES) &&
+    (viewpoint_same_declared_unsat_origins(typearg, other, opt) ==
+      GUARD_REL_NO))
+    return GUARD_REL_NO;
+
+  if(agree == GUARD_REL_INDETERMINATE)
+  {
+    add_question(&call->undecided_pairs, QUESTION_AGREE, NULL, typearg,
+      other);
+  }
+
+  return agree;
+}
+
+// The node whose children are the types that `type` consists of. It can have no
+// children, as for a U8. For a viewpoint, only the first two are types. NULL
+// for the other kinds of types, such as a type parameter.
+static ast_t* type_parts(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL: return ast_childidx(type, 2);
+    case TK_TYPEALIASREF: return ast_childidx(type, 1);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW: return type;
+
+    default: return NULL;
+  }
+}
+
+static bool is_lambda_type(ast_t* type)
+{
+  return (ast_id(type) == TK_NOMINAL) &&
+    is_lambda_type_def((ast_t*)ast_data(type));
+}
+
+static bool same_tree(ast_t* a, ast_t* b, void* env)
+{
+  (void)env;
+  return type_same_tree(a, b);
+}
+
+// Whether two types are the same, except for the types that they consist of.
+static bool same_except_parts(ast_t* a, ast_t* b)
+{
+  if((ast_id(a) != ast_id(b)) || (ast_data(a) != ast_data(b)))
+    return false;
+
+  ast_t* parts_a = type_parts(a);
+  ast_t* parts_b = type_parts(b);
+
+  if((parts_a == NULL) || (parts_b == NULL) ||
+    (ast_childcount(parts_a) != ast_childcount(parts_b)))
+    return false;
+
+  // Two viewpoints with different origins aren't compared part by part.
+  if(parts_a == a)
+    return (ast_id(a) != TK_ARROW) ||
+      (type_same_tree(ast_child(a), ast_child(b)) &&
+      viewpoint_arrow_same_marks(a, b, same_tree, NULL));
+
+  // As in guard.c, how a class got its capability doesn't matter. Opening an
+  // alias or applying a viewpoint records that.
+  if(ast_id(a) == TK_NOMINAL)
+    return (type_cap(a) == type_cap(b)) && (type_eph(a) == type_eph(b));
+
+  // The capability and the ephemeral modifier of an alias.
+  ast_t* rest_a = ast_sibling(parts_a);
+  ast_t* rest_b = ast_sibling(parts_b);
+
+  return type_same_tree(rest_a, rest_b) &&
+    type_same_tree(ast_sibling(rest_a), ast_sibling(rest_b));
+}
+
+// Flags that would give two spellings of one type different questions. But a
+// type with AST_FLAG_NOT_CONSTRUCTABLE is also another constraint than the one
+// without it. guard_same_constructable compares that.
+static const uint32_t place_flags = AST_FLAG_NOT_CONSTRUCTABLE |
+  AST_FLAG_WRITTEN_AS_UNION | AST_FLAG_DEFAULT_TYPEARG;
+
+// `type`, or a copy if it has one of the `place_flags`.
+static ast_t* without_place_flags(ast_t* type)
+{
+  if(ast_checkflag(type, place_flags) == 0)
+    return type;
+
+  type = ast_dup(type);
+  ast_clearflag(type, place_flags);
+  return type;
+}
+
+static bool agree_answered(infer_call_t* call, ast_t* typearg, ast_t* other,
+  bool add, pass_opt_t* opt);
+
+// Whether `type` is an alias that isn't recursive.
+static bool is_plain_alias(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEALIASREF) &&
+    !typealias_is_recursive((ast_t*)ast_data(type));
+}
+
+// The type that `type` names, if it's an alias that isn't recursive. NULL if
+// that can't be written as a type. Any other type is the result itself.
+static ast_t* open_plain_alias(ast_t* type)
+{
+  return is_plain_alias(type) ? typealias_unfold_keep_recursive(type) : type;
+}
+
+static void free_opened(ast_t* opened, ast_t* type)
+{
+  if(opened != type)
+    ast_free_unattached(opened);
+}
+
+// Whether `a` and `b` are aliases with the same capability and the same `^` or
+// `!`, and have at least one of these.
+static bool same_alias_cap(ast_t* a, ast_t* b)
+{
+  if((ast_id(a) != TK_TYPEALIASREF) || (ast_id(b) != TK_TYPEALIASREF))
+    return false;
+
+  AST_GET_CHILDREN(a, a_id, a_typeargs, a_cap, a_eph);
+  AST_GET_CHILDREN(b, b_id, b_typeargs, b_cap, b_eph);
+
+  return type_same_tree(a_cap, b_cap) && type_same_tree(a_eph, b_eph) &&
+    ((ast_id(a_cap) != TK_NONE) || (ast_id(a_eph) != TK_NONE));
+}
+
+// Whether `a` and `b`, for which same_alias_cap is true, agree because they do
+// without the capability, `^` or `!`, according to `call->questions`.
+static bool agree_without_cap(infer_call_t* call, ast_t* a, ast_t* b, bool add,
+  pass_opt_t* opt)
+{
+  ast_t* plain_a = ast_dup(a);
+  ast_t* plain_b = ast_dup(b);
+
+  for(size_t i = 2; i < 4; i++)
+  {
+    ast_setid(ast_childidx(plain_a, i), TK_NONE);
+    ast_setid(ast_childidx(plain_b, i), TK_NONE);
+  }
+
+  bool agree = agree_answered(call, plain_a, plain_b, add, opt);
+  ast_free_unattached(plain_a);
+  ast_free_unattached(plain_b);
+  return agree;
+}
+
+// The first of `member` and the members after it that isn't a member of the
+// union or intersection `other` too. NULL if there is none.
+static ast_t* own_member(ast_t* member, ast_t* other)
+{
+  for(; member != NULL; member = ast_sibling(member))
+  {
+    ast_t* plain = without_place_flags(member);
+    bool shared = false;
+
+    for(ast_t* m = ast_child(other); !shared && (m != NULL);
+      m = ast_sibling(m))
+    {
+      ast_t* plain_m = without_place_flags(m);
+      shared = type_same_tree(plain, plain_m);
+      ast_free_unattached(plain_m);
+    }
+
+    ast_free_unattached(plain);
+
+    if(!shared)
+      return member;
+  }
+
+  return NULL;
+}
+
+// Whether `a` and `b`, for which same_except_parts is true, agree because the
+// types that they consist of do, according to `call->questions`. If this is
+// false, the two can still agree, unless they are tuples or nominal types other
+// than interfaces.
+static bool parts_agree(infer_call_t* call, ast_t* a, ast_t* b, bool add,
+  pass_opt_t* opt)
+{
+  // The left sides are the same. A viewpoint's other children aren't types.
+  if(ast_id(a) == TK_ARROW)
+    return agree_answered(call, ast_childidx(a, 1), ast_childidx(b, 1), add,
+      opt);
+
+  ast_t* part_a = ast_child(type_parts(a));
+  ast_t* part_b = ast_child(type_parts(b));
+  bool any_order = (ast_id(a) == TK_UNIONTYPE) || (ast_id(a) == TK_ISECTTYPE);
+
+  // A call treats a (V | V) and a V as the same type argument. But only the V
+  // makes a type parameter constructable if it's the constraint.
+  if(((ast_id(a) == TK_TYPEALIASREF) || is_lambda_type(a)) &&
+    !guard_same_constructable(a, b))
+    return false;
+
+  while(true)
+  {
+    // The members that both have don't need to be in the same place.
+    if(any_order)
+    {
+      part_a = own_member(part_a, b);
+      part_b = own_member(part_b, a);
+    }
+
+    if((part_a == NULL) || (part_b == NULL))
+      return part_a == part_b;
+
+    ast_t* plain_a = without_place_flags(part_a);
+    ast_t* plain_b = without_place_flags(part_b);
+    bool agree = agree_answered(call, plain_a, plain_b, add, opt);
+    ast_free_unattached(plain_a);
+    ast_free_unattached(plain_b);
+
+    if(!agree)
+      return false;
+
+    part_a = ast_sibling(part_a);
+    part_b = ast_sibling(part_b);
+  }
+}
+
+// Whether two type arguments agree, according to `call->questions` where
+// typeargs_agree has no answer. If this needs a question that isn't there, it
+// takes "no" as the answer, and adds the question if `add`.
+//
+// The questions about the types that the two consist of come first. Otherwise,
+// two questions could get answers that can't both be right: if A and B are the
+// same type, (A, U8) and (B, U8) are too.
+static bool agree_answered(infer_call_t* call, ast_t* typearg, ast_t* other,
+  bool add, pass_opt_t* opt)
 {
   if(type_same_tree(typearg, other))
     return true;
 
-  // TODO(#9557): If ponyc can't tell, record that in the caller's
-  // call->questions instead of returning true.
-  return is_eqtype_exact(typearg, other, NULL, opt) &&
-    (guard_equivalent_types_merge_3val(typearg, other, opt) != GUARD_REL_NO);
+  bool same_shape = same_except_parts(typearg, other);
+
+  // Tuples, and nominal types other than interfaces, are the same only if all
+  // their parts are. An alias or an interface, such as a lambda type, doesn't
+  // have to use a type argument. A union or an intersection can have the same
+  // members in another order. So those can agree even if their parts don't.
+  if(same_shape && ((ast_id(typearg) == TK_TUPLETYPE) ||
+    ((ast_id(typearg) == TK_NOMINAL) &&
+    (ast_id((ast_t*)ast_data(typearg)) != TK_INTERFACE))))
+    return parts_agree(call, typearg, other, add, opt);
+
+  guard_rel_t agree = typeargs_agree(call, typearg, other, opt);
+
+  if(agree != GUARD_REL_INDETERMINATE)
+    return agree == GUARD_REL_YES;
+
+  if(is_plain_alias(typearg) || is_plain_alias(other))
+  {
+    if(find_question(call->agreed_pairs, QUESTION_AGREE, typearg, other) !=
+      NULL)
+      return true;
+
+    ast_t* opened_a = open_plain_alias(typearg);
+    ast_t* opened_b = open_plain_alias(other);
+
+    if((opened_a != NULL) && (opened_b != NULL))
+    {
+      bool same = agree_answered(call, opened_a, opened_b, add, opt);
+
+      if(same)
+      {
+        add_question(&call->agreed_pairs, QUESTION_AGREE, NULL, typearg,
+          other);
+      }
+
+      free_opened(opened_a, typearg);
+      free_opened(opened_b, other);
+      return same;
+    }
+
+    free_opened(opened_a, typearg);
+    free_opened(opened_b, other);
+  }
+
+  // Without its capability, an alias has the same parts.
+  if(same_alias_cap(typearg, other) ?
+    agree_without_cap(call, typearg, other, add, opt) :
+    (same_shape && parts_agree(call, typearg, other, add, opt)))
+    return true;
+
+  question_t* question = find_question(*call->questions, QUESTION_AGREE,
+    typearg, other);
+
+  if(question != NULL)
+    return question->answer;
+
+  if(add)
+    add_question(call->questions, QUESTION_AGREE, NULL, typearg, other);
+
+  return false;
 }
 
-// Whether the call accepts the type arguments `typeargs`. Skips what is the
-// same with the type arguments `others`: an argument, or a constructor's own
-// type parameter, that depends only on type arguments that agree. Needs
-// `call->loose`: the call accepts an argument that only fits by the loose rule,
-// and a strict check would give FIT_NO for it.
+// Whether two lists of type arguments for a call agree, for each of its type
+// parameters. typeargs_agree can take a long time, so the result for a type
+// parameter is only added when something needs it.
+typedef struct typeargs_agreement_t
+{
+  // The results of typeargs_agree for the first `count` type parameters.
+  guard_rel_t* rels;
+  size_t count;
+
+  // Whether one of them is GUARD_REL_INDETERMINATE.
+  bool undecided;
+} typeargs_agreement_t;
+
+// Whether the arguments fit the type arguments `typeargs`, which the caller has
+// checked with typeargs_are_valid. `agree` has the results of comparing them
+// with `others`. This function adds the missing results that it needs. It only
+// checks the type parameters with the result `rel`, and what depends on them:
+// arguments, and a constructor's own type parameters. `fit` is the result so
+// far. A FIT_UNKNOWN only changes to FIT_NO.
+//
+// With GUARD_REL_INDETERMINATE, a type parameter only changes `fit` if
+// agree_answered gives false for it. That can add questions.
+//
+// Needs `call->loose`: the call accepts an argument that only fits by the loose
+// rule, and a strict check would give FIT_NO for it.
 static fit_t typeargs_fit_call(infer_call_t* call, ast_t* typeargs,
-  ast_t* others, ast_t* error_at, pass_opt_t* opt)
+  ast_t* others, typeargs_agreement_t* agree, guard_rel_t rel, fit_t fit,
+  ast_t* error_at, pass_opt_t* opt)
 {
   pony_assert(call->loose);
+  pony_assert(rel != GUARD_REL_YES);
 
-  if(!typeargs_are_valid(call, typeargs, error_at, opt))
-    return FIT_NO;
-
-  fit_t fit = FIT_YES;
   ast_t* trial = ast_dup(typeargs);
   append_inferred(call, trial);
   ast_t* typeparam = ast_child(call->typeparams);
   ast_t* typearg = ast_child(typeargs);
   ast_t* other = ast_child(others);
 
-  while((typeparam != NULL) && (fit != FIT_NO))
+  for(size_t i = 0; (typeparam != NULL) && (fit != FIT_NO); i++)
   {
-    if(!typeargs_agree(typearg, other, opt))
+    if(i == agree->count)
+    {
+      agree->rels[i] = typeargs_agree(call, typearg, other, opt);
+      agree->count++;
+
+      if(agree->rels[i] == GUARD_REL_INDETERMINATE)
+        agree->undecided = true;
+    }
+
+    if(agree->rels[i] == rel)
     {
       fit_t typearg_fit = typearg_fits_call(call, typeparam, trial, error_at,
         opt);
 
-      if(typearg_fit != FIT_YES)
+      if((typearg_fit != FIT_YES) && (typearg_fit != fit) &&
+        ((rel == GUARD_REL_NO) ||
+        !agree_answered(call, typearg, other, true, opt)))
         fit = typearg_fit;
     }
 
@@ -3974,6 +4371,39 @@ static fit_t typeargs_fit_call(infer_call_t* call, ast_t* typeargs,
 
   ast_free_unattached(trial);
   return fit;
+}
+
+// Whether the type arguments `loose`, which are valid, replace `strict`, the
+// ones without the loose rule for defaults. `agree` has no results yet.
+static bool loose_replaces_strict(infer_call_t* call, ast_t* loose,
+  ast_t* strict, typeargs_agreement_t* agree, ast_t* error_at, pass_opt_t* opt)
+{
+  // The type arguments that are known to differ come first, in both lists. If
+  // they settle the result, it doesn't matter whether the others agree. Each
+  // question about that can double the combinations of answers to try.
+  fit_t loose_fit = typeargs_fit_call(call, loose, strict, agree, GUARD_REL_NO,
+    FIT_YES, error_at, opt);
+
+  if((loose_fit == FIT_NO) || ((loose_fit == FIT_YES) && !agree->undecided))
+    return loose_fit == FIT_YES;
+
+  bool strict_fits = typeargs_are_valid(call, strict, error_at, opt) &&
+    (typeargs_fit_call(call, strict, loose, agree, GUARD_REL_NO, FIT_YES,
+    error_at, opt) != FIT_NO);
+
+  // If the call doesn't accept `strict`, only a FIT_NO rules out `loose`. From
+  // FIT_UNKNOWN, typeargs_fit_call adds a question only for a FIT_NO.
+  if(!strict_fits)
+    loose_fit = FIT_UNKNOWN;
+
+  loose_fit = typeargs_fit_call(call, loose, strict, agree,
+    GUARD_REL_INDETERMINATE, loose_fit, error_at, opt);
+
+  if(loose_fit != FIT_UNKNOWN)
+    return loose_fit == FIT_YES;
+
+  return !strict_fits || (typeargs_fit_call(call, strict, loose, agree,
+    GUARD_REL_INDETERMINATE, FIT_UNKNOWN, error_at, opt) == FIT_NO);
 }
 
 static void record_used_defaults(infer_call_t* call, bool* used_defaults,
@@ -4002,10 +4432,26 @@ static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
   if(loose == NULL)
     return typeargs;
 
-  fit_t fit = typeargs_fit_call(call, loose, typeargs, error_at, opt);
+  if(!typeargs_are_valid(call, loose, error_at, opt))
+  {
+    ast_free_unattached(loose);
+    return typeargs;
+  }
 
-  if((fit == FIT_YES) || ((fit == FIT_UNKNOWN) &&
-    (typeargs_fit_call(call, typeargs, loose, error_at, opt) == FIT_NO)))
+  guard_rel_t rels[16];
+  typeargs_agreement_t agree = {rels, 0, false};
+
+  if(tp_count > 16)
+    agree.rels = (guard_rel_t*)ponyint_pool_alloc_size(
+      tp_count * sizeof(guard_rel_t));
+
+  bool use_loose = loose_replaces_strict(call, loose, typeargs, &agree,
+    error_at, opt);
+
+  if(tp_count > 16)
+    ponyint_pool_free_size(tp_count * sizeof(guard_rel_t), agree.rels);
+
+  if(use_loose)
   {
     record_used_defaults(call, used_defaults, tp_count);
     ast_free_unattached(typeargs);
@@ -4234,26 +4680,30 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
 }
 
 // Collects the evidence and resolves the type arguments, with the current
-// answers. If a check has no answer and isn't in `call->questions`, this adds
-// it.
+// answers. If the result can depend on a check that has no answer and isn't in
+// `call->questions`, this adds it.
 static ast_t* resolve_with_answers(pass_opt_t* opt, infer_call_t* call,
   bool has_untyped, ast_t* error_at, const infer_names_t* names)
 {
+  free_questions(&call->agreed_pairs);
   free_records(call->records, call->count);
   call->records = record_args(opt, call->typeparams, call->other_typeparams,
     call->params, call->positional, call->count, &has_untyped, call->questions);
   return resolve_call(opt, call, has_untyped, error_at, names);
 }
 
-// The index of the first type argument that doesn't agree in the two lists. If
-// there is none, returns the number of type arguments.
-static size_t first_difference(ast_t* typeargs, ast_t* others, pass_opt_t* opt)
+// The index of the first type argument that differs in two results, or the
+// number of type arguments if none does. If ponyc can't tell whether two of
+// them differ, the answer of agree_answered counts. This adds no question.
+static size_t first_difference(infer_call_t* call, ast_t* typeargs,
+  ast_t* others, pass_opt_t* opt)
 {
   size_t i = 0;
   ast_t* other = ast_child(others);
 
   for(ast_t* typearg = ast_child(typeargs); (typearg != NULL) &&
-    typeargs_agree(typearg, other, opt); typearg = ast_sibling(typearg))
+    agree_answered(call, typearg, other, false, opt);
+    typearg = ast_sibling(typearg))
   {
     other = ast_sibling(other);
     i++;
@@ -4278,7 +4728,7 @@ static void report_undecided(pass_opt_t* opt, infer_call_t* call,
 
   ast_t* arg = NULL;
   size_t i = ((yes != NULL) && (no != NULL)) ?
-    first_difference(yes, no, opt) : call->count;
+    first_difference(call, yes, no, opt) : call->count;
 
   if(i < ast_childcount(call->typeparams))
   {
@@ -4320,8 +4770,9 @@ static bool typeparams_may_accept(infer_call_t* call, ast_t* typeargs,
   return ok;
 }
 
-// Whether two results of resolve_with_answers are the same for the call. Type
-// arguments that aren't valid whatever the missing answers are count as none.
+// Whether two results of resolve_with_answers are the same for the call (see
+// first_difference). Type arguments that aren't valid whatever the missing
+// answers are count as none.
 static bool same_result(infer_call_t* call, ast_t* typeargs, ast_t* others,
   ast_t* error_at, pass_opt_t* opt)
 {
@@ -4335,7 +4786,8 @@ static bool same_result(infer_call_t* call, ast_t* typeargs, ast_t* others,
   }
 
   return (valid[0] == valid[1]) && (!valid[0] ||
-    (first_difference(typeargs, others, opt) == ast_childcount(typeargs)));
+    (first_difference(call, typeargs, others, opt) ==
+    ast_childcount(typeargs)));
 }
 
 // The most combinations of answers to try for one call.
@@ -4561,6 +5013,8 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* typeargs = resolve_decided(opt, &call, has_untyped, error_at, names,
     undecided);
   free_questions(&questions);
+  free_questions(&call.undecided_pairs);
+  free_questions(&call.agreed_pairs);
   free_records(call.records, count);
   ast_free_unattached(all_typeparams);
   if(dep_cache != NULL)

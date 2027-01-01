@@ -24384,7 +24384,7 @@ If the argument has a type that you can't write, such as an object literal, use 
 
 `ponyc` also can't tell if an argument fits when it can't compare a method that has an `iftype` specialization with the method of an interface.
 
-You also get an error if the type argument depends on whether a type is allowed by the type parameter's constraint, or on which one of two arguments has the more general type, and `ponyc` can't tell. If there are too many checks like that in one call, it's an error even if they don't change the type arguments.
+You also get an error if the type argument depends on whether a type is allowed by the type parameter's constraint, on which one of two arguments has the more general type, or on whether two types are the same, and `ponyc` can't tell. If there are too many checks like that in one call, it's an error even if they don't change the type arguments.
 
 A call on an intersection type has one more change. If `ponyc` couldn't tell whether the type arguments are valid for the method of one member, it ignored that member and called the method of the other one. This call used the `f` of `B`:
 

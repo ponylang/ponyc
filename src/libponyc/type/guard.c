@@ -14025,15 +14025,16 @@ static bool guard_flows_to_constraint(ast_t* type, ast_t* tp, astlist_t** seen)
   return false;
 }
 
-// Whether the generic lambda types in a recursive alias have the same
-// constructable type parameters in `a` and `b`, two references to it. A type
-// argument can be the constraint of one. In an `iftype A <: C` with an
-// A: Any val, the type argument C makes it constructable, and A doesn't.
-static bool guard_same_constructable(ast_t* a, ast_t* b)
+bool guard_same_constructable(ast_t* a, ast_t* b)
 {
+  bool is_alias = ast_id(a) == TK_TYPEALIASREF;
+  pony_assert(is_alias || is_lambda_type_def((ast_t*)ast_data(a)));
+
+  // The body of an alias, or the method of a lambda type.
   ast_t* def = (ast_t*)ast_data(a);
-  ast_t* arg_a = ast_child(ast_childidx(a, 1));
-  ast_t* arg_b = ast_child(ast_childidx(b, 1));
+  ast_t* body = ast_childidx(def, is_alias ? 3 : 4);
+  ast_t* arg_a = ast_child(ast_childidx(a, is_alias ? 1 : 2));
+  ast_t* arg_b = ast_child(ast_childidx(b, is_alias ? 1 : 2));
   ast_t* param = ast_child(ast_childidx(def, 1));
 
   while((arg_a != NULL) && (arg_b != NULL) && (param != NULL))
@@ -14043,7 +14044,7 @@ static bool guard_same_constructable(ast_t* a, ast_t* b)
     {
       ast_t* root = typeparam_root(param);
       astlist_t* seen = astlist_push(NULL, root);
-      bool flows = guard_flows_to_constraint(ast_childidx(def, 3), root, &seen);
+      bool flows = guard_flows_to_constraint(body, root, &seen);
       astlist_free(seen);
 
       if(flows)
@@ -15206,16 +15207,18 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
           type_cap(a), type_eph(a)))
         return GUARD_REL_NO;
 
-      if(def_a == def_b)
+      // Not every type argument of a lambda type has to be in its signature, so
+      // different ones don't settle the result. In a mode that counts what a
+      // call can infer, ones that agree don't either, unless they are
+      // identical: they can still make another type parameter constructable.
+      // Comparing them anyway can use up the work for the signatures.
+      if((def_a == def_b) && (!is_lambda_type_def(def_a) ||
+        !guard_counts_lambda_calls(with->mode) || type_same_tree(a, b)))
       {
         guard_rel_t args = guard_children_agree(ast_childidx(a, 2),
           ast_childidx(b, 2), with, opt);
 
-        // Not every type argument of a lambda type has to be in its signature.
-        // Type arguments that agree can still make another type parameter of the
-        // lambda type constructable.
-        if(!is_lambda_type_def(def_a) || ((args == GUARD_REL_YES) &&
-          (!guard_counts_lambda_calls(with->mode) || type_same_tree(a, b))))
+        if(!is_lambda_type_def(def_a) || (args == GUARD_REL_YES))
           return args;
       }
 
@@ -15306,16 +15309,14 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  return guard_equivalent_types_merge_3val(a, b, opt) == GUARD_REL_YES;
+  return (guard_equivalent_types_agree_3val(a, b, opt) == GUARD_REL_YES) &&
+    (viewpoint_same_declared_unsat_origins(a, b, opt) == GUARD_REL_YES);
 }
 
-guard_rel_t guard_equivalent_types_merge_3val(ast_t* a, ast_t* b,
+guard_rel_t guard_equivalent_types_agree_3val(ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
-  guard_rel_t rel = guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
-
-  return (rel == GUARD_REL_YES) ?
-    viewpoint_same_declared_unsat_origins(a, b, opt) : rel;
+  return guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
 }
 
 bool guard_equivalent_types_merge_as_written(ast_t* a, ast_t* b,

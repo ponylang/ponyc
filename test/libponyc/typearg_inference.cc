@@ -12457,39 +12457,66 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_EquivalentTypeArgsDontAgree)
 // array literal doesn't matter, and X keeps its default.
 TEST_F(TypeArgInferenceTest, DefaultKept_TypeArgsAgree)
 {
-  const struct { const char* p; const char* r; } rows[] =
+  const struct { const char* p; const char* r; const char* q; } rows[] =
   {
     // The order of the members of a union doesn't matter.
-    {"(String | U8)", "(U8 | String)"},
-    {"R[U8, (String | U8)]", "R[U8, (U8 | String)]"},
+    {"(String | U8)", "(U8 | String)", "Any val"},
+    {"R[U8, (String | U8)]", "R[U8, (U8 | String)]", "Any val"},
 
     // R doesn't use its Z.
-    {"R[U8, String]", "R[U8, U16]"},
-    {"Array[R[U8, String]]", "Array[R[U8, U16]]"},
+    {"R[U8, String]", "R[U8, U16]", "Any val"},
+    {"Array[R[U8, String]]", "Array[R[U8, U16]]", "Any val"},
 
-    // ponyc can't tell if these have the same viewpoint origins.
-    {"View[U8, String]", "View[U8, U16]"},
+    // ponyc can't tell if these have the same viewpoint origins. A call treats
+    // them as the same.
+    {"View[U8, String]", "View[U8, U16]", "Any val"},
+    {"(View[U8, String], (U8 | U8))", "(View[U8, U16], U8)", "Any val"},
+    {"(View[U8, String], box->Q)", "(View[U8, U16], Q box)", "C ref"},
 
-    // Each constraint names the Y of the lambda type around it, so ponyc can't
-    // tell if these are the same.
-    {"Grow[U8, String]", "Grow[U8, U16]"},
+    // ponyc can't compare what S stands for, but the type arguments are the
+    // same. In the last of these, only the order of the members differs.
+    {"S[U8, U16]", "S[U8, Num]", "Any val"},
+    {"S[U8, (String | U8)]", "S[U8, (U8 | String)]", "Any val"},
+    {"S[U8, S[U8, S[U8, S[U8, S[U8, S[U8, U16]]]]]]",
+      "S[U8, S[U8, S[U8, S[U8, S[U8, S[U8, Num]]]]]]", "Any val"},
+    {"(S[U8, String] | S[U8, U16])", "(S[U8, U16] | S[U8, String])",
+      "Any val"},
+
+    // These are written in two places, or with two names.
+    {"{(S[U8, U16])} val", "{(S[U8, Num])} val", "Any val"},
+    {"Of[Num]", "S16", "Any val"},
+    {"(S[U8, (U8, U16)] | S[U8, (String, U16)])",
+      "(S[U8, (String, Num)] | S[U8, (U8, Num)])", "Any val"},
+
+    // ponyc can't compare the type arguments that have an S in them, but Drops
+    // and R don't use them.
+    {"Drops[S[U8, String]]", "Drops[S[U8, U16]]", "Any val"},
+    {"R[U8, S[U8, String]]", "R[U8, S[U8, U16]]", "Any val"},
 
     // Q is a val, so every viewpoint of it is too.
-    {"Q", "val->Q"},
-    {"Array[Q]", "Array[box->Q]"}
+    {"Q", "val->Q", "Any val"},
+    {"Array[Q]", "Array[box->Q]", "Any val"},
+
+    // Q is a ref, so a box->Q is a box.
+    {"box->Q", "Q box", "C ref"},
+    {"Array[box->Q]", "Array[Q box]", "C ref"}
   };
 
   for(const auto& row : rows)
   {
     std::string src = std::string(loose_x_types) +
-      "type Grow[X, Z] is (None | {[Y: Array[X]](Y): Array[Grow[Y, Z]]})\n"
       "type View[X, Z] is (None | {[Y](Y, box->X): Array[View[Y, Z]]})\n"
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type Num is U16\n"
+      "type S16 is S[U8, U16]\n"
+      "type Of[X] is S[U8, X]\n"
+      "type Drops[X] is (None | Array[Drops[X]])\n"
       "primitive Op[P: Any #any]\n"
       "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
       "    z: " Z_TYPE ", w: Array[Y]): (X | None)\n"
       "  =>\n"
       "    None\n"
-      "class User[Q: Any val]\n"
+      "class User[Q: " + row.q + "]\n"
       "  fun g(r: " + row.r + ") =>\n"
       "    let x: (C val | None) = Op[" + row.p + "].f(C, r, O, [r])\n"
       "    None\n";
@@ -12534,6 +12561,856 @@ TEST_F(TypeArgInferenceTest, DefaultKept_OnlyIfGenericLambdaInsideItselfAgrees)
     DO(check_default_row(src, row.error));
   }
 }
+
+// A call treats a (V | V) and a V as the same type argument. But a (V | V)
+// isn't a constraint that makes W constructable, and a V is. So the two
+// types for Y differ. The array literal depends on Y, so X is a C tag instead
+// of its default, C val.
+TEST_F(TypeArgInferenceTest, DefaultDropped_SameAliasMakesOneConstructable)
+{
+  std::string src = std::string(loose_x_types) +
+    "class val V\n"
+    "  new val create() => None\n"
+    "type Makes[X: Any val] is (None | {[W: X](W): Array[Makes[X]]})\n"
+    "primitive Op[P: Any #any]\n"
+    "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+    "    z: " Z_TYPE ", w: Array[Y]): Array[X]\n"
+    "  =>\n"
+    "    Array[X]\n"
+    "primitive User\n"
+    "  fun g(r: Makes[V]) =>\n"
+    "    let x: Array[C tag] = Op[Makes[(V | V)]].f(C, r, O, [r])\n"
+    "    None\n";
+  DO(check_default_row(src, NULL));
+}
+
+// As in DefaultDropped_SameAliasMakesOneConstructable, but ponyc can't compare
+// what the alias stands for. Around is a lambda type. Makes, which it uses, is
+// recursive.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_SameAliasMakesOneConstructable)
+{
+  for(const char* alias : {"Makes", "Around"})
+  {
+    std::string name = alias;
+    std::string src = std::string(loose_x_types) +
+      "class val V\n"
+      "  new val create() => None\n"
+      "type Makes[X: Any val, Z: Any val] is\n"
+      "  (None | {[W: X, Y: Z](W, Y): Array[Makes[X, Y]]})\n"
+      "type Around[X: Any val, Z: Any val] is\n"
+      "  {[Y: Z](Y): Array[Makes[X, Y]]}\n"
+      "primitive Op[P: Any #any]\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+      "    z: " Z_TYPE ", w: Array[Y]) =>\n"
+      "    None\n"
+      "primitive User\n"
+      "  fun g(r: " + name + "[V, U8]) =>\n"
+      "    Op[" + name + "[(V | V), U8]].f(C, r, O, [r])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "could not infer the type arguments of 'f' from this call's arguments",
+      "ponyc can't tell whether to use C val or C tag for 'X'"));
+  }
+}
+
+// I doesn't use its T, so the two types for Y are subtypes of each other. But
+// if Q is a val, one has an I[D val] and the other an I[D box]. So the two
+// types for Y differ. The array literal depends on Y, so X is a C tag instead
+// of its default, C val.
+TEST_F(TypeArgInferenceTest, DefaultDropped_SameAliasOfDifferentViewpoints)
+{
+  const char* aliases[] =
+  {
+    "type V[X: B #any] is I[X->D ref]\n",
+    "type V[X: B #any] is (None | I[X->D ref] | Array[V[X]])\n"
+  };
+
+  for(const char* alias : aliases)
+  {
+    std::string src = std::string(loose_x_types) +
+      "class B\n"
+      "class D\n"
+      "interface I[T: Any #any]\n"
+      "  fun box m(): None\n" + alias +
+      "primitive Op[P: Any #any]\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+      "    z: " Z_TYPE ", w: Array[Y]): Array[X]\n"
+      "  =>\n"
+      "    Array[X]\n"
+      "class User[Q: B #read]\n"
+      "  fun g(r: V[B box]) =>\n"
+      "    let x: Array[C tag] = Op[V[Q->B box]].f(C, r, O, [r])\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// ponyc can't tell whether an Empty is a Pairs[U8]. But a Pairs[U8] and a union
+// that also has an Empty are different types. The array literal depends on Y,
+// so X is a C tag instead of its default, C val.
+TEST_F(TypeArgInferenceTest, DefaultDropped_MemberThatMayBeASubtype)
+{
+  std::string src = std::string(loose_x_types) +
+    "interface val Pairs[T: Any val]\n"
+    "  fun pairs(): Pairs[(T, T)]\n"
+    "primitive Empty\n"
+    "  fun pairs(): Empty => Empty\n"
+    "primitive Op[P: Any #any]\n"
+    "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+    "    z: " Z_TYPE ", w: Array[Y]): Array[X]\n"
+    "  =>\n"
+    "    Array[X]\n"
+    "primitive User\n"
+    "  fun g(r: Pairs[U8]) =>\n"
+    "    let x: Array[C tag] = Op[(Empty | Pairs[U8])].f(C, r, O, [r])\n"
+    "    None\n";
+  DO(check_default_row(src, NULL));
+}
+
+// ponyc can't tell whether an S[U8, String] and an S[U8, U16] agree, but each
+// is a subtype of the other.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_TypeArgsMayAgree)
+{
+  const char* error =
+    "could not infer the type arguments of 'f' from this call's arguments";
+  const char* info = "ponyc can't tell whether S[U8 val, String val] and "
+    "S[U8 val, U16 val] are the same type";
+
+  const struct { const char* params; const char* args; const char* x;
+    const char* info; } rows[] =
+  {
+    // Every argument that depends on Y fits both.
+    {"", "", "C val", NULL},
+
+    // The array literal has no type yet. If the two types for Y differ, ponyc
+    // can't check it, so the result depends on the missing answer.
+    {", w: Array[(Y, U8)]", ", [(r, 1)]", NULL, info},
+
+    // The type of `w` also depends on X. A C val and a C tag differ, so it
+    // doesn't matter whether the types for Y do. A C val is also a C tag, but
+    // the C tag in the array only fits if X isn't a C val.
+    {", w: Array[(X, Y)]", ", [(recover tag C end, r)]", "C tag", NULL},
+
+    // The call doesn't accept a C tag for X. So X is a C val, even if ponyc
+    // can't check the array literal.
+    {", v: (G[X] | None), w: Array[Y]", ", G[C val], [r]", "C val", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) +
+      "class val G[T: Any #any]\n"
+      "  new val create() => None\n"
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "primitive Op[P: Any #any]\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+      "    z: " Z_TYPE + row.params + "): (X | None)\n"
+      "  =>\n"
+      "    None\n"
+      "primitive User\n"
+      "  fun g(r: S[U8, U16]) =>\n"
+      "    let x: (" + ((row.x != NULL) ? row.x : "C tag") + " | None) =\n"
+      "      Op[S[U8, String]].f(C, r, O" + row.args + ")\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+
+    if(row.info == NULL)
+    {
+      DO(check_default_row(src, NULL));
+    } else {
+      TearDown();
+      SetUp();
+      DO(test_expected_error_with_frame(src.c_str(), "expr", error, row.info));
+    }
+  }
+}
+
+// If the two types for Y differ, Y doesn't keep its default. If they agree, it
+// does. But then both results have the same type for Y, and for each V that
+// depends on Y.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_OnlyTheTypeThatMayAgree)
+{
+  const char* rows[][3] =
+  {
+    {"", "Array[Y]", "[r]"},
+    {"", "Array[(Y, U8)]", "[(r, 1)]"},
+    {", V: Any #any = Y", "Array[Y]", "[r]"},
+    {", V: Any #any = Array[Y]", "Array[Y]", "[r]"},
+    {", V: Any #any = Array[Array[Y] val]", "Array[Y]", "[r]"},
+    {", V: Any #any = (Y, U8)", "Array[Y]", "[r]"},
+    {", V: Any #any = (Array[Y] | None)", "Array[Y]", "[r]"},
+    {", V: Any #any = {(Y): Y} val", "Array[Y]", "[r]"},
+    {", V: Any #any = Two[Y, Array[Y]]", "Array[Y]", "[r]"},
+    {", V: Any #any = Nest[Y]", "Array[Y]", "[r]"},
+    {", V: Any #any = S[U8, Y]", "Array[Y]", "[r]"},
+    {", V: Any #any = Array[Y], W: Any #any = (V, Y)", "Array[Y]", "[r]"},
+    {", V: Any #any = (I[Y] & J[Y])", "Array[Y]", "[r]"},
+    {", V: Any #any = Array[box->Y]", "Array[Y]", "[r]"},
+    {", V: Any #any = Array[Q->Array[Y]]", "Array[Y]", "[r]"},
+    {", V: Any #any = Array[Y]", "Array[V]", "[]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type Nest[X] is (None | Array[(X, Nest[X])])\n"
+      "interface I[T: Any #any]\n"
+      "  fun box m(t: T): None\n"
+      "interface J[T: Any #any]\n"
+      "  fun box n(t: T): None\n"
+      "class D\n"
+      "class Two[X: Any #any, Z: Any #any]\n"
+      "class User[A: (U8 | U16), Q: D #read]\n"
+      "  fun f[Y: Any #any = S[U8, String]") + row[0] +
+      "](y: Y, z: (A | Y), w: " + row[1] + "): None =>\n"
+      "    None\n"
+      "  fun g(r: S[U8, U16], a: A) =>\n"
+      "    f(r, iftype A <: U8 then U8(1) else r end, " + row[2] + ")\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// If the two types for Y differ, the two for V can still agree.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_TypeArgThatMayNotDependOnAnother)
+{
+  const char* defaults[] =
+  {
+    "S[U8, Y]",
+    "{(Y): Y} val",
+    "(Array[Y] | None)",
+    "(I[Y] & J[Y])",
+    "(S[U8, String], S[U8, Y])",
+    "Two[S[U8, String], S[U8, Y]]"
+  };
+
+  for(const auto& def : defaults)
+  {
+    std::string src = std::string(
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "interface I[T: Any #any]\n"
+      "  fun box m(t: T): None\n"
+      "interface J[T: Any #any]\n"
+      "  fun box n(t: T): None\n"
+      "class Two[X: Any #any, Z: Any #any]\n"
+      "class User[A: (U8 | U16)]\n"
+      "  fun f[Y: Any #any = S[U8, String], V: Any #any = ") + def +
+      "](y: Y,\n"
+      "    z: (A | Y), w: Array[V]): None\n"
+      "  =>\n"
+      "    None\n"
+      "  fun g(r: S[U8, U16], a: A) =>\n"
+      "    f(r, iftype A <: U8 then U8(1) else r end, [])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2(src.c_str(),
+      "could not infer the type arguments of 'f' from this call's arguments",
+      "an empty array literal must specify the element type");
+  }
+}
+
+// As in UndecidedCheck_OnlyTheTypeThatMayAgree. The types for V have the same
+// parts as the ones for Y, but they are written in another way.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_SamePartsWrittenDifferently)
+{
+  // The default and the type argument for V.
+  const char* rows[][2] =
+  {
+    {"(S[U8, String], U8)", "Pair"},
+    {"Old", "S[U8, U16]"},
+    {"Old", "New"},
+    {"(Old, U8)", "(S[U8, U16], U8)"},
+    {"Array[(S[U8, String], U8)]", "WithU8[S[U8, U16]]"},
+    {"WithU8[S[U8, String], U8]", "WithU8[S[U8, U16]]"},
+    {"Nest[S[U8, String]]", "Nest[S[U8, U16]]"},
+    {"Array[S[U8, String] iso]", "Array[S[U8, U16] iso]"},
+    {"Array[ArrOf[S[U8, String]] val]", "Array[Array[S[U8, U16]] val]"},
+    {"Array[P->I[S[U8, String]] val]", "Array[I[S[U8, U16]] val]"},
+    {"(Array[S[U8, String]] | None)", "(None | Array[S[U8, U16]])"},
+    {"(I[S[U8, String]] & K)", "(K & I[S[U8, U16]])"},
+
+    // Nothing uses the second type argument as a constraint.
+    {"Nest2[S[U8, String], (V1 | V1)]", "Nest2[S[U8, U16], V1]"},
+    {"Lambda[S[U8, String], (V1 | V1)]", "Lambda[S[U8, U16], V1]"},
+    {"Generic[S[U8, String], (V1 | V1)]", "Generic[S[U8, U16], V1]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "type S[X: Any val, Z] is (None | {ref[Y: X](Y): Array[S[Y, Z]]} ref)\n"
+      "type Pair is (S[U8, U16], U8)\n"
+      "type Old is S[U8, String]\n"
+      "type New is S[U8, U16]\n"
+      "type WithU8[X, Z = U8] is Array[(X, Z)]\n"
+      "type ArrOf[X] is Array[X]\n"
+      "type Nest[X] is (None | Array[(X, Nest[X])])\n"
+      "type Nest2[X, W: Any val] is (None | Array[(X, W, Nest2[X, W])])\n"
+      "type Lambda[X, W: Any val] is {(X, W): None} ref\n"
+      "type Generic[X, W: Any val] is {[T](X, W, T): None} ref\n"
+      "class val V1\n"
+      "  new val create() => None\n"
+      "interface I[T: Any #any]\n"
+      "  fun box m(t: T): None\n"
+      "interface K\n"
+      "  fun box k(): None\n"
+      "class D\n"
+      "class User[A: (U8 | U16), P: D #read]\n"
+      "  fun f[Y: Any #any = S[U8, String], V: Any #any = ") + row[0] + "](\n"
+      "    y: Y, z: (A | Y), w: Array[Y], v: Array[V], zv: (A | V)): None\n"
+      "  =>\n"
+      "    None\n"
+      "  fun g(r: S[U8, U16], a: A, v: Array[" + row[1] + "], e: " + row[1] +
+      ") =>\n"
+      "    f(r, iftype A <: U8 then U8(1) else r end, [r], v,\n"
+      "      iftype A <: U8 then U8(1) else consume e end)\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// ponyc can't compare the S types in the two types for Y. The rest of the two
+// is the same type, and it doesn't matter how the program writes it.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_OtherPartWrittenDifferently)
+{
+  const char* rows[][2] =
+  {
+    {"(U8, S[U8, String])", "D[S[U8, U16]]"},
+    {"(U8, S[U8, String])", "D[S[U8, U16], U8]"},
+    {"(((String, W) | (String, H)), S[U8, String])",
+      "Array[((String, (W | H)), S[U8, U16])]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) +
+      "interface val W\n"
+      "  fun area(width: U8, height: U8): U8\n"
+      "interface val H\n"
+      "  fun area(height: U8, width: U8): U8\n"
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type D[X: Any #any, Z: Any #any = U8] is Array[(Z, X)]\n"
+      "primitive Op\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = " + row[0] + "](x: X,\n"
+      "    y: Array[Y], z: " Z_TYPE ", w: Array[Y]) =>\n"
+      "    None\n"
+      "primitive User\n"
+      "  fun g(r: " + row[1] + ") =>\n"
+      "    Op.f(C, r, O, [])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2(src.c_str(),
+      "could not infer the type arguments of 'f' from this call's arguments",
+      "an empty array literal must specify the element type");
+  }
+}
+
+// Whether the two types for Y agree doesn't change the result, and neither does
+// whether the two for W do. But ponyc needs one more check without an answer
+// for each. Then there can be more combinations than it tries.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_TypeArgsMayAgree_Limit)
+{
+  const struct { int count; bool has_w; bool fits; } rows[] =
+  {
+    {5, false, true},
+    {6, false, false},
+    {4, true, true},
+    {5, true, false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type OldY is S[U8, String]\n"
+      "type NewY is S[U8, U16]\n"
+      "type OldW is S[U8, Bool]\n"
+      "type NewW is S[U8, U32]\n";
+    std::string typeparams = "A: Any val, B: Any val = E, Y: Any #any = OldY";
+    std::string params = "a: A, b: B, y: Y, z: (Q | Y), v: Array[Y]";
+    std::string args = "e, e, r, iftype Q <: U8 then U8(1) else r end, [r]";
+
+    if(row.has_w)
+    {
+      typeparams += ", W: Any #any = OldW";
+      params += ", w: W, zw: (Q | W), vw: Array[W]";
+      args += ", s, iftype Q <: U8 then U8(1) else s end, [s]";
+    }
+
+    for(int i = 0; i < row.count; i++)
+    {
+      std::string n = std::to_string(i);
+      src += "primitive T" + n + "\n";
+      typeparams += ", Q" + n + ": E = Nested[(T" + n + ", B)]";
+      params += ", q" + n + ": Q" + n;
+      args += ", e";
+    }
+
+    src += "class User[Q: (U8 | U16)]\n  fun f[" + typeparams + "](" + params +
+      "): None => None\n  fun g(r: NewY, s: NewW, e: E) =>\n    f(" + args +
+      ")\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.fits ? NULL :
+      "could not infer the type arguments of 'f' from this call's arguments"));
+  }
+}
+
+// ponyc can't compare the two types for A, or the two for B. In some rows, the
+// types for A contain the ones for B.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_SeveralTypesThatMayAgree)
+{
+  const struct { const char* params; const char* arg_a; const char* arg_b;
+    const char* w_type; const char* w; } rows[] =
+  {
+    {"A: Any #any = S[U8, String], B: Any #any = S[U8, Bool], "
+      "V: Any #any = (A, B)", "S[U8, U16]", "S[U8, U32]", "Array[V]", "[]"},
+    {"A: Any #any = S[U8, String], B: Any #any = S[U8, String], "
+      "V: Any #any = Array[(B, A)]", "S[U8, U16]", "S[U8, U32]",
+      "Array[(A, B)]", "[(ra, rb)]"},
+    {"A: Any #any = (S[U8, String], S[U16, String]), "
+      "B: Any #any = S[U8, String], V: Any #any = Array[A]",
+      "(S[U8, U16], S[U16, U16])", "S[U8, U16]", "Array[V]", "[]"},
+    {"B: Any #any = S[U8, String], "
+      "A: Any #any = (S[U8, String], S[U16, String]), "
+      "V: Any #any = Array[A]",
+      "(S[U8, U16], S[U16, U16])", "S[U8, U16]", "Array[V]", "[]"},
+    {"A: Any #any = S[U8, S[U8, String]], B: Any #any = S[U8, String]",
+      "S[U8, S[U8, S[U8, String]]]", "S[U8, S[U8, S[U8, String]]]",
+      "Array[(A, B)]", "[(ra, rb)]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "class User[Q: (U8 | U16)]\n"
+      "  fun f[") + row.params + "](a: A, b: B, za: (Q | A), zb: (Q | B),\n"
+      "    w: " + row.w_type + "): None\n"
+      "  =>\n"
+      "    None\n"
+      "  fun g(ra: " + row.arg_a + ", rb: " + row.arg_b + ", q: Q) =>\n"
+      "    f(where a = ra, b = rb,\n"
+      "      za = iftype Q <: U8 then U8(1) else ra end,\n"
+      "      zb = iftype Q <: U8 then U8(1) else rb end, w = " + row.w + ")\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// The two types for Y differ, because W and H do. In the first two rows, V has
+// the same two types in it, but not in the same place, or in a place that F
+// doesn't use. So V's two types don't have to differ, and ponyc can't tell
+// whether they do.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_SamePartInAnotherPlace)
+{
+  const char* rows[][2] =
+  {
+    {"((S[U8, String], W), (S[U8, U16], H))",
+      "((S[U8, U16], W), (S[U8, U16], H))"},
+    {"F[(S[U8, String], W), (S[U8, String], W)]",
+      "F[(S[U8, U16], H), (S[U8, U16], W)]"},
+
+    // Only the second one has a member that the other doesn't have. So their
+    // members don't show that they agree.
+    {"(S[U8, String] | S[U8, String] | U8)",
+      "(S[U8, String] | U8 | S[U8, U16])"},
+    {"(I[S[U8, String]] & I[S[U8, String]] & K)",
+      "(I[S[U8, String]] & K & I[S[U8, U16]])"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) +
+      "interface val W\n"
+      "  fun area(width: U8, height: U8): U8\n"
+      "interface val H\n"
+      "  fun area(height: U8, width: U8): U8\n"
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "type F[X, Z] is Array[Z]\n"
+      "interface I[T: Any #any]\n"
+      "  fun box m(t: T): None\n"
+      "interface K\n"
+      "  fun box k(): None\n"
+      "primitive Op[P: Any #any, Q: Any #any]\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = P, V: Any #any = Q](x: X,\n"
+      "    y: Y, v: V, z: (E1[X] iso | E2[X] tag | Y | V), w: Array[V]) =>\n"
+      "    None\n"
+      "primitive User\n"
+      "  fun g(y: (S[U8, U16], H), v: " + row[1] + ") =>\n"
+      "    Op[(S[U8, String], W), " + row[0] + "].f(C, y, v, O, [v])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "could not infer the type arguments of 'f' from this call's arguments",
+      "ponyc can't tell whether to use C val or C tag for 'X'"));
+  }
+}
+
+// I doesn't use its T, so ponyc treats an I[Q] and an I[Q box] as the same
+// type. It can't compare the two S types next to them, so it can't tell whether
+// the two types for Y are the same.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_InterfaceWithUnusedTypeArg)
+{
+  const char* rows[][2] =
+  {
+    {"(I[Q], S[U8, String])", "(I[Q box], S[U8, U16])"},
+    {"I2[Q, S[U8, String]]", "I2[Q box, S[U8, U16]]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) +
+      "class D\n"
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "interface I[T: Any #any]\n"
+      "  fun box m(): None\n"
+      "interface I2[T: Any #any, U: Any #any]\n"
+      "  fun box m(u: U): None\n"
+      "primitive Op[P: Any #any]\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+      "    z: " Z_TYPE ", w: Array[Y]) =>\n"
+      "    None\n"
+      "class User[Q: D #read]\n"
+      "  fun g(r: " + row[1] + ") =>\n"
+      "    Op[" + row[0] + "].f(C, r, O, [r])\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "could not infer the type arguments of 'f' from this call's arguments",
+      "ponyc can't tell whether to use C val or C tag for 'X'"));
+  }
+}
+
+// ponyc doesn't match the M of one lambda type with the N of the other. So the
+// two viewpoints have different origins, and X isn't its default, C val. When
+// https://github.com/ponylang/ponyc/issues/9633 is fixed, X can be a C val.
+TEST_F(TypeArgInferenceTest, DefaultDropped_ViewpointsOfOtherOrigins)
+{
+  std::string src = std::string(loose_x_types) +
+    "class Key\n"
+    "class Boxed\n"
+    "class Foo\n"
+    "primitive Op[P: Any #any]\n"
+    "  fun f[X: Any #share = C val, Y: Any #any = P](x: X, y: Y,\n"
+    "    z: " Z_TYPE ", w: Array[Y]): Array[X]\n"
+    "  =>\n"
+    "    Array[X]\n"
+    "class User\n"
+    "  fun g(r: {[N: (Key val & Boxed val)](N->Foo ref): None} val) =>\n"
+    "    let x: Array[C tag] =\n"
+    "      Op[{[M: (Key val & Boxed val)](M->Foo ref): None} val]\n"
+    "        .f(C, r, O, [r])\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// ponyc can't compare the two types for Y. But the two for W differ, so the two
+// for V do too, and X isn't its default, C val.
+TEST_F(TypeArgInferenceTest, DefaultDropped_OtherPartUndecided)
+{
+  std::string src = std::string(loose_x_types) +
+    "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+    "interface I[T: Any #any]\n"
+    "  fun box m(): None\n"
+    "primitive Op\n"
+    "  fun f[X: Any #share = C val, Y: Any #any = S[U8, String],\n"
+    "    W: Any #any = I[X], V: Any #any = (Y, W)](x: X, y: Y,\n"
+    "    z: " Z_TYPE ", v: Array[V]): Array[X]\n"
+    "  =>\n"
+    "    Array[X]\n"
+    "primitive User\n"
+    "  fun g(r: S[U8, U16]) =>\n"
+    "    let x: Array[C tag] = Op.f(C, r, O, [])\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// ponyc can't even tell whether the two types for Y are subtypes of each other.
+// Y has only its default, which depends on X.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_TypeArgsMayNotBeEquivalent)
+{
+  std::string src = std::string(loose_x_types) +
+    "type Grow[X, Z] is (None | {(X): Array[Grow[Array[X], Z]]})\n"
+    "primitive Op\n"
+    "  fun f[X: Any #share = C val, Y: Any #any = Grow[U8, X]](x: X,\n"
+    "    z: " Z_TYPE ", w: Array[Y]) => None\n"
+    "primitive User\n"
+    "  fun g() => Op.f(C, O, [None])\n";
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "could not infer the type arguments of 'f' from this call's arguments",
+    "ponyc can't tell whether Grow[U8 val, C val] and Grow[U8 val, C tag] are "
+    "the same type"));
+}
+
+// ponyc needs an answer to two checks of the same types: whether one is a
+// subtype of the other, and whether they are the same. A yes to the first isn't
+// one to the second.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_SubtypeMayNotBeTheSame)
+{
+  const char* src =
+    "type Grow[X, Z] is (None | {(X): Array[Grow[Array[X], Z]]})\n"
+    "primitive Op\n"
+    "  fun f[Y: Any #any = Grow[U8, String]](y: Y): None => None\n"
+    "  fun g(r: Grow[U8, U16]) => f(r)\n";
+  TEST_ERRORS_1(src,
+    "could not infer the type arguments of 'f' from this call's arguments");
+}
+
+// The two viewpoints have the same origin. The union names two type parameters,
+// in another order in each viewpoint.
+TEST_F(TypeArgInferenceTest, DefaultKept_ViewpointOfUndecidedAlias)
+{
+  const char* src =
+    "type Num is U16\n"
+    "type Grow[X, Z] is (None | {ref(X): Array[Grow[Array[X], Z]]} ref)\n"
+    "class Origin\n"
+    "class K[X: Any #any*]\n"
+    "class User[T: Origin iso, B: Any #any, D: Any #any]\n"
+    "  fun f[Y: Any #any* = T^->(Array[Grow[U8, Num]], (B | D))](y: K[Y]) =>\n"
+    "    None\n"
+    "  fun g(r: K[T^->(Array[Grow[U8, U16]], (D | B))]) => f(r)\n";
+  DO(check_default_row(src, NULL));
+}
+
+// Only one of the two types for Y is an alias at each level. The work must not
+// double with each level.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_NestedAliasesTakeLittleWork)
+{
+  std::string src =
+    "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+    "type A0 is ((S[U8, String], S[U8, String]),\n"
+    "  (S[U8, String], S[U8, String]))\n"
+    "type B0 is (S[U8, U16], S[U8, U16])\n";
+
+  for(int i = 1; i <= 16; i++)
+  {
+    for(std::string name : {"A", "B"})
+    {
+      std::string below = name + std::to_string(i - 1);
+      std::string pair = "(" + below + ", " + below + ")";
+      src += "type " + name + std::to_string(i) + " is (" + pair + ", " +
+        pair + ")\n";
+    }
+  }
+
+  src +=
+    "class User[A: (U8 | U16)]\n"
+    "  fun f[Y: Any #any = A16](y: Array[Y], z: (A | Array[Y]),\n"
+    "    w: Array[Y]): None\n"
+    "  =>\n"
+    "    None\n"
+    "  fun g(r: Array[(B16, B16)]) =>\n"
+    "    f(r, iftype A <: U8 then U8(1) else r end, [])\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// ponyc can't tell whether the two types for Y agree. But if X were a C tag, W
+// wouldn't meet its constraint. So X keeps its default, C val.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_OtherResultBreaksConstraint)
+{
+  std::string src = std::string(loose_x_types) +
+    "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+    "primitive Op[P: Any #any]\n"
+    "  fun f[X: Any #share = C val, W: Array[X] = Array[C val],\n"
+    "    Y: Any #any = P](x: X, y: Y, z: " Z_TYPE ", w: Array[Y]): Array[X]\n"
+    "  =>\n"
+    "    Array[X]\n"
+    "primitive User\n"
+    "  fun g(r: S[U8, U16]) =>\n"
+    "    let x: Array[C val] = Op[S[U8, String]].f(C, r, O, [r])\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// ponyc can't compare two Grow types with different type arguments. The two for
+// Y have the same ones, but the program writes them in another way.
+TEST_F(TypeArgInferenceTest, DefaultKept_SameTypeArgsOfUndecidedAlias)
+{
+  const struct { const char* def; const char* params; const char* args; }
+    rows[] =
+  {
+    {"Grow[U8, H[X]]", "x: X, z: " Z_TYPE ", w: Array[Y]", "C, O, []"},
+    {"Grow[U8, U16]", "x: X, y: Y, z: " Z_TYPE ", w: Array[Y]", "C, r, O, [r]"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) +
+      "type H[X] is U16\n"
+      "type Num is U16\n"
+      "type Grow[X, Z] is (None | {(X): Array[Grow[Array[X], Z]]})\n"
+      "primitive Op\n"
+      "  fun f[X: Any #share = C val, Y: Any #any = " + row.def + "](\n"
+      "    " + row.params + "): Array[X]\n"
+      "  =>\n"
+      "    Array[X]\n"
+      "primitive User\n"
+      "  fun g(r: Grow[U8, Num]) =>\n"
+      "    let x: Array[C val] = Op.f(" + row.args + ")\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// A constructor's own type parameter M has a default. If that depends on Y, it
+// matters whether the two types for Y are the same.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ConstructorTypeParamDependsOnIt)
+{
+  const struct { const char* def; const char* type; bool ok; } rows[] =
+  {
+    {"U8", "U8", true},
+    {"Array[Y]", "Array[S[U8, U16]]", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(loose_x_types) +
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "class K[X: Any #share = C val, Y: Any #any = S[U8, String]]\n"
+      "  new create[M: Any #any = " + row.def + "](x: X, y: Y,\n"
+      "    z: " Z_TYPE ", m: M)\n"
+      "  =>\n"
+      "    None\n"
+      "primitive User\n"
+      "  fun g(r: S[U8, U16], m: " + row.type + ") =>\n"
+      "    let x: K[C val, S[U8, U16]] = K(C, r, O, m)\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+
+    if(row.ok)
+    {
+      DO(check_default_row(src, NULL));
+    } else {
+      TearDown();
+      SetUp();
+      DO(test_expected_error_with_frame(src.c_str(), "expr",
+        "could not infer the type arguments of 'K' from this call's arguments",
+        "ponyc can't tell whether to use C val or C tag for 'X'"));
+    }
+  }
+}
+
+// As in UndecidedCheck_TypeArgsMayAgree, for a call with many type parameters.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ManyTypeParams)
+{
+  const struct { const char* w; const char* w_arg; const char* x; } rows[] =
+  {
+    {"Array[(X, Y)]", "[(recover tag C end, r)]", "C tag"},
+    {"None", "None", "C val"},
+    {"Array[Y]", "[r]", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string typeparams;
+
+    for(int i = 0; i < 17; i++)
+      typeparams += "F" + std::to_string(i) + ": Any val = U8, ";
+
+    std::string src = std::string(loose_x_types) +
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "primitive Op\n"
+      "  fun f[" + typeparams + "X: Any #share = C val,\n"
+      "    Y: Any #any = S[U8, String]](x: X, y: Y, z: " Z_TYPE ",\n"
+      "    w: " + row.w + "): Array[X]\n"
+      "  =>\n"
+      "    Array[X]\n"
+      "primitive User\n"
+      "  fun g(r: S[U8, U16]) =>\n"
+      "    let x: Array[" + ((row.x != NULL) ? row.x : "C tag") + "] =\n"
+      "      Op.f(C, r, O, " + row.w_arg + ")\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+
+    if(row.x != NULL)
+    {
+      DO(check_default_row(src, NULL));
+    } else {
+      TearDown();
+      SetUp();
+      DO(test_expected_error_with_frame(src.c_str(), "expr",
+        "could not infer the type arguments of 'f' from this call's arguments",
+        "ponyc can't tell whether S[U8 val, String val] and "
+        "S[U8 val, U16 val] are the same type"));
+    }
+  }
+}
+
+// ponyc can't tell whether the two types for Y agree. Only in the last row can
+// that change the result. The constraints rule out the defaults of the Qs, and
+// each of those needs a check without an answer. So there are as many
+// combinations of answers as ponyc tries, and one more check is too many.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_TypeArgsMayAgree_Combinations)
+{
+  const struct { const char* w; const char* w_arg; const char* v;
+    const char* v_arg; const char* x; } rows[] =
+  {
+    // Every argument that depends on Y fits both types.
+    {"None", "None", "None", "None", "C val"},
+
+    // ponyc can't check the array literal for X, and X is known to differ. So
+    // it doesn't matter that ponyc can't check the one for Y either.
+    {"Array[X]", "[recover tag C end]", "Array[Y]", "[r]", "C tag"},
+
+    // The C tag doesn't fit the default for X. That rules out the result with
+    // the default.
+    {"((X, U8) | None)", "(recover tag C end, 1)", "Array[Y]", "[r]", "C tag"},
+
+    // The call doesn't accept a C tag for X. That rules out the result without
+    // the default, and ponyc doesn't have to know that the other one fits.
+    {"(G[X] | None)", "G[C val]", "Array[Y]", "[r]", "C val"},
+
+    // X depends on whether the two types for Y are the same.
+    {"None", "None", "Array[Y]", "[r]", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) + loose_x_types +
+      "class val G[T: Any #any]\n"
+      "  new val create() => None\n"
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n";
+    std::string typeparams = "X: Any #share = C val, A: Any val, "
+      "B: Any val = E, Y: Any #any = S[U8, String]";
+    std::string params = std::string("x: X, a: A, b: B, w: ") + row.w +
+      ", y: Y, z: " Z_TYPE ", v: " + row.v;
+    std::string args = std::string("C, e, e, ") + row.w_arg + ", r, O, " +
+      row.v_arg;
+
+    for(int i = 0; i < 6; i++)
+    {
+      std::string n = std::to_string(i);
+      src += "primitive T" + n + "\n";
+      typeparams += ", Q" + n + ": E = Nested[(T" + n + ", B)]";
+      params += ", q" + n + ": Q" + n;
+      args += ", e";
+    }
+
+    src += "primitive P\n  fun f[" + typeparams + "](" + params +
+      "): (X | None) => None\n  fun g(r: S[U8, U16], e: E) =>\n"
+      "    let x: (" + ((row.x != NULL) ? row.x : "C val") +
+      " | None) = f(" + args + ")\n    None";
+    SCOPED_TRACE(src);
+
+    if(row.x != NULL)
+    {
+      DO(check_default_row(src, NULL));
+    } else {
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(),
+        "could not infer the type arguments of 'f' from this call's "
+        "arguments");
+    }
+  }
+}
+
 #undef Z_TYPE
 
 // W and H are subtypes of each other, but they aren't the same type.
@@ -12568,32 +13445,61 @@ TEST_F(TypeArgInferenceTest, ArraysWithGenericLambdaInsideItself)
   }
 }
 
-// If an O is a Never[None], Y keeps its default, Q. If it isn't, Y is a U8.
+// If an O is a Never[None], Y keeps its default, P. If it isn't, Y is the type
+// of `y`.
 TEST_F(TypeArgInferenceTest, UndecidedCheck_EquivalentResultsDontAgree)
 {
-  const std::string types =
-    "interface tag Never[T: Any #any]\n"
-    "  fun tag go(y: U8): Never[Never[T]]\n"
-    "interface iso HasA\n"
-    "  fun box a(): None\n"
-    "class O\n"
-    "  new iso create() => None\n"
-    "  fun box a(): None => None\n"
-    "  fun tag go(y: U8): O tag => this\n"
-    "primitive Op[P: Any val]\n"
-    "  fun f[Y: Any val = P](y: Y, z: (HasA | Never[None] | Y)) => None\n"
-    "class User[Q: (U8 | String)]\n";
+  const struct { const char* user; const char* info; } rows[] =
+  {
+    // Q is a val, so a val->Q is the same type.
+    {"class User[Q: Any val]\n"
+      "  fun g(r: val->Q) => Op[Q].f(r, O)\n", NULL},
 
-  // Q is a val, so a val->Q is the same type.
-  std::string same = types + "  fun g(y: val->Q) => Op[Q].f(y, O)\n";
-  DO(check_default_row(same, NULL));
+    // Q is a ref, so a box->Q is a box.
+    {"class User[Q: Foo ref]\n"
+      "  fun g(r: Q box) => Op[box->Q].f(r, O)\n", NULL},
 
-  std::string src = types +
-    "  fun g() =>\n"
-    "    iftype Q <: U8 then Op[Q].f(U8(1), O) end\n";
-  TearDown();
-  SetUp();
-  DO(test_expected_error_with_frame(src.c_str(), "expr",
-    "could not infer the type arguments of 'f' from this call's arguments",
-    "ponyc can't tell whether to use Q val or U8 val for 'Y'"));
+    // In the iftype, Q and U8 are equivalent, but they aren't the same type.
+    {"class User[Q: (U8 | String)]\n"
+      "  fun g() =>\n"
+      "    iftype Q <: U8 then Op[Q].f(U8(1), O) end\n",
+      "ponyc can't tell whether to use Q val or U8 val for 'Y'"},
+
+    // Each constraint names the Y of the lambda type around it, so ponyc can't
+    // tell if these are the same.
+    {"class User\n"
+      "  fun g(r: S[U8, U16]) => Op[S[U8, String]].f(r, O)\n",
+      "ponyc can't tell whether to use S[U8 val, String val] or "
+      "S[U8 val, U16 val] for 'Y'"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "class Foo\n"
+      "type S[X: Any val, Z] is (None | {[Y: X](Y): Array[S[Y, Z]]})\n"
+      "interface tag Never[T: Any #any]\n"
+      "  fun tag go(y: U8): Never[Never[T]]\n"
+      "interface iso HasA\n"
+      "  fun box a(): None\n"
+      "class O\n"
+      "  new iso create() => None\n"
+      "  fun box a(): None => None\n"
+      "  fun tag go(y: U8): O tag => this\n"
+      "primitive Op[P: Any #any]\n"
+      "  fun f[Y: Any #any = P](y: Y, z: (HasA | Never[None] | Y)) =>\n"
+      "    None\n") + row.user;
+    SCOPED_TRACE(src);
+
+    if(row.info == NULL)
+    {
+      DO(check_default_row(src, NULL));
+    } else {
+      TearDown();
+      SetUp();
+      DO(test_expected_error_with_frame(src.c_str(), "expr",
+        "could not infer the type arguments of 'f' from this call's arguments",
+        row.info));
+    }
+  }
 }
