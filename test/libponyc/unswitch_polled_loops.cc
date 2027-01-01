@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
@@ -8,6 +9,7 @@
 
 #include <lto_attributes.h>
 #include <lto_metadata.h>
+#include <lto_options.h>
 
 #include "polled_loops.h"
 
@@ -26,6 +28,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Plugins/PassPlugin.h>
+#include <llvm/Support/CommandLine.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
 #include "llvm_config_end.h"
@@ -47,7 +50,7 @@ namespace
 static const char* const declarations = R"(
   declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
   declare i1 @ponyint_gc_finish(ptr)
-  declare ptr @begin_mark(ptr, ptr)
+  declare ptr @ponyint_gc_begin_mark(ptr, ptr)
   declare void @gc_finish_roots(ptr, ptr captures(none)) cold noinline
     )" FINISH_ROOTS R"(
   declare void @left() memory(inaccessiblemem: readwrite) )" NOALLOC R"(
@@ -69,8 +72,9 @@ static const char* const rootless =
 // scheduler context %ctx, compares two of the actor's fields, and branches to
 // the rest of the poll when the first is greater. The field offsets stand in
 // for the runtime's, which the pass doesn't read. The rest of the poll calls
-// @begin_mark and, when that returns a context, makes `ending`. The poll starts
-// in block `name`, after `phis`, and ends with a branch to `resume`.
+// @ponyint_gc_begin_mark and, when that returns a context, makes `ending`. The
+// poll starts in block `name`, after `phis`, and ends with a branch to
+// `resume`.
 static std::string inlined_poll(const std::string& name,
   const std::string& phis, const std::string& resume, const std::string& ending)
 {
@@ -87,7 +91,7 @@ static std::string inlined_poll(const std::string& name,
     br i1 %grown.)" + name + R"(, label %)" + name + R"(.mark, label %)" +
     resume + R"(
   )" + name + R"(.mark:
-    %marking = call ptr @begin_mark(ptr %ctx, ptr null)
+    %marking = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
     %idle = icmp eq ptr %marking, null
     br i1 %idle, label %)" + resume + R"(, label %)" + name + R"(.finish
   )" + name + R"(.finish:
@@ -863,7 +867,7 @@ static const char* const second_poll = R"(
     %grown.2 = icmp ugt i64 %u.2, %t.2
     br i1 %grown.2, label %second.mark, label %second.resume
   second.mark:
-    %marking.2 = call ptr @begin_mark(ptr %ctx, ptr null)
+    %marking.2 = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
     %idle.2 = icmp eq ptr %marking.2, null
     br i1 %idle.2, label %second.resume, label %second.finish
   second.finish:
@@ -1084,7 +1088,7 @@ TEST_F(UnswitchPolledLoopsTest, GivesACopyToALoopThatPollsInALoopThatPolls)
       %grown.o = icmp ugt i64 %u.o, %t.o
       br i1 %grown.o, label %outer.mark, label %outer.body
     outer.mark:
-      %marking.o = call ptr @begin_mark(ptr %ctx, ptr null)
+      %marking.o = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
       %idle.o = icmp eq ptr %marking.o, null
       br i1 %idle.o, label %outer.body, label %outer.finish
     outer.finish:
@@ -1104,7 +1108,7 @@ TEST_F(UnswitchPolledLoopsTest, GivesACopyToALoopThatPollsInALoopThatPolls)
       %grown.i = icmp ugt i64 %u.i, %t.i
       br i1 %grown.i, label %inner.mark, label %inner.body
     inner.mark:
-      %marking.i = call ptr @begin_mark(ptr %ctx, ptr null)
+      %marking.i = call ptr @ponyint_gc_begin_mark(ptr %ctx, ptr null)
       %idle.i = icmp eq ptr %marking.i, null
       br i1 %idle.i, label %inner.body, label %inner.finish
     inner.finish:
@@ -1624,6 +1628,72 @@ struct PassNames
     return false;
   }
 };
+
+// A function @f with `count` polled loops, one after another.
+static std::string loops_in_a_row(size_t count)
+{
+  std::string ir = std::string(declarations) + R"(
+  define i64 @f(ptr %ctx, ptr %a, i64 %n, ptr %root) {
+  entry:
+    br label %start0
+)";
+  for(size_t k = 0; k < count; k++)
+  {
+    const std::string id = std::to_string(k);
+    const std::string from = "start" + id;
+    const std::string sum = k == 0 ? "0" : "%h.next" + std::to_string(k - 1);
+    std::string poll = inlined_poll("header" + id, "%i" + id +
+      " = phi i64 [ 0, %" + from + " ], [ %i.next" + id + ", %body" + id +
+      " ]\n%h" + id +
+      " = phi i64 [ " + sum + ", %" + from + " ], [ %h.next" + id + ", %body" +
+      id + " ]\n", "body" + id, rooted);
+    for(const char* name : {"%marking", "%idle"})
+    {
+      for(size_t at = 0; (at = poll.find(name, at)) != std::string::npos; )
+      {
+        at += strlen(name);
+        poll.insert(at, id);
+      }
+    }
+    ir += from + ":\nbr label %header" + id + "\n" + poll + "body" + id +
+      ":\n%p" + id + " = getelementptr inbounds i8, ptr %a, i64 %i" + id +
+      "\n%byte" + id + " = load i8, ptr %p" + id + "\n%wide" + id +
+      " = zext i8 %byte" + id + " to i64\n%h31" + id + " = mul i64 %h" + id +
+      ", 31\n%h.next" + id + " = add i64 %h31" + id + ", %wide" + id +
+      "\n%i.next" + id + " = add i64 %i" + id + ", 1\n%done" + id +
+      " = icmp eq i64 %i.next" + id + ", %n\nbr i1 %done" + id +
+      ", label %start" + std::to_string(k + 1) + ", label %header" + id + "\n";
+  }
+  return ir + "start" + std::to_string(count) + ":\nret i64 %h.next" +
+    std::to_string(count - 1) + "\n}\n";
+}
+
+TEST_F(UnswitchPolledLoopsTest, LinkOptionGivesEachOfManyLoopsACopy)
+{
+  // Without the option, LLVM's cost multiplier for the other loops in the
+  // function leaves some loops without a copy.
+  auto [name, value] =
+    llvm::StringRef(PONY_LTO_UNSWITCH_OPTION).drop_front().split('=');
+  llvm::cl::Option* option = llvm::cl::getRegisteredOptions().lookup(name);
+  ASSERT_NE(nullptr, option);
+  const size_t count = 6;
+  for(bool with_option : {false, true})
+  {
+    SCOPED_TRACE(with_option);
+    if(with_option)
+      ASSERT_FALSE(option->addOccurrence(0, name, value));
+    unswitch(loops_in_a_row(count));
+    option->reset();
+    ASSERT_FALSE(HasFatalFailure());
+    size_t copies = 0;
+    for(const PolledLoop& loop : loops_of())
+      copies += !loop.polls();
+    if(with_option)
+      EXPECT_EQ(count, copies);
+    else
+      EXPECT_LT(copies, count);
+  }
+}
 
 TEST_F(UnswitchPolledLoopsTest, PluginAddsThePassOnlyToTheFullLTOPipeline)
 {

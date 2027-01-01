@@ -10,6 +10,7 @@ add_library(libponylto STATIC
     gc_calls.cc
     gc_maps.cc
     heap_to_stack.cc
+    idle_polls.cc
     inline_remaining_alloc.cc
     native_store_checks.cc
     noalloc_check.cc

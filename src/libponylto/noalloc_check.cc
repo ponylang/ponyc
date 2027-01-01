@@ -2105,8 +2105,8 @@ static bool keep_calls(Module& module, const CallsToKeep& to_keep,
 // The inliner itself works from callees to callers, so it copies a function that
 // already has its own callees inlined. LLVM's ThinLTO pipeline inlines each
 // function with the alwaysinline attribute before that, and the full-LTO
-// pipeline doesn't. The full-LTO pipeline runs HeapToStack only after it has
-// inlined everything, so there the copy still has the allocation, and
+// pipeline doesn't. The full-LTO pipeline runs HeapToStack only after LLVM's
+// inliner has finished, so there the copy still has the allocation, and
 // HeapToStack has to remove it from the caller too.
 static bool hold_functions(Module& module)
 {

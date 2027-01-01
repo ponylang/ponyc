@@ -4,6 +4,7 @@
 #include "gc_actor.h"
 #include "gc_calls.h"
 #include "heap_to_stack.h"
+#include "idle_polls.h"
 #include "inline_remaining_alloc.h"
 #include "native_store_checks.h"
 #include "noalloc_check.h"
@@ -117,9 +118,17 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
         {
           if(Level != OptimizationLevel::O0)
           {
-            if(!*full_lto)
+            // RemoveDeadGcFrames erases what is left of the records of the
+            // calls that the inliner or InlineIdleCopies inlined.
+            // RemoveIdlePolls comes after the last HeapToStack: before that, an
+            // object that moves to the stack is still an allocation.
+            if(*full_lto)
+              PM.addPass(pony::InlineIdleCopies(Level));
+            else
               PM.addPass(pony::InlineHeldCheckedTargets(
                 pony::InlineHeldCheckedTargets::Stage::First));
+            PM.addPass(createCGSCCToFunctionPassAdaptor(
+              pony::RemoveDeadGcFrames()));
             // In ThinLTO, LLVM still inlines after this point. The second stage
             // of InlineHeldCheckedTargets finds the targets there.
             if(*full_lto)
@@ -130,6 +139,8 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
               PM.addPass(pony::InlineHeldCheckedTargets(
                 pony::InlineHeldCheckedTargets::Stage::Second));
             PM.addPass(pony::CopyStackRoots());
+            PM.addPass(createCGSCCToFunctionPassAdaptor(
+              pony::RemoveIdlePolls()));
             PM.addPass(pony::ReleaseNoAllocFunctions());
           }
         });

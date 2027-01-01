@@ -169,7 +169,8 @@ static LLVMTargetMachineRef make_machine(pass_opt_t* opt)
 // and LLVM can infer that a function is read-only when it writes no memory and
 // calls only read-only functions. So a loop that polls and calls a function
 // that can allocate could get a copy without its poll (UnswitchPolledLoops) or
-// lose its poll (RemoveCoveredPolls), and then it never collects.
+// lose its poll (RemoveCoveredPolls, RemoveIdlePolls), and then it never
+// collects.
 void codegen_set_runtime_attrs(compile_t* c)
 {
   unsigned int ptr_size = target_is_ilp32(c->opt->triple) ? 4 : 8;
@@ -2562,6 +2563,7 @@ void codegen_pushloop(compile_t* c, LLVMBasicBlockRef continue_target,
   frame->break_target = break_target;
   frame->break_novalue_target = break_novalue_target;
   frame->continue_target = continue_target;
+  frame->is_loop = true;
   frame->error_target = frame->prev->error_target;
   frame->di_file = frame->prev->di_file;
   frame->di_scope = frame->prev->di_scope;

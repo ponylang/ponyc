@@ -219,8 +219,8 @@ static bool has_shared_objects(gc_t* gc)
 // Keep the name and PONY_NOINLINE in sync with is_gc_begin_mark in
 // src/common/gc_call_redirect.h, which matches ponyint_gc_begin_mark and
 // ThinLTO ponyint_gc_begin_mark.* calls. Renaming or inlining this hides an
-// inlined poll from OptimizeGcCalls, which can then redirect a collecting copy
-// that collects.
+// inlined poll from the LTO passes. They then keep polls that they could
+// remove, and leave objects on the heap.
 static PONY_NOINLINE pony_ctx_t* ponyint_gc_begin_mark(
   pony_ctx_t* scheduler_ctx, gc_frame_t* frame)
 {
@@ -369,8 +369,7 @@ static bool retain_finaliser(void* arg, void* p, bool traceable)
 // reference, it could read whatever the program later stores in that slot.
 // Keep the name and PONY_NOINLINE in sync with is_gc_collection_end in
 // src/common/gc_call_redirect.h. Renaming or inlining this removes the call
-// from IR, so GC call redirection and LTO passes stop matching collection ends
-// and beginsGcCollection calls.
+// from IR, so GC call redirection and LTO passes stop matching collection ends.
 PONY_API PONY_NOINLINE bool ponyint_gc_finish(pony_ctx_t* trace_ctx)
 {
   local_mark_t* mark = (local_mark_t*)trace_ctx;

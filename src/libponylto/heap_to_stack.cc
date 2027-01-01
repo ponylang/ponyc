@@ -972,8 +972,7 @@ static bool isWriteOnlyGcFrame(AllocaInst *root_frame,
 
         const Function *callee = cb->getCalledFunction();
         bool valid_gc_use =
-          isGcPoll(callee) ||
-          beginsGcCollection(*cb) ||
+          beginsGcCollection(callee) ||
           (isGcCollectingCall(*cb) &&
             (cb->getArgOperandNo(&u) == (cb->arg_size() - 1)));
 
