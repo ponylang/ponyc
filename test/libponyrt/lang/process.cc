@@ -2527,7 +2527,14 @@ namespace
     int32_t r = reap(pidfd, pid, &wstatus);
     close(pidfd);
 
-    if((r != pid) || !WIFEXITED(wstatus) || (WEXITSTATUS(wstatus) != 7))
+    // The child has the filter too. ThreadSanitizer can start a thread in a
+    // forked child, and the C library can use clone3 for that, so SIGSYS can
+    // kill the child before it exits. If the fork itself used clone3, SIGSYS
+    // kills this process instead.
+    bool exited = WIFEXITED(wstatus) && (WEXITSTATUS(wstatus) == 7);
+    bool trapped = WIFSIGNALED(wstatus) && (WTERMSIG(wstatus) == SIGSYS);
+
+    if((r != pid) || (!exited && !trapped))
       return wrong_status;
 
     return ok;
