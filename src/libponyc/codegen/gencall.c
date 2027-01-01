@@ -3367,7 +3367,7 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
     return failed;
   }
 
-  if(!is_pure_scalar_intrinsic(func) &&
+  if(!intrinsic_keeps_no_pointer(func) &&
     !gengc_noncapturing_ffi(c, f_name))
     gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
 

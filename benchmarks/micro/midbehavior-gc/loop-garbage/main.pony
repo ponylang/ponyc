@@ -50,8 +50,8 @@ class _Step
     end
     s
 
-// Main parses the arguments and reads the clock, not the worker, because some
-// of those calls turn off the calling actor's mid-behavior collections.
+// Main parses the arguments and reads the clock, so that the worker runs only
+// the measured code.
 actor Worker
   let _main: Main
 

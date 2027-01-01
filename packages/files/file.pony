@@ -437,7 +437,9 @@ class File
     print or write, and is lost if the file is garbage collected first.
     """
     let ptr = data.cpointer()
-    _pending_writev.push((ptr.usize(), data.size()))
+    // usize() would stop this actor from collecting garbage during its
+    // behaviors. _pending_buffers keeps the bytes alive.
+    _pending_writev.push((digestof ptr, data.size()))
     _pending_buffers.push(ptr)
     _pending_writev_total = _pending_writev_total + data.size()
 

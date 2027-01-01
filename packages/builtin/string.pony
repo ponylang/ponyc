@@ -1,10 +1,8 @@
 use @memcmp[I32](dst: Pointer[None] tag, src: Pointer[None] tag, len: USize)
-use @memset[Pointer[None]](dst: Pointer[None], set: U32, len: USize)
-use @memmove[Pointer[None]](dst: Pointer[None], src: Pointer[None], len: USize)
-use @strtof[F32](nptr: Pointer[U8] tag, endptr: Pointer[Pointer[U8] box] ref)
-use @strtod[F64](nptr: Pointer[U8] tag, endptr: Pointer[Pointer[U8] box] ref)
-use @pony_os_clear_errno[None]()
-use @pony_os_errno[I32]()
+use @ponyint_strtof[Bool](str: Pointer[U8] tag, len: USize,
+  result: Pointer[F32])
+use @ponyint_strtod[Bool](str: Pointer[U8] tag, len: USize,
+  result: Pointer[F64])
 
 class val String is (ResizableSeq[U8] & Comparable[String box] & Stringable)
   """
@@ -907,9 +905,10 @@ actor Main
     """
     if value != 0 then
       reserve(_size + 1)
-      @memmove(_ptr.usize() + 1, _ptr.usize(), _size + 1)
+      _ptr._insert(1, _size)
       _set(0, value)
       _size = _size + 1
+      _set(_size, 0)
     else
       clear()
     end
@@ -919,9 +918,8 @@ actor Main
     Removes a byte from the beginning of the string.
     """
     if _size > 0 then
-      let value = _ptr._apply(0)
       _size = _size - 1
-      @memmove(_ptr.usize(), _ptr.usize() + 1, _size)
+      let value = _ptr._delete(1, _size)
       _set(_size, 0)
       value
     else
@@ -1012,8 +1010,7 @@ actor Main
     """
     reserve(_size + that._size)
     let index = offset_to_index(offset).min(_size)
-    @memmove(_ptr.usize() + index + that._size,
-      _ptr.usize() + index, _size - index)
+    _ptr._offset(index)._insert(that._size, _size - index)
     that._ptr._copy_to(_ptr._offset(index), that._size)
     _size = _size + that._size
     _set(_size, 0)
@@ -1024,8 +1021,7 @@ actor Main
     """
     reserve(_size + 1)
     let index = offset_to_index(offset).min(_size)
-    @memmove(_ptr.usize() + index + 1, _ptr.usize() + index,
-      _size - index)
+    _ptr._offset(index)._insert(1, _size - index)
     _set(index, value)
     _size = _size + 1
     _set(_size, 0)
@@ -1630,17 +1626,16 @@ actor Main
     """
     let index = offset_to_index(offset)
     if index < _size then
-      let ptr = this.cstring()
-      var endp: Pointer[U8] box = Pointer[U8]
-      @pony_os_clear_errno()
-      let res = @strtof(ptr._tag_offset(index), addressof endp)
-      let errno: I32 = @pony_os_errno()
-      if (endp != ptr._tag_offset(_size))
-        or ((errno != 0) and res.infinite())
+      var res: F32 = 0
+      if
+        @ponyint_strtof(
+          cstring()._tag_offset(index),
+          _size - index,
+          addressof res)
       then
-        error
-      else
         res
+      else
+        error
       end
     else
       error
@@ -1669,17 +1664,16 @@ actor Main
     """
     let index = offset_to_index(offset)
     if index < _size then
-      let ptr = this.cstring()
-      var endp: Pointer[U8] box = Pointer[U8]
-      @pony_os_clear_errno()
-      let res = @strtod(ptr._tag_offset(index), addressof endp)
-      let errno: I32 = @pony_os_errno()
-      if (endp != ptr._tag_offset(_size))
-        or ((errno != 0) and res.infinite())
+      var res: F64 = 0
+      if
+        @ponyint_strtod(
+          cstring()._tag_offset(index),
+          _size - index,
+          addressof res)
       then
-        error
-      else
         res
+      else
+        error
       end
     else
       error

@@ -4054,27 +4054,29 @@ TEST_F(CodegenOptimisationTest, EachStructReferenceStoreHasItsOwnCheck)
 
 TEST_F(CodegenOptimisationTest, NullAndUnknownPointerStores)
 {
-  const char* src =
-    "type Bytes is Pointer[U8]\n"
-    "type MaybeSlot is NullablePointer[Slot]\n"
-    "struct Slot\n"
-    "  var p: Bytes = Bytes\n"
-    "  var n: MaybeSlot = MaybeSlot.none()\n"
-    "  fun ref replace(value: Pointer[U8]) => p = value\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    Slot.replace(opaque(Pointer[U8]))\n"
-    "  fun opaque(p: Pointer[U8]): Pointer[U8] => p\n";
-  TEST_COMPILE(src);
-  bool saw_constructor = false;
-  bool guarded_store = false;
-  bool guarded_result = false;
-  for(auto& fn : *llvm::unwrap(compile->module))
+  for(std::string element : {"None", "U8"})
   {
-    bool constructor = fn.getName().contains("Slot$iso_create");
-    saw_constructor |= constructor;
-    for(auto& block : fn)
-      for(auto& inst : block)
+    SCOPED_TRACE(element);
+    std::string src =
+      "type Bytes is Pointer[" + element + "]\n"
+      "type MaybeSlot is NullablePointer[Slot]\n"
+      "struct Slot\n"
+      "  var p: Bytes = Bytes\n"
+      "  var n: MaybeSlot = MaybeSlot.none()\n"
+      "  fun ref replace(value: Bytes) => p = value\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    Slot.replace(opaque(Bytes))\n"
+      "  fun opaque(p: Bytes): Bytes => p\n";
+    TEST_COMPILE(src.c_str());
+    bool saw_constructor = false;
+    bool guarded_store = false;
+    bool guarded_result = false;
+    for(auto& fn : *llvm::unwrap(compile->module))
+    {
+      bool constructor = fn.getName().contains("Slot$iso_create");
+      saw_constructor |= constructor;
+      for(auto& inst : llvm::instructions(fn))
       {
         auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
         if(call == nullptr || call->getCalledFunction() == nullptr)
@@ -4085,7 +4087,8 @@ TEST_F(CodegenOptimisationTest, NullAndUnknownPointerStores)
           continue;
         // The constructor stores only null, which needs neither call.
         EXPECT_FALSE(constructor);
-        EXPECT_FALSE(!store_guard && fn.getName().contains("Slot$ref_replace"));
+        EXPECT_FALSE(!store_guard &&
+          fn.getName().contains("Slot$ref_replace"));
         auto* store =
           llvm::dyn_cast_or_null<llvm::StoreInst>(inst.getNextNode());
         if(store_guard && fn.getName().contains("Slot$ref_replace") &&
@@ -4098,10 +4101,12 @@ TEST_F(CodegenOptimisationTest, NullAndUnknownPointerStores)
           prev->getCalledFunction()->getName().contains("Main$ref_opaque"))
           guarded_result = true;
       }
+    }
+    EXPECT_TRUE(saw_constructor);
+    EXPECT_TRUE(guarded_store);
+    // A trace keeps what a Pointer[U8] points at.
+    EXPECT_EQ(element == "None", guarded_result);
   }
-  EXPECT_TRUE(saw_constructor);
-  EXPECT_TRUE(guarded_store);
-  EXPECT_TRUE(guarded_result);
 }
 
 // The check counts in the tests that use compile_slot_methods depend on what
@@ -5476,12 +5481,194 @@ TEST_F(CodegenOptimisationTest, BorrowedScalarStackAddress)
       }
   }
   EXPECT_TRUE(names_are_dropped());
-  EXPECT_EQ((std::vector<unsigned>{0, 1}), comparisons);
+  EXPECT_EQ((std::vector<unsigned>{0, 0}), comparisons);
   ASSERT_EQ(1u, escapes.size());
   EXPECT_GT(escapes[0], 0u);
 }
 
-// ponyint_o_cloexec takes no arguments, so it can't keep a pointer. A
+// Each case calls one C function or LLVM intrinsic. `stops` is whether the
+// actor has to stop collecting during its behaviors.
+TEST_F(CodegenOptimisationTest, OnlyCallsThatCanKeepAPointerStopCollection)
+{
+  const char* on_linux = "x86_64-unknown-linux-gnu";
+  const char* on_macos = "arm64-apple-macosx";
+  const char* on_windows = "x86_64-pc-windows-msvc";
+  const char* on_freebsd = "x86_64-unknown-freebsd";
+  const char* cycles = "@\"llvm.readcyclecounter\"[U64]()";
+  const char* add =
+    "@\"llvm.sadd.with.overflow.i32\"[(I32, Bool)](a: I32, b: I32)";
+  const char* times = "@gettimeofday[I32](t: Pointer[(I64, I64)], z: USize)";
+  const char* filetime =
+    "@GetSystemTimeAsFileTime[None](t: Pointer[(U32, U32)])";
+  const char* rights = "@cap_rights_limit[I32](fd: I32, r: Pointer[U64])";
+  const char* to_number =
+    "@strtod[F64](s: Pointer[U8] tag, end': Pointer[Pointer[U8]])";
+  struct
+  {
+    const char* triple;
+    const char* declaration;
+    const char* call;
+    bool stops;
+  } cases[] = {
+    {on_linux, cycles, "@\"llvm.readcyclecounter\"()", false},
+    {on_linux, "@\"llvm.x86.rdtsc\"[U64]()", "@\"llvm.x86.rdtsc\"()", false},
+    {on_linux, add, "@\"llvm.sadd.with.overflow.i32\"(1, 2)", false},
+    // LLVM declares that this one accesses memory.
+    {on_linux, "@\"llvm.x86.rdrand.64\"[(U64, I32)]()",
+      "@\"llvm.x86.rdrand.64\"()", true},
+    {on_linux, times, "@gettimeofday(addressof pair, 0)", false},
+    {on_macos, times, "@gettimeofday(addressof pair, 0)", false},
+    {on_windows, times, "@gettimeofday(addressof pair, 0)", true},
+    {on_windows, filetime, "@GetSystemTimeAsFileTime(addressof small)", false},
+    {on_linux, filetime, "@GetSystemTimeAsFileTime(addressof small)", true},
+    {on_freebsd, rights, "@cap_rights_limit(1, addressof field)", false},
+    {on_linux, rights, "@cap_rights_limit(1, addressof field)", true},
+    // `strtod` can write a pointer to the string to `end'`. That argument is
+    // null here, because the address of a local that holds a pointer stops the
+    // actor for any function.
+    {on_linux, to_number, "@strtod(pointer, Pointer[Pointer[U8]])", true},
+    {on_linux, "@pony_exitcode[None](code: I32)", "@pony_exitcode(1)", false},
+    {on_linux, "@unlisted[None]()", "@unlisted()", true}
+  };
+  for(auto& test : cases)
+  {
+    SCOPED_TRACE(std::string(test.triple) + " " + test.declaration);
+    codegen_pass_cleanup(&opt);
+    opt.triple = const_cast<char*>(test.triple);
+    ASSERT_TRUE(codegen_pass_init(&opt));
+    std::string src = std::string("use ") + test.declaration + "\n"
+      "type Pair is (I64, I64)\n"
+      "actor Main\n"
+      "  var field: U64 = 0\n"
+      "  new create(env: Env) => run()\n"
+      "  be run() =>\n"
+      "    var pair: Pair = (0, 0)\n"
+      "    var small: (U32, U32) = (0, 0)\n"
+      "    var pointer = Pointer[U8]\n"
+      "    " + test.call + "\n";
+    TEST_COMPILE(src.c_str());
+    bool stops = false;
+    for(auto* fn : functions_named("Main$tag_run_", ""))
+      for(auto& inst : llvm::instructions(*fn))
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          stops |= call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName() == "ponyint_gc_native_alias";
+    EXPECT_EQ(test.stops, stops);
+  }
+}
+
+// A trace of a raw pointer keeps the memory that it points at, but finds no
+// reference in that memory.
+TEST_F(CodegenOptimisationTest, OnlyAPointerToPlainDataIsARoot)
+{
+  struct
+  {
+    const char* element;
+    bool plain;
+  } cases[] = {
+    {"U8", true},
+    {"(U32, F64)", true},
+    {"Handle", true},
+    {"Amount", true},
+    {"None", false},
+    {"Nothing", false},
+    {"Array[U64]", false},
+    {"(U8, Array[U64])", false},
+    {"Pointer[U8]", false},
+    {"Pair", false},
+    {"(U8 | None)", false},
+    {"Main", false}
+  };
+  for(auto& test : cases)
+  {
+    SCOPED_TRACE(test.element);
+    std::string src = std::string(
+      "type Amount is U16\n"
+      "type Nothing is None\n"
+      "type Raw is Pointer[") + test.element + "] tag\n"
+      "primitive Handle\n"
+      "struct Pair\n"
+      "actor Main\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  var kept: Raw = Pointer[" + test.element + "]\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    let p = make(n)\n"
+      "    churn(n)\n"
+      "    kept = p\n"
+      "  fun make(n: U64): Raw => kept\n"
+      "  fun ref churn(n: U64) =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end";
+    TEST_COMPILE(src.c_str());
+    // `this` is an actor, which isn't a root.
+    EXPECT_EQ(test.plain ? (std::vector<size_t>{1}) : std::vector<size_t>{},
+      roots_of_calls("Main$tag_run_"));
+    bool stops = false;
+    for(auto* fn : functions_named("Main$tag_run_", ""))
+      for(auto& inst : llvm::instructions(*fn))
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          stops |= call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName() == "ponyint_gc_native_alias";
+    EXPECT_EQ(!test.plain, stops);
+  }
+}
+
+TEST_F(CodegenOptimisationTest, OnlyAGenericPointerToPlainDataIsARoot)
+{
+  struct
+  {
+    const char* element;
+    const char* holder;
+    bool plain;
+  } cases[] = {
+    {"U8", "Holder_U8_val", true},
+    {"Array[U64]", "Holder_Array_U64_val_ref", false},
+    {"None", "Holder_None_val", false}
+  };
+  for(auto& test : cases)
+  for(std::string element : {"A", "this->A", "this->Alias"})
+  {
+    SCOPED_TRACE(std::string(test.element) + " as " + element);
+    std::string src = std::string("type Alias is ") + test.element + "\n"
+      "class Holder[A]\n"
+      "  var last: Array[U64] = Array[U64]\n"
+      "  new create() => None\n"
+      "  fun ref run(n: U64) =>\n"
+      "    let p = make()\n"
+      "    churn(n)\n"
+      "    use_it(p)\n"
+      "  fun make(): Pointer[" + element + "] => Pointer[" + element + "]\n"
+      "  fun use_it(p: Pointer[" + element + "]) => None\n"
+      "  fun ref churn(n: U64) =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      last = Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Holder[" + test.element + "].run(n)\n";
+    TEST_COMPILE(src.c_str());
+    std::string run = std::string(test.holder) + "$ref_run_";
+    ASSERT_FALSE(functions_named(run.c_str(), "").empty());
+    // `this` and `p`.
+    EXPECT_EQ(test.plain ? (std::vector<size_t>{2}) : std::vector<size_t>{},
+      roots_of_calls(run.c_str()));
+    bool stops = false;
+    for(auto* fn : functions_named(run.c_str(), ""))
+      for(auto& inst : llvm::instructions(*fn))
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          stops |= call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName() == "ponyint_gc_native_alias";
+    EXPECT_EQ(!test.plain, stops);
+  }
+}
+
+// ponyint_o_cloexec only returns a number, so it can't keep a pointer. A
 // native-alias guard before the call would turn off collection in the middle
 // of behaviors for the calling actor for the rest of the actor's life.
 TEST_F(CodegenOptimisationTest, CloexecFlagCallHasNoNativeAliasGuard)
@@ -6607,12 +6794,12 @@ TEST_F(CodegenOptimisationTest, RecursionThatConsumesAnIsoCollects)
 
 TEST_F(CodegenOptimisationTest, EntryPollAndCallWithALivePointerAreRefused)
 {
-  // The collector can't trace a Pointer.
+  // The collector can't trace a Pointer[None].
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
-    "  be run(n: U64) => descend(Pointer[U64], n)\n"
-    "  fun descend(a: Pointer[U64], n: U64): Bool =>\n"
+    "  be run(n: U64) => descend(Pointer[None], n)\n"
+    "  fun descend(a: Pointer[None], n: U64): Bool =>\n"
     "    Array[U64]\n"
     "    if n > 0 then descend(a, n - 1) end\n"
     "    a.is_null()";
@@ -6943,8 +7130,8 @@ TEST_F(CodegenOptimisationTest, ExitPollSkipsUntraceableResult)
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
     "  be run(n: U64) => raw(n)\n"
-    "  fun raw(n: U64): Pointer[U8] =>\n"
-    "    if n == 0 then return Pointer[U8] end\n"
+    "  fun raw(n: U64): Pointer[None] =>\n"
+    "    if n == 0 then return Pointer[None] end\n"
     "    let below = raw(n - 1)\n"
     "    Array[U8]\n"
     "    below";
@@ -6954,6 +7141,24 @@ TEST_F(CodegenOptimisationTest, ExitPollSkipsUntraceableResult)
   // The entry, and the first `return`, whose value is a constant. The poll at
   // the end can't trace `below`.
   EXPECT_EQ(2u, polls_in("Main$ref_raw_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, ExitPollKeepsAResultThatPointsToPlainData)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => raw(n)\n"
+    "  fun raw(n: U64): Pointer[U8] =>\n"
+    "    if n == 0 then return Pointer[U8] end\n"
+    "    let below = raw(n - 1)\n"
+    "    Array[U8]\n"
+    "    below";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("Main$ref_raw_"));
+  EXPECT_EQ(3u, polls_in("Main$ref_raw_", ".gc"));
+  // The first `return` has a constant value, so only `below` is a root.
+  EXPECT_EQ(1u, roots_of_result_polls("Main$ref_raw_"));
 }
 
 TEST_F(CodegenOptimisationTest, TailCallToOwnCopyHasNoExitPoll)
@@ -7388,8 +7593,8 @@ static size_t calls_after(llvm::Function* fn, const char* prefix,
   return count;
 }
 
-// A call that returns a Pointer tells the runtime that the actor has one. After
-// a tail call, the caller does that.
+// A call that returns a Pointer[None] or a NullablePointer tells the runtime
+// that the actor has one. After a tail call, the caller does that.
 TEST_F(CodegenOptimisationTest, OnlyTheCallerMarksAPointerFromATailCall)
 {
   opt.release = true;
@@ -7398,7 +7603,7 @@ TEST_F(CodegenOptimisationTest, OnlyTheCallerMarksAPointerFromATailCall)
     std::string type;
     std::string value;
   } const pointers[] = {
-    {"Pointer[U64]", "Pointer[U64]"},
+    {"Pointer[None]", "Pointer[None]"},
     {"NullablePointer[S]", "NullablePointer[S].none()"}};
   for(auto& [type, value] : pointers)
   {
@@ -7440,8 +7645,8 @@ TEST_F(CodegenOptimisationTest, APointerFromAnotherCallIsMarked)
     "  new create(env: Env) => run(3)\n"
     "  be run(n: U64) => Walker.walk(n)\n"
     "class Walker\n"
-    "  var _p: Pointer[U64] = Pointer[U64]\n"
-    "  fun ref walk(n: U64): Pointer[U64] =>\n"
+    "  var _p: Pointer[None] = Pointer[None]\n"
+    "  fun ref walk(n: U64): Pointer[None] =>\n"
     "    Array[U64]\n"
     "    if n > 2 then\n"
     "      walk(n - 1)\n"
@@ -7450,7 +7655,7 @@ TEST_F(CodegenOptimisationTest, APointerFromAnotherCallIsMarked)
     "      _p = q\n"
     "      q\n"
     "    end\n"
-    "  fun ref other(): Pointer[U64] => _p";
+    "  fun ref other(): Pointer[None] => _p";
   opt.release = true;
   TEST_COMPILE(src);
   auto copies = functions_named("Walker$ref_walk_", ".gc");
@@ -7895,13 +8100,13 @@ TEST_F(CodegenOptimisationTest, LoopThatOnlyComputesHasNoCollectingCopy)
   EXPECT_TRUE(has_copy("Walker$ref_stores_"));
 }
 
-// The collector can't trace the Pointer that is live during the calls in the
-// first two statements of `run`. One of those calls is an argument of another,
-// and one has no result.
+// The collector can't trace the Pointer[None] that is live during the calls in
+// the first two statements of `run`. One of those calls is an argument of
+// another, and one has no result.
 TEST_F(CodegenOptimisationTest, CallsThatCannotTraceARootAreOrdinary)
 {
   const char* src =
-    "use @make_pointer[Pointer[U8]]()\n"
+    "use @make_pointer[Pointer[None]]()\n"
     "actor Main\n"
     "  var last: Array[U64] = Array[U64]\n"
     "  new create(env: Env) => run(3)\n"
@@ -7909,7 +8114,7 @@ TEST_F(CodegenOptimisationTest, CallsThatCannotTraceARootAreOrdinary)
     "    use_it(@make_pointer(), churn(churn(n)))\n"
     "    use_it(@make_pointer(), (nothing(n); n))\n"
     "    churn(n)\n"
-    "  fun use_it(p: Pointer[U8], n: U64) => None\n"
+    "  fun use_it(p: Pointer[None], n: U64) => None\n"
     "  fun ref churn(n: U64): U64 =>\n"
     "    var i: U64 = 0\n"
     "    while i < n do\n"
@@ -7927,14 +8132,14 @@ TEST_F(CodegenOptimisationTest, CallsThatCannotTraceARootAreOrdinary)
   EXPECT_EQ(1u, copies);
 }
 
-// make() is an ordinary call, because its caller holds a Pointer then. What it
-// returns is a root during churn().
+// make() is an ordinary call, because its caller holds a Pointer[None] then.
+// What it returns is a root during churn().
 TEST_F(CodegenOptimisationTest, ResultOfAnOrdinaryCallIsARoot)
 {
   const char* src =
-    "use @make_pointer[Pointer[U8]]()\n"
+    "use @make_pointer[Pointer[None]]()\n"
     "class Box\n"
-    "  fun take(p: Pointer[U8]) => None\n"
+    "  fun take(p: Pointer[None]) => None\n"
     "actor Main\n"
     "  var last: Array[U64] = Array[U64]\n"
     "  new create(env: Env) => run(3)\n"
@@ -8067,8 +8272,8 @@ TEST_F(CodegenOptimisationTest, CallRootsAValueOnce)
 TEST_F(CodegenOptimisationTest, PointerArgumentConvertedToAnIntegerIsNotLost)
 {
   const char* package =
-    "use @take[None](p: Pointer[U64], n: U64)\n"
-    "use @make_pointer[Pointer[U64]]()\n"
+    "use @take[None](p: Pointer[None], n: U64)\n"
+    "use @make_pointer[Pointer[None]]()\n"
     "trait Filler\n"
     "  fun ref size(): U64\n"
     "  fun ref fill() => @take(@make_pointer(), size())\n";
@@ -8114,14 +8319,14 @@ TEST_F(CodegenOptimisationTest, PointerArgumentConvertedToAnIntegerIsNotLost)
 TEST_F(CodegenOptimisationTest, RecursiveCallThatCannotTraceARootIsOrdinary)
 {
   const char* src =
-    "use @make_pointer[Pointer[U8]]()\n"
+    "use @make_pointer[Pointer[None]]()\n"
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
     "  be run(n: U64) => walk(n)\n"
     "  fun walk(n: U64): U64 =>\n"
     "    Array[U64]\n"
     "    if n == 0 then 0 else use_it(@make_pointer(), walk(n - 1)) end\n"
-    "  fun use_it(p: Pointer[U8], n: U64): U64 => n";
+    "  fun use_it(p: Pointer[None], n: U64): U64 => n";
   TEST_COMPILE(src);
   auto copies = functions_named("Main$ref_walk_", ".gc");
   ASSERT_EQ(1u, copies.size());
@@ -8420,9 +8625,11 @@ TEST_F(CodegenOptimisationTest, EveryLocalWhoseAddressIsTakenIsARoot)
     {"addressof a, addressof b", {2}},
     {"addressof b, addressof a", {2}},
     {"addressof a, addressof a", {1}},
-    // The collector can't trace `p`, so the call doesn't collect.
-    {"addressof a, addressof p", {}},
-    {"addressof p, addressof a", {}}};
+    {"addressof a, addressof p", {2}},
+    {"addressof p, addressof a", {2}},
+    // The collector can't trace `q`, so the call doesn't collect.
+    {"addressof a, addressof q", {}},
+    {"addressof q, addressof a", {}}};
 
   for(auto& test : cases)
   {
@@ -8437,6 +8644,7 @@ TEST_F(CodegenOptimisationTest, EveryLocalWhoseAddressIsTakenIsARoot)
       "    var a = Array[U64]\n"
       "    var b = Array[U64]\n"
       "    var p = @make_pointer()\n"
+      "    var q = Pointer[None]\n"
       "    churn(n)\n"
       "    @fill(") + test.args + ")\n"
       "  fun ref churn(n: U64): U64 =>\n"
@@ -8450,6 +8658,37 @@ TEST_F(CodegenOptimisationTest, EveryLocalWhoseAddressIsTakenIsARoot)
     EXPECT_EQ(test.roots, roots_of_calls("Main$tag_run_"));
     EXPECT_TRUE(names_are_dropped());
   }
+}
+
+// The object is garbage except for the address of its field, which C gets only
+// after the call that collects.
+TEST_F(CodegenOptimisationTest, AddressOfAFieldIsARoot)
+{
+  const char* src =
+    "use @pony_os_lseek[I64](p: Pointer[U64], n: U64)\n"
+    "class Counter\n"
+    "  var count: U64 = 0\n"
+    "actor Main\n"
+    "  var last: Array[U64] = Array[U64]\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    @pony_os_lseek(addressof make(n).count, churn(n))\n"
+    "  fun make(n: U64): Counter => Counter\n"
+    "  fun ref churn(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_run_"));
+  for(auto* fn : functions_named("Main$tag_run_", ""))
+    for(auto& inst : llvm::instructions(*fn))
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(call->getCalledFunction() != nullptr)
+          EXPECT_NE(call->getCalledFunction()->getName(),
+            "ponyint_gc_native_alias");
 }
 
 // C code that keeps the address of `a` can read or write `a` at any later time.
@@ -8625,8 +8864,8 @@ TEST_F(CodegenOptimisationTest, ConstantIfWhoseBranchJumpsAwayCompiles)
 }
 
 // The collector can trace everything that is live during both calls. In the
-// second program, a Pointer is live at the top of the loop, so the loop can't
-// poll. The path with the call doesn't need the Pointer.
+// second program, a Pointer[None] is live at the top of the loop, so the loop
+// can't poll. The path with the call doesn't need that pointer.
 TEST_F(CodegenOptimisationTest, CallInALoopThatCannotPollCollects)
 {
   struct
@@ -8635,12 +8874,12 @@ TEST_F(CodegenOptimisationTest, CallInALoopThatCannotPollCollects)
     const char* type;
     size_t polls;
   } const programs[] = {
-    {"n", "U64", 1}, {"@make_pointer()", "Pointer[U8]", 0}};
+    {"n", "U64", 1}, {"@make_pointer()", "Pointer[None]", 0}};
   for(const auto& program : programs)
   {
     SCOPED_TRACE(program.held);
     std::string src = std::string(
-      "use @make_pointer[Pointer[U8]]()\n"
+      "use @make_pointer[Pointer[None]]()\n"
       "actor Main\n"
       "  var last: Array[U64] = Array[U64]\n"
       "  new create(env: Env) => run(3)\n"
@@ -9622,17 +9861,18 @@ TEST_F(CodegenOptimisationTest, UnreadLocalThatCannotBeTracedKeepsExitPoll)
 
 TEST_F(CodegenOptimisationTest, DiscardedResultThatCannotBeTracedKeepsExitPoll)
 {
-  // Neither the copy of step nor a dispatch polls before it returns a pointer.
+  // Neither the copy of step nor a dispatch polls before it returns a
+  // Pointer[None].
   const char* src =
     "class Walker\n"
-    "  fun ref step(n: U64, p: Pointer[U8]): Pointer[U8] =>\n"
+    "  fun ref step(n: U64, p: Pointer[None]): Pointer[None] =>\n"
     "    Array[U64]\n"
     "    if n == 0 then return p end\n"
     "    walk(n - 1)\n"
     "    p\n"
     "  fun ref walk(n: U64): U64 =>\n"
     "    Array[U64]\n"
-    "    let p = step(n, Pointer[U8])\n"
+    "    let p = step(n, Pointer[None])\n"
     "    7\n"
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -11197,7 +11437,7 @@ TEST_F(CodegenOptimisationTest, UnionResultFixtureCopyNeverPolls)
     "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
     "    var i = n\n"
     "    var t = k\n"
-    "    let p = Pointer[U8]\n"
+    "    let p = Pointer[None]\n"
     "    while i > 0 do\n"
     "      t = t + 3\n"
     "      i = i - 1\n"
@@ -11274,7 +11514,7 @@ TEST_F(CodegenOptimisationTest,
     "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
     "    var i = n\n"
     "    var t = k\n"
-    "    let p = Pointer[U8]\n"
+    "    let p = Pointer[None]\n"
     "    while i > 0 do\n"
     "      t = t + 3\n"
     "      i = i - 1\n"
@@ -11366,7 +11606,7 @@ TEST_F(CodegenOptimisationTest, RedirectNonCollectingCopyDropsFrameSetup)
     "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
     "    var i = n\n"
     "    var t = k\n"
-    "    let p = Pointer[U8]\n"
+    "    let p = Pointer[None]\n"
     "    while i > 0 do\n"
     "      t = t + 3\n"
     "      i = i - 1\n"

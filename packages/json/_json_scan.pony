@@ -238,10 +238,7 @@ primitive _NumberParse
     if i != n then return _NumberMalformed end
 
     if has_dot or has_exp or force_float then
-      var endp: Pointer[U8] box = Pointer[U8]
-      let value = @strtod(s.cstring(), addressof endp)
-      if not value.finite() then return _NumberOutOfRange end
-      value
+      try s.f64()? else return _NumberOutOfRange end
     else
       sign * integer
     end

@@ -1,3 +1,5 @@
+use @memcmp[I32](dst: Pointer[None] tag, src: Pointer[None] tag, len: USize)
+
 actor \nodoc\ _DeepRecursion
   """
   Most of these behaviors recurse deeper than the stack allows if each level
@@ -212,9 +214,14 @@ actor \nodoc\ _DeepRecursion
     end
 
   be return_pointer(depth: USize) =>
-    let holder = _PointerHolder
-    let pointer = holder.fill(depth)
-    if pointer.is_null() then @pony_exitcode(115) end
+    let expected = Array[U8].init(7, 64)
+    let pointer = _PointerHolder.fill(depth)
+    // If the pointer doesn't keep its buffer, a buffer that `count` allocates
+    // can take the memory.
+    _Counter.count(depth, 0)
+    if @memcmp(pointer, expected.cpointer(), 64) != 0 then
+      @pony_exitcode(115)
+    end
 
 class \nodoc\ _Chain
   let _id: U8

@@ -196,7 +196,9 @@ class Directory
         let search = path' + "/*"
         let h = @FindFirstFileA(search.cstring(), find)
 
-        if h.usize() == -1 then
+        // usize() would stop this actor from collecting garbage during its
+        // behaviors.
+        if (digestof h) == -1 then
           @ponyint_windows_find_data_free(find)
           error
         end

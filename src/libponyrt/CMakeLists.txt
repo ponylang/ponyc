@@ -27,6 +27,7 @@ set(_c_src
     lang/directory.c
     lang/errno.c
     lang/io.c
+    lang/number.c
     lang/paths.c
     lang/process.c
     lang/socket.c

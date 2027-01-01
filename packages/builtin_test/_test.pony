@@ -129,6 +129,7 @@ actor \nodoc\ Main is TestList
     test(_TestStringTrimInPlace)
     test(_TestStringTrimInPlaceWithAppend)
     test(_TestStringClearWithoutAllocation)
+    test(_TestStringMoveBytes)
     test(_TestStringUnshiftZeroWithoutAllocation)
     test(_TestStringTruncate)
     test(_TestStringUTF32)
@@ -379,8 +380,16 @@ class \nodoc\ iso _TestStringToFloat is UnitTest
     h.assert_no_error({()? => h.assert_eq[F32](1.0, str.f32()? )}, str + " failed for .f32()")
     h.assert_no_error({()? => h.assert_eq[F64](1.0, str.f64()? )}, str + " failed for .f64()")
 
+    // an offset, also in a string without a terminator
+    h.assert_eq[F32](2.5, "x2.5".f32(1)?)
+    h.assert_eq[F64](2.5, "x2.5".f64(1)?)
+    h.assert_eq[F32](2.5, "x2.57".trim(0, 4).f32(1)?)
+    h.assert_eq[F64](2.5, "x2.57".trim(0, 4).f64(-3)?)
+
     let invalid_float_strings: Array[String] = [
       ""
+      "1\0"
+      "1\x002"
       "a"
       "1.."
       "a.1"
@@ -390,6 +399,12 @@ class \nodoc\ iso _TestStringToFloat is UnitTest
       "0x"
       "Infinityi"
       ]
+    // The overflow sets errno, and the next call must not see that.
+    h.assert_error({() ? => "1e400".f64()? }, "1e400")
+    h.assert_true("Inf".f64()?.infinite())
+    h.assert_error({() ? => "1e400".f32()? }, "1e400")
+    h.assert_true("Inf".f32()?.infinite())
+
     for invalid_float in invalid_float_strings.values() do
       h.assert_error({() ? => invalid_float.f32()? }, invalid_float + " did not fail for .f32()")
       h.assert_error({() ? => invalid_float.f64()? }, invalid_float + " did not fail for .f64()")
@@ -706,6 +721,75 @@ class \nodoc\ iso _TestStringClearWithoutAllocation is UnitTest
     allocated.clear()
     h.assert_eq[String box]("", allocated)
     h.assert_true(allocated.is_null_terminated())
+
+class \nodoc\ iso _TestStringMoveBytes is UnitTest
+  """
+  shift, unshift, insert_byte and insert_in_place give the right bytes and a
+  null terminator, with and without room in the allocation, and with and
+  without a terminator before the call.
+  """
+  fun name(): String => "builtin/String.move_bytes"
+
+  fun apply(h: TestHelper) ? =>
+    for size in [as USize: 1; 2; 7; 8; 15; 16; 31; 32; 100].values() do
+      let text = recover val
+        let t = String
+        for i in Range[USize].till(0, size) do t.push('a' + (i % 26).u8()) end
+        t
+      end
+      for make in _makers(text).values() do
+        let shifted = make()
+        h.assert_eq[U8]('a', shifted.shift()?)
+        _check(h, text.substring(1), shifted)
+
+        let unshifted = make()
+        unshifted.unshift('Z')
+        _check(h, "Z" + text, unshifted)
+
+        for at in Range[USize].till(0, size, (size / 3).max(1)) do
+          _insert(h, text, make(), make(), at)
+        end
+        _insert(h, text, make(), make(), size)
+      end
+    end
+
+  fun _makers(text: String): Array[{(): String ref} val] =>
+    """
+    The same text in an allocation with room, in the smallest one that `String`
+    makes for it, in one made from an array, and in one where another byte and
+    not a terminator follows the text.
+    """
+    [ as {(): String ref} val:
+      {(): String ref => String(text.size() + 64) .> append(text) }
+      {(): String ref => String(text.size()) .> append(text) }
+      {(): String ref =>
+        let bytes: Array[U8] iso = recover Array[U8] .> append(text) end
+        String.from_iso_array(consume bytes)
+      }
+      {(): String ref =>
+        let longer: String iso = recover String .> append(text + "!!") end
+        (let left: String ref, _) = (consume longer).chop(text.size())
+        left
+      }
+    ]
+
+  fun _insert(
+    h: TestHelper,
+    text: String,
+    byte: String ref,
+    string: String ref,
+    at: USize)
+  =>
+    let before: String = text.trim(0, at)
+    let after: String = text.trim(at)
+    byte.insert_byte(at.isize(), 'Z')
+    _check(h, before + "Z" + after, byte)
+    string.insert_in_place(at.isize(), "XYZ")
+    _check(h, before + "XYZ" + after, string)
+
+  fun _check(h: TestHelper, expected: String, actual: String box) =>
+    h.assert_eq[String box](expected, actual)
+    h.assert_true(actual.is_null_terminated(), expected + " has no terminator")
 
 class \nodoc\ iso _TestStringUnshiftZeroWithoutAllocation is UnitTest
   """
