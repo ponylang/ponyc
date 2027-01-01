@@ -608,7 +608,7 @@ bool deferred_reify_joins_isect(deferred_reification_t* deferred);
  *
  * - ISECT_OF_PARAMS: an argument that gets its type from this. The parameter in
  *   the joined signature can be another type, because an argument with a type
- *   of its own is checked against what each member takes.
+ *   of its own is checked against what the members take.
  * - ISECT_OF_EQ_PARAMS: the operand of a match. If no type joins the parameter
  *   types, this is one of them, or an intersection of them that treats
  *   equivalent types as one. So use it only to check a value.
@@ -619,6 +619,18 @@ bool deferred_reify_joins_isect(deferred_reification_t* deferred);
  */
 ast_t* deferred_reify_needed_param(deferred_reification_t* deferred,
   size_t index, isect_use_t use, join_conflict_t* conflict, pass_opt_t* opt);
+
+typedef bool (*param_fits_fn)(ast_t* p_type, void* env);
+
+/**
+ * Whether a value fits for the parameter at `index` of each method that a value
+ * of the receiver can have. `fits` says whether it fits the type that one
+ * method takes. The methods of a union all have to take it. A value of an
+ * intersection has one method that follows all members, so it's enough if one
+ * of them takes it. The type of the joined signature can be narrower than that.
+ */
+bool deferred_reify_param_fits(deferred_reification_t* deferred, size_t index,
+  param_fits_fn fits, void* env, pass_opt_t* opt);
 
 /**
  * Why no type joins those that the methods of `deferred` take for the parameter

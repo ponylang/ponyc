@@ -1,3 +1,81 @@
+## Accept an argument that all members of a union take when the union is in an intersection
+
+A type parameter can have a constraint such as `((A | B) & C)`. A value of that type has the method of `C`, and the one of `A` or `B`. So its method takes what `C` takes, and also what `A` and `B` both take. If `A` and `B` take different types, `ponyc` only accepted what `C` takes:
+
+```pony
+interface I1
+  fun i1()
+
+interface I2
+  fun i2()
+
+interface A
+  fun f(p: (U8 | I1 val))
+  fun a()
+
+interface B
+  fun f(p: (U8 | I2 box))
+  fun b()
+
+interface C
+  fun f(p: String)
+  fun c()
+
+primitive Example
+  fun apply[T: ((A | B) & C)](x: T) =>
+    x.f(U8(1))
+```
+
+`A` and `B` both take a `U8`, but this was an error: "argument not assignable to parameter". Now it compiles. So does a lambda or an array literal that gets its type from what `A` and `B` take, a partial application such as `x~f(U8(1))`, and an argument with a union type if each member of it fits `C` or both `A` and `B`.
+
+## Require a type for more arguments of calls on an intersection with a union in it
+
+With a constraint such as `((A | B) & C)`, some calls that compiled are errors now. They have an argument that gets its type from the parameter, such as `1` or `[1; 2]`. `ponyc` ignored what `A` and `B` take in these calls.
+
+The first kind is an error because `ponyc` can't tell whether the types that `A` and `B` take can be combined into one type, or because they have too many combinations to check:
+
+```pony
+interface List1[X: Any val]
+  fun next(): List1[Array[X] val]
+
+interface List2[X: Any val]
+  fun next(): List2[Array[X] val]
+
+interface A
+  fun f(p: (U8 | List1[U8] val))
+  fun a()
+
+interface B
+  fun f(p: (U8 | List2[U8] val))
+  fun b()
+
+interface C
+  fun f(p: U16)
+  fun c()
+
+primitive Example
+  fun apply[T: ((A | B) & C)](x: T) =>
+    x.f(1)
+```
+
+In the second kind, the argument can have more than one type. If `A` takes a `(U8 | String)` and `B` takes a `(U8 | I2 box)`, the `1` can be a `U8` for `A` and `B`, or a `U16` for `C`. `ponyc` used the `U16`. Now the error is "Multiple possible types for literal". A lambda such as `{(n) => n}` and an empty array are errors too if they fit both.
+
+To fix a call, give the argument a type of its own. Before:
+
+```pony
+    x.f(1)
+```
+
+After:
+
+```pony
+    x.f(U16(1))
+```
+
+For an array, write the type of the elements, as in `[as U16: 1; 2]`. For a lambda, write all of its types and capabilities, as in `{box(n: U8): U8 => n} val`.
+
+An array with elements can also get another type than before, if both types fit. If `A` and `B` take an `Array[U8]` and `C` takes an `Array[Any val]`, then `[U8(1)]` was an `Array[Any val]`. Now it's an `Array[U8]`, the same as on a plain intersection.
+
 ## Write a null terminator in `String.unshift`
 
 `String.unshift` didn't write a null terminator when it added a byte to a string that had none, such as the left part of a `chop`. C code that read from the string's `cpointer` up to a null byte could read past the end of the text. `String.unshift` now writes a null terminator after it adds a byte, as `insert_byte` and `insert_in_place` do.

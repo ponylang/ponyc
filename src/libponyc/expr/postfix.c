@@ -289,6 +289,12 @@ static void add_joined_info(pass_opt_t* opt, errorframe_t* frame,
     add_joined_info(opt, frame, o->method, index);
 }
 
+void add_joined_param_info(pass_opt_t* opt, errorframe_t* frame,
+  deferred_reification_t* method, size_t index)
+{
+  add_joined_info(opt, frame, method, &index);
+}
+
 // Whether `arg`, which has no types yet, has a lambda that gets a type from the
 // parameter that `arg` is for.
 static bool takes_lambda_types(ast_t* arg)
@@ -564,8 +570,8 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
         advice = "pass an argument for this parameter, or give the receiver "
           "one of the types first";
     } else if(conflict == JOIN_CONFLICT_SOME) {
-      // An argument with a type of its own is checked against what each member
-      // takes (arg_fits_param). One without gets a type from
+      // An argument with a type of its own is checked against what the members
+      // take (check_arg_types_inner). One without gets a type from
       // call_context_param, unless it can rule out members.
       if(settled || !deferred_reify_joins_isect(method))
         continue;

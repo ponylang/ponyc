@@ -9684,7 +9684,16 @@ static join_conflict_t join_types_at(ast_t* signature, join_source_t* sources,
   size_t total = make_items(sources, items, order, count, i);
   size_t left = total;
 
-  if((i != 0) && (members_of == TK_UNIONTYPE) && (total > 1))
+  bool differ = (members_of == TK_UNIONTYPE) && (total > 1);
+
+  // The methods of one source can take different types too, whether or not a
+  // type joins those.
+  for(size_t j = 0; (i != 0) && !differ && (j < count); j++)
+    differ = (i < type_count(sources[j].signature)) &&
+      (ast_checkflag(ast_childidx(ast_childidx(sources[j].signature, 3), i - 1),
+      AST_FLAG_TYPES_DIFFER) != 0);
+
+  if((i != 0) && differ)
     ast_setflag(ast_childidx(ast_childidx(signature, 3), i - 1),
       AST_FLAG_TYPES_DIFFER);
 
@@ -10610,6 +10619,36 @@ static ast_t* eq_type_for_all(ast_t** types, size_t count, bool of_union,
   return NULL;
 }
 
+// Whether `method` with its others before `end` has methods of several members
+// of a union. Those can take different types for a parameter.
+static bool has_methods_of_union(deferred_reification_t* method,
+  deferred_other_t* end)
+{
+  for(deferred_other_t* o = method->others; o != end; o = o->next)
+  {
+    if((o->members_of == TK_UNIONTYPE) || has_methods_of_union(o->method, NULL))
+      return true;
+  }
+
+  return false;
+}
+
+// The union of `types`, which the caller frees. NULL if they don't join, or if
+// `count` is 0.
+static ast_t* union_of_types(ast_t** types, size_t count, pass_opt_t* opt)
+{
+  ast_t* all = (count > 0) ? ast_dup(types[0]) : NULL;
+
+  for(size_t a = 1; (all != NULL) && (a < count); a++)
+  {
+    ast_t* both = type_join(opt, TK_UNIONTYPE, false, all, types[a]);
+    ast_free_unattached(all);
+    all = both;
+  }
+
+  return all;
+}
+
 // The type that a value needs for the parameter at `i` of `method` with its
 // others before `end`, as `use` needs it. NULL if there is none. `*absent` is
 // as for part_type. Sets `*conflict` if ponyc can't tell whether the types
@@ -10626,8 +10665,9 @@ static ast_t* needed_param_type(deferred_reification_t* method,
     return type;
 
   // type_join accepts more for the parameter of a union than an argument that
-  // gets its type from it can have.
-  if((type != NULL) && ((use == ISECT_OF_EQ_PARAMS) || !of_union))
+  // gets its type from it can have. The union can be in an intersection.
+  if((type != NULL) && ((use == ISECT_OF_EQ_PARAMS) ||
+    (!of_union && !has_methods_of_union(method, end))))
     return type;
 
   ast_free_unattached(type);
@@ -10670,6 +10710,16 @@ static ast_t* needed_param_type(deferred_reification_t* method,
   if((found == NULL) && of_union && (count > 0))
     *conflict = worst_conflict(*conflict,
       conflict_of_isect(type_intersect_all(opt, use, types, count, &found)));
+
+  // The method of an intersection takes what any of its members takes. So a
+  // group of methods without a type doesn't matter, unless ponyc can't tell
+  // whether its types combine, or they have too many combinations.
+  if((use == ISECT_OF_PARAMS) && !of_union)
+  {
+    found = union_of_types(types, count, opt);
+    cover_first = false;
+    uncovered_count = 0;
+  }
 
   bool covers = (found != NULL) && can_solve(*conflict) && (!cover_first ||
     solves_conflict(found, method, run, NULL, false, NULL, i, TK_UNIONTYPE,
@@ -10716,6 +10766,37 @@ ast_t* deferred_reify_needed_param(deferred_reification_t* deferred,
     *conflict = JOIN_CONFLICT_SOME;
 
   return type;
+}
+
+// As deferred_reify_param_fits, for `method` with its others before `end`.
+static bool param_fits(deferred_reification_t* method, deferred_other_t* end,
+  size_t i, param_fits_fn fits, void* env, pass_opt_t* opt)
+{
+  deferred_other_t* run = last_run(method, end);
+
+  if(run == NULL)
+  {
+    bool absent;
+    ast_t* type = part_type(method, method->others, NULL, NULL, i, &absent,
+      opt);
+    bool ok = (type != NULL) && fits(type, env);
+    ast_free_unattached(type);
+    return ok;
+  }
+
+  bool all = run->members_of == TK_UNIONTYPE;
+  bool ok = param_fits(method, run, i, fits, env, opt);
+
+  for(deferred_other_t* o = run; (ok == all) && (o != end); o = o->next)
+    ok = param_fits(o->method, NULL, i, fits, env, opt);
+
+  return ok;
+}
+
+bool deferred_reify_param_fits(deferred_reification_t* deferred, size_t index,
+  param_fits_fn fits, void* env, pass_opt_t* opt)
+{
+  return param_fits(deferred, NULL, index + 1, fits, env, opt);
 }
 
 ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,

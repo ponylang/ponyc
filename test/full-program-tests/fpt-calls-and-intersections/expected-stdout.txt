@@ -110,5 +110,15 @@ common-member-with-another-signature: 5 U8 1
 union-with-members-that-no-object-has: U16 77
 union-with-members-that-no-object-has: U16 77
 union-with-members-that-no-object-has: U16 77
+argument-for-one-group-of-methods: U16 300
+argument-for-one-group-of-methods: class 42
+argument-for-one-group-of-methods: U8 7
+argument-for-one-group-of-methods: U16 301
+argument-for-one-group-of-methods: U16 302
+argument-for-one-group-of-methods: U16 300
+argument-for-one-group-of-methods: class 42
+argument-for-one-group-of-methods: U8 7
+argument-for-one-group-of-methods: U16 301
+argument-for-one-group-of-methods: U16 302
 behavior-of-a-common-member: 300
 behavior-of-a-common-member: 7

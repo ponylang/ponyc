@@ -5376,3 +5376,240 @@ TEST_F(JoinedSignatureTest, LimitIgnoresPositionsThatAlwaysHaveAValue)
         "    O4: Boxed #read]"), NULL));
   }
 }
+
+// A receiver with an intersection of groups of methods can come first or last
+// in a union, and the groups can come in each order. The argument needs the
+// same type each time.
+TEST_F(JoinedSignatureTest, GroupsOfMethodsInEachOrder)
+{
+  std::string views;
+  std::string params;
+
+  for(int i = 0; i < 7; i++)
+  {
+    views += "O" + std::to_string(i) + "->";
+    params += "O" + std::to_string(i) + ": Boxed #read, ";
+  }
+
+  static const char* const unknown = ", but ponyc can't tell whether those "
+    "types can be combined into one type";
+
+  const struct { std::string a; std::string b; std::string c; const char* error;
+  } cases[] =
+  {
+    // An argument for the group needs a (U8 | (I1 val & I2 val)).
+    {"(U8 | I1 val)", "(U8 | I2 box)", "String", NULL},
+
+    // No type joins the two arrays. The other member takes a U8.
+    {"Array[W] val", "Array[H] val", "U8", NULL},
+
+    // No C is a ref and a val, so a literal for the group needs a U8.
+    {"(U8 | C ref)", "(U8 | C val)", "String", NULL},
+
+    {"(U8 | Ex1[U8] val)", "(U8 | Ex2[U8] val)", "U16", unknown},
+    {"(U8 | " + views + "I1 ref)", "(U8 | I2 box)", "U16",
+      "that have too many combinations to check"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string m0 = "M0[" + c.a + "] box";
+    std::string m1 = "M1[" + c.b + "] box";
+    std::string m2 = "M2[" + c.c + "] box";
+
+    for(const std::string& group : {"(" + m0 + " | " + m1 + ") & " + m2,
+      m2 + " & (" + m1 + " | " + m0 + ")"})
+    {
+      for(const char* receiver : {"R", "(R | M3[(U8 | C iso)] box)",
+        "(M3[(U8 | C iso)] box | R)"})
+      {
+        std::string src = std::string(prelude) + combination_types +
+          "class Boxed\n";
+
+        for(int i = 0; i < 4; i++)
+          src += "interface M" + std::to_string(i) + "[X: Any #any]\n"
+            "  fun f(p: X)\n  fun m" + std::to_string(i) + "()\n";
+
+        DO(check(src + "primitive Q\n  fun q[" + params + "R: (" + group +
+          ")](x: " + receiver + ") =>\n    x.f(1)\n", c.error));
+      }
+    }
+  }
+}
+
+// The method of a value with an intersection type takes what any member takes.
+// A group of methods of a union takes what all of them take.
+TEST_F(JoinedSignatureTest, ArgumentForAnIntersectionOfGroups)
+{
+  static const char* const no = "argument not assignable to parameter";
+
+  static const struct
+  {
+    const char* a;
+    const char* b;
+    const char* c;
+    const char* body;
+    const char* error;
+  } cases[] =
+  {
+    // The argument fits the group.
+    {"({(U8): U8} val | I1 val)", "({(U8): U8} box | I2 box)", "U16",
+      "x.f({(n) => n})", NULL},
+    {"({(U8): U8} val | I1 val)", "({(U8): U8} box | I2 box)", "U16",
+      "x.f({(n: U8): U8 => n} val)", NULL},
+    {"(U8 | String)", "(U8 | U32)", "U16", "x.f(U8(1))", NULL},
+    {"C ref", "C val", "U16", "x.f(recover C end)", NULL},
+
+    // It fits the other member.
+    {"C ref", "C val", "U8", "x.f(1)", NULL},
+    {"C ref", "C val", "U8", "x.f(U8(1))", NULL},
+    {"I1 ref", "I2 val", "{(U8): U8} val", "x.f({(n) => n})", NULL},
+    {"U8", "U16", "S", "x.f(S)", NULL},
+
+    // Each member of its type fits another one.
+    {"(U8 | String)", "(U8 | U32)", "U16", "x.f(if true then U8(1) else U16(1) "
+      "end)", NULL},
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "let a: (U8 | U16) = U8(1)\n"
+      "    x.f(a)", NULL},
+
+    // The 1 can be a U8 or a U16.
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "x.f(1)",
+      "Multiple possible types for literal"},
+
+    // Each type argument that a Y can have fits another one.
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "x.f(y)", NULL},
+
+    // An alias is the same as the union.
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "let a: Al = U8(1)\n"
+      "    x.f(a)", NULL},
+
+    // It only fits one method of the group.
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "x.f(OnlyI1)", no},
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "let a: (U8 | OnlyI1) = U8(1)\n"
+      "    x.f(a)", no},
+
+    // A U32 fits neither the whole group nor the other member.
+    {"(U8 | String)", "(U8 | U32)", "U16", "x.f(U32(1))", no},
+    {"(U8 | String)", "(U8 | U32)", "U16", "x.f(if true then U8(1) else U32(1) "
+      "end)", no},
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "let a: (U8 | U32) = U8(1)\n"
+      "    x.f(a)", no},
+
+    // A partial application takes the same arguments as a call.
+    {"(U8 | I1 val)", "(U8 | I2 box)", "String", "x~f(1)", NULL},
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "let g = x~f(U8(1))\n    g()",
+      NULL},
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "x~f(1)",
+      "Multiple possible types for literal"},
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "x~f(OnlyI1)", no},
+
+    // Without an argument, its parameter has the type in the joined signature.
+    {"U8", "U16", "U32", "let g = x~f()\n    g(U32(1))", NULL},
+    {"C ref", "C val", "U8", "let g: {(U8)} = x~f()", NULL},
+    {"(U8 | I1 val)", "(U8 | I2 box)", "U16", "x~f(U16(1))", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* group : {"(M0 box | M1 box) & M2 box",
+      "M2 box & (M0 box | M1 box)", "M2 box & (M1 box | M0 box)"})
+      DO(check(std::string(prelude) + combination_types +
+        "struct S\n"
+        "type Al is (U8 | U16)\n"
+        "primitive OnlyI1\n  fun i1() => None\n"
+        "interface M0\n  fun f(p: " + c.a + ")\n  fun m0()\n"
+        "interface M1\n  fun f(p: " + c.b + ")\n  fun m1()\n"
+        "interface M2\n  fun f(p: " + c.c + ")\n  fun m2()\n"
+        "primitive Q\n  fun q[R: (" + group + "), Y: (U8 | U16)]"
+        "(x: R, y: Y) =>\n    " + c.body +
+        "\n", c.error));
+  }
+}
+
+// Each group of an intersection can be one of a union.
+TEST_F(JoinedSignatureTest, GroupsOfMethodsOfTwoUnions)
+{
+  static const struct { const char* arg; const char* error; } cases[] =
+  {
+    {"{(n) => n}", NULL},
+    {"[U8(1)]", NULL},
+    {"recover C end", "argument not assignable to parameter"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* group : {"(M0 box | M1 box) & (M2 box | M3 box)",
+      "(M2 box | M3 box) & (M0 box | M1 box)"})
+      DO(check(std::string(prelude) + combination_types +
+        "interface M0\n  fun f(p: ({(U8): U8} val | I1 val))\n  fun m0()\n"
+        "interface M1\n  fun f(p: ({(U8): U8} box | I2 box))\n  fun m1()\n"
+        "interface M2\n  fun f(p: (Array[U8] ref | I1 val))\n  fun m2()\n"
+        "interface M3\n  fun f(p: (Array[U8] box | I2 box))\n  fun m3()\n"
+        "primitive Q\n  fun q[R: (" + group + ")](x: R) =>\n    x.f(" +
+        c.arg + ")\n", c.error));
+  }
+}
+
+// The other ways to call such a method, each with an argument that fits the
+// group and with one that doesn't.
+TEST_F(JoinedSignatureTest, CallsOfGroupsOfMethods)
+{
+  static const char* const no = "argument not assignable to parameter";
+
+  static const struct
+  {
+    const char* group;
+    const char* receiver;
+    const char* body;
+    const char* error;
+  } cases[] =
+  {
+    // All three members of the union have to take the argument.
+    {"(M0 box | M1 box | M2 box) & M3 box", "R", "x.f(Both)", NULL},
+    {"(M0 box | M1 box | M2 box) & M3 box", "R", "x.f(U8(1))", no},
+    {"M4 box & M3 box & (M0 box | M1 box)", "R", "x.f(U8(1))", NULL},
+
+    // The receiver is a union with the group in it.
+    {"(M0 box | M1 box) & M3 box", "(R | M5 box)", "x.f(U8(1))", NULL},
+    {"(M0 box | M1 box) & M3 box", "(M5 box | R)", "x.f(U8(1))", NULL},
+    {"(M0 box | M1 box) & M3 box", "(R | M5 box)", "x.f(U16(1))", no},
+
+    // The second parameter, which not every member has.
+    {"(N0 box | N1 box) & N2 box", "R", "x.f(1, U8(1))", NULL},
+    {"(N0 box | N1 box) & N2 box", "R", "x.f(1, U32(1))", no},
+    {"(N0 box | N1 box) & N3 box", "R", "x.f(1, 1)", NULL},
+    {"N3 box & (N0 box | N1 box)", "R", "x.f(1, 1)", NULL},
+
+    {"(M0 box | M1 box) & M3 box", "R", "x(U8(1))", NULL},
+    {"(M0 box | M1 box) & M3 box", "R", "x(OnlyI1)", no},
+    {"(M0 box | M1 box) & M3 box", "R", "x.g[String val](\"a\", U8(1))", NULL},
+    {"(M0 box | M1 box) & M3 box", "R", "x.g[String val](\"a\", OnlyI1)", no},
+    {"(M0 box | M1 box) & M3 box", "R", "x.f(where p = U8(1))", NULL}
+  };
+
+  static const struct { const char* name; const char* type; } members[] =
+  {
+    {"M0", "(U8 | I1 val)"}, {"M1", "(U8 | I2 box)"},
+    {"M2", "(I1 val | I2 box)"}, {"M3", "U16"}, {"M4", "String"},
+    {"M5", "(U8 | String)"}
+  };
+
+  std::string decls = std::string(prelude) + combination_types +
+    "primitive OnlyI1\n  fun i1() => None\n"
+    "primitive Both\n  fun i1() => None\n  fun i2() => None\n"
+    "interface N0\n  fun f(o: U8, p: (U8 | I1 val))\n  fun n0()\n"
+    "interface N1\n  fun f(o: U8, p: (U8 | I2 box))\n  fun n1()\n"
+    "interface N2\n  fun f(o: U8, p: U16)\n  fun n2()\n"
+    "interface N3\n  fun f(o: U8)\n  fun n3()\n";
+
+  for(const auto& m : members)
+    decls += std::string("interface ") + m.name + "\n"
+      "  fun f(p: " + m.type + ")\n"
+      "  fun apply(p: " + m.type + ")\n"
+      "  fun g[A: Any val](a: A, p: " + m.type + ")\n"
+      "  fun m" + (m.name + 1) + "()\n";
+
+  for(const auto& c : cases)
+    DO(check(decls + "primitive Q\n  fun q[R: (" + c.group + ")](x: " +
+      c.receiver + ") =>\n    " + c.body + "\n", c.error));
+}

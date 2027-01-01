@@ -4439,6 +4439,9 @@ static bool check_later_params(pass_opt_t* opt, ast_t* lhs, ast_t* params,
   return false;
 }
 
+static bool methods_take_arg(pass_opt_t* opt, ast_t* call, ast_t* param,
+  ast_t* arg, bool is_bare, bool partial, errorframe_t* frame);
+
 static bool check_arg_types_inner(pass_opt_t* opt, ast_t* lhs, ast_t* params,
   ast_t* positional, bool partial, bool is_bare, default_arg_ctx_t* def_ctx)
 {
@@ -4527,7 +4530,15 @@ static bool check_arg_types_inner(pass_opt_t* opt, ast_t* lhs, ast_t* params,
     if(recovered_arg_type != NULL)
       arg_type = recovered_arg_type;
 
-    if(wp_type == NULL)
+    if(!fits && !is_typecheck_error(arg_type) &&
+      methods_take_arg(opt, ast_parent(lhs), param, arg, is_bare, partial,
+        &info))
+    {
+      fits = true;
+      errorframe_discard(&info);
+    }
+
+    if(!fits && (wp_type == NULL))
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, arg, "argument not assignable to parameter");
@@ -6294,19 +6305,19 @@ static bool param_mentions_typeparams(deferred_reification_t* method,
   return false;
 }
 
-bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
-  ast_t** p_type)
+// The methods that `call` can run, if it's known that they take different types
+// for `param`. NULL if not, or if those types depend on type arguments that
+// aren't inferred yet. Sets `*id` to the name of the method and `*r_type` to
+// the type of the receiver. The caller frees the result.
+static deferred_reification_t* methods_that_differ(pass_opt_t* opt, ast_t* call,
+  ast_t* param, ast_t** id, ast_t** r_type)
 {
-  *p_type = NULL;
-
   // Finding the methods can take long, so only do that when it matters.
   if(!ast_checkflag(param, AST_FLAG_TYPES_DIFFER))
-    return true;
+    return NULL;
 
   size_t index = ast_index(param);
   ast_t* lhs = ast_child(call);
-  ast_t* id;
-  ast_t* r_type;
   deferred_reification_t* method;
   bool known;
 
@@ -6323,16 +6334,16 @@ bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
     case TK_NEWAPP:
     {
       ast_t* ref = method_ref_unqualified(lhs);
-      id = ast_childidx(ref, 1);
-      r_type = ast_type(ast_child(ref));
+      *id = ast_childidx(ref, 1);
+      *r_type = ast_type(ast_child(ref));
 
-      if((r_type == NULL) || is_typecheck_error(r_type))
-        return true;
+      if((*r_type == NULL) || is_typecheck_error(*r_type))
+        return NULL;
 
       method = open_method_of_ref(opt, call, lhs);
 
       if(method == NULL)
-        return true;
+        return NULL;
 
       known = add_method_typeargs(opt, method, method_ref_typeargs(lhs));
       break;
@@ -6340,46 +6351,144 @@ bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
 
     // A call on a value runs its apply method.
     default:
-      r_type = ast_type(lhs);
+      *r_type = ast_type(lhs);
 
-      if((r_type == NULL) || is_typecheck_error(r_type) ||
-        (ast_id(r_type) == TK_FUNTYPE))
-        return true;
+      if((*r_type == NULL) || is_typecheck_error(*r_type) ||
+        (ast_id(*r_type) == TK_FUNTYPE))
+        return NULL;
 
-      method = lookup_call(opt, lhs, r_type, stringtab(opt->strtab, "apply"),
+      method = lookup_call(opt, lhs, *r_type, stringtab(opt->strtab, "apply"),
         NULL, false, false);
 
       if(method == NULL)
-        return true;
+        return NULL;
 
-      id = ast_childidx(method->ast, 1);
+      *id = ast_childidx(method->ast, 1);
       known = ast_id(ast_childidx(method->ast, 2)) == TK_NONE;
   }
 
   // If the type arguments aren't inferred yet, that only matters for types that
   // depend on them.
-  known = known || !param_mentions_typeparams(method, index);
-  bool ok = true;
-
-  if(known && (method->others != NULL) &&
+  if((known || !param_mentions_typeparams(method, index)) &&
+    (method->others != NULL) &&
     (index < ast_childcount(ast_childidx(method->ast, 3))))
+    return method;
+
+  deferred_reify_free(method);
+  return NULL;
+}
+
+bool call_context_param(pass_opt_t* opt, ast_t* call, ast_t* param, ast_t* arg,
+  ast_t** p_type)
+{
+  *p_type = NULL;
+  ast_t* id;
+  ast_t* r_type;
+  deferred_reification_t* method = methods_that_differ(opt, call, param, &id,
+    &r_type);
+
+  if(method == NULL)
+    return true;
+
+  size_t index = ast_index(param);
+  join_conflict_t conflict;
+  *p_type = deferred_reify_needed_param(method, index, ISECT_OF_PARAMS,
+    &conflict, opt);
+
+  // The expression that gets the type can look up names from it.
+  if(*p_type != NULL)
+    ast_set_scope(*p_type, call);
+
+  // Arguments that aren't checked yet can still rule out members of an
+  // intersection. So there, a conflict isn't certain.
+  bool ok = (*p_type != NULL) || (deferred_reify_joins_isect(method) &&
+    args_can_drop_members(opt, r_type));
+
+  if(!ok)
+    report_no_context_type(opt, id, arg, r_type, method, index, conflict);
+
+  deferred_reify_free(method);
+  return ok;
+}
+
+typedef struct arg_type_t
+{
+  ast_t* arg;
+  ast_t* type;
+  bool is_bare;
+  pass_opt_t* opt;
+} arg_type_t;
+
+static bool arg_type_fits(ast_t* p_type, void* env)
+{
+  arg_type_t* a = (arg_type_t*)env;
+  ast_t* required = consume_type(p_type, TK_NONE, false, NULL, a->opt);
+  bool ok = (required != NULL) &&
+    (value_type_fits(a->type, required, a->is_bare, NULL, a->opt) ||
+    value_fits_by_constraints(a->opt, a->arg, a->type, required, NULL));
+  ast_free_unattached(required);
+  return ok;
+}
+
+// Whether the parameter at `index` of `method` takes `a->type`, the type of an
+// argument or a part of it. Each member of a union can be for another method.
+// So can the types that a type argument for a type parameter can have.
+static bool method_takes_type(deferred_reification_t* method, size_t index,
+  arg_type_t* a)
+{
+  if(deferred_reify_param_fits(method, index, arg_type_fits, a, a->opt))
+    return true;
+
+  ast_t* upper = (ast_id(a->type) == TK_TYPEPARAMREF) ?
+    typeparam_upper(a->type, a->opt) : NULL;
+  astlist_t* members = NULL;
+  astlist_t* owned = NULL;
+  type_unfold_members(TK_UNIONTYPE, (upper != NULL) ? upper : a->type, &members,
+    &owned);
+  bool ok = (members != NULL) && (astlist_next(members) != NULL);
+
+  for(astlist_t* m = members; ok && (m != NULL); m = astlist_next(m))
   {
-    join_conflict_t conflict;
-    *p_type = deferred_reify_needed_param(method, index, ISECT_OF_PARAMS,
-      &conflict, opt);
-
-    // The expression that gets the type can look up names from it.
-    if(*p_type != NULL)
-      ast_set_scope(*p_type, call);
-
-    // Arguments that aren't checked yet can still rule out members of an
-    // intersection. So there, a conflict isn't certain.
-    ok = (*p_type != NULL) || (deferred_reify_joins_isect(method) &&
-      args_can_drop_members(opt, r_type));
-
-    if(!ok)
-      report_no_context_type(opt, id, arg, r_type, method, index, conflict);
+    arg_type_t member = {a->arg, astlist_data(m), a->is_bare, a->opt};
+    ok = method_takes_type(method, index, &member);
   }
+
+  astlist_free(members);
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  ast_free_unattached(upper);
+  return ok;
+}
+
+// Whether the methods that `call` can run take `arg` for `param`, although it
+// doesn't fit the type in their joined signature. A partial application stores
+// `arg` in a field, and passes an alias of it. If this is false, adds what each
+// method takes to `frame`, if the signature doesn't say that.
+static bool methods_take_arg(pass_opt_t* opt, ast_t* call, ast_t* param,
+  ast_t* arg, bool is_bare, bool partial, errorframe_t* frame)
+{
+  ast_t* id;
+  ast_t* r_type;
+  deferred_reification_t* method = methods_that_differ(opt, call, param, &id,
+    &r_type);
+
+  if(method == NULL)
+    return false;
+
+  size_t index = ast_index(param);
+  ast_t* type = ast_type(arg);
+  ast_t* passed = partial ? alias(type, opt) : type;
+  arg_type_t a = {arg, passed, is_bare, opt};
+  bool ok = method_takes_type(method, index, &a);
+
+  if(!ok && deferred_reify_joins_isect(method))
+    add_joined_param_info(opt, frame, method, index);
+
+  if(passed != type)
+    ast_free_unattached(passed);
 
   deferred_reify_free(method);
   return ok;

@@ -7,6 +7,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Fixed
 
 - Write a null terminator in `String.unshift` ([PR #9819](https://github.com/ponylang/ponyc/pull/9819))
+- Accept an argument that all members of a union take when the union is in an intersection ([PR #9824](https://github.com/ponylang/ponyc/pull/9824))
 - Show type names and link labels when pony-doc has no destination ([PR #9714](https://github.com/ponylang/ponyc/pull/9714))
 - Accept each type whose values are all `Bool` ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
 - Accept a union of one primitive where a primitive is needed ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
@@ -949,6 +950,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Require a type for more arguments of calls on an intersection with a union in it ([PR #9824](https://github.com/ponylang/ponyc/pull/9824))
 - Require a `Bool` from `has_next` in a `for` with more than one iterator ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
 - Keep all members of a union that you write ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
 - Report an error if `ponyc` can't decide on the type of an expression ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))
