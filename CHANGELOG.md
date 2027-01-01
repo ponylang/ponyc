@@ -901,6 +901,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid matches on tuples with many union elements being rejected ([PR #9772](https://github.com/ponylang/ponyc/pull/9772))
 - Use both `apply` and `values` of an interface to infer an array literal's type ([PR #9779](https://github.com/ponylang/ponyc/pull/9779))
 - Infer a lambda's types only from types that the lambda can have ([PR #9782](https://github.com/ponylang/ponyc/pull/9782))
+- Fix `pony-lsp` using more and more memory as you work ([PR #9784](https://github.com/ponylang/ponyc/pull/9784))
 
 ### Added
 
