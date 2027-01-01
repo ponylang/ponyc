@@ -897,6 +897,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid `\noalloc\` methods rejected when they match on a new object ([PR #9748](https://github.com/ponylang/ponyc/pull/9748))
 - Check the type arguments of an alias in a provides list ([PR #9761](https://github.com/ponylang/ponyc/pull/9761))
 - Fix valid type arguments rejected for a constraint that only one type can meet ([PR #9767](https://github.com/ponylang/ponyc/pull/9767))
+- Fix memory that `pony-lsp` lost each time it compiled ([PR #9768](https://github.com/ponylang/ponyc/pull/9768))
 
 ### Added
 
