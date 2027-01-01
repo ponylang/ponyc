@@ -2039,7 +2039,7 @@ static const char* const bare_receiver_types =
   "  new val create()\n"
   "  fun @g[X: Any val](x: X): (X | None) => x\n"
   "  fun @wider(x: U8): (U64 | None) => 1\n"
-  "class val C is Make\n"
+  "class val C is (Make & Wide)\n"
   "  new val create() => None\n"
   "  fun @f(): U64 => 2\n"
   "  fun @g[X: Any val](x: X): X => x\n"
@@ -2059,7 +2059,7 @@ static const char* const bare_receiver_types =
   "class val F\n"
   "  new val create() => None\n"
   "  fun @f[X: Any val = U8](x: X): X => x\n"
-  "class val Inc[X: C]\n"
+  "class val Inc[X: C] is Make\n"
   "  new val create() => None\n"
   "  fun @f(): U64 => 6\n"
   "class val Gen[X: Any #share]\n"
@@ -2506,23 +2506,12 @@ TEST_F(BareTest, BareReceiver_InsideIftypeErrors)
     const char* outside_note;
   } cases[] =
   {
-    // The outside type of `a` is what the iftype checks for.
-    {"A: C", "iftype A <: NoMake then a~f() end",
-      BARE_PARTIAL_ABSTRACT,
-      "NoMake val isn't a class, actor, primitive or struct",
-      "a partial application is defined outside the iftype, where this is "
-      "NoMake val"},
     // No type argument for A can be an E, because E has an ordinary `f`.
     {"A: Make", "iftype A <: E then a~f() end", "can't use 'f' of",
       "in Make val, it's a bare method", "in E val, it's an ordinary method"},
     {"A: Make", "iftype A <: E then A~f() end", "can't use 'f' of",
       "in Make val, it's a bare method", "in E val, it's an ordinary method"},
     // A field isn't a method of another kind.
-    {"A: Make", "iftype A <: FieldF then a~f() end",
-      "can't partially apply 'f', because it isn't a bare method outside the "
-      "iftype", "this is 'f' outside the iftype",
-      "a partial application is defined outside the iftype, where this is "
-      "FieldF val"},
     {"A: FieldF", "iftype A <: Make then A~f() end",
       "can't partially apply 'f', because it isn't a bare method outside the "
       "iftype", "this is 'f' outside the iftype",
@@ -2881,6 +2870,28 @@ TEST_F(BareTest, BareReceiver_InsideIftypeSameTypeOutside)
 }
 
 
+// The constraint still says outside of the iftype that `a` is a C. A FieldF
+// isn't a Make, so there `a` is an A.
+TEST_F(BareTest, BareReceiver_InsideIftypeTypeFromTheConstraint)
+{
+  const std::pair<const char*, const char*> cases[] =
+    {{"C", "NoMake"}, {"Make", "FieldF"}};
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "class G[A: " + c.first + "]\n"
+      "  fun go(a: A) => iftype A <: " + c.second + " then a~f() end\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[C].go(C)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
 TEST_F(BareTest, BareReceiver_InsideIftypeDefaultTypeArgument)
 {
   // The default of X is Gen's type parameter, which is A outside both iftypes.
@@ -2889,7 +2900,7 @@ TEST_F(BareTest, BareReceiver_InsideIftypeDefaultTypeArgument)
     "  new val create()\n"
     "class val C is Make\n"
     "  new val create() => None\n"
-    "class val Gen[T: Any #share]\n"
+    "class val Gen[T: Any #share] is Make\n"
     "  new val create() => None\n"
     "  fun @f[X: Any #share = T](x: X): X => x\n"
     "class G[A: Any #share, B: Make]\n"

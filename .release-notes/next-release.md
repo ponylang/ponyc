@@ -3430,7 +3430,7 @@ class Box[A: Any val]
 
 `Box` still accepts a type argument that isn't `Stringable`, and `x` can still be used as an `A`.
 
-An `&` in the condition of an `iftype` combines each type in one union with each type in the others, so eight unions with two types each give 256 combinations. After the `iftype`, the type of a narrowed value is a union of those combinations, and `ponyc` accepts at most 128. With more, it's an error to use the value unless the `iftype` has a declared type. Unions in the constraint of a type parameter on the right side of the `<:` count too. If `Many` is an `&` of those eight unions, replace this:
+An `&` in the condition of an `iftype` combines each type in one union with each type in the others, so eight unions with two types each give 256 combinations. After the `iftype`, the type of a narrowed value is a union of those combinations, and `ponyc` accepts at most 128. With more, it's an error to use the value unless the `iftype` has a declared type. Each interface or trait in the condition that the constraint of the narrowed type parameter doesn't already imply is also combined with the types in that constraint, so a union there counts too. A class in it counts once. So do unions in the constraint of a type parameter on the right side of the `<:`. If `Many` is an `&` of those eight unions, replace this:
 
 ```pony
 let r = iftype A <: Many then x else y end
@@ -5440,7 +5440,7 @@ primitive P
     end
 ```
 
-`P.f[String]("a")` crashed. The type of an `iftype` now works the way a `match` expression's type does: where the `then` branch's value has the narrowed type `A`, the `iftype`'s type has the condition's type instead. Here `w` is a `(U8 | String)`, so `w = U8(200)` stores a `U8` in a variable whose type allows one, and the program prints `other`. A `break` value from inside an `iftype` branch gets its type the same way. When the condition has an `&` that isn't a valid intersection type, the value gets the closest type that is valid, or keeps `A` if there is none.
+`P.f[String]("a")` crashed. The type of an `iftype` now works the way a `match` expression's type does: where the `then` branch's value has the narrowed type `A`, the `iftype`'s type has the condition's type instead, together with what `A`'s own constraint says. With `A: Foo val` and `iftype A <: Bar val`, that's a `(Foo val & Bar val)`. Here `w` is a `(U8 | String)`, so `w = U8(200)` stores a `U8` in a variable whose type allows one, and the program prints `other`. A `break` value from inside an `iftype` branch gets its type the same way. When the condition has an `&` that isn't a valid intersection type, the value gets the closest type that is valid, or keeps `A` if there is none or if no type meets both the constraint and the condition.
 
 This also fixes these related problems:
 
@@ -5460,21 +5460,49 @@ trait val Foo
 trait val Bar
 
 primitive P
-  fun f[A: Foo val](a: A, b: A): String =>
+  fun f[A: Foo val](a: A, b: A): A =>
     let w = iftype A <: Bar val then a else b end
-    w.foo()
+    w
 ```
 
-`w` is now a `(Bar val | A)`, and `Bar` has no `foo`. Write the type you need, or do the work inside the branch:
+`w` is now a `((Foo val & Bar val) | A)`. It still has the methods of `Foo`, but a `(Foo val & Bar val)` isn't an `A`. Write the type you need, or do the work inside the branch:
 
 ```pony
 primitive P
-  fun f[A: Foo val](a: A, b: A): String =>
+  fun f[A: Foo val](a: A, b: A): A =>
     let w: A = iftype A <: Bar val then a else b end
-    w.foo()
+    w
 ```
 
 An `iftype` whose value goes straight to a declared type (a `let` or `var` with a type, an assignment, a call argument, a default argument, a `return`, or a method's result, also inside parentheses) is checked one branch at a time, so `let w: A = ...` is accepted. An `iftype` in another position, such as inside an `if` branch or a tuple, gets the `iftype`'s own type instead. An `iftype` passed as a bound argument of a partial application also gets its own type when that type is valid, unless the parameter names a type parameter narrowed by an enclosing `iftype` and the `iftype`'s type doesn't fit outside. Move the `iftype` to its own `let` with a declared type.
+
+If no type meets both the constraint and the condition, the value keeps the type `A`. The branch never runs then, but code after the `iftype` that needs the condition's type is an error now. That's also the case for a struct or a bare type if the constraint is an `Any`, because those aren't an `Any`:
+
+```pony
+// Before: compiled, now a type error
+fun f[A: U8](a: A): U16 =>
+  let r = iftype A <: U16 then a else U16(0) end
+  r
+
+// After
+fun f[A: U8](a: A): U16 =>
+  let r: U16 = iftype A <: U16 then a else U16(0) end
+  r
+```
+
+A type parameter in the condition is only part of the type after the `iftype` if its own constraint allows nothing that the constraint of `A` doesn't. Otherwise the value has the type from the constraint of `A`:
+
+```pony
+// Before: compiled, now a type error
+fun f[T: Any val, A: Foo val](a: A, t: T): (T | None) =>
+  let r = iftype A <: (T | None) then a else t end
+  r
+
+// After
+fun f[T: Any val, A: Foo val](a: A, t: T): (T | None) =>
+  let r: (T | None) = iftype A <: (T | None) then a else t end
+  r
+```
 
 The type of a lambda, object literal, or partial application built in an `iftype` branch is now valid outside the branch. In a type that you write in the literal, or that the compiler infers from the type the literal is used as, the narrowed parameter's name now means the parameter itself, without the condition. So under `iftype A <: Bar`, the `x` in `{(x: A): String => x.bar()}` is no longer known to be a `Bar`. The same applies to the fields of an object literal, to local variables in its methods, and to a lambda capture with a written type, such as `(b: A = a)`. The value of a capture, and the initialiser of a field when the object literal isn't an actor, are still checked with the condition. That doesn't apply to a literal inside a method of another literal: its captures and field initialisers are checked without the condition, like the rest of that method. Write the condition's type instead, capture the value, or test the condition again in the literal:
 
@@ -5494,7 +5522,7 @@ An `iftype` in the literal uses only its own condition. Under `iftype A <: Bar`,
 
 If only the condition makes `A` sendable, `object val let _v: A = a end` is rejected with `this parameter must be sendable (iso, val or tag)`, and `{(x: A): A => let y = x; y}` is rejected because `y` isn't an `A`. If only the condition makes `A` a number type, a number literal isn't an `A` in the literal: under `iftype A <: U8`, write `{(): U8 => 3}` instead of `{(): A => 3}`. And `A` can't be a member of an intersection type: write `(x: (Bar & Stringable val))` instead of `(x: (A & Stringable val))`.
 
-A capture without a written type has the condition's type, so an `iftype` on `A` inside the lambda doesn't narrow that value. It also means that `{(): A => a}` no longer compiles: `a` is a `Bar` there, and a `Bar` isn't an `A`. Give the capture its type, as in `{()(b: A = a): A => b}`. The field initialisers of an actor literal run in the actor, outside the branch, so the same applies to a value that one of them uses: write `let _v: Bar = a` instead of `let _v: A = a`. An `iftype` nested in the branch has only its own condition's type outside it: under `iftype A <: Bar`, the value of `iftype A <: Qux then a else ... end` is a `Qux`, not a `Bar`. To use both conditions, do the work inside the inner branch, where the value meets both, or test the value with `match`.
+A capture without a written type has the condition's type and what `A`'s own constraint says, so an `iftype` on `A` inside the lambda doesn't narrow that value. It also means that `{(): A => a}` no longer compiles: `a` is a `Bar` there, and a `Bar` isn't an `A`. Give the capture its type, as in `{()(b: A = a): A => b}`. The field initialisers of an actor literal run in the actor, outside the branch, so the same applies to a value that one of them uses: write `let _v: Bar = a` instead of `let _v: A = a`.
 
 A lambda, object literal, or partial application in the branch can't capture a value whose type has the narrowed `A` as a type argument of a class that requires the condition, such as a `Holder[A]` for `class Holder[X: (U8 | None)]`, because the class built for it is defined outside the branch. Call the method in the branch and capture its result instead.
 
@@ -5506,9 +5534,9 @@ primitive P
     (iftype A <: U8 then a else 250 + 10 end).string()
 ```
 
-`P.f[U16](0)` printed `260` and now prints `4`: the literal is a `U8`, so `250 + 10` wraps. Using such an `iftype` as an `A`, by returning it or binding it with `let x: A = ...`, is now a type error, because the `else` branch's `U8` isn't an `A`. With the same `A`, when the condition's type isn't a number type, as in `iftype A <: Integer[A] val then a else 300 end`, the literal now fails to compile with "could not infer literal type". Give the literal the type you want, such as `U16(250) + 10`. To produce an `A`, compute the value in a branch whose condition gives `A` a number type, such as `elseif A <: U16 then U16(250) + 10`.
+`P.f[U16](0)` printed `260` and now prints `4`: the literal is a `U8`, so `250 + 10` wraps. Using such an `iftype` as an `A`, by returning it or binding it with `let x: A = ...`, is now a type error, because the `else` branch's `U8` isn't an `A`. Give the literal the type you want, such as `U16(250) + 10`. To produce an `A`, compute the value in a branch whose condition gives `A` a number type, such as `elseif A <: U16 then U16(250) + 10`.
 
-A type argument that the compiler infers from a value can also change without a compile error. A narrowed value that is captured without a written type, and an `iftype`'s value after the `iftype`, have the condition's type, so a generic method called with them infers that type instead of the narrowed `A`:
+A type argument that the compiler infers from a value can also change without a compile error. A narrowed value that is captured without a written type, and an `iftype`'s value after the `iftype`, have the condition's type and what `A`'s own constraint says, so a generic method called with them infers that type instead of the narrowed `A`:
 
 ```pony
 primitive Show
@@ -19717,7 +19745,16 @@ You can combine a set with a type or with other sets, as in `iftype A <: (String
 
 With a `^`, a set has `iso^` in place of `iso`, and `trn^` in place of `trn`. `iftype A <: #send^` is true for `iso^`, `val` and `tag`. `iftype A <: #send` is true for `iso`, `val` and `tag`. `iftype A <: #send*` is true for all four. A `^` changes nothing for `#read`, `#share` and `#alias`.
 
-A set says nothing about the type. So if a value of any type can meet the condition, as with `#share` or `(String val | #share)`, a value from the `then` branch has the type `A` after the `iftype`, and not a narrower one.
+A set says nothing about the type. So if a value of any type can meet the condition, as with `#share` or `(String val | #share)`, the type of a value from the `then` branch comes from the constraint of `A`. After `iftype A <: #share` with `A: Foo #any`, it's a `Foo tag`. If `A` has no constraint, the value has the type `A`. If you need an `A` and it has a constraint, give the result a type:
+
+```pony
+primitive Smaller
+  fun apply[A: Comparable[A] #read](a: A, b: A): Bool =>
+    let m: A = iftype A <: #share then a else b end
+    a < m
+```
+
+A value that a lambda or an object literal in the branch captures without a written type has that type too. With `A: Comparable[A] #read`, `{(): Bool => a < b}` is an error under `iftype A <: #share`, because `b` is a `Comparable[A] val` there and not an `A`. Write the types of the captures: `{()(a: A = a, b: A = b): Bool => a < b}`.
 
 ## Fix `ponyc` rejecting valid `iftype` arguments to fixed FFI parameters
 
@@ -23528,7 +23565,9 @@ primitive P
 
 Now `s` is a `C box`. It is one for `B: A!` and `B: (A & Foo #any)` too, and for `B: (A | String val)` it's a `(C box | String val)`. If the condition is `iftype A! <: E` with `E: C #share`, `s` is a `C tag`, because an `E` can be a `C val` or a `C tag`, and a `C tag` covers both. If `B` only has `A` in a type argument, like `B: Array[A] ref`, it still leaves as a `B`.
 
-If you need the value as a `B` after the `iftype`, or need something that only `B`'s own constraint has, give the result a type. `Q` compiled before, and now it's an error, because `mark` is in `Foo` and not in `Bar`:
+`s` also keeps what the constraint says. With `A: Foo #read` and `iftype A <: Bar box`, it's a `(Foo box & Bar box)`.
+
+If you need the value as a `B` after the `iftype`, give the result a type. `Q` compiled before, and now it's an error, because a `(Foo box & Bar box)` isn't a `B`:
 
 Before:
 
@@ -23540,9 +23579,9 @@ interface Bar
   fun bar() => None
 
 primitive Q
-  fun f[A: Foo #read, B: A](b: B) =>
+  fun f[A: Foo #read, B: A](b: B): B =>
     let s = iftype A <: Bar box then b else b end
-    s.mark()
+    s
 ```
 
 After:
@@ -23555,9 +23594,9 @@ interface Bar
   fun bar() => None
 
 primitive Q
-  fun f[A: Foo #read, B: A](b: B) =>
+  fun f[A: Foo #read, B: A](b: B): B =>
     let s: B = iftype A <: Bar box then b else b end
-    s.mark()
+    s
 ```
 
 The type after the `iftype` also doesn't name a type parameter that the same condition narrows. With `iftype (A, B) <: ((B | String val), C val)`, the `B` is a `C val`, so a value of `A` leaves as a `(C val | String val)`. If you need it as a `(B | String val)`, give the result that type. `R` compiled before, and now it's an error:
@@ -23592,9 +23631,9 @@ Each type in a union keeps its own capability. With `A: C trn` and `B: (A | K va
 
 You need to give the result a type too if the value of a `B: A` would have more than 32 types in it after the `iftype`, counting each type in each `&`, or if there are more than 128 combinations of the unions in the constraints and the condition. The same goes for a long chain of constraints, like `B1: (B0 | B0!)`, `B2: (B1 | B1!)` and so on. It's the same for a long chain in one condition, like `(A, B, C) <: ((B, B), (C, C), U8)` with more type parameters.
 
-The type has to be on the `iftype` itself. If the `iftype` is in an `if`, a `recover` or a tuple, put it in a `let` with a type first. That's also what to do with a tuple that has the value in it, like `iftype A <: Bar box then (b, U8(1)) else (b, U8(2)) end`. If a lambda in the branch uses `b` and needs a `B`, write the type of the capture, like `{()(x: B = b) => x.mark()}`. In an object literal, use a field with a type, like `let x: B = b`. `b~mark()` in the branch is an error now too, and a lambda like that one takes its place.
+The type has to be on the `iftype` itself. If the `iftype` is in an `if`, a `recover` or a tuple, put it in a `let` with a type first. That's also what to do with a tuple that has the value in it, like `iftype A <: Bar box then (b, U8(1)) else (b, U8(2)) end`. If a lambda in the branch uses `b` and needs a `B`, write the type of the capture, like `{ref()(x: B = b): B => x}`. In an object literal, use a field with a type, like `let x: B = b`.
 
-If the condition has a struct or a bare type, a result like `iftype A <: S1 ref then b else None end` needs a type as well, like `(B! | None)`, because a struct or a bare type can't be in a union. It's the same for `iftype A! <: E then b else None end` if the constraint of `E` is one. An `iftype` in the branch of another one needs a type too, if its condition has a type that's only valid because of the outer condition, like `H[A] val` with `interface H[T: Foo #any]` where only the outer condition says that `A` is a `Foo`.
+If the condition has a struct or a bare type that the constraint of `A` allows, a result like `iftype A <: S1 ref then b else None end` needs a type as well, like `(B! | None)`, because a struct or a bare type can't be in a union. It's the same for `iftype A! <: E then b else None end` if the constraint of `E` is one. An `iftype` in the branch of another one needs a type too, if its condition has a type that's only valid because of the outer condition, like `H[A] val` with `interface H[T: Foo #any]` where only the outer condition says that `A` is a `Foo`.
 
 If you already turned the result into a `C box` yourself, you don't need to anymore. `s as C box` is an error now, and so is the `else` of a `match` that has a case for each type the result can be. Take those out.
 

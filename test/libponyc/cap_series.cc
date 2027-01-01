@@ -10001,21 +10001,12 @@ TEST_F(CapSeriesTest, ExplicitCapWrittenModifiersAndExpressions)
   EXPECT_TRUE(cap_series_has_conversion(
     ast_childidx(ast_childidx(ast_childidx(pb_multi_f, 3), 0), 1)));
   // When leaving an iftype branch where the outer type parameter `V` allows
-  // bare types, keep the narrowed `U box` type instead of rewriting to `V box`.
+  // bare types, a `V box` isn't valid. The type comes from the constraint of U.
   ast_t* z_fb_t = type_of("z_fb");
   ASSERT_NE((void*)NULL, z_fb_t);
-  ASSERT_EQ(TK_UNIONTYPE, ast_id(z_fb_t));
-  bool found_u_box = false;
-  for(ast_t* m = ast_child(z_fb_t); m != NULL; m = ast_sibling(m))
-  {
-    if(ast_id(m) == TK_TYPEPARAMREF)
-    {
-      EXPECT_STREQ("U", ast_name(ast_child(m)));
-      EXPECT_EQ(TK_BOX, type_cap(m));
-      found_u_box = true;
-    }
-  }
-  EXPECT_TRUE(found_u_box);
+  ASSERT_EQ(TK_NOMINAL, ast_id(z_fb_t));
+  EXPECT_STREQ("Any", ast_name(ast_childidx(z_fb_t, 1)));
+  EXPECT_EQ(TK_BOX, type_cap(z_fb_t));
   // Single-capability constructors and widened generic call results
   // canonicalize without keeping redundant explicit conversions, while
   // weakening `.>` chains keep CAPENTRY_CHAIN so weakened values do not
@@ -12413,22 +12404,23 @@ TEST_F(CapSeriesTest, CapabilityWithUndecidedBareTypes)
       "    _ = iftype A <: P then consume box x else None end", "--c"},
     // Arguments and captures. The class that a lambda or a partial application
     // makes has only the type parameters that it uses. Z isn't one of them, so
-    // P can have a bare type in it there, even if Z excludes that.
+    // P can have a bare type in it there, even if Z excludes that. The value
+    // has the type Any box there, so that makes no difference.
     {"argument for an inferred type",
       "class C[A: Any #read, P: #read, Z: $]\n"
       "  fun f(x: A) =>\n"
       "    W.one(iftype A <: P then consume box x else None end)", "--c"},
     {"argument of a partial application",
       "class C[A: Any #read, P: #read, Z: $]\n"
-      "  fun f(x: A, m: M[(A box | None)]) =>\n"
-      "    let g = m~m(iftype A <: P then consume box x else None end)", "-ac"},
+      "  fun f(x: A, m: M[(Any box | None)]) =>\n"
+      "    let g = m~m(iftype A <: P then consume box x else None end)", "--c"},
     {"capture of a lambda",
       "class C[A: Any #read, P: #read, Z: $]\n"
       "  fun f(x: A) =>\n"
       "    iftype A <: P then\n"
       "      let y = consume box x\n"
       "      let g = {()(y) => None }\n"
-      "    end", "-ac"},
+      "    end", "--c"},
     {"field of an object literal",
       "class C[A: Any #read, P: #read, Z: $]\n"
       "  fun f(x: A) =>\n"
@@ -12590,7 +12582,7 @@ TEST_F(CapSeriesTest, UndecidedTypeIsAnErrorIfEachAnswerGivesTheSame)
 {
   std::string src = std::string(bare_decls) +
     "struct S\n"
-    "class C[A: Any #read, D: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+    "class C[A: Any #read, D, P: #read, Z: " UNDECIDED_BARE "]\n"
     "  fun f(a: A, d: D, c: Bool) =>\n"
     "    let r = iftype (A, D) <: (P, S ref) then\n"
     "      (if c then consume box a else consume d end) else None end";
@@ -12618,7 +12610,7 @@ TEST_F(CapSeriesTest, UndecidedTypeIsAnErrorIfEachAnswerGivesTheSame)
     SetUp();
     src = std::string(bare_decls) + traits +
       "struct S\n"
-      "class C[A: Any #read, D: Any #read, E: Any #read, P: #read,\n"
+      "class C[A: Any #read, D, E: Any #read, P: #read,\n"
       "  Z: " UNDECIDED_BARE "]\n"
       "  fun f(a: A, d: D, e: E, b: Bool, c: Bool) =>\n"
       "    let r = iftype (A, D, E) <: (P, S ref, ((" + left + ") & (" + right +
@@ -12883,8 +12875,8 @@ TEST_F(CapSeriesTest, ValueWithUndecidedTypeFitsByConstraints)
 // for a capability that the value can still have outside.
 TEST_F(CapSeriesTest, ValueLeavesIftypeWithUndecidedCapability)
 {
-  static const char* const caps_a =
-    "ponyc can't tell which capabilities type parameter 'A' can have";
+  static const char* const both =
+    "ponyc can't tell if a value can be both Grow[U8 val] box^ and LoopI box^";
   static const char* const caps_p =
     "ponyc can't tell which capabilities type parameter 'P' can have";
 
@@ -12898,7 +12890,7 @@ TEST_F(CapSeriesTest, ValueLeavesIftypeWithUndecidedCapability)
   {
     {"A: Any #read, P: K #read", "A <: P", NULL, NULL},
     {"A: Any #read, P: " UNDECIDED_REF, "A <: P", NULL, caps_p},
-    {"A: " UNDECIDED_REF, "A <: Any #read", NULL, caps_a},
+    {"A: " UNDECIDED_REF, "A <: Any #read", NULL, both},
     {"A: ((K val | Grow[U8] ref) & (K val | NoI ref))", "A <: Any #read", NULL,
       NULL},
     // The condition rules the ref out.
@@ -13037,16 +13029,16 @@ TEST_F(CapSeriesTest, ValueLeavesIftypeWithUndecidedMember)
 
 // The condition of an iftype doesn't hold outside it, also not for a value that
 // leaves from inside the branch. Without the condition, P can have a bare type
-// in it, so the value leaves as an A box. But there is only a value if
-// something can meet the condition.
+// in it, so the value can't leave as a P box. It leaves as an Any box. But
+// there is only a value if something can meet the condition.
 TEST_F(CapSeriesTest, ConditionDoesNotCountOutside)
 {
   static const char* const values[] =
   {
     "let r = iftype COND then x else None end\n"
-      "    let s: (A box | None) = r",
+      "    let s: (Any box | None) = r",
     "let r = while c do iftype COND then break x end; None else None end\n"
-      "    let s: (A box | None) = r",
+      "    let s: (Any box | None) = r",
     "iftype COND then let h = {()(x) => None } end",
     "iftype COND then let g = m~m(x) end"
   };
@@ -13124,14 +13116,19 @@ TEST_F(CapSeriesTest, ValueLeavesIftypeWithLargeConstraint)
     DO(error_or_compile(src, c.second ? CANT_MEET("A") : NULL));
   }
 
-  // The constraint is in another type parameter.
+  // The constraint of the value has more combinations than ponyc works out.
   std::string src = decls + traits +
     "class C[P: (" + unions + "), A: (P & Any val)]\n"
     "  fun f(x: A) =>\n"
-    "    let r = iftype A <: I val then x else None end";
+    "    let r";
   TearDown();
   SetUp();
-  TEST_COMPILE(src.c_str());
+  TEST_COMPILE((src + ": (I val | None) =\n"
+    "      iftype A <: I val then x else None end").c_str());
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((src + " = iftype A <: I val then x else None end").c_str(),
+    "the type of this value outside the iftype is too large to work out");
 }
 
 
@@ -13345,8 +13342,12 @@ TEST_F(CapSeriesTest, InvalidPartCountsMoreThanUndecidedOne)
     "    let r = iftype (A, P) <: (G[P] #read, Any val) then a else None end";
   TEST_ERRORS_1(alone.c_str(), "ponyc can't tell if the type arguments of G[");
 
-  // Nothing of the condition is left, or it allows each type, so A stays.
-  for(const char* condition : {"(G[P] #read & K #read)", "(G[P] val | #read)"})
+  // If nothing of the condition is left, A stays. If it allows each type, the
+  // type comes from the constraint.
+  const std::pair<const char*, const char*> left[] =
+    {{"(G[P] #read & K #read)", "A"}, {"(G[P] val | #read)", "Any box"}};
+
+  for(const auto& c : left)
   {
     TearDown();
     SetUp();
@@ -13354,17 +13355,17 @@ TEST_F(CapSeriesTest, InvalidPartCountsMoreThanUndecidedOne)
       "class C[A: Any #read,\n"
       "  P: ((K val | Grow[U8] ref) & (K val | LoopI ref))]\n"
       "  fun f(a: A) =>\n"
-      "    let r = iftype (A, P) <: (" + condition + ", Any val) then a\n"
+      "    let r = iftype (A, P) <: (" + c.first + ", Any val) then a\n"
       "      else None end\n"
-      "    let s: (A | None) = r";
+      "    let s: (" + c.second + " | None) = r";
     SCOPED_TRACE(src);
     TEST_COMPILE(src.c_str());
   }
 }
 
 
-// The receiver is a Q box outside the iftype if P can have a bare type in it,
-// and a P box if not. A P box can't be the receiver.
+// The receiver is a B box outside the iftype, whatever P is. But there is only
+// a value if something can meet the constraint of Z.
 TEST_F(CapSeriesTest, BarePartialApplicationWithUndecidedReceiver)
 {
   std::string src = std::string(bare_decls) +
@@ -13386,8 +13387,7 @@ TEST_F(CapSeriesTest, BarePartialApplicationWithUndecidedReceiver)
   SetUp();
   std::string excluded = src;
   excluded.replace(pos, 1, EXCLUDES_BARE);
-  TEST_ERRORS_1(excluded.c_str(),
-    "can't partially apply a bare method of an abstract type");
+  TEST_COMPILE(excluded.c_str());
 
   TearDown();
   SetUp();
