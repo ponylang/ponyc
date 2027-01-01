@@ -1466,6 +1466,42 @@ else()
             -P ${CMAKE_SOURCE_DIR}/cmake/RunCompilerStack.cmake)
     set_tests_properties(compiler-stack PROPERTIES LABELS ci-core)
 
+    # pony-lsp compiles again and again in one process, so a leak adds up there.
+    # Keep `--pass final` here and in cmake/RunFrontEndLeaks.cmake the same as
+    # `limit` in tools/pony-lsp/compiler_notify.pony. If `limit` is a later pass,
+    # these tests miss leaks that make pony-lsp grow.
+    #
+    # AddressSanitizer uses the last value of an option, so append
+    # detect_leaks=1: every test that runs ponyc also gets detect_leaks=0, in
+    # front.
+    if(PONY_USE_ADDRESS_SANITIZER AND (CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        add_test(NAME front-end-leaks
+            COMMAND ponyc --pass final ${CMAKE_SOURCE_DIR}/packages/files)
+
+        function(_add_front_end_leaks_test program)
+            add_test(NAME front-end-leaks-${program}
+                COMMAND ${CMAKE_COMMAND}
+                    -DPONYC=$<TARGET_FILE:ponyc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/front-end-leaks/${program}
+                    "-DERRORS=${ARGN}"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunFrontEndLeaks.cmake)
+        endfunction()
+
+        _add_front_end_leaks_test(syntax-error main.pony:3:)
+        _add_front_end_leaks_test(undefined-type main.pony:2:)
+        _add_front_end_leaks_test(type-errors
+            main.pony:12: main.pony:13: main.pony:14: main.pony:15:)
+        set_tests_properties(
+            front-end-leaks
+            front-end-leaks-syntax-error
+            front-end-leaks-undefined-type
+            front-end-leaks-type-errors
+            PROPERTIES
+            LABELS ci-core
+            ENVIRONMENT_MODIFICATION
+                "ASAN_OPTIONS=string_append::detect_leaks=1")
+    endif()
+
     # _subtype_stack_kb leaves room for other C compilers and CPUs. On a 64-bit
     # CPU, it's too low if the recursive functions of the subtype check hold
     # large local variables and rarely used code. A coverage build isn't

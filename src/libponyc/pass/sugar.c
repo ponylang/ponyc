@@ -1770,6 +1770,9 @@ static void declare_lambdatype(pass_opt_t* opt, lambdatype_t* lt)
   if(ast_id(lt->apply_name) == TK_ID)
     fn_name = ast_name(lt->apply_name);
 
+  ast_free_unattached(lt->apply_name);
+  lt->apply_name = NULL;
+
   // Convert parameter type list to a normal parameter list.
   int p_no = 1;
   for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))

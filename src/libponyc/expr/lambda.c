@@ -866,9 +866,12 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
   }
 
   if(!ok)
+  {
+    ast_free_unattached(computed_type);
     ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
-  else if(computed_type != NULL)
+  } else if(computed_type != NULL) {
     ast_settype(ast, computed_type);
+  }
 
   // Partial-application lambdas leave captures unscoped.
   if(ast_has_scope(captures) && !is_dontcare)
@@ -3441,9 +3444,14 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* type = capture_type(opt, ast, refdef, ctx);
 
   if(is_typecheck_error(type))
+  {
+    ast_free_unattached(type);
     return false;
+  }
 
-  type = sanitise_type(type, opt);
+  ast_t* sanitised = sanitise_type(type, opt);
+  ast_free_unattached(type);
+  type = sanitised;
   mark_enclosing_this(type);
 
   const char* field_name =

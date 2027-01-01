@@ -33,12 +33,12 @@ static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pa
   AST_GET_CHILDREN(orig_param, id, constraint, deflt);
   const char* name = ast_name(id);
 
-  constraint = sanitise_type(constraint, opt);
-  pony_assert(constraint != NULL);
-
   // New type parameter has the same constraint as the old one (sanitised)
   if(params != NULL)
   {
+    constraint = sanitise_type(constraint, opt);
+    pony_assert(constraint != NULL);
+
     BUILD(new_param, orig_param,
       NODE(TK_TYPEPARAM,
         NICE_ID(name, ast_nice_name(id))
