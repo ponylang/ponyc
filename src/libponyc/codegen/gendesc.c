@@ -1,4 +1,5 @@
 #include "gendesc.h"
+#include "../../common/lto_metadata.h"
 #include "../../libponyrt/gc/embedflags.h"
 #include "genbox.h"
 #include "gencall.h"
@@ -429,6 +430,8 @@ void gendesc_type(compile_t* c, reach_type_t* t)
   LLVMSetGlobalConstant(c_t->desc, true);
   LLVMSetLinkage(c_t->desc, LLVMExternalLinkage);
   codegen_place_in_descriptor_section(c, c_t->desc);
+  LLVMSetMetadataStr(c_t->desc, PONY_MD_DESCRIPTOR,
+    LLVMMDNodeInContext(c->context, NULL, 0));
 }
 
 void gendesc_init(compile_t* c, reach_type_t* t)

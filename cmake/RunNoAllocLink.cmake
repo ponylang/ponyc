@@ -228,7 +228,8 @@ string(CONCAT _output_accepted-known-receiver
     "read 33\nread_some 12\nsum 1794\n")
 # accepted-match and accepted-two-step are separate programs because other calls
 # of \noalloc\ methods in the same program change which calls ThinLTO keeps.
-set(_output_accepted-match "global 11\nnew_object 13\nsum 20\n")
+set(_output_accepted-match
+    "global 11\nnew_object 13\nlast_case 23\nembedded 33\nsum 20\n")
 set(_output_accepted-two-step "step 11\nnoalloc_step 12\nsum 1795\n")
 
 # A debug build doesn't put objects on the stack.

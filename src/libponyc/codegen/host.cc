@@ -207,7 +207,7 @@ bool LLVMHasMetadataStr(LLVMValueRef val, const char* str)
   if(i != NULL)
     return i->getMetadata(str) != NULL;
 
-  return cast<Function>(v)->getMetadata(str) != NULL;
+  return cast<GlobalObject>(v)->getMetadata(str) != NULL;
 }
 
 void LLVMSetMetadataStr(LLVMValueRef val, const char* str, LLVMValueRef node)
@@ -221,7 +221,7 @@ void LLVMSetMetadataStr(LLVMValueRef val, const char* str, LLVMValueRef node)
   if(i != NULL)
     i->setMetadata(str, n);
   else
-    cast<Function>(v)->setMetadata(str, n);
+    cast<GlobalObject>(v)->setMetadata(str, n);
 }
 
 void LLVMMDNodeReplaceOperand(LLVMValueRef parent, unsigned i,

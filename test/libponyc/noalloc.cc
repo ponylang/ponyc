@@ -6401,6 +6401,15 @@ protected:
     return false;
   }
 
+  size_t count_loads(const char* name)
+  {
+    size_t count = 0;
+    for(auto& inst : llvm::instructions(*module->getFunction(name)))
+      if(llvm::isa<llvm::LoadInst>(inst))
+        count++;
+    return count;
+  }
+
   bool has_tr_attr(const char* caller, const char* callee)
   {
     llvm::Function* fn = module->getFunction(caller);
@@ -10798,6 +10807,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherComparisons)
   // have a clear tag bit. A tagged number has it set.
   const std::pair<const char*, const char*> cases[] = {
     {"p:64:64", "slt ptr %p, null"},
+    {"p:64:64", "slt ptr getelementptr (i8, ptr @g, i64 8), null"},
     {"p:32:32", "slt i64 ptrtoint (ptr @g to i64), 0"},
     {"p:64:64", "slt i32 ptrtoint (ptr @g to i32), 0"},
     {"p:64:64", "slt ptr inttoptr (i64 -8 to ptr), null"},
@@ -10819,6 +10829,117 @@ TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherComparisons)
     EXPECT_TRUE(llvm::isa<llvm::ICmpInst>(
       module->getFunction("f")->getEntryBlock().front()))
       << layout << " " << comparison;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsOfNewObjectsDescriptor)
+{
+  // The loads are in a different block from the stores. HeapToStack may already
+  // have moved the object to the stack. The object at offset 16 is embedded.
+  for(const char* object :
+    {"call ptr @pony_alloc_small(ptr null, i32 0)", "alloca i8, i64 32"})
+  {
+    parse((std::string("target datalayout = \"p:64:64\"\n"
+      "@desc = external constant ptr, !pony.descriptor !0\n"
+      "@embed_desc = external constant ptr, !pony.descriptor !0\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @f(i1 %c) {\n"
+      "  %o = ") + object + "\n"
+      "  store volatile ptr @desc, ptr %o\n"
+      "  %s = getelementptr inbounds i8, ptr %o, i64 16\n"
+      "  store volatile ptr @embed_desc, ptr %s\n"
+      "  br i1 %c, label %outer, label %embedded\n"
+      "outer:\n"
+      "  %d = load ptr, ptr %o\n"
+      "  ret ptr %d\n"
+      "embedded:\n"
+      "  %a = getelementptr inbounds i8, ptr %o, i64 8\n"
+      "  %e = getelementptr inbounds i8, ptr %a, i64 8\n"
+      "  %t = icmp slt ptr %e, null\n"
+      "  %ed = load ptr, ptr %e\n"
+      "  %r = select i1 %t, ptr null, ptr %ed\n"
+      "  ret ptr %r\n"
+      "}\n"
+      "!0 = !{}\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(count_loads("f"), 0u) << object;
+
+    // SimplifyCFG merges the returns into a select.
+    auto* ret = llvm::cast<llvm::ReturnInst>(
+      module->getFunction("f")->back().getTerminator());
+    auto* select = llvm::dyn_cast<llvm::SelectInst>(ret->getReturnValue());
+    ASSERT_NE(nullptr, select) << object;
+    EXPECT_EQ(module->getNamedGlobal("desc"), select->getTrueValue()) << object;
+    EXPECT_EQ(module->getNamedGlobal("embed_desc"), select->getFalseValue())
+      << object;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherLoads)
+{
+  const char* object = "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n";
+  const std::pair<const char*, std::string> cases[] = {
+    {"not a new object",
+      "  store volatile ptr @desc, ptr %p\n"
+      "  %d = load ptr, ptr %p\n"},
+    {"the stored global isn't a descriptor",
+      std::string(object) +
+      "  store volatile ptr @other, ptr %o\n"
+      "  %d = load ptr, ptr %o\n"},
+    {"a field",
+      std::string(object) +
+      "  store volatile ptr @desc, ptr %o\n"
+      "  %a = getelementptr inbounds i8, ptr %o, i64 8\n"
+      "  %d = load ptr, ptr %a\n"},
+    {"the store is to a field",
+      std::string(object) +
+      "  %a = getelementptr inbounds i8, ptr %o, i64 8\n"
+      "  store volatile ptr @desc, ptr %a\n"
+      "  %d = load ptr, ptr %o\n"},
+    {"the stored value isn't a global",
+      std::string(object) +
+      "  store volatile ptr %p, ptr %o\n"
+      "  %d = load ptr, ptr %o\n"},
+    {"the store is after the load",
+      std::string(object) +
+      "  %d = load ptr, ptr %o\n"
+      "  store volatile ptr @desc, ptr %o\n"},
+    {"the load has another type",
+      std::string(object) +
+      "  store volatile ptr @desc, ptr %o\n"
+      "  %i = load i64, ptr %o\n"
+      "  %d = inttoptr i64 %i to ptr\n"},
+    {"the offset isn't constant",
+      "  %i = ptrtoint ptr %p to i64\n" + std::string(object) +
+      "  store volatile ptr @desc, ptr %o\n"
+      "  %a = getelementptr inbounds i8, ptr %o, i64 %i\n"
+      "  %d = load ptr, ptr %a\n"},
+    {"only one path stores the descriptor",
+      "  %c = icmp eq ptr %p, null\n" + std::string(object) +
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  store volatile ptr @desc, ptr %o\n"
+      "  br label %b\n"
+      "b:\n"
+      "  %d = load ptr, ptr %o\n"},
+    {"the load is volatile",
+      std::string(object) +
+      "  store volatile ptr @desc, ptr %o\n"
+      "  %d = load volatile ptr, ptr %o\n"},
+  };
+
+  for(const auto& [name, body] : cases)
+  {
+    parse((std::string("@desc = external constant ptr, !pony.descriptor !0\n"
+      "@other = external constant ptr\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @f(ptr %p) {\n") + body +
+      "  ret ptr %d\n"
+      "}\n"
+      "!0 = !{}\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_EQ(count_loads("f"), 1u) << name;
   }
 }
 
@@ -11335,6 +11456,63 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsResolvesCallWithoutInlining)
     EXPECT_EQ(resolved, has_call("caller", "one_target")) << arg;
     EXPECT_EQ(!resolved, all_preserved) << arg;
     EXPECT_EQ(resolved, has_call_edge) << arg;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsNewObjectsDescriptor)
+{
+  // The pass finds the descriptor of a new object only if every path to the
+  // load stores it.
+  for(bool stored : {true, false})
+  {
+    const char* store = "  store volatile ptr @desc, ptr %b\n";
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@desc = external constant ptr, !pony.descriptor !99\n"
+      "define internal void @caller(i1 %p) #1 {\n"
+      "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n" +
+      (stored ? store : "") +
+      "  br i1 %p, label %a, label %match\n"
+      "a:\n" +
+      (stored ? "" : store) +
+      "  br label %match\n"
+      "match:\n"
+      "  %desc = load ptr, ptr %b\n"
+      "  %c = icmp eq ptr %desc, @desc\n"
+      "  %r = select i1 %c, ptr @one_inst, ptr @two_inst\n" +
+      call_method("r", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "!99 = !{}\n";
+    parse(ir.c_str());
+    run_second_stage();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << stored;
+    EXPECT_EQ(stored, has_call("caller", "one_target"));
+    EXPECT_FALSE(has_call("caller", "two_target")) << stored;
+  }
+}
+
+TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsFirstStageKeepsNewObjects)
+{
+  // Only the second stage finds the descriptor of a new object.
+  using Pass = pony::InlineHeldCheckedTargets;
+
+  for(auto stage : {Pass::Stage::First, Pass::Stage::Second})
+  {
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@new_desc = available_externally constant %Desc "
+        "{ ptr null, ptr @one_target }, !pony.descriptor !99\n"
+      "define internal void @caller() #1 {\n"
+      "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @new_desc, ptr %b\n" +
+      call_method("b", "\"pony.noalloc\"") +
+      "  ret void\n"
+      "}\n"
+      "!99 = !{}\n";
+    parse(ir.c_str());
+    run_cgscc(Pass(stage));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(stage == Pass::Stage::Second,
+      has_call("caller", "one_target"));
   }
 }
 

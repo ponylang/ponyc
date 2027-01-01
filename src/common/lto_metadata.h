@@ -106,6 +106,13 @@
 // created.
 #define PONY_MD_NEWCALL "pony.newcall"
 
+// Global variable metadata. Marks a type's descriptor. Codegen stores the
+// descriptor's address in a new object only to set the object's descriptor. If
+// a store puts the address in a new object or a stack slot, nothing may store a
+// different value there later. libponylto replaces a load from there with the
+// address.
+#define PONY_MD_DESCRIPTOR "pony.descriptor"
+
 // Module flag. Set on a release build.
 #define PONY_MODULE_FLAG_MIDBEHAVIOR_GC "pony.midbehavior.gc"
 
