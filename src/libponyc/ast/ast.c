@@ -1423,7 +1423,7 @@ static void settype(ast_t* ast, ast_t* type, bool allow_free)
   if(type != NULL)
   {
     if(hasparent(type))
-      type = duplicate(ast, type, true);
+      type = duplicate_node(ast, type, true);
 
     set_scope_and_parent(type, ast);
   }
@@ -1483,7 +1483,7 @@ void setannotation(ast_t* ast, ast_t* annotation, bool allow_free)
     pony_assert(annotation->annotation_type == NULL);
 
     if(hasparent(annotation))
-      annotation = duplicate(ast, annotation, true);
+      annotation = duplicate_node(ast, annotation, true);
 
     if(prev_annotation != NULL)
     {

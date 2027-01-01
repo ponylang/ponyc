@@ -160,8 +160,10 @@ bool expr_provides(pass_opt_t* opt, ast_t* ast)
   ast_t* def = opt->check.frame->type;
   ast_t* type = type_for_class(opt, def, ast, TK_REF, TK_NONE, true);
   errorframe_t err = NULL;
+  bool ok = check_provides(opt, type, provides, &err);
+  ast_free_unattached(type);
 
-  if(!check_provides(opt, type, provides, &err))
+  if(!ok)
   {
     errorframe_t err2 = NULL;
     ast_error_frame(&err2, ast, "type does not implement its provides list");

@@ -233,6 +233,48 @@ TEST_F(AnnotationsTest, ConsumedAnnotationMovesToAnotherNode)
   ast_free(to);
 }
 
+// ast_free frees a node's type but not the type's siblings, so copied siblings
+// would leak.
+TEST_F(AnnotationsTest, CopiedTypeHasNoSiblings)
+{
+  ast_t* param = ast_blank(TK_PARAM);
+  ast_t* type = ast_blank(TK_NOMINAL);
+  ast_append(type, ast_blank(TK_ID));
+  ast_append(param, type);
+  ast_append(param, ast_blank(TK_SEQ));
+
+  ast_settype(param, type);
+
+  ast_t* copy = ast_type(param);
+  ASSERT_NE(type, copy);
+  ASSERT_EQ(TK_NOMINAL, ast_id(copy));
+  ASSERT_EQ((size_t)1, ast_childcount(copy));
+  ASSERT_EQ(param, ast_parent(copy));
+  ASSERT_EQ((ast_t*)NULL, ast_sibling(copy));
+
+  ast_free(param);
+}
+
+TEST_F(AnnotationsTest, CopiedAnnotationHasNoSiblings)
+{
+  ast_t* owner = ast_blank(TK_SEQ);
+  ast_t* annotation = ast_blank(TK_ANNOTATION);
+  ast_append(annotation, ast_blank(TK_ID));
+  ast_append(owner, annotation);
+  ast_append(owner, ast_blank(TK_SEQ));
+
+  ast_setannotation(owner, annotation);
+
+  ast_t* copy = ast_annotation(owner);
+  ASSERT_NE(annotation, copy);
+  ASSERT_EQ(TK_ANNOTATION, ast_id(copy));
+  ASSERT_EQ((size_t)1, ast_childcount(copy));
+  ASSERT_EQ(owner, ast_parent(copy));
+  ASSERT_EQ((ast_t*)NULL, ast_sibling(copy));
+
+  ast_free(owner);
+}
+
 TEST_F(AnnotationsTest, ConsumeMissingAnnotation)
 {
   ast_t* ast = ast_blank(TK_FOR);
