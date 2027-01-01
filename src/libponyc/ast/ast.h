@@ -190,12 +190,16 @@ enum
   // after replacing an arrow's left side. ast_dup and ast_from_arrow copy it.
   // On a TK_IFTYPE_SET, the bit is AST_FLAG_FFI_BRANCHES.
   // On a TK_TYPEALIASREF, it's AST_FLAG_DEFERRED_MODIFIER.
+  // On a TK_PROVIDES, it's AST_FLAG_PROVIDES_REPORTED.
   // On a type's ephemerality child, the bit is AST_FLAG_WRITTEN_EPHEMERAL.
   // On the capability of a TK_TYPEPARAMREF, it's AST_FLAG_CAP_INSTANCE.
   AST_FLAG_ARROW_BUILT = 0x1000000,
   // On a TK_TYPEALIASREF only: the program didn't write the `!` or `^` after
   // it. The names pass put it there (typealias_defer_modifier).
   AST_FLAG_DEFERRED_MODIFIER = AST_FLAG_ARROW_BUILT,
+  // On a TK_PROVIDES only: an error in a type in this list is reported. If an
+  // alias stands for that type, its type arguments can have the same mistake.
+  AST_FLAG_PROVIDES_REPORTED = AST_FLAG_ARROW_BUILT,
   // On TK_IFTYPE_SET only (disjoint from types): an argument of an FFI call
   // whose branches each fit the parameter, although the type of the branches
   // together doesn't, or isn't valid. Also each iftype at the end of a branch

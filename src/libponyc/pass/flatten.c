@@ -2563,6 +2563,10 @@ typedef enum
   // the expansion or checked elsewhere).
   DEFER_WHOLE_NO_ISECTS,
 
+  // Run check_whole without intersection checks on an alias in the provides
+  // list of the entity, unless the list has AST_FLAG_PROVIDES_REPORTED.
+  DEFER_PROVIDED_ALIAS,
+
   // Run constraint and refused-capability checks on an adapted alias reference.
   DEFER_REF_ONLY,
 
@@ -3037,6 +3041,11 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
 
       case DEFER_WHOLE:
         entry_ok = check_whole(opt, entry->type, true);
+        break;
+
+      case DEFER_PROVIDED_ALIAS:
+        entry_ok = ast_checkflag(ast_childidx(entry->entity, 3),
+          AST_FLAG_PROVIDES_REPORTED) || check_whole(opt, entry->type, false);
         break;
     }
 
@@ -4081,6 +4090,27 @@ static bool flatten_provided_type(pass_opt_t* opt, ast_t* provides_type,
   }
 }
 
+// The flattened list doesn't have the aliases in `provides`, so the expr pass
+// can't check their type arguments. Defer that check.
+static void defer_provided_aliases(pass_opt_t* opt, ast_t* provides)
+{
+  switch(ast_id(provides))
+  {
+    case TK_PROVIDES:
+    case TK_ISECTTYPE:
+      for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
+        defer_provided_aliases(opt, p);
+
+      break;
+
+    case TK_TYPEALIASREF:
+      defer_type(opt, DEFER_PROVIDED_ALIAS, provides);
+      break;
+
+    default: {}
+  }
+}
+
 // Flatten a provides type into a list, checking all types are traits or
 // interfaces
 static ast_result_t flatten_provides_list(pass_opt_t* opt, ast_t* provider,
@@ -4102,6 +4132,8 @@ static ast_result_t flatten_provides_list(pass_opt_t* opt, ast_t* provider,
     return AST_ERROR;
   }
 
+  pony_assert(opt->check.frame->type == provider);
+  defer_provided_aliases(opt, provides);
   ast_replace(&provides, list);
   return AST_OK;
 }
