@@ -307,8 +307,8 @@ guard_rel_t guard_equivalent_types_merge_as_written_3val(ast_t* a, ast_t* b,
  * depending on one) used as a viewpoint origin.
  *
  * This is a strict partial order. The two types have the same values in the
- * iftype, but outside of it, only `a` still names the type parameter. False if
- * the comparison can't decide, and then `undecided` is set unless it is NULL.
+ * iftype. Aliases count as they do in guard_types_merge. False if the
+ * comparison can't decide, and then `undecided` is set unless it is NULL.
  */
 bool guard_type_is_more_specific(ast_t* a, ast_t* b, bool* undecided,
   pass_opt_t* opt);
@@ -317,10 +317,9 @@ bool guard_type_is_more_specific(ast_t* a, ast_t* b, bool* undecided,
  * Add each member of `type` to `members`, once. `t` is TK_UNIONTYPE or
  * TK_ISECTTYPE. If `type` isn't a `t` or an alias for one, it is the only
  * member. The members of an alias count as members of the type that has the
- * alias, as they do in guard_types_merge, unless the alias is recursive or
- * unfolding it would lose a capability. The members can be parts of the trees
- * added to `owned`, so free those with ast_free_unattached only when the
- * members are no longer needed. The caller also frees both lists.
+ * alias if guard_types_merge looks at what the alias names. The members can be
+ * parts of the trees added to `owned`, so free those with ast_free_unattached
+ * only when the members are no longer needed. The caller also frees both lists.
  */
 void guard_typeexpr_members(ast_t* type, token_id t, astlist_t** members,
   astlist_t** owned);

@@ -3817,6 +3817,45 @@ TEST_F(TraitsTest, InheritedGuardOnUnionSubjectThatNothingCoversIsKept)
   DO(test_expected_errors(src, "verify", errs));
 }
 
+TEST_F(TraitsTest, InheritedGuardOnAliasSubjectIsItsMemberClauses)
+{
+  // As in InheritedGuardOnUnionSubjectIsItsMemberClauses, for an alias that
+  // names a union with a viewpoint. Every Array[O->A1 ref] box is an
+  // Array[A1 box] box, so only the other member has to be covered. T's first
+  // guard is about A, so it covers A, but not B.
+  static const struct { const char* args; const char* error; } cases[] =
+  {
+    {"(Array[O->A1 ref] box | A), A", NULL},
+    {"Or[O, A], A", NULL},
+    {"(Array[O->A1 ref] box | B), A", "no body found for method 'f'"},
+    {"Or[O, B], A", "no body found for method 'f'"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class A1\n"
+      "class O1\n"
+      "type Or[O: Any #read, X: Any #any] is (Array[O->A1 ref] box | X)\n"
+      "trait T[X: Any #any, Y: Any #any]\n"
+      "  fun f(): U8 iftype Y <: (U8 | Array[A1 box] box) => 1\n"
+      "  fun f(): U8 iftype X <: (U8 | Array[A1 box] box)\n"
+      "  fun f(): U8 => 0\n"
+      "class K[A: Any #any, B: Any #any, O: O1 #read] is T[") + c.args + "]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
 TEST_F(TraitsTest, InheritedMethodObjectLiteralTypeUsesSourceName)
 {
   // The object literal mentions the method's type parameter, so its type takes

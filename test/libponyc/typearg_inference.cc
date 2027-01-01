@@ -15059,3 +15059,47 @@ TEST_F(TypeArgInferenceTest, UndecidedCapabilitiesThatDontMatter)
     }
   }
 }
+
+// Two arguments give the same type for A, also if one is written as an alias
+// for a viewpoint.
+TEST_F(TypeArgInferenceTest, SameViewpointWrittenAsAnAlias)
+{
+  static const struct { const char* a; const char* b; } cases[] =
+  {
+    {"T->K ref", "View[T, K ref]"},
+    {"T->K ref", "View[U, K ref]"},
+    {"T->U->K ref", "T->View[U, K ref]"},
+    {"T->T->K ref", "View[T, View[T, K ref]]"},
+    {"(T->K ref | None)", "(View[T, K ref] | None)"},
+    {"(T->K ref | None)", "Maybe[T, K ref]"},
+    {"(T->K ref, U8)", "(View[T, K ref], U8)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* arg : {"$", "Array[$]"})
+    {
+      for(bool swap : {false, true})
+      {
+        std::string a = arg;
+        std::string b = arg;
+        a.replace(a.find('$'), 1, swap ? c.b : c.a);
+        b.replace(b.find('$'), 1, swap ? c.a : c.b);
+        std::string src =
+          "class Boxed\n"
+          "class K\n"
+          "type View[O: Any #read, X: Any #any] is O->X\n"
+          "type Maybe[O: Any #read, X: Any #any] is (O->X | None)\n"
+          "primitive F\n"
+          "  fun same[A: Any #any](a: A, b: A) => None\n"
+          "primitive Q\n"
+          "  fun q[T: Boxed #read, U: T](a: " + a + ", b: " + b + ") =>\n"
+          "    F.same(a, b)\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        DO(test_compile(src.c_str(), "verify"));
+      }
+    }
+  }
+}

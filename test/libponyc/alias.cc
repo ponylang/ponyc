@@ -6629,29 +6629,103 @@ TEST_F(AliasTest, AliasAsArgumentOfARenamingAliasIsNotALoop)
 }
 
 
-TEST_F(AliasTest, RecursiveAliasInGuardStaysClosedEachTime)
+TEST_F(AliasTest, AliasInGuardIsWhatItNames)
 {
-  // P and DD lead to each other through a type argument of F. So each of them
-  // can be opened inside of one alias, and not inside of another.
-  const char* src =
-    "class C[Q]\n"
-    "class E[Q]\n"
-    "type F[Q] is (C[Q] ref | E[C[Q]] ref)\n"
-    "type P[X] is (F[DD[U8, X]] | E[X] ref)\n"
-    "type DD[X, Y] is (F[P[X]] | C[Y] ref)\n"
-    "type S[W] is (P[W] | DD[W, W])\n"
-    "trait S1\n"
-    "  fun g[X: Any #any, Z: Any #any](): U8 => 0\n"
-    "  fun g[X: Any #any, Z: Any #any](): U8 iftype X <: S[Z] => 1\n"
-    "trait S2\n"
-    "  fun g[X: Any #any, Z: Any #any](): U8\n"
-    "  fun g[X: Any #any, Z: Any #any](): U8\n"
-    "    iftype X <: (P[Z] | DD[Z, Z])\n"
-    "class K is (S1 & S2)\n";
+  // P and DD lead to each other through a type argument of F.
+  static const struct { const char* guards[2]; bool same; } cases[] =
+  {
+    {{"S[Z]", "(P[Z] | DD[Z, Z])"}, true},
+    {{"Array[V[O, Z]]", "Array[O->Z]"}, true},
+    {{"Array[VN[O, Z]]", "Array[(O->C[Z] ref | None)]"}, true},
+    {{"S[Z]", "(P[Z] | DD[U8, Z])"}, false},
+    {{"Array[V[O, Z]]", "Array[O->C[Z] ref]"}, false}
+  };
 
-  TEST_ERRORS_1(src, "provided types have different iftype specializations");
+  for(const auto& c : cases)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string method =
+        "  fun g[X: Any #any, O: C[U8] #read, Z: Any #any](): U8";
+      std::string src =
+        "class C[Q: Any #any]\n"
+        "class E[Q: Any #any]\n"
+        "type F[Q: Any #any] is (C[Q] ref | E[C[Q]] ref)\n"
+        "type P[X: Any #any] is (F[DD[U8, X]] | E[X] ref)\n"
+        "type DD[X: Any #any, Y: Any #any] is (F[P[X]] | C[Y] ref)\n"
+        "type S[W: Any #any] is (P[W] | DD[W, W])\n"
+        "type V[O: Any #read, X: Any #any] is O->X\n"
+        "type VN[O: Any #read, X: Any #any] is (V[O, C[X] ref] | None)\n"
+        "trait S1\n" + method + "\n" +
+        method + " iftype X <: " + c.guards[order] + "\n"
+        "trait S2\n" + method + "\n" +
+        method + " iftype X <: " + c.guards[1 - order] + "\n"
+        "trait K is (S1 & S2)\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.same)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        const char* errs[] = {
+          "provided types have different iftype specializations", NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      }
+    }
+  }
 }
 
+
+TEST_F(AliasTest, GuardsWithNestedAliasesInBoundedTime)
+{
+  // Each level names the one below it in a union and in a type argument. The
+  // guards name interfaces. The first one doesn't cover the second one, because
+  // only the second one has Z.
+  static const struct { const char* base; const char* constraint; } cases[] =
+  {
+    {"X", "Any #any"},
+    {"O->X", "Any #any"},
+    {"X", "Anything #any"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class K\n"
+      "class Z\n"
+      "type Anything is Any\n"
+      "interface B[X: Any #any]\n"
+      "  fun f(): this->X! ? => error\n"
+      "interface D[X: Any #any]\n"
+      "  fun g(): this->X! ? => error\n";
+
+    for(std::string name : {"P", "W"})
+    {
+      std::string params = "[O: Any #read, X: Any #any] is ";
+      src += "type " + name + "0" + params + "B[" + c.base + "] ref\n";
+
+      for(int i = 1; i <= 16; i++)
+      {
+        std::string below = name + std::to_string(i - 1) + "[O, X]";
+        src += "type " + name + std::to_string(i) + params + "(" + below +
+          " | D[" + below + "] ref)\n";
+      }
+    }
+
+    std::string method = std::string("  fun g[X: ") + c.constraint +
+      ", T: K #read](x: X): U8";
+    src += "class Q\n" +
+      method + " => 0\n" +
+      method + " iftype X <: P16[T, K ref] => 1\n" +
+      method + " iftype X <: (W16[T, K ref] | Z) => 2\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
 
 TEST_F(AliasTest, AliasInItsOwnTypeArgumentIsNotALoop)
 {
