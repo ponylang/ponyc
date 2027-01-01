@@ -909,6 +909,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash when a recursive type alias passes itself through several aliases ([PR #9807](https://github.com/ponylang/ponyc/pull/9807))
 - Reject a discarded `addressof` in an FFI argument ([PR #9815](https://github.com/ponylang/ponyc/pull/9815))
 - Accept a tuple as the condition for a single type parameter ([PR #9811](https://github.com/ponylang/ponyc/pull/9811))
+- Accept a tuple for a type parameter whose type argument is a tuple ([PR #9820](https://github.com/ponylang/ponyc/pull/9820))
 
 ### Added
 
