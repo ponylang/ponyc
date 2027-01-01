@@ -899,6 +899,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid type arguments rejected for a constraint that only one type can meet ([PR #9767](https://github.com/ponylang/ponyc/pull/9767))
 - Fix memory that `pony-lsp` lost each time it compiled ([PR #9768](https://github.com/ponylang/ponyc/pull/9768))
 - Fix valid matches on tuples with many union elements being rejected ([PR #9772](https://github.com/ponylang/ponyc/pull/9772))
+- Use both `apply` and `values` of an interface to infer an array literal's type ([PR #9779](https://github.com/ponylang/ponyc/pull/9779))
 
 ### Added
 
@@ -1133,6 +1134,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Change how `ListNode` and `Iter` take an optional value ([PR #9625](https://github.com/ponylang/ponyc/pull/9625))
 - Give an error when `ponyc` can't decide whether to remove a `this->` ([PR #9674](https://github.com/ponylang/ponyc/pull/9674))
 - Require custom pony-doc backends to implement `capabilities` ([PR #9703](https://github.com/ponylang/ponyc/pull/9703))
+- Use both `apply` and `values` of an interface to infer an array literal's type ([PR #9779](https://github.com/ponylang/ponyc/pull/9779))
 
 ## [0.78.2] - 2026-11-12
 
