@@ -1598,8 +1598,8 @@ static const char* const may_conflict =
   "this case may bind the match operand as GrowBare[P1 val] iso while an "
   "earlier case exposes it as LoopI ref and falls through";
 static const char* const reach_stopped =
-  "the check of whether one value can reach both cases stopped before it "
-  "decided";
+  "the check of whether a value can fall through from the earlier case to this "
+  "one stopped before it decided";
 
 TEST_F(MatchFallthroughTest, StoppedReachabilityConflictMayHappen)
 {
@@ -3408,6 +3408,246 @@ TEST_F(MatchFallthroughTest, UnionOfTuplesWithEphemeralMemberIsTheTypeThatItHold
     SetUp();
 
     if(strcmp(later, "C val") == 0)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), conflict);
+    }
+  }
+}
+
+// The first case keeps an alias of the C in a value pattern. If each value that
+// can get to the second case from there matches all of the first one, the first
+// case doesn't fall through for it.
+TEST_F(MatchFallthroughTest, CaseThatTakesEachSharedValueDoesntFallThrough)
+{
+  // `$` in the first case stands for the call that keeps the alias.
+  struct
+  {
+    const char* operand;
+    const char* first;
+    const char* second;
+    bool conflict;
+  } const cases[] = {
+    // What comes after the value pattern.
+    {"(Q | None), U8", "($; Q), _", "Q, _", false},
+    {"(Q | None), U8", "($; Q), let y: U8", "Q, _", false},
+    {"(Q | None), U8", "($; Q), let _: U8", "Q, _", false},
+    {"(Q | None), U8", "($; Q), U8(1)", "Q, _", true},
+    {"(Q | None), (U8 | None)", "($; Q), let y: U8", "Q, _", true},
+    {"(Q | None), (U8 | None)", "($; Q), let y: U8", "Q, let z: U8", false},
+    {"(Q | None), (U8 | None)", "($; Q), let y: U8", "Q, None", true},
+    {"(Q | None), (U8 | None)", "($; Q), let y: (U8 | None)", "_, _", false},
+    {"(Q | None), (U8, U8)", "($; Q), (let y: U8, _)", "Q, _", false},
+    {"(Q | None), (U8, (U8 | None))", "($; Q), (_, let y: U8)", "Q, _", true},
+    {"(Q | None), (U8, (U8 | None))", "($; Q), (_, let y: U8)",
+      "Q, (_, let z: U8)", false},
+    {"(Q | None), (Q | R)", "($; Q), R", "Q, _", true},
+    {"(Q | None), (Q | R)", "($; Q), R", "Q, R", false},
+    // A tuple takes only tuples of its size, even if it ignores the elements.
+    {"(Q | None), (U8 | (U8, U8))", "($; Q), (_, _)", "Q, _", true},
+    {"(Q | None), (U8 | (U8, U8))", "($; Q), (_, _)", "Q, let z: U8", true},
+    {"(Q | None), (U8 | (U8, U8))", "($; Q), (_, _)", "Q, (_, _)", false},
+    {"(Q | None), ((U8, U8) | (U8, U8, U8))", "($; Q), (_, _)", "Q, _", true},
+    {"(Q | None), ((U8, U8) | (U8, U8, U8))", "($; Q), (_, _)", "Q, (_, _, _)",
+      true},
+    {"(Q | None), Any val", "($; Q), (_, _)", "Q, _", true},
+    {"(Q | None), Any val", "($; Q), (_, _)", "Q, (_, _)", false},
+    {"(Q | None), Any val", "($; Q), (_, (_, _))", "Q, (let z: U8, _)", true},
+    {"(Q | None), Any val", "($; Q), (_, (_, _))", "Q, (_, (_, let z: U8))",
+      false},
+    {"(Q | None), (U8, U8)", "($; Q), (_, _)", "Q, _", false},
+    // What comes before it has matched.
+    {"(U8 | None), (Q | None)", "let y: U8, ($; Q)", "_, Q", false},
+    {"(U8 | None), (Q | None)", "U8(1), ($; Q)", "_, Q", false},
+    // The value pattern itself.
+    {"(Q | R)", "($; Q)", "_", false},
+    {"(Q | R)", "($; Wide)", "_", true},
+    {"(Q | Wide)", "($; Wide)", "Wide", false},
+    {"(Q | Wide)", "($; Wide)", "Q", true},
+    {"Wrong", "($; Wrong)", "_", true},
+    {"U8", "($; U8(1))", "_", true},
+    {"(OfTag | None)", "($; OfTag)", "_", false},
+    // A Bool. The second case must test it before it takes the C.
+    {"Bool", "($; true)", "true", false},
+    {"Bool", "($; true)", "false", true},
+    {"Bool", "($; true)", "_", true},
+    {"Bool", "($; true)", "let z: Bool", true},
+    {"Bool", "($; true)", "(Take(consume c); true)", true},
+    {"Bool, Bool", "($; true), _", "true, false", false},
+    {"Bool, Bool", "($; true), false", "true, false", false},
+    {"Bool, Bool", "($; true), false", "true, true", true},
+    {"Bool, Bool", "($; true), false", "true, (Take(consume c); false)", true},
+    {"Bool, Bool", "($; true), _", "true, (Take(consume c); false)", false},
+    // A type parameter can be less than its constraint.
+    {"(Q | None), A", "($; Q), let y: A", "Q, _", false},
+    {"(Q | None), (U8 | None)", "($; Q), let y: A", "Q, let z: U8", true},
+    {"(Q | None), A", "($; Q), let y: (U8 | None)", "Q, _", false},
+    {"(Q | None), (U8 | None)", "($; Q), let y: Id[A]", "Q, let z: U8", true},
+    {"(Q | None), (U8 | None | R)", "($; Q), let y: (A | R)", "Q, let z: U8",
+      true},
+    {"(Q | None), (U8 | None)", "($; Q), let y: box->A", "Q, let z: U8", true},
+    {"(Q | None), ((U8 | None), U8)", "($; Q), let y: ((A, U8) | R)",
+      "Q, (let z: U8, _)", true},
+    // A type argument makes no difference, because both cases have the same.
+    {"(Q | None), Any iso", "($; Q), let y: G[B] val", "Q, let z: G[B] iso",
+      false},
+    // A match ignores capabilities.
+    {"(Q | None), Any iso", "($; Q), let y: D val", "Q, let z: D iso", false},
+    // Only the second case shows the type of the value.
+    {"(Q | None), Any val", "($; Q), let y: U8", "Q, let z: U8", false},
+    {"(Q | None), Any val", "($; Q), (let y: U8, _)", "Q, let z: Pair", false},
+    {"(Q | None), Any val", "($; Q), (_, _)", "Q, let z: Pair", false},
+    {"(Q | None), Any val", "($; Q), (_, _, _)", "Q, let z: Pair", true},
+    {"(Q | None), Any val", "($; Q), (_, _)", "Q, let z: (Pair | (U8, Q))",
+      false},
+    {"(Q | None), Any val", "($; Q), (_, _)", "Q, let z: (Pair | U8)", true},
+    {"(Q | None), Any val", "($; Q), (_, _)", "Q, let z: (Pair | (U8, Q, Q))",
+      true},
+    // The second case doesn't test an element that the first one does.
+    {"(Q | None), Any val", "($; Q), let y: Pair", "Q, (let z: U8, _)", true},
+    {"(Q | None), Any val", "($; Q), let y: ((U8, U8) | U8)",
+      "Q, (let z: U8, _)", true},
+    {"(Q | None), Any val", "($; Q), (let y: (Pair | None), _)",
+      "Q, ((_, let z: U8), _)", true},
+    // The type of a tuple isn't the type of its elements.
+    {"(Q | None), B", "($; Q), (let y: B, _)", "Q, (_, _)", true},
+    // This eq is false for its own primitive.
+    {"(Q | None), (NotOwn | Q)", "($; Q), NotOwn", "Q, let z: NotOwn", true},
+    // B can be a type that doesn't take the primitive.
+    {"(Q | None), (OfArg[B] | Q)", "($; Q), OfArg[B]", "Q, let z: OfArg[B]",
+      true},
+    {"(Q | None), (Bool, U8)", "($; Q), (true, _)", "Q, ((true, _))", false}
+  };
+
+  for(auto& c : cases)
+  for(bool guard : {false, true})
+  {
+    std::string first = c.first;
+    first.replace(first.find("$"), 1, "Keep(r)");
+    std::string src = with_prelude((
+      "primitive Q\n"
+      "primitive R\n"
+      "primitive Wide\n"
+      "  fun eq(that: (Wide | Q | R)): Bool => this is that\n"
+      "primitive Wrong\n"
+      "  fun eq(that: Wrong): Bool => false\n"
+      "primitive OfTag\n"
+      "  fun eq(that: OfTag tag): Bool => this is that\n"
+      "primitive NotOwn\n"
+      "  fun eq(that: Q): Bool => this is that\n"
+      "primitive Take\n"
+      "  fun apply(c: C iso) => None\n"
+      "primitive OfArg[X]\n"
+      "  fun eq(that: X): Bool => this is that\n"
+      "class G[X]\n"
+      "type Id[X] is X\n"
+      "type Pair is (U8, U8)\n"
+      "class P\n"
+      "  fun f[A: (U8 | None), B: Any val](x: (C iso, " +
+      std::string(c.operand) + "), b: Bool) =>\n"
+      "    match consume x\n"
+      "    | (let r: C ref, " + first + ")" + (guard ? " if b" : "") +
+      " => None\n"
+      "    | (let c: C iso, " + c.second + ") => None\n"
+      "    end").c_str());
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    // With a guard, the first case can always fall through.
+    if(c.conflict || guard)
+    {
+      TEST_ERRORS_1(src.c_str(), conflict);
+    } else {
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// A subtype check that stops before it decides can't show that the first case
+// takes the value.
+TEST_F(MatchFallthroughTest, UndecidedWhetherCaseTakesValueMayConflict)
+{
+  struct
+  {
+    const char* operand;
+    const char* first;
+    const char* second;
+  } const cases[] = {
+    {"Any val", "let y: LoopI val", "let z: GrowBare[P1] val"},
+    // A later element that the first case takes doesn't decide it.
+    {"Any val, U8", "let y: LoopI val, _", "let z: GrowBare[P1] val, _"}
+  };
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(stop_prelude) +
+      "class C\n"
+      "primitive Q\n"
+      "  fun f(x: (C iso, (Q | None), " + c.operand + ")) =>\n"
+      "    match consume x\n"
+      "    | (let r: C ref, (Steal(r); Q), " + c.first + ") => None\n"
+      "    | (let c: C iso, Q, " + c.second + ") => None\n"
+      "    end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "this case may bind an element of the match operand as C iso while an "
+      "earlier case exposes it as C ref and falls through", reach_stopped));
+  }
+}
+
+// The first case takes each value, although the check of whether a value can
+// reach both cases stops.
+TEST_F(MatchFallthroughTest, CaseThatTakesValueOfUndecidedReachIsAccepted)
+{
+  std::string src = std::string(stop_prelude) +
+    "class C\n"
+    "primitive Q\n"
+    "  fun f(x: (C iso, (Q | None), LoopI val)) =>\n"
+    "    match consume x\n"
+    "    | (let r: C ref, (Steal(r); Q), let y: LoopI val) => None\n"
+    "    | (let c: C iso, Q, let z: GrowBare[P1] val) => None\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+// The check doesn't look inside a pattern that is 16 or more tuples deep,
+// except for a `_` at exactly 16. So it assumes that the case can fall through
+// there.
+TEST_F(MatchFallthroughTest, ElementsBelowTheDepthLimitCanFallThrough)
+{
+  for(size_t depth : {3, 14, 15, 16, 17})
+  for(bool ignored : {false, true})
+  {
+    std::string operand = "(U8 | None)", first = ignored ? "_" : "let y: U8";
+    std::string second = "None";
+
+    for(size_t i = 0; i < depth; i++)
+    {
+      operand = "(" + operand + ", U8)";
+      first = "(" + first + ", _)";
+      second = "(" + second + ", _)";
+    }
+
+    // The second case takes a None, and the first case takes that only if it
+    // ignores the element.
+    std::string src = with_prelude((
+      "primitive Q\n"
+      "primitive P\n"
+      "  fun f(x: (C iso, (Q | None), " + operand + ")) =>\n"
+      "    match consume x\n"
+      "    | (let r: C ref, (Keep(r); Q), " + first + ") => None\n"
+      "    | (let c: C iso, Q, " + second + ") => None\n"
+      "    end").c_str());
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(ignored && (depth < 16))
     {
       TEST_COMPILE(src.c_str());
     } else {

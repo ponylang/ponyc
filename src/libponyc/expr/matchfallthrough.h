@@ -12,9 +12,9 @@ PONY_EXTERN_C_BEGIN
  * Checks that no case of `match` binds an ephemeral operand, or passes it to
  * eq(), with a capability that can't alias what an earlier case exposed before
  * falling through. Reports and returns false on a conflict. When no conflict
- * is definite, but the check of whether one value can reach both cases of a
- * conflict stopped before it decided, reports that conflict as one that may
- * happen and returns false.
+ * is definite, but the check of whether a value can fall through from one case
+ * of a conflict to the other stopped before it decided, reports that conflict
+ * as one that may happen and returns false.
  */
 bool check_match_fallthrough(pass_opt_t* opt, ast_t* match);
 
