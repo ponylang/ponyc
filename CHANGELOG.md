@@ -1154,6 +1154,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Infer a lambda's types only from types that the lambda can have ([PR #9782](https://github.com/ponylang/ponyc/pull/9782))
 - Give a number literal its type from each of the other branches ([PR #9794](https://github.com/ponylang/ponyc/pull/9794))
 - Report an error if `ponyc` can't tell whether an `iso` or a `trn` can use a method ([PR #9823](https://github.com/ponylang/ponyc/pull/9823))
+- Change what a viewpoint of a viewpoint does to a tuple ([PR #9813](https://github.com/ponylang/ponyc/pull/9813))
 
 ## [0.78.2] - 2026-11-12
 
