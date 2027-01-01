@@ -43,9 +43,9 @@ Update `## Topic Files` below whenever you add, rename, move, or remove a topic 
 - [Compound Call Signatures](language/compound-call-signatures.md): Synthesized union and intersection call signatures, four-pass collapsing (narrowed type parameters and equivalent tuples), outer-union covering, and implications for `where` and `update` named-argument agreement, contextual parameter intersections, and bound-argument capture.
   - Principles: Compound-call signature synthesis and collapsing.
   - Implications: Compound calls and contextual candidates.
-- [Generics and Constraints](language/generics-and-constraints.md): Exact capability matching on type parameter constraints and `iftype` conditions, constructable constraints, `&` type constraints, generic invariance, upper bounds, definition-time checking, and `#any*`/`#send*` ephemeral type arguments.
+- [Generics and Constraints](language/generics-and-constraints.md): Exact capability matching on type parameter constraints and `iftype` conditions, constructable constraints, `&` type constraints, field lookup on constructable type parameters, generic invariance, upper bounds, right-hand type-parameter matching, definition-time checking, and `#any*`/`#send*` ephemeral type arguments.
   - Principles: Generic type parameters and constraints.
-  - Implications: Ephemeral type arguments, Constructable constraints.
+  - Implications: Ephemeral type arguments, Constructable constraints, Field lookup on constructable type parameters, Right-hand type-parameter matching.
 - [Type Inference](language/type-inference.md): Default type arguments, local contextual type inference (projected tuple-alternative candidate lists, same-shape capability collapsing, arrays, interface array-element extraction, automatic `recover iso` priority for qualifying array-type projected alternatives, lambdas, callable structural-shape filtering, standalone reference-capability defaults on capability-set candidates, literals, and contextual candidate collapsing), call-site type-argument inference, and strict-then-loose call-site default type-argument resolution.
   - Principles: Default type arguments, contextual inference, and call-site inference.
   - Implications: Type argument inference, Contextual inference from expected types.
