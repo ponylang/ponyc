@@ -602,7 +602,9 @@ bool typeparamref_possible_caps(ast_t* typeparamref, token_id* caps,
  * - In a constraint check, the type parameter's capability is a set and its
  *   recorded changes have no conversion. The lower bounds keep the set, and a
  *   constraint check counts a set as met by any one of its members, so a caller
- *   has to compare T with the lower bounds for each capability in the set.
+ *   has to compare T with the lower bounds for each capability in the set. The
+ *   same is true of each type parameter inside the lower bounds, such as W! in
+ *   (Any tag & W!).
  *
  * Returns null if there are no lower bounds.
  */

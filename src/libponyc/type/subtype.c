@@ -9493,6 +9493,42 @@ static bool lower_member_rules_out(ast_t* sub, ast_t* member, pass_opt_t* opt)
     concrete_rules_out(sub, member, NULL, NULL, NULL, opt);
 }
 
+// Whether a check of kind `check_cap` compares a type with the type parameter
+// `super` for each capability in its set. Z's one type argument can have any
+// capability in the set, so in a constraint check, a type must be in constraint
+// Z for each: an A ref isn't in constraint Z with Z: A #any, because Z's type
+// argument can be A iso. A conversion in Z's recorded changes gives every
+// instance the same capability, so the lower bound as a whole is enough.
+static bool check_each_cap(ast_t* super, check_cap_t check_cap)
+{
+  return (check_cap == CHECK_CAP_EQ) && is_cap_set(type_start_cap(super)) &&
+    !cap_series_has_conversion(super);
+}
+
+static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
+  ast_t* element, ast_t* union_type, lower_failure_t* failure,
+  lower_answers_t* answers, pass_opt_t* opt);
+
+// is_x_sub_lower for each capability of the type parameter `lower`.
+static bool is_x_sub_lower_each_cap(ast_t* sub, ast_t* lower,
+  check_cap_t check_cap, lower_answers_t* answers, pass_opt_t* opt)
+{
+  ast_t* instances = viewpoint_reifytypeparam(lower, lower, opt);
+  pony_assert(ast_id(instances) == TK_TUPLETYPE);
+  parts_check_t check = parts_check_start();
+  bool failed = false;
+
+  for(ast_t* one = ast_child(instances); (one != NULL) && !failed;
+    one = ast_sibling(one))
+  {
+    failed = !parts_check_add(&check, is_x_sub_lower(sub, one, check_cap, NULL,
+      NULL, NULL, answers, opt));
+  }
+
+  viewpoint_reify_free(instances, NULL);
+  return !failed && check.ok;
+}
+
 // Check `sub` against a type parameter's lower bounds. The type argument can be
 // any element of a union, so `sub` has to be a subtype of each one. The type
 // argument is in every member of an intersection. So `sub` fits the
@@ -9608,9 +9644,25 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
         (ast_id(unfolded) != TK_ISECTTYPE);
 
       stops_t before = stops_now();
+
       answer.fits = is_x_sub_lower(sub, unfolded, check_cap, NULL, NULL,
         (failure != NULL) ? &answer.failure : NULL, answers, opt);
       ast_free_unattached(unfolded);
+
+      if(answer.fits && (ast_id(lower) == TK_TYPEPARAMREF) &&
+        check_each_cap(lower, check_cap))
+      {
+        // With W: C #send, a C val fits the lower bound of W!, but W! can be a
+        // C tag.
+        answer.fits = is_x_sub_lower_each_cap(sub, lower, check_cap, answers,
+          opt);
+
+        if(!answer.fits && (failure != NULL))
+        {
+          answer.one_type = false;
+          answer.failure.first.type = ast_print_type(lower, opt->strtab);
+        }
+      }
 
       if(!answer.fits && inner_imprecise && sound_refutation &&
         !stopped_since(before))
@@ -9659,7 +9711,8 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
 }
 
 static void lower_failure_error(ast_t* sub, ast_t* super,
-  const lower_failure_t* failure, errorframe_t* errorf, pass_opt_t* opt)
+  const lower_failure_t* failure, check_cap_t check_cap, errorframe_t* errorf,
+  pass_opt_t* opt)
 {
   if(errorf == NULL)
     return;
@@ -9670,20 +9723,22 @@ static void lower_failure_error(ast_t* sub, ast_t* super,
   const char* sub_name = ast_print_type(sub, opt->strtab);
   const char* super_name = ast_print_type(super, opt->strtab);
 
+  // A C ref is a subtype of C box, but it isn't in constraint C box.
+  const char* fits = (check_cap == CHECK_CAP_EQ) ? "in constraint" :
+    "a subtype of";
+
   if(misfit->element == NULL)
   {
-    ast_error_frame(errorf, sub,
-      "%s is not a subtype of %s: it isn't a subtype of %s",
-      sub_name, super_name, misfit->type);
+    ast_error_frame(errorf, sub, "%s is not %s %s: it isn't %s %s",
+      sub_name, fits, super_name, fits, misfit->type);
   } else if(!strcmp(misfit->type, misfit->element)) {
     ast_error_frame(errorf, sub,
-      "%s is not a subtype of %s: it isn't a subtype of %s, an element of %s",
-      sub_name, super_name, misfit->type, misfit->union_type);
+      "%s is not %s %s: it isn't %s %s, an element of %s",
+      sub_name, fits, super_name, fits, misfit->type, misfit->union_type);
   } else {
     ast_error_frame(errorf, sub,
-      "%s is not a subtype of %s: it isn't a subtype of %s, a member of %s, "
-      "an element of %s",
-      sub_name, super_name, misfit->type, misfit->element,
+      "%s is not %s %s: it isn't %s %s, a member of %s, an element of %s",
+      sub_name, fits, super_name, fits, misfit->type, misfit->element,
       misfit->union_type);
   }
 }
@@ -9824,6 +9879,33 @@ static bool is_x_sub_constraint_ignore_cap(ast_t* sub, ast_t* constraint,
   return ok;
 }
 
+// Whether `sub` is a subtype of `lower`, the lower bound of the type parameter
+// `super`.
+static bool is_x_sub_lower_bound(ast_t* sub, ast_t* super, ast_t* lower,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(!lower_has_members(lower))
+    return is_x_sub_x(sub, lower, check_cap, errorf, opt);
+
+  lower_failure_t failure;
+  memset(&failure, 0, sizeof(lower_failure_t));
+  lower_answers_t answers = {NULL, NULL, NULL};
+  bool ok = is_x_sub_lower(sub, lower, check_cap, NULL, NULL,
+    (errorf != NULL) ? &failure : NULL, &answers, opt);
+  lower_answers_free(&answers);
+
+  // Another member can rule `sub` out, and `failure` doesn't have that one.
+  // This reports it.
+  if(!ok && is_known(lower))
+    ok = is_x_sub_x(sub, lower, check_cap,
+      (failure.first.type == NULL) ? errorf : NULL, opt);
+
+  if(!ok && (failure.first.type != NULL))
+    lower_failure_error(sub, super, &failure, check_cap, errorf, opt);
+
+  return ok;
+}
+
 static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -9864,36 +9946,6 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   bool lower_imprecise = false;
   ast_t* super_lower = count_built(typeparam_lower_nested_ex(super,
     sound_refutation ? &lower_imprecise : NULL, opt));
-  bool discarded_unproved = false;
-
-  // In a constraint check, a union alone gives no bound. The check below
-  // accepts a sub that fits one element, and the type argument can be another
-  // one. Under sound_refutation, verify that `sub` definitely fails at least
-  // one lower-bound member before treating the discarded bound as a definite
-  // false (distinguishing `(C val | D val)` from `(C val | C val)`).
-  if((super_lower != NULL) && (check_cap == CHECK_CAP_EQ) &&
-    !is_known(super_lower))
-  {
-    if(sound_refutation)
-    {
-      if(lower_has_members(super_lower))
-      {
-        stops_t lower_before = stops_now();
-        lower_answers_t answers = {NULL, NULL, NULL};
-        bool lower_ok = is_x_sub_lower(sub, super_lower, check_cap, NULL, NULL,
-          NULL, &answers, opt);
-        lower_answers_free(&answers);
-        discarded_unproved = lower_ok || stopped_since(lower_before);
-        stops_restore(lower_before);
-      } else {
-        discarded_unproved = true;
-      }
-    }
-
-    ast_free_unattached(super_lower);
-    super_lower = NULL;
-  }
-
   bool ok = false;
 
   if(super_lower == NULL)
@@ -9904,33 +9956,10 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
         "%s is not a subtype of %s: the type parameter has no lower bounds",
         ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
     }
-  } else if((check_cap != CHECK_CAP_EQ) && lower_has_members(super_lower)) {
-    lower_failure_t failure;
-    memset(&failure, 0, sizeof(lower_failure_t));
-    lower_answers_t answers = {NULL, NULL, NULL};
-    ok = is_x_sub_lower(sub, super_lower, check_cap, NULL, NULL,
-      (errorf != NULL) ? &failure : NULL, &answers, opt);
-    lower_answers_free(&answers);
-
-    // A constraint that's a type parameter accepts a value that fits that type
-    // parameter. That still holds when the constraint is an intersection, if
-    // the value fits its other members too.
-    if(!ok && is_known(super_lower))
-      ok = is_x_sub_x(sub, super_lower, check_cap,
-        (failure.first.type == NULL) ? errorf : NULL, opt);
-
-    if(!ok && (failure.first.type != NULL))
-      lower_failure_error(sub, super, &failure, errorf, opt);
-  } else if((check_cap == CHECK_CAP_EQ) && is_cap_set(type_start_cap(super)) &&
-    !cap_series_has_conversion(super) &&
-    is_x_sub_x(sub, super_lower, check_cap, NULL, opt)) {
-    // super is a type parameter Z whose capability is a set. Z's one type
-    // argument can have any capability in the set, so sub must be in the
-    // constraint for each: an A ref isn't in constraint Z with Z: A #any,
-    // because Z's type argument can be A iso. A conversion in Z's recorded
-    // changes gives every instance the same capability, so the lower bound as a
-    // whole is enough. A sub that fails the lower bound as a whole is rejected
-    // with that failure, without naming a capability.
+  } else if(check_each_cap(super, check_cap) &&
+    is_x_sub_lower_bound(sub, super, super_lower, check_cap, NULL, opt)) {
+    // A sub that fails the lower bound as a whole is rejected with that
+    // failure, without naming a capability.
     //
     // This rejects some valid programs: Z in constraint Y with Y: Z, where Y's
     // type argument can only be Z's (see is_typeparam_sub_typeparam).
@@ -9939,13 +9968,12 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
       INSTANCE_ERROR_BY_CAP, errorf, opt);
     viewpoint_reify_free(r_super, NULL);
   } else {
-    ok = is_x_sub_x(sub, super_lower, check_cap, errorf, opt);
+    ok = is_x_sub_lower_bound(sub, super, super_lower, check_cap, errorf, opt);
   }
 
   ast_free_unattached(super_lower);
 
-  if(!ok && sound_refutation && !stopped_since(before) &&
-    (discarded_unproved || lower_imprecise))
+  if(!ok && sound_refutation && !stopped_since(before) && lower_imprecise)
     subtype_record_refutation_stop();
 
   return ok;
