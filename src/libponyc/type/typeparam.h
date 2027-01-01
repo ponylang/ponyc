@@ -430,7 +430,8 @@ bool type_may_have_tuple(ast_t* type);
 
 /**
  * Whether the constraint of `typeparamref` has a tuple in it, outside of type
- * arguments, from a condition or a type argument.
+ * arguments, from a condition or a type argument. In an `&`, the tuple can be
+ * in the constraint of another type parameter.
  */
 bool typeparam_names_tuple(ast_t* typeparamref);
 
