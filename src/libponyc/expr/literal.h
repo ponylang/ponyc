@@ -21,12 +21,13 @@ typedef struct lit_place_t
 ///
 /// `type` is the type of the other branches of `control`, a control expression,
 /// and `is_iftype` is whether that's an `iftype`. Then it's the union from
-/// iftype_sibling_types. Whoever fills this in frees `type`. If `too_large` is
-/// true, one of those types is too large to work out (control_value_too_large),
-/// `type` is NULL, and a literal that gets this far has no type. `at` is the
-/// link of `control` in the chain of tuples and arrays, or NULL for the head of
-/// the chain. `place` is the place of the value that the chain is for, as in
-/// lit_siblings_t.
+/// iftype_sibling_types. Otherwise it can be a union with the types from
+/// control_undecided_types. Whoever fills this in frees `type`. If `too_large`
+/// is true, one of those types is too large to work out
+/// (control_value_too_large), `type` is NULL, and a literal that gets this far
+/// has no type. `at` is the link of `control` in the chain of tuples and
+/// arrays, or NULL for the head of the chain. `place` is the place of the value
+/// that the chain is for, as in lit_siblings_t.
 typedef struct lit_fallback_t
 {
   ast_t* type;
@@ -92,10 +93,11 @@ void literal_report_no_type(ast_t* ast, const char* message, pass_opt_t* opt);
 /** Returns `type`, the type of a branch, without the parts that aren't a number
  * type but that a number fits, like an `Any val`, or that ponyc can't decide
  * on. They give a literal in another branch no type. In a tuple, such a part
- * becomes a `_`. An `Array` of only such parts is left out too. An `Array`
- * inside `depth` others stays as it is. NULL if nothing is left. Takes
- * ownership of `type`, which can be the result. The caller frees the result
- * with ast_free_unattached.
+ * becomes a `_`. An `Array` of only such parts is left out too. A TK_NONE,
+ * which stands for a type that ponyc can't decide, stays. An `Array` inside
+ * `depth` others stays as it is. NULL if nothing is left. Takes ownership of
+ * `type`, which can be the result. The caller frees the result with
+ * ast_free_unattached.
  */
 ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type,
   size_t depth);

@@ -1446,7 +1446,7 @@ static bool alias_fits(pass_opt_t* opt, ast_t* type, ast_t* need)
 // lambda's class can't have such a field. The parameter's type is `inside`
 // where the call is, and `written` in the lambda's class. `narrowed` is whether
 // `inside` names a type parameter that an enclosing iftype narrows, and the
-// argument's type isn't over a limit.
+// argument's type outside the iftypes is known (leaving_type_unknown).
 //
 // It does in three cases:
 // - `arg` is an iftype whose own type wasn't valid, but that waited for a type
@@ -1492,11 +1492,12 @@ static bool consumed_arg_fits(pass_opt_t* opt, ast_t* arg, ast_t* p_type,
 
     if(ok && partial)
     {
-      ast_t* field = captured_value_type(opt, consumed, arg, NULL);
+      leaving_fault_t fault = LEAVING_FAULT_NONE;
+      ast_t* field = captured_value_type(opt, consumed, arg, &fault);
       ast_t* own = is_typecheck_error(field) ? NULL : field;
       bool narrowed = typeparam_names_enclosing_narrowing(p_type, arg);
       ast_t* kept = field_takes_param_type(opt, arg, consumed, own, p_type,
-        p_type, narrowed) ? p_type : own;
+        p_type, narrowed && !leaving_type_unknown(&fault)) ? p_type : own;
       ok = (kept != NULL) && alias_fits(opt, kept, required);
       ast_free_unattached(field);
     }
@@ -6813,12 +6814,12 @@ static ast_t* box_apply_read_type(pass_opt_t* opt, ast_t* type,
 }
 
 // The type of the field that holds a captured value of type `type`, or NULL if
-// the lambda's class can't name it or if it's too large. `too_large` is as for
+// the lambda's class can't name it or if it isn't known. `fault` is as for
 // captured_value_type. The caller owns the type.
 static ast_t* partial_field_type(pass_opt_t* opt, ast_t* type, ast_t* ast,
-  partial_this_t* receivers, const char** too_large)
+  partial_this_t* receivers, leaving_fault_t* fault)
 {
-  ast_t* field = captured_value_type(opt, type, ast, too_large);
+  ast_t* field = captured_value_type(opt, type, ast, fault);
 
   if(is_typecheck_error(field))
   {
@@ -6896,7 +6897,7 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 //
 // If field_takes_param_type, the field has the type `written`, and `field_type`
 // is set to a copy of it. It is set to TK_NONE otherwise, and the capture gets
-// its type from the argument, or reports that the type is too large.
+// its type from the argument, or reports that the type isn't known.
 //
 // Reports an error and sets `failed` if the field needs the type `written`, and
 // `written` isn't valid because the types that a union's members take can't be
@@ -6905,12 +6906,12 @@ static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
   ast_t* inside, ast_t* written, ast_t* need, partial_this_t* receivers,
   ast_t** field_type, bool* failed)
 {
-  const char* too_large = NULL;
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
   ast_t* own = partial_field_type(opt, ast_type(arg), ast, receivers,
-    &too_large);
+    &fault);
   bool narrowed = typeparam_names_enclosing_narrowing(inside, ast);
   bool takes_param_type = field_takes_param_type(opt, arg, ast_type(arg), own,
-    inside, written, narrowed && (too_large == NULL));
+    inside, written, narrowed && !leaving_type_unknown(&fault));
   ast_t* field = takes_param_type ? written : own;
   bool fits_box = (need != NULL) && (field != NULL) &&
     box_apply_read_fits(opt, field, need, receivers);
@@ -7184,17 +7185,29 @@ static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
   // A value whose type is a narrowed type parameter has the type that the
   // iftype checks for. Any other type is the same type outside, and the check
   // of the lambda's body reports it if it isn't valid there.
-  const char* too_large = NULL;
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
   ast_t* outside = (!is_static && leads_to_typeparam(inside)) ?
-    typeparam_write_receiver(opt, inside, ast, &too_large) :
+    typeparam_write_receiver(opt, inside, ast, &fault) :
     typeparam_write_parents_leaving(inside, ast);
 
-  if(too_large != NULL)
+  if((outside == NULL) && leaving_type_undecided(&fault))
+  {
+    errorframe_t frame = NULL;
+    leaving_error_undecided(opt, &frame, receiver, &fault);
+    ast_error_frame(&frame, ast,
+      "can't partially apply '%s', because ponyc can't tell which type its "
+      "receiver has outside the iftype", name);
+    ast_error_frame(&frame, receiver, UNKNOWN_TYPE_HELP);
+    errorframe_report(&frame, opt->check.errors);
+    return false;
+  }
+
+  if((outside == NULL) && (fault.reason == LEAVING_TOO_LARGE))
   {
     ast_error(opt->check.errors, ast,
       "can't partially apply '%s', because the type of its receiver outside "
-      "the iftype is too large to work out: %s", name, too_large);
-    ast_error_continue(opt->check.errors, receiver, TOO_LARGE_TYPE_HELP);
+      "the iftype is too large to work out: %s", name, fault.limit);
+    ast_error_continue(opt->check.errors, receiver, UNKNOWN_TYPE_HELP);
     return false;
   }
 
@@ -7564,7 +7577,7 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
     {
       // The method outside the iftypes doesn't exist, doesn't take this many
       // arguments, or needs type arguments inferred, or the lambda's class
-      // can't name the receiver's type, or that type is over a limit. Apply is
+      // can't name the receiver's type, or that type isn't known. Apply is
       // ref, and the check of the lambda reports an error if it isn't valid.
       sig = write_for_partial(opt, type, ast, &receivers);
     } else {

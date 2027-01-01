@@ -39,7 +39,8 @@ typedef struct typecheck_frame_t
   ast_t* literal_ifdef_cond;
   ast_t* iftype_constraint;
   // Code under a narrowing condition: an iftype's then branch, or a guarded
-  // method's body or default argument.
+  // method's body or default argument. While a type is written for the code
+  // outside an iftype, that iftype, so its own condition doesn't count.
   ast_t* iftype_body;
 
   struct typecheck_frame_t* prev;

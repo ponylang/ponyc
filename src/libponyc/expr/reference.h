@@ -83,9 +83,8 @@ bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type);
 
 // Returns `type` as a tag with no ephemeral, recording the change at `pos` and
 // canonicalizing any single-capability type parameter leaves. Frees `type`
-// unless it is attached. Reports an error and returns NULL if the resulting
-// type leaves a non-'val' capability on an open type parameter whose
-// constraint allows bare types.
+// unless it is attached. Reports an error and returns NULL if a type parameter
+// in the resulting type can't take the capability (type_report_refused_cap).
 ast_t* recover_outer_tag(pass_opt_t* opt, ast_t* type, ast_t* pos);
 
 // Whether `ast` is `this`, a local or parameter defined outside the recover

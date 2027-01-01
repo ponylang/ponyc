@@ -16549,7 +16549,21 @@ TEST_F(IftypeTest, ValueOverTheLimitThatDoesNotFitTheDeclaredType)
       "is a subtype of Foo val");
   }
 
-  // The order of the types in the union doesn't matter.
+  // Neither tuple fits. The order of the types in the union doesn't matter.
+  for(const char* type : {"((Foo, T) | (T, None))", "((T, None) | (Foo, T))"})
+  {
+    SCOPED_TRACE(type);
+    std::string method = std::string(
+      "  fun f[T: Any val](x: T): None ? =>\n"
+      "    let r: ") + type + " =\n"
+      "      iftype T <: # then (x, x) else error end";
+    TearDown();
+    SetUp();
+    TEST_ERROR(with_unions(method.c_str(), 8).c_str(),
+      "this value doesn't fit the declared type");
+  }
+
+  // A W[T] isn't valid outside the iftype, and that counts more than the limit.
   for(const char* type : {"((Foo, T) | (T, None))", "((T, None) | (Foo, T))"})
   {
     SCOPED_TRACE(type);
@@ -16562,7 +16576,8 @@ TEST_F(IftypeTest, ValueOverTheLimitThatDoesNotFitTheDeclaredType)
     TearDown();
     SetUp();
     TEST_ERROR(with_unions(method.c_str(), 8).c_str(),
-      "this value doesn't fit the declared type");
+      "this value is used outside the iftype, but its type is valid only where "
+      "the iftype's condition holds");
   }
 }
 

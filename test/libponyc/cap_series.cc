@@ -44,6 +44,17 @@
 class CapSeriesTest : public PassTest
 {
 protected:
+  // `src` has the error `error` and no other, or compiles if that's NULL.
+  void error_or_compile(const std::string& src, const char* error)
+  {
+    if(error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), error);
+    }
+  }
+
   void ephemeral_narrowings_valid(const char* prelude,
     const char* const* fns);
   void ephemeral_error_frames(const char* src, const char* err,
@@ -12238,6 +12249,1143 @@ TEST_F(CapSeriesTest, UndecidedCapabilityFromATypeArgument)
     const char* msg = errors_get_first(opt.check.errors)->msg;
     EXPECT_NE((char*)NULL, (char*)strstr(msg, "can't tell which"));
   }
+}
+
+
+// Declarations for constraints that exclude bare types from a type argument, or
+// for which ponyc can't tell that.
+// A constraint that allows a K val, and maybe a ref.
+#define UNDECIDED_REF "((K val | Grow[U8] ref) & (K val | LoopI ref))"
+
+#define CANT_MEET(typeparam) \
+  "ponyc can't tell if any type argument for '" typeparam "' can meet the " \
+  "constraints here"
+
+static const char* const bare_decls =
+  "class Pair[X, Y]\n"
+  "  fun get(): (X, Y) ? => error\n"
+  "interface HasPair[X, Y]\n"
+  "  fun get(): (X, Y) ?\n"
+  "class Grow[X]\n"
+  "  fun f(): Grow[Box[X]] => Grow[Box[X]]\n"
+  "interface LoopI\n"
+  "  fun f(): LoopI\n"
+  "class Box[X]\n"
+  "class K\n"
+  "class K2\n"
+  "trait I\n"
+  "trait Tr\n"
+  "class Impl[X: Tr #read] is I\n"
+  "class Plain[X: Tr #read]\n"
+  "class G[X: Any val] is I\n"
+  "class M[X]\n"
+  "  fun m(x: X, n: U8): U8 => n\n"
+  "interface NoI\n"
+  "  fun nope(): U8\n"
+  "interface YesI\n"
+  "  fun f(): Any\n"
+  "primitive W\n"
+  "  fun opt[X](x: (X | None), y: X) => None\n"
+  "  fun one[X](x: X) => None\n"
+  "  fun two[X](x: X, y: X) => None\n";
+
+#define EXCLUDES_BARE "(Box[P] & Box[K val])"
+#define UNDECIDED_BARE \
+  "(Pair[P, Grow[U8] val] val & HasPair[P, LoopI val] val)"
+
+// If ponyc can't tell whether a constraint allows bare types, a written
+// capability is an error. So is a value that leaves an iftype, if its type
+// depends on a type parameter with such a constraint.
+TEST_F(CapSeriesTest, CapabilityWithUndecidedBareTypes)
+{
+  // `$` is the constraint of a type parameter that isn't used otherwise. It
+  // decides whether P can have a bare type in it. `errors` is for when it can,
+  // when it can't, and when ponyc can't tell. See `error_for` for the letters.
+  static const struct
+  {
+    const char* name;
+    const char* src;
+    const char* errors;
+  } cases[] =
+  {
+    // A written capability.
+    {"written",
+      "class C[P, Z: $]\n"
+      "  fun f(x: P box) => None", "a-u"},
+    {"written val",
+      "class C[P, Z: $]\n"
+      "  fun f(x: P val) => None", "---"},
+    {"constraint from an iftype",
+      "class C[P, Z]\n"
+      "  fun f() =>\n"
+      "    iftype Z <: $ then\n"
+      "      let x: (P box | None) = None\n"
+      "    end", "a-u"},
+    // A value that leaves an iftype.
+    {"value of another type parameter",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    let r = iftype A <: P then consume box x else None end", "--c"},
+    {"with its own capability",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    let r = iftype A <: P then consume x else None end", "--c"},
+    {"value of a class type",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P) =>\n"
+      "    let r = iftype P <: K ref then consume box x else None end\n"
+      "    let s: (K box | None) = r", "--p"},
+    {"read through a viewpoint",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  let a: A box\n"
+      "  new create(a': A box) => a = a'\n"
+      "  fun f() =>\n"
+      "    let r = iftype A <: P then a else None end", "--c"},
+    {"decided only inside the branch",
+      "class C[P: #read, A: Any #read, Z: $]\n"
+      "  fun f(x: P) =>\n"
+      "    let r = iftype A <: (Box[P] #read & Box[K val] #read)\n"
+      "      then consume box x else None end", "a-u"},
+    {"provided type",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P) =>\n"
+      "    let r = iftype P <: Tr #read then Impl[P box] else None end", "a-u"},
+    // A declared type only counts if it goes directly to the iftype.
+    {"with a declared type",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    let r: (Any box | None) =\n"
+      "      iftype A <: P then consume box x else None end", "---"},
+    {"value of a class type with a declared type",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P): (K box | None) =>\n"
+      "    iftype P <: K ref then consume box x else None end", "---"},
+    {"in a tuple with a declared type",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    let r: ((Any box, U8) | None) =\n"
+      "      iftype A <: P then (consume box x, U8(1)) else None end", "---"},
+    {"provided type with a declared type",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P) =>\n"
+      "    let r: (I | None) =\n"
+      "      iftype P <: Tr #read then Impl[P box] else None end", "---"},
+    {"in an if with a declared type",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A, b: Bool) =>\n"
+      "    let r: (Any box | U8 | None) = if b then\n"
+      "      iftype A <: P then consume box x else None end else U8(1) end",
+      "--c"},
+    {"in a tuple next to another value",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    let r: ((Any box | U8 | None), U8) =\n"
+      "      (iftype A <: P then consume box x else None end, 1)", "--c"},
+    {"break out of an iftype",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A box, b: Bool) =>\n"
+      "    let r: (Any box | U8 | None) = while b do\n"
+      "      iftype A <: P then break x end\n"
+      "      U8(1) else None end", "--c"},
+    // Whether the value is used.
+    {"not used",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P) =>\n"
+      "    iftype P <: K #read then Box[P box] else None end\n"
+      "    None", "---"},
+    {"assigned to nothing",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    _ = iftype A <: P then consume box x else None end", "--c"},
+    // Arguments and captures. The class that a lambda or a partial application
+    // makes has only the type parameters that it uses. Z isn't one of them, so
+    // P can have a bare type in it there, even if Z excludes that.
+    {"argument for an inferred type",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    W.one(iftype A <: P then consume box x else None end)", "--c"},
+    {"argument of a partial application",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A, m: M[(A box | None)]) =>\n"
+      "    let g = m~m(iftype A <: P then consume box x else None end)", "-ac"},
+    {"capture of a lambda",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    iftype A <: P then\n"
+      "      let y = consume box x\n"
+      "      let g = {()(y) => None }\n"
+      "    end", "-ac"},
+    {"field of an object literal",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A) =>\n"
+      "    iftype A <: P then\n"
+      "      let y = consume box x\n"
+      "      let g = object let z: Any box = y end\n"
+      "    end", "---"},
+    {"partial application",
+      "class C[A: Any #read, P: #read, Z: $]\n"
+      "  fun f(x: A, m: M[A box]) =>\n"
+      "    iftype A <: P then\n"
+      "      let y = consume box x\n"
+      "      let g = m~m(y)\n"
+      "    end", "--c"},
+    // A Plain[P] provides nothing, and P isn't a Tr outside the iftype. So
+    // there is no type, whatever ponyc can't decide about another part. The
+    // value can still fit the type that the other argument gives.
+    {"no type",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P, m: Any tag) =>\n"
+      "    W.two(m, iftype P <: Tr #read then Plain[P box] else None end)",
+      "---"},
+    {"no type, in a tuple",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P, o: ((Any box, Any box) | None)) =>\n"
+      "    W.two(iftype P <: Tr #read then (Box[P box], Plain[P])\n"
+      "      else None end, o)", "---"},
+    {"no type, undecided part first",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P, m: Any tag, b: Bool) =>\n"
+      "    W.opt(iftype P <: Tr #read then\n"
+      "      if b then Box[P box] else Plain[P] end else m end, m)", "---"},
+    {"no type, undecided part last",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P, m: Any tag, b: Bool) =>\n"
+      "    W.opt(iftype P <: Tr #read then\n"
+      "      if b then Plain[P] else Box[P box] end else m end, m)", "---"},
+    {"no type, in a partial application",
+      "class C[P: #read, Z: $]\n"
+      "  fun f(x: P, m: M[Any tag]) =>\n"
+      "    m~m(iftype P <: Tr #read then Plain[P box] else None end)", "---"}
+  };
+
+  static const char* const constraints[] =
+    {"Any #any", EXCLUDES_BARE, UNDECIDED_BARE};
+
+  auto error_for = [](char letter) -> const char*
+  {
+    switch(letter)
+    {
+      case 'a':
+        return "can't apply capability 'box' to type parameter 'P' because its "
+          "constraint allows bare types";
+
+      case 'u':
+        return "can't apply capability 'box' to type parameter 'P' because "
+          "ponyc can't tell if the constraints on it allow bare types";
+
+      case 'c':
+        return CANT_MEET("A");
+
+      case 'p':
+        return CANT_MEET("P");
+
+      default:
+        return NULL;
+    }
+  };
+
+  for(const auto& c : cases)
+  {
+    for(size_t i = 0; i < 3; i++)
+    {
+      std::string src = std::string(bare_decls) + c.src;
+      src.replace(src.find('$'), 1, constraints[i]);
+      SCOPED_TRACE(std::string(c.name) + "\n" + src);
+      TearDown();
+      SetUp();
+      const char* error = error_for(c.errors[i]);
+      DO(error_or_compile(src, error));
+    }
+  }
+}
+
+
+// One constraint that excludes bare types is enough, whatever ponyc can't tell
+// about the others.
+TEST_F(CapSeriesTest, UndecidedBareTypesNextToConstraintThatExcludesThem)
+{
+  static const char* const params[] =
+  {
+    "P, Z: " UNDECIDED_BARE ", Y: " EXCLUDES_BARE,
+    "P, Y: " EXCLUDES_BARE ", Z: " UNDECIDED_BARE
+  };
+
+  for(const char* p : params)
+  {
+    std::string src = std::string(bare_decls) + "class C[" + p + "]\n"
+      "  fun f(x: P box) => None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // ponyc can't tell for P here.
+  std::string either = "P, Z: (" EXCLUDES_BARE " | " UNDECIDED_BARE ")]\n"
+    "  fun f(x: ";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((std::string(bare_decls) + "class C[" + either +
+    "P box) => None").c_str(),
+    "ponyc can't tell if the constraints on it allow bare types");
+
+  // A can have a bare type in it without P.
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((std::string(bare_decls) + "class C[A: (P | #any), " + either +
+    "A box) => None").c_str(),
+    "'A' because its constraint allows bare types");
+}
+
+
+// An error says what ponyc can't tell, why that matters, and which constraint
+// it is about.
+TEST_F(CapSeriesTest, UndecidedConstraintErrorNamesTheConstraint)
+{
+  const char* written = "class C[P, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: P box) => None";
+  const char* errs[] = {"can't apply capability 'box' to type parameter 'P' "
+    "because ponyc can't tell if the constraints on it allow bare types", NULL};
+  const char* frame[] = {"if 'P' does not need to accept bare types",
+    "ponyc can't tell if this constraint excludes bare types", NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames((std::string(bare_decls) + written).c_str(),
+    "expr", errs, frames));
+
+  TearDown();
+  SetUp();
+  const char* leaves =
+    "class C[A: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: A) =>\n"
+    "    let r = iftype A <: P then consume box x else None end";
+  const char* errs2[] = {CANT_MEET("A"), NULL};
+  const char* frame2[] = {"ponyc can't tell if this constraint can be met",
+    "so ponyc can't tell which type the value has outside this iftype",
+    "give the iftype itself a declared type", NULL};
+  const char** frames2[] = {frame2, NULL};
+  DO(test_expected_error_frames((std::string(bare_decls) + leaves).c_str(),
+    "expr", errs2, frames2));
+}
+
+
+// The union can't have a struct in it, so the type parameters would stay, and
+// the type would be the same for each answer. It's still an error: what ponyc
+// can't decide is never a reason to use another type.
+TEST_F(CapSeriesTest, UndecidedTypeIsAnErrorIfEachAnswerGivesTheSame)
+{
+  std::string src = std::string(bare_decls) +
+    "struct S\n"
+    "class C[A: Any #read, D: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(a: A, d: D, c: Bool) =>\n"
+    "    let r = iftype (A, D) <: (P, S ref) then\n"
+    "      (if c then consume box a else consume d end) else None end";
+  const char* error = CANT_MEET("A");
+  TEST_ERRORS_1(src.c_str(), error);
+
+  // A type that is over a limit makes no difference, in each order.
+  std::string left;
+  std::string right;
+  std::string traits;
+
+  for(int i = 0; i < 12; i++)
+  {
+    std::string n = std::to_string(i);
+    traits += "trait L" + n + "\ntrait R" + n + "\n";
+    left += ((i > 0) ? " | L" : "L") + n + " #read";
+    right += ((i > 0) ? " | R" : "R") + n + " #read";
+  }
+
+  for(const char* order : {"if c then consume box a elseif b then consume d "
+    "else consume e end", "if c then consume e elseif b then consume d else "
+    "consume box a end"})
+  {
+    TearDown();
+    SetUp();
+    src = std::string(bare_decls) + traits +
+      "struct S\n"
+      "class C[A: Any #read, D: Any #read, E: Any #read, P: #read,\n"
+      "  Z: " UNDECIDED_BARE "]\n"
+      "  fun f(a: A, d: D, e: E, b: Bool, c: Bool) =>\n"
+      "    let r = iftype (A, D, E) <: (P, S ref, ((" + left + ") & (" + right +
+      "))) then\n      (" + order + ") else None end";
+    SCOPED_TRACE(order);
+    TEST_ERRORS_1(src.c_str(), error);
+  }
+}
+
+
+// What a type isn't valid for counts more than that another part is over a
+// limit, in each order. The argument waits for the type that the other one
+// gives.
+TEST_F(CapSeriesTest, InvalidPartCountsMoreThanLimit)
+{
+  std::string condition;
+  std::string traits;
+
+  for(int i = 0; i < 8; i++)
+  {
+    std::string n = std::to_string(i);
+    traits += "trait L" + n + "\ntrait R" + n + "\n";
+    condition += ((i > 0) ? " & (L" : "(L") + n + " val | R" + n + " val)";
+  }
+
+  for(const char* type : {"(T | Plain[P])", "(Plain[P] | T)"})
+  {
+    std::string src = std::string(bare_decls) + traits +
+      "primitive Make\n"
+      "  fun apply[X](): X ? => error\n"
+      "class C[T: Any val, P: #read]\n"
+      "  fun f(m: Any tag) ? =>\n"
+      "    W.two(iftype (T, P) <: ((" + condition + "), Tr #read) then\n"
+      "      Make[" + type + "]()? else None end, m)";
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// A number literal gets its type from the other values at its own position. If
+// ponyc can't decide the type of one there, it's an error, also if nothing uses
+// the value.
+TEST_F(CapSeriesTest, LiteralNextToValueWithUndecidedType)
+{
+  static const struct
+  {
+    const char* src;
+    // For a P that can have a bare type in it, one that can't, and if ponyc
+    // can't tell. An `m` is for more than one possible type, and a `v` is for a
+    // `P box`.
+    const char* errors;
+  } cases[] =
+  {
+    {"let r: (Any box | U8 | U16) =\n"
+      "      iftype A <: P then (if b then consume box x else U8(1) end)\n"
+      "      elseif A <: K #read then U16(1) else 2 end", "mmu"},
+    {"if b then iftype A <: P then consume box x else U8(0) end else 1 end\n"
+      "    None", "--u"},
+    // Another part of the tuple has no type outside.
+    {"let r: ((Any box | U8 | U16), (Any tag | None)) =\n"
+      "      iftype (A, Q) <: (P, Tr #read) then\n"
+      "        (if b then consume box x else U8(1) end, Plain[Q])\n"
+      "      elseif A <: K #read then (U16(1), None) else (2, None) end",
+      "mmu"},
+    // ponyc can't decide the type at another position.
+    {"let r: ((U8 | U16), (Any box | None)) =\n"
+      "      iftype A <: P then (U16(0), consume box x) else (1, None) end",
+      "---"},
+    // The value leaves two iftypes, or its type is an alias of a tuple.
+    {"if b then iftype Q <: K #read then\n"
+      "      iftype A <: P then consume box x else U8(1) end else U8(2) end\n"
+      "    else 1 end\n"
+      "    None", "--u"},
+    {"if b then iftype A <: P then Mk[T2[A]]() else (U8(1), U8(2)) end\n"
+      "    else (1, 2) end\n"
+      "    None", "--u"},
+    // The literal is in an array.
+    {"if b then iftype P <: Tr #read then [consume box p] else [U8(0)] end\n"
+      "    else [1] end\n"
+      "    None", "--v"},
+    // The other branch of the iftype has no value.
+    {"match p\n"
+      "    | let _: K box => iftype A <: P then consume box x else return end\n"
+      "    | let _: K2 box => U8(0)\n"
+      "    else 1 end\n"
+      "    None", "--u"},
+    // The value leaves with a `break`, and nothing uses the value of the loop.
+    {"while b do iftype A <: P then break x end; U8(0) else 1 end\n"
+      "    None", "--u"}
+  };
+
+  static const char* const constraints[] =
+    {"Any #any", EXCLUDES_BARE, UNDECIDED_BARE};
+
+  for(const auto& c : cases)
+  {
+    for(size_t i = 0; i < 3; i++)
+    {
+      std::string src = std::string(bare_decls) +
+        "type T2[X] is (X, U8)\n"
+        "primitive Mk\n"
+        "  fun apply[X](): X => apply[X]()\n"
+        "class C[A: Any #read, P: #read, Q: #read, Z: " + constraints[i] +
+        "]\n  fun f(x: A, p: P, b: Bool) =>\n    " + c.src;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.errors[i] == '-')
+      {
+        TEST_COMPILE(src.c_str());
+        continue;
+      }
+
+      DO(test_error(src.c_str(), "expr"));
+      errormsg_t* err = errors_get_first(opt.check.errors);
+      ASSERT_NE((errormsg_t*)NULL, err);
+      const char* error = CANT_MEET("A");
+
+      if(c.errors[i] == 'm')
+        error = "Multiple possible types for literal";
+      else if(c.errors[i] == 'v')
+        error = "because ponyc can't tell if the constraints on it allow bare "
+          "types";
+
+      EXPECT_NE((char*)NULL, (char*)strstr(err->msg, error)) << err->msg;
+      EXPECT_EQ((size_t)1, errors_get_count(opt.check.errors));
+    }
+  }
+}
+
+
+// The error says which value the literal depends on. Another one that ponyc
+// can't decide at a different place in the tuple isn't it.
+TEST_F(CapSeriesTest, LiteralErrorNamesTheValueItDependsOn)
+{
+  const char* needs = "the type of this number literal depends on that";
+  const char* value = "so ponyc can't tell which type the value has outside "
+    "this iftype";
+
+  std::string tuple = std::string(bare_decls) +
+    "class C[A: Any #read, D: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: A, d: D) =>\n"
+    "    let r: ((Any box | None), (Any box | U8 | U16)) =\n"
+    "      iftype A <: P then (consume box x, None)\n"
+    "      elseif D <: P then (None, consume box d)\n"
+    "      else (None, 1) end";
+  const char* errs[] = {CANT_MEET("D"), NULL};
+  const char* frame[] = {"ponyc can't tell if this constraint can be met",
+    value, needs, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(tuple.c_str(), "expr", errs, frames));
+
+  // Nothing uses the value, so the literal is what needs the type.
+  TearDown();
+  SetUp();
+  std::string unused = std::string(bare_decls) +
+    "class C[A: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: A) =>\n"
+    "    iftype A <: P then (\"a\", consume box x) else (U8(1), 1) end\n"
+    "    None";
+  const char* errs2[] = {CANT_MEET("A"), NULL};
+  DO(test_expected_error_frames(unused.c_str(), "expr", errs2, frames));
+
+  // The value of the break has that error already.
+  TearDown();
+  SetUp();
+  std::string leaves = std::string(bare_decls) +
+    "class C[A: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: A box, c: Bool) =>\n"
+    "    let r = while c do iftype A <: P then break x end; U8(0) else 1 end";
+  TEST_ERRORS_1(leaves.c_str(), errs2[0]);
+
+  // ponyc can't decide either element, for different reasons.
+  TearDown();
+  SetUp();
+  std::string both = std::string(bare_decls) +
+    "class C[A: Any #read, D: Any #read, P: " UNDECIDED_REF ",\n"
+    "  Q: ((K2 val | Grow[U8] ref) & (K2 val | LoopI ref))]\n"
+    "  fun f(x: A, d: D) =>\n"
+    "    iftype (A, D) <: (P, Q) then (x, d) else (U8(1), 1) end\n"
+    "    None";
+  TEST_ERRORS_1(both.c_str(),
+    "ponyc can't tell which capabilities type parameter 'Q' can have");
+
+  // The type at the place of the literal is the same inside and outside. So
+  // that is what the error is about, and not the other element.
+  TearDown();
+  SetUp();
+  std::string same = std::string(bare_decls) +
+    "interface val Exp[X: Any #any]\n"
+    "  fun add(y: U8): Exp[Exp[X]]\n"
+    "class C[A: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: A, e: Exp[None], b: Bool) =>\n"
+    "    if b then iftype A <: P then (consume box x, e) else (None, e) end\n"
+    "    else (None, 1) end\n"
+    "    None";
+  TEST_ERRORS_1(same.c_str(), "could not infer literal type, because ponyc "
+    "can't tell which number types are subtypes of ((_, Exp[None val] val) | ");
+
+  // Here it's about the value of the second case.
+  TearDown();
+  SetUp();
+  std::string next = std::string(bare_decls) +
+    "interface val Exp[X: Any #any]\n"
+    "  fun add(y: U8): Exp[Exp[X]]\n"
+    "class C[A: Any #read, D: Any #read, P: " UNDECIDED_REF ",\n"
+    "  Q: ((K2 val | Grow[U8] ref) & (K2 val | LoopI ref))]\n"
+    "  fun f(x: A, d: D, e: Exp[None], m: Any val) =>\n"
+    "    match m\n"
+    "    | let _: K val => iftype A <: P then (x, e) else (None, e) end\n"
+    "    | let _: K2 val => iftype D <: Q then (None, d) else (None, e) end\n"
+    "    else (None, 1) end\n"
+    "    None";
+  TEST_ERRORS_1(next.c_str(),
+    "ponyc can't tell which capabilities type parameter 'Q' can have");
+}
+
+
+// ponyc can't tell if the constraints make the value fit the declared type.
+TEST_F(CapSeriesTest, ValueWithUndecidedTypeAndUndecidedFit)
+{
+  std::string src = std::string(bare_decls) +
+    "class C[A: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: A) =>\n"
+    "    let r: (K2 box | None) =\n"
+    "      iftype A <: P then consume box x else None end";
+  TEST_ERRORS_1(src.c_str(),
+    "ponyc can't tell if this value fits the declared type");
+}
+
+
+// A constraint leaves only one type for A, so the value fits the declared type,
+// whatever ponyc can't decide about P.
+TEST_F(CapSeriesTest, ValueWithUndecidedTypeFitsByConstraints)
+{
+  std::string src = std::string(bare_decls) +
+    "class C[A: Any val, Y: (Box[A] & Box[U8]), P: Any #read,\n"
+    "  Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: A): (U8 | None) =>\n"
+    "    iftype A <: P then x else None end\n"
+    "  fun g(x: A, c: Bool): (U8 | None) =>\n"
+    "    iftype A <: P then (if c then x else None end) else None end";
+  TEST_COMPILE(src.c_str());
+
+  // Nothing leaves only one type for A.
+  TearDown();
+  SetUp();
+  src = std::string(bare_decls) +
+    "class C[A: Any val, P: Any #read, Z: " UNDECIDED_BARE "]\n"
+    "  fun f(x: A): (U8 | None) =>\n"
+    "    iftype A <: P then x else None end";
+  TEST_ERRORS_1(src.c_str(),
+    "ponyc can't tell if this value fits the declared type");
+}
+
+
+// ponyc can't tell which capabilities a constraint allows. That only matters
+// for a capability that the value can still have outside.
+TEST_F(CapSeriesTest, ValueLeavesIftypeWithUndecidedCapability)
+{
+  static const char* const caps_a =
+    "ponyc can't tell which capabilities type parameter 'A' can have";
+  static const char* const caps_p =
+    "ponyc can't tell which capabilities type parameter 'P' can have";
+
+  static const struct
+  {
+    const char* params;
+    const char* condition;
+    const char* type;
+    const char* error;
+  } cases[] =
+  {
+    {"A: Any #read, P: K #read", "A <: P", NULL, NULL},
+    {"A: Any #read, P: " UNDECIDED_REF, "A <: P", NULL, caps_p},
+    {"A: " UNDECIDED_REF, "A <: Any #read", NULL, caps_a},
+    {"A: ((K val | Grow[U8] ref) & (K val | NoI ref))", "A <: Any #read", NULL,
+      NULL},
+    // The condition rules the ref out.
+    {"A: " UNDECIDED_REF, "A <: K val", "(K val | None)", NULL},
+    {"A: " UNDECIDED_REF, "A <: K #read", "(K val | None)", NULL},
+    // The capability of a type argument isn't that of the value.
+    {"A: Any #read, P: " UNDECIDED_REF, "A <: Box[P] ref",
+      "(Box[P] ref | None)", NULL},
+    // Nothing can meet the constraint of Y, so there is no value.
+    {"A: Any #read, P: " UNDECIDED_REF ", Y: (Pair[P, U8] val & "
+      "HasPair[P, U16] val)", "A <: P", NULL, NULL},
+    // An `A!` is a tag, also if the value is an iso.
+    {"A: Any iso, P: (Any val | (Grow[U8] tag & LoopI tag))", "A! <: P", NULL,
+      caps_p},
+    {"A: Any #send, P: (Any tag | (Grow[U8] iso & LoopI iso))", "A! <: P", NULL,
+      NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_decls) + "class C[" + c.params + "]\n"
+      "  fun f(x: A) =>\n"
+      "    let r = iftype " + c.condition + " then consume x else None end" +
+      ((c.type != NULL) ?
+      std::string("\n    let s: ") + c.type + " = consume r" : "");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(error_or_compile(src, c.error));
+  }
+}
+
+// An iftype around the one that the value leaves can have the constraint that
+// ponyc can't decide, or one that makes it irrelevant.
+TEST_F(CapSeriesTest, ValueLeavesIftypeInsideUndecidedCondition)
+{
+  static const char* const open =
+    "(Any val | (Grow[U8] ref & LoopI ref))";
+
+  const struct
+  {
+    std::string params;
+    std::string outer;
+    const char* inner;
+    const char* error;
+  } cases[] =
+  {
+    {"A: Any #read, P: Any #read", std::string("P <: ") + open, "A <: P",
+      "ponyc can't tell which capabilities type parameter 'P' can have"},
+    {"A: Any #read, P: Any #read", std::string("A <: ") + open,
+      "A <: Any #read",
+      "ponyc can't tell which capabilities type parameter 'A' can have"},
+    {std::string("A: Any #read, P: ") + open, "P <: Any val", "A <: P", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_decls) + "class C[" + c.params + "]\n"
+      "  fun f(x: A) =>\n"
+      "    iftype " + c.outer + " then\n"
+      "      let r = iftype " + c.inner + " then consume x else None end\n"
+      "    end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(error_or_compile(src, c.error));
+  }
+}
+
+
+// If no value can meet the condition, there is nothing to decide about the type
+// that it leaves with. The same goes for a part of the condition.
+TEST_F(CapSeriesTest, NoValueLeavesIftypeWithUndecidedConstraint)
+{
+  static const char* const cases[][2] =
+  {
+    {"A: K ref, Z: (Pair[A, Grow[U8] val] val & HasPair[A, LoopI val] val)",
+      "A <: K val"},
+    {"A: K2 #read, Z: (Pair[A, Grow[U8] val] val & HasPair[A, LoopI val] val)",
+      "A <: K #read"},
+    {"A: Any ref, P: Any val, Z: " UNDECIDED_BARE, "A <: P"},
+    {"A: Grow[U8] #read, P: #read, Z: " UNDECIDED_BARE, "A <: (P & K2 #read)"},
+    // A can't be a G.
+    {"A: (K box | K2 box), P: " UNDECIDED_REF,
+      "(A, P) <: ((G[P] box | K box), Any val)"},
+    // Nothing can meet the constraint of Y.
+    {"A: Any #read, P: " UNDECIDED_REF ", Y: (Pair[P, U8] val & "
+      "HasPair[P, U16] val)", "(A, P) <: (G[P] box, Any val)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_decls) + "class C[" + c[0] + "]\n"
+      "  fun f(x: A) =>\n"
+      "    let r = iftype " + c[1] + " then consume x else None end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// In an `&`, a type parameter that fits another member stays, and otherwise its
+// constraint takes its place. So ponyc needs to know which it is.
+TEST_F(CapSeriesTest, ValueLeavesIftypeWithUndecidedMember)
+{
+  static const char* const cases[][2] =
+  {
+    {"YesI", NULL},
+    {"NoI", NULL},
+    {"LoopI", "ponyc can't tell if P box is a subtype of LoopI box"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool first : {false, true})
+    {
+      std::string other = std::string(c[0]) + " box";
+      std::string src = std::string(bare_decls) +
+        "interface IG\n"
+        "  fun f(): Grow[U8]\n"
+        "class C[A: Any #read, P: IG box]\n"
+        "  fun f(x: A) =>\n"
+        "    let r = iftype A <: (" +
+        (first ? (other + " & P") : ("P & " + other)) +
+        ") then x else None end";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(error_or_compile(src, c[1]));
+    }
+  }
+}
+
+
+// The condition of an iftype doesn't hold outside it, also not for a value that
+// leaves from inside the branch. Without the condition, P can have a bare type
+// in it, so the value leaves as an A box. But there is only a value if
+// something can meet the condition.
+TEST_F(CapSeriesTest, ConditionDoesNotCountOutside)
+{
+  static const char* const values[] =
+  {
+    "let r = iftype COND then x else None end\n"
+      "    let s: (A box | None) = r",
+    "let r = while c do iftype COND then break x end; None else None end\n"
+      "    let s: (A box | None) = r",
+    "iftype COND then let h = {()(x) => None } end",
+    "iftype COND then let g = m~m(x) end"
+  };
+
+  const std::pair<const char*, const char*> conditions[] =
+    {{EXCLUDES_BARE, NULL}, {UNDECIDED_BARE, CANT_MEET("A")}};
+
+  for(const char* value : values)
+  {
+    for(const auto& condition : conditions)
+    {
+      std::string src = std::string(bare_decls) +
+        "class C[A: Any #read, P: #read, Z]\n"
+        "  fun f(x: A box, c: Bool, m: M[A box]) =>\n    " + value;
+      src.replace(src.find("COND"), 4, std::string("(A, Z) <: (P, ") +
+        condition.first + ")");
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(error_or_compile(src, condition.second));
+    }
+  }
+}
+
+
+// A constraint can be too large to check as a whole. ponyc still finds what it
+// can't decide about the types that the constraint requires, in each order. And
+// a large constraint that it can decide isn't an error.
+TEST_F(CapSeriesTest, ValueLeavesIftypeWithLargeConstraint)
+{
+  std::string traits;
+  std::string provides;
+  std::string unions;
+
+  for(int i = 0; i < 45; i++)
+  {
+    std::string a = "T" + std::to_string(2 * i);
+    std::string b = "T" + std::to_string((2 * i) + 1);
+    traits += "trait " + a + "\ntrait " + b + "\n";
+    provides += ((i > 0) ? " & " : "") + a + " & " + b;
+    unions += ((i > 0) ? " & (" : "(") + a + " val | " + b + " val)";
+  }
+
+  // Another constraint that ponyc can't decide.
+  std::string other =
+    "(Pair[P, Grow[Grow[U8]] val] val & HasPair[P, LoopI val] val)";
+
+  std::string decls = bare_decls;
+  decls.replace(decls.find("class Pair[X, Y]\n"), 17,
+    "class Pair[X, Y] is (" + provides + ")\n");
+
+  const std::pair<std::string, bool> cases[] =
+  {
+    {"(" UNDECIDED_BARE " & " + unions + ")", true},
+    {"(" + unions + " & " UNDECIDED_BARE ")", true},
+    {"(Pair[P, U8] val & HasPair[P, U8] val & " + unions + ")", false},
+    {"(" + unions + " & HasPair[P, U8] val & Pair[P, U8] val)", false},
+    // The undecided part is in an alias, or in each member of a union.
+    {"(Al[P] & " + unions + ")", true},
+    {"((" UNDECIDED_BARE " | " + other + ") & " + unions + ")", true},
+    {"(" + unions + " & (" UNDECIDED_BARE " | " + other + "))", true},
+    {"((" UNDECIDED_BARE " | K val) & " + unions + ")", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = decls + traits +
+      "type Al[X] is (Pair[X, Grow[U8] val] val & HasPair[X, LoopI val] val)\n"
+      "class C[A: Any #read, P: Any #read, Z: " + c.first + "]\n"
+      "  fun f(x: A) =>\n"
+      "    let r = iftype A <: P then consume x else None end";
+    SCOPED_TRACE(c.first);
+    TearDown();
+    SetUp();
+    DO(error_or_compile(src, c.second ? CANT_MEET("A") : NULL));
+  }
+
+  // The constraint is in another type parameter.
+  std::string src = decls + traits +
+    "class C[P: (" + unions + "), A: (P & Any val)]\n"
+    "  fun f(x: A) =>\n"
+    "    let r = iftype A <: I val then x else None end";
+  TearDown();
+  SetUp();
+  TEST_COMPILE(src.c_str());
+}
+
+
+// Outside the iftype, a G[P] is a G[P] if P can only be a val, and an I if not.
+TEST_F(CapSeriesTest, ValueLeavesIftypeWithUndecidedTypeArgument)
+{
+  static const char* const excludes =
+    "((K val | K2 ref) & (K val | LoopI ref))";
+  static const char* const allows =
+    "((K val | Grow[U8] ref) & (K val | Grow[U8] ref))";
+  static const char* const undecided =
+    "((K val | Grow[U8] ref) & (K val | LoopI ref))";
+
+  static const struct
+  {
+    const char* constraint;
+    const char* type;
+    const char* body;
+
+    // The type in the error, or NULL if it compiles.
+    const char* error;
+  } cases[] =
+  {
+    {excludes, "G[P]", "let r = VALUE\n    let s: (G[P] | None) = consume r",
+      NULL},
+    {allows, "G[P]", "let r = VALUE\n    let s: (I | None) = consume r",
+      NULL},
+    {undecided, "G[P]", "let r = VALUE", "G["},
+    {undecided, "G[P]", "let r: (I | None) = VALUE", NULL},
+    {undecided, "G[P]", "W.one(VALUE)", "G["},
+    {undecided, "Box[G[P]]", "let r = VALUE", "G["},
+    {undecided, "RG[P]", "let r = VALUE", "RG["},
+    {undecided, "QI[P]", "let r = VALUE", "TI["},
+    {undecided, "QI2[P]", "let r = VALUE", "TI["},
+    {excludes, "QI2[P]", "let r = VALUE", NULL},
+    {undecided, "{(G[P])} val", "let r = VALUE", "G["},
+    {undecided, "{(GA[P])} val", "let r = VALUE", "GA["}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_decls) +
+      "type GA[X: Any val] is G[X]\n"
+      "type RG[X: Any val] is (K | Box[RG[X]] | G[X])\n"
+      "trait val TrV\n"
+      "trait TI[X: Any val]\n"
+      "class QI[X: TrV val] is TI[X]\n"
+      "trait Mid[X: TrV val] is TI[X]\n"
+      "class QI2[X: TrV val] is Mid[X]\n"
+      "primitive Make\n"
+      "  fun apply[X](): X ? => error\n"
+      "class C[P: " + c.constraint + "]\n  fun f() ? =>\n    " + c.body;
+    std::string type = c.type;
+    const char* condition = (type.compare(0, 2, "QI") == 0) ? "TrV val" :
+      "Any val";
+    std::string value = std::string("iftype P <: ") + condition +
+      " then Make[" + type + "]()? else None end";
+    src.replace(src.find("VALUE"), 5, value);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+      continue;
+    }
+
+    std::string error = "ponyc can't tell if the type arguments of ";
+    error += c.error;
+    TEST_ERRORS_1(src.c_str(), error.c_str());
+  }
+}
+
+
+// In an `&`, a value can be both types or not. If ponyc can't tell, it can't
+// write the type. Another type that rules out both makes that irrelevant.
+TEST_F(CapSeriesTest, ValueLeavesIftypeWithUndecidedOverlap)
+{
+  static const char* const overlap =
+    "ponyc can't tell if a value can be both Grow[U8 val] box and LoopI box";
+
+  static const struct
+  {
+    const char* constraint;
+    const char* condition;
+    const char* type;
+    const char* error;
+  } cases[] =
+  {
+    {"Any #read", "((K box | Grow[U8] box) & (K box | NoI box))",
+      "(K box | None)", NULL},
+    {"Any #read", "((K box | Grow[U8] box) & (K box | YesI box))",
+      "(K box | Grow[U8] box | None)", NULL},
+    {"Any #read", "((K box | Grow[U8] box) & (K box | LoopI box))", NULL,
+      overlap},
+    {"Any #read", "((K box | LoopI box) & (K box | Grow[U8] box))", NULL,
+      "ponyc can't tell if a value can be both LoopI box and Grow[U8 val] box"},
+    {"Any #read", "((K box | Grow[U8] box) & (K box | LoopI box) & K box)",
+      "(K box | None)", NULL},
+    {"K #read", "((K box | Grow[U8] box) & (K box | LoopI box))",
+      "(K box | None)", NULL},
+    // A union in the constraint limits the types.
+    {"(Grow[U8] #read | NoI #read)", "Grow[U8] #read",
+      "(Grow[U8] box | None)", NULL},
+    {"(Grow[U8] #read | LoopI #read)", "Grow[U8] #read", NULL, overlap}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_decls) + "class C[A: " + c.constraint +
+      "]\n  fun f(a: A) =>\n"
+      "    let r = iftype A <: " + c.condition + " then a else None end" +
+      ((c.type != NULL) ? std::string("\n    let s: ") + c.type + " = r" : "");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(error_or_compile(src, c.error));
+  }
+}
+
+
+// A union in the condition gives each of its types, so it doesn't matter if a
+// value can have more than one of them.
+TEST_F(CapSeriesTest, ValueLeavesIftypeWithUndecidedUnionMembers)
+{
+  std::string src = std::string(bare_decls) +
+    "class C[A: Any #read]\n"
+    "  fun f(a: A) =>\n"
+    "    iftype A <: (Grow[U8] #read | LoopI #read) then\n"
+    "      let g = {()(a): (Grow[U8] box | LoopI box) => a}\n"
+    "    end";
+  TEST_COMPILE(src.c_str());
+}
+
+
+// The error for a captured value says why that needs the type, and how to avoid
+// it.
+TEST_F(CapSeriesTest, CaptureWithUndecidedTypeErrorFrames)
+{
+  static const char* const captures[] =
+  {
+    "let g = {()(y) => None }",
+    "let g = object let z: Any tag = consume y be go() => None end"
+  };
+
+  const char* errs[] = {CANT_MEET("A"), NULL};
+  const char* frame[] = {"ponyc can't tell if this constraint can be met",
+    "ponyc can't tell which type the value has there",
+    "you can write the type of a lambda's capture",
+    "assign the value to a variable that is declared outside the iftype", NULL};
+  const char** frames[] = {frame, NULL};
+
+  for(const char* capture : captures)
+  {
+    std::string src = std::string(bare_decls) +
+      "class C[A: Any #read, P: #read, Z: " UNDECIDED_BARE "]\n"
+      "  fun f(x: A) =>\n"
+      "    iftype A <: P then\n"
+      "      let y = consume box x\n"
+      "      " + capture + "\n"
+      "    end";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+  }
+}
+
+
+// ponyc can't decide the type argument, and then not if a viewpoint of the
+// value fits what it's written as. The type argument is the better reason.
+TEST_F(CapSeriesTest, ViewpointWithUndecidedTypeArgument)
+{
+  std::string src = std::string(bare_decls) +
+    "class C[A: Any #read, P: ((K val | Grow[U8] ref) & (K val | LoopI ref))]\n"
+    "  fun f(x: box->A) =>\n"
+    "    let r = iftype (A, P) <: (G[P] #any, Any val) then x else None end";
+  TEST_ERRORS_1(src.c_str(), "ponyc can't tell if the type arguments of G[");
+}
+
+
+// A part that certainly isn't valid counts more than one that ponyc can't
+// decide, in each order. Here the condition has no type outside, so A stays.
+TEST_F(CapSeriesTest, InvalidPartCountsMoreThanUndecidedOne)
+{
+  static const char* const conditions[] =
+    {"(G[P] #read | Impl[Q] #read)", "(Impl[Q] #read | G[P] #read)"};
+
+  for(const char* condition : conditions)
+  {
+    std::string src = std::string(bare_decls) +
+      "class C[A: Any #read,\n"
+      "  P: ((K val | Grow[U8] ref) & (K val | LoopI ref)), Q: #read]\n"
+      "  fun f(a: A) =>\n"
+      "    let r = iftype (A, P, Q) <: (" + condition + ", Any val, Tr #read)\n"
+      "      then a else None end\n"
+      "    let s: (A | None) = r";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  // Without the other type, the same G[P] is an error.
+  TearDown();
+  SetUp();
+  std::string alone = std::string(bare_decls) +
+    "class C[A: Any #read, P: ((K val | Grow[U8] ref) & (K val | LoopI ref))]\n"
+    "  fun f(a: A) =>\n"
+    "    let r = iftype (A, P) <: (G[P] #read, Any val) then a else None end";
+  TEST_ERRORS_1(alone.c_str(), "ponyc can't tell if the type arguments of G[");
+
+  // Nothing of the condition is left, or it allows each type, so A stays.
+  for(const char* condition : {"(G[P] #read & K #read)", "(G[P] val | #read)"})
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(bare_decls) +
+      "class C[A: Any #read,\n"
+      "  P: ((K val | Grow[U8] ref) & (K val | LoopI ref))]\n"
+      "  fun f(a: A) =>\n"
+      "    let r = iftype (A, P) <: (" + condition + ", Any val) then a\n"
+      "      else None end\n"
+      "    let s: (A | None) = r";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+// The receiver is a Q box outside the iftype if P can have a bare type in it,
+// and a P box if not. A P box can't be the receiver.
+TEST_F(CapSeriesTest, BarePartialApplicationWithUndecidedReceiver)
+{
+  std::string src = std::string(bare_decls) +
+    "primitive B\n"
+    "  fun @g(n: U8): U8 => n\n"
+    "class C[Q: B #read, P: #read, Z: $]\n"
+    "  fun f(x: Q) =>\n"
+    "    iftype Q <: P then\n"
+    "      let y = consume box x\n"
+    "      let g = y~g()\n"
+    "    end";
+  size_t pos = src.find('$');
+
+  std::string allowed = src;
+  allowed.replace(pos, 1, "Any #any");
+  TEST_COMPILE(allowed.c_str());
+
+  TearDown();
+  SetUp();
+  std::string excluded = src;
+  excluded.replace(pos, 1, EXCLUDES_BARE);
+  TEST_ERRORS_1(excluded.c_str(),
+    "can't partially apply a bare method of an abstract type");
+
+  TearDown();
+  SetUp();
+  std::string undecided = src;
+  undecided.replace(pos, 1, UNDECIDED_BARE);
+  const char* errs[] = {CANT_MEET("Q"), NULL};
+  const char* frame[] = {"ponyc can't tell if this constraint can be met",
+    "can't partially apply 'g', because ponyc can't tell which type its "
+    "receiver has outside the iftype",
+    "assign the value to a variable that is declared outside the iftype", NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(undecided.c_str(), "expr", errs, frames));
 }
 
 

@@ -174,6 +174,105 @@ ast_t* typeparam_origin(ast_t* def);
 // parameters, the result is one of them.
 ast_t* typeparam_parent(ast_t* def);
 
+/**
+ * Why a type parameter can't take a capability.
+ */
+typedef enum
+{
+  /// Its constraint allows bare types, and the capability isn't `val`.
+  REFUSED_ALLOWS_BARE,
+  /// The compiler can't decide if its constraint allows bare types.
+  REFUSED_UNDECIDED_BARE,
+  /// The compiler can't decide which capabilities its constraint allows.
+  REFUSED_UNDECIDED_CAPS
+} refused_reason_t;
+
+/**
+ * A concrete capability that a type parameter can't take, or that the compiler
+ * can't decide about. `name` is the type parameter, or NULL if there is none.
+ */
+typedef struct refused_cap_t
+{
+  const char* name;
+  token_id cap;
+  token_id eph;
+  refused_reason_t reason;
+  /// The constraint that the compiler can't decide about, or NULL.
+  ast_t* constraint;
+  /// The type that the compiler made for a lambda or an object literal, if the
+  /// type parameter is one of that type, or NULL.
+  ast_t* literal;
+  /// True if no type parameter refused the capability, but the compiler can't
+  /// tell which members of a union are redundant. `name` is NULL then.
+  bool undecided_union;
+} refused_cap_t;
+
+#define REFUSED_CAP_NONE \
+  { NULL, TK_NONE, TK_NONE, REFUSED_ALLOWS_BARE, NULL, NULL, false }
+
+/**
+ * Why ponyc gives a value no type outside an iftype.
+ */
+typedef enum
+{
+  LEAVING_NONE,
+  /// The type isn't valid there.
+  LEAVING_INVALID,
+  /// A type parameter can't take a capability that the type needs there, or the
+  /// compiler can't decide that (`refused`).
+  LEAVING_CAP,
+  /// The type is over a limit (`limit`).
+  LEAVING_TOO_LARGE,
+  /// The compiler can't decide if the type arguments of `type` are inside their
+  /// constraints.
+  LEAVING_TYPEARG,
+  /// The compiler can't decide if a value can be both a `type` and an `other`.
+  LEAVING_OVERLAP,
+  /// The compiler can't decide if `type` is a subtype of `other`.
+  LEAVING_SUBTYPE,
+  /// The compiler can't decide if a type argument can meet `constraint`. The
+  /// type parameter `type` depends on that constraint.
+  LEAVING_CONSTRAINT,
+  /// The compiler can't decide which capabilities `constraint` allows, which is
+  /// the constraint of the type parameter `type`.
+  LEAVING_CAPS,
+  /// The compiler can't decide if a type argument can meet the constraints of
+  /// the type parameters in the viewpoint `type`.
+  LEAVING_VIEW
+} leaving_reason_t;
+
+typedef struct leaving_fault_t
+{
+  leaving_reason_t reason;
+  /// A text that says which limit.
+  const char* limit;
+  const char* type;
+  const char* other;
+  ast_t* constraint;
+  refused_cap_t refused;
+} leaving_fault_t;
+
+#define LEAVING_FAULT_NONE \
+  { LEAVING_NONE, NULL, NULL, NULL, NULL, REFUSED_CAP_NONE }
+
+/**
+ * Whether the compiler doesn't know the type outside. If so, only a type that
+ * the program declares can take its place.
+ */
+bool leaving_type_unknown(const leaving_fault_t* fault);
+
+/**
+ * Whether the type outside depends on something that the compiler can't decide.
+ */
+bool leaving_type_undecided(const leaving_fault_t* fault);
+
+/**
+ * Adds to `frame` what the compiler can't decide. Call this only if
+ * leaving_type_undecided. The caller adds what depends on it.
+ */
+void leaving_error_undecided(pass_opt_t* opt, errorframe_t* frame, ast_t* pos,
+  const leaving_fault_t* fault);
+
 // A copy of `type`, a type from inside the then branch of the iftype `owner`,
 // written in types that hold outside it. At the top level of the type (the
 // type itself, a union or intersection member, a tuple element, or an arrow's
@@ -212,15 +311,17 @@ ast_t* typeparam_parent(ast_t* def);
 // `box->T` for the type T at its right end, or else its upper bound in the
 // branch. NULL if that leaves nothing valid, or if a type inside a type
 // argument breaks its constraint, because then no type outside the branch
-// describes the value. NULL also if the type is over a limit, and then
-// `*too_large` is a text that says which limit. `too_large` can be NULL.
+// describes the value. NULL also if the type is over a limit, or if it depends
+// on something that ponyc can't decide. If the result is NULL, `*fault` says
+// why. `fault` can be NULL.
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner,
-  const char** too_large, pass_opt_t* opt);
+  leaving_fault_t* fault, pass_opt_t* opt);
 
-// What to do about a type that is over a limit, if the value isn't the value of
-// an iftype. A variable declared as a `T` in the branch doesn't help, because
-// `T` is the narrowed type there.
-#define TOO_LARGE_TYPE_HELP \
+// What to do if ponyc doesn't know the type that a value has outside an iftype
+// (leaving_type_unknown), and the value isn't the value of an iftype. A
+// variable declared as a `T` in the branch doesn't help, because `T` is the
+// narrowed type there.
+#define UNKNOWN_TYPE_HELP \
   "assign the value to a variable that is declared outside the iftype, and " \
   "use that variable after the iftype. Or assign it to a variable whose " \
   "declared type names no type parameter that the iftype narrows"
@@ -461,29 +562,6 @@ typedef struct bare_search_t bare_search_t;
 bool type_allows_bare_leaves(ast_t* type, bare_search_t* search);
 
 /**
- * A concrete capability that a type parameter can't take, because its
- * constraint allows bare types and the capability isn't `val`, or because the
- * compiler can't decide which capabilities the constraint allows. `name` is
- * the type parameter, or NULL if no capability was refused.
- */
-typedef struct refused_cap_t
-{
-  const char* name;
-  token_id cap;
-  token_id eph;
-  /// True if the compiler can't decide.
-  bool undecided;
-  /// The constraint to point to when `undecided`, or NULL.
-  ast_t* constraint;
-  /// The type that the compiler made for a lambda or an object literal, if the
-  /// type parameter is one of that type, or NULL.
-  ast_t* literal;
-  /// True if no type parameter refused the capability, but the compiler can't
-  /// tell which members of a union are redundant. `name` is NULL then.
-  bool undecided_union;
-} refused_cap_t;
-
-/**
  * Look up `def`'s capset_t from its program's canonicalization cache, falling
  * back to `typeparam_permitted_capset`. When `declared_only` is true, unwrap
  * any `iftype` narrowing to the declared root; otherwise intersect with the
@@ -544,24 +622,25 @@ bool type_report_refused_cap(pass_opt_t* opt, ast_t* pos,
   ast_t* type);
 
 /**
- * Like type_report_refused_cap, but only for a capability that the compiler
- * can't decide about. `type` can also be the TK_FUNTYPE of a method, for its
- * parameters and its result.
+ * Like type_report_refused_cap, but only for REFUSED_UNDECIDED_CAPS. `type` can
+ * also be the TK_FUNTYPE of a method, for its parameters and its result.
  */
 bool type_report_undecided_cap(pass_opt_t* opt, ast_t* pos, ast_t* type);
 
 /**
- * Check the concrete capability that the last conversion of the
- * TK_TYPEPARAMREF `ref` gives. Returns true and fills in `refused` if the type
- * parameter can't take it. Otherwise `refused->name` is NULL. The check uses
- * the iftypes, the guard and the type parameters around `pos`. `ref` can be
- * `pos`, or in an unattached copy of a type that is at `pos`.
+ * Check the concrete capability that the last conversion of the TK_TYPEPARAMREF
+ * `ref` gives. Returns true and fills in `refused` if the type parameter can't
+ * take it, or if the compiler can't decide that. Otherwise `refused->name` is
+ * NULL. The check uses the iftypes, the guard and the type parameters around
+ * `pos`. `ref` can be `pos`, or in an unattached copy of a type that is at
+ * `pos`.
  */
 bool typeparam_cap_refused(ast_t* ref, ast_t* pos, refused_cap_t* refused,
   pass_opt_t* opt);
 
 /**
- * Report a capability that a type parameter can't take. `op` names the
+ * Report a capability that a type parameter can't take, or that the compiler
+ * can't decide about. `op` names the
  * operation (for example, `"apply capability"`, `"consume to capability"`,
  * `"recover to capability"`), and `prep` is `"to"` or `"on"`. When
  * `expr_type != NULL`, the continuation includes
@@ -737,9 +816,9 @@ ast_t* typeparam_current(pass_opt_t* opt, ast_t* typeparamref, ast_t* scope);
 // method make are written as typeparam_write_outside writes them, innermost
 // first. A method guard's narrowings stay, because the guard holds for the
 // whole method. NULL if a narrowing can't be written that way, with
-// `*too_large` as for typeparam_write_outside.
+// `*fault` as for typeparam_write_outside.
 ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
-  ast_t* scope, const char** too_large);
+  ast_t* scope, leaving_fault_t* fault);
 
 // Whether `type` names a narrowing that an iftype makes whose then branch
 // holds `at`, inside the method that holds `at`.
@@ -753,10 +832,10 @@ ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at);
 // `scope`, as typeparam_write_for_literal writes it, except that a nominal type
 // that breaks its constraint is never replaced by what it provides. Each
 // reference in `type` must already name the narrowing it means. NULL if the
-// written type isn't valid or is too large, with `*too_large` as for
+// written type isn't valid or isn't known, with `*fault` as for
 // typeparam_write_outside.
 ast_t* typeparam_write_receiver(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  const char** too_large);
+  leaving_fault_t* fault);
 
 /**
  * Whether a type refers to a type parameter anywhere in it. NULL refers to

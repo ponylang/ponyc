@@ -729,20 +729,16 @@ guard_bounds_t* guard_conj_bounds(guard_conj_t* conj, pass_opt_t* opt);
 void guard_conj_free(guard_conj_t* conj);
 
 /**
- * Return true if no concrete type can satisfy `constraint`.
- */
-bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt);
-
-/**
- * Like guard_constraint_unsatisfiable, and sets *out_indet to true if an
- * indeterminate check prevented deciding satisfiability.
+ * Return true if no concrete type can satisfy `constraint`. Sets *out_indet to
+ * true, if it isn't NULL, if an indeterminate check prevented deciding
+ * satisfiability.
  */
 bool guard_constraint_unsatisfiable_ex(ast_t* constraint, bool* out_indet,
   pass_opt_t* opt);
 
 /**
- * Return true if the constraints keep bare types out of the type argument for
- * `tp`, or if nothing can satisfy them. The constraints are those of `tp` and of
+ * Whether the constraints keep bare types out of the type argument for `tp`, or
+ * nothing can satisfy them. The constraints are those of `tp` and of
  * every type parameter that is connected to it: the constraint of one mentions
  * the other, directly or through more type parameters.
  *
@@ -750,10 +746,21 @@ bool guard_constraint_unsatisfiable_ex(ast_t* constraint, bool* out_indet,
  * the code that is checked. The guards of these methods count as constraints,
  * and so do the conditions of the `iftype`s around `pos` and that code. `bare`
  * has the results so far for the other type parameters, and this can add to it.
- * Returns false if a constraint can't be decided.
+ * GUARD_REL_INDETERMINATE if none of them is known to do that, and the check of
+ * one stopped before deciding. `*undecided` is then that constraint, unless it
+ * was set before.
  */
-bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
-  pass_opt_t* opt);
+guard_rel_t guard_component_excludes_bare(ast_t* tp, ast_t* pos,
+  bare_search_t* bare, ast_t** undecided, pass_opt_t* opt);
+
+/**
+ * Whether nothing can satisfy the constraints around the iftype `owner` that
+ * are connected to `tp`, or to a type parameter in `type`, together with the
+ * condition of `owner`. So no value can leave its branch then. `undecided` is
+ * as for guard_component_excludes_bare.
+ */
+guard_rel_t guard_component_unsatisfiable(ast_t* tp, ast_t* type,
+  ast_t* owner, ast_t** undecided, pass_opt_t* opt);
 
 /**
  * Find the type parameters that have to be the same as another type. There are
@@ -804,7 +811,7 @@ capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
   bool cache_deps, capset_status_t* status);
 
 /**
- * Like guard_constraint_unsatisfiable, returning GUARD_REL_YES if `constraint`
+ * Returns GUARD_REL_YES if `constraint`
  * is provably unsatisfiable, GUARD_REL_NO if not, or GUARD_REL_INDETERMINATE
  * if the check stopped before deciding.
  */

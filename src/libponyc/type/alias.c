@@ -2938,8 +2938,7 @@ static ast_t* consume_whole_type(ast_t* type, token_id cap, eph_rule_t rule,
 static ast_t* consume_value_type(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt, refused_cap_t* refused)
 {
-  refused_cap_t local_refused = { NULL, TK_NONE, TK_NONE, false, NULL, NULL,
-    false };
+  refused_cap_t local_refused = REFUSED_CAP_NONE;
   refused_cap_t* out = (refused != NULL) ? refused :
     &local_refused;
 

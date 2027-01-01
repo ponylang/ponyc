@@ -447,15 +447,15 @@ bool tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   value_type_check_t check, ast_t* context);
 
 /**
- * `type`, the type of `value` in the then branch of the iftype `owner`,
- * written for use outside the branch (typeparam_write_outside). `result` is
- * the expression outside the branch that takes the value, such as the iftype,
- * a loop, or another control structure. If `result` is an iftype, a part of the
- * value that no type outside the branch describes, or whose type there is over
- * a limit, gets the declared type that it goes directly to, if it fits that in
- * the branch. For a part over a limit, the parameter of a call isn't a
- * declared type if the call still has to infer its type argument, or if the
- * call is a partial application.
+ * `type`, the type of `value` in the then branch of the iftype `owner`, written
+ * for use outside the branch (typeparam_write_outside). `result` is the
+ * expression outside the branch that takes the value, such as the iftype, a
+ * loop, or another control structure. If `result` is an iftype, a part of the
+ * value that no type outside the branch describes, or whose type there isn't
+ * known (leaving_type_unknown), gets the declared type that it goes directly
+ * to, if it fits that in the branch. For a part whose type isn't known, the
+ * parameter of a call isn't a declared type if the call still has to infer its
+ * type argument, or if the call is a partial application.
  *
  * If the value is an argument of a call on a union whose members take types
  * that can't be combined, there is no such type. If the value fits each of
@@ -463,7 +463,7 @@ bool tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
  * its parent, although that isn't a valid type. It's also written that way,
  * without a check that the value fits, for an argument whose parameter names a
  * type parameter that the call has no type argument for yet
- * (iftype_waits_for_typearg), unless the type is over a limit. In every other
+ * (iftype_waits_for_typearg), unless the type isn't known. In every other
  * case without such a type, if the result is used, returns NULL, and reports an
  * error if `report` is set. An unused result can't carry the value anywhere, so
  * then the type is also written with each narrowing as its parent.
@@ -620,14 +620,37 @@ bool iftype_has_peer(ast_t* ast);
  * The types that the branches of `iftype` give to a literal in another branch:
  * a union of the type of each branch outside the iftype, as
  * literal_drop_number_supertypes returns it. A type that isn't valid outside is
- * left out, or is a `_` if it's the type of a tuple element. A declared type
- * for the value of `iftype` makes no difference. A branch that still has a
- * literal without a type is left out, and so is a nested iftype that may have
- * no value. The members of the union can be equivalent, or not valid together,
- * so it's only good for a check of each member. NULL if there are none. The
- * caller frees the result with ast_free_unattached.
+ * left out, or is a `_` if it's the type of a tuple element. One that ponyc
+ * can't decide is a TK_NONE. A declared type for the value of `iftype` makes no
+ * difference. A branch that still has a literal without a type is left out, and
+ * so is a nested iftype that may have no value. The members of the union can be
+ * equivalent, or not valid together, so it's only good for a check of each
+ * member. NULL if there are none. The caller frees the result with
+ * ast_free_unattached.
  */
 ast_t* iftype_sibling_types(pass_opt_t* opt, ast_t* iftype);
+
+/**
+ * The types outside of the values of `control` that have a part that ponyc
+ * can't decide, as a union, or NULL if there are none. Such a part is a
+ * TK_NONE, and a tuple element that has no type outside is a `_`. The caller
+ * frees the result.
+ */
+ast_t* control_undecided_types(pass_opt_t* opt, ast_t* control);
+
+/** Whether `type`, from control_undecided_types, counts for the caller. */
+typedef bool (*undecided_part_fn)(pass_opt_t* opt, ast_t* type, void* env);
+
+/**
+ * Reports an error for `literal`, which gets its type from the other values of
+ * `control`, if ponyc can't decide the type that one of those has outside an
+ * iftype. Only a part for which `needs` returns true counts. `needs` gets the
+ * type of the value with a `_` for each other part that ponyc can't decide.
+ * Returns false, and reports nothing, if there is none. Returns true without an
+ * error if the part is from the value of a `break` that has that error already.
+ */
+bool control_report_undecided(pass_opt_t* opt, ast_t* control, ast_t* literal,
+  undecided_part_fn needs, void* env);
 
 /**
  * Selects which branches of `iftype_set` to inspect (`*first` and `*second`,

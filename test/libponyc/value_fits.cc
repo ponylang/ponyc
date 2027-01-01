@@ -275,6 +275,25 @@ TEST_F(ValueFitsTest, UndecidedIsAnErrorThatSaysSo)
     std::string src = program(c, site);
     SCOPED_TRACE(src);
     restart();
+
+    // A value that leaves the iftype is checked against the declared type.
+    const char* error = site.error;
+
+    if(strstr(site.code, "ELSE") != NULL)
+      error = "ponyc can't tell if this value fits the declared type";
+
+    TEST_ERROR(src.c_str(), error);
+    DO(check_frame_contains(0, "ponyc can't tell whether the constraints of"));
+  }
+
+  // The same without an iftype.
+  FitCase outside = {"[A: (Impl val & Grow2[U8] val)]", "A", "D val", NULL};
+
+  for(const FitSite& site : sites)
+  {
+    std::string src = program(outside, site);
+    SCOPED_TRACE(src);
+    restart();
     TEST_ERROR(src.c_str(), site.error);
     DO(check_frame_contains(0, "ponyc can't tell whether the constraints of"));
   }

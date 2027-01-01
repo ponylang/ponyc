@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/typeparam.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -102,13 +103,13 @@ void unname_enclosing_this(ast_t* ast, ast_t* param);
 /** The type of the field that a literal at `scope` gets for a captured value of
  * type `type`, when the capture has no written type. NULL if the literal's
  * class, which is outside the iftypes around `scope`, can't name the type, or
- * if it's too large. `*too_large` is then as for typeparam_write_outside, and
- * `too_large` can be NULL. The result can also be an error type. The caller
+ * if it isn't known. `*fault` is then as for typeparam_write_outside, and
+ * `fault` can be NULL. The result can also be an error type. The caller
  * marks any enclosing `this` (mark_enclosing_this) when moving the type into
  * the literal's class. The caller owns the type.
  */
 ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  const char** too_large);
+  leaving_fault_t* fault);
 
 bool expr_lambda(pass_opt_t* opt, ast_t** astp);
 

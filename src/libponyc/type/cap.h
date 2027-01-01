@@ -61,6 +61,10 @@ typedef struct capset_status_t
   // The capabilities that could be the only one that a type argument can have.
   // CAPSET_NONE if the compiler knows whether there is only one.
   capset_t maybe_only;
+
+  // The capabilities for which the compiler can't decide if a type argument can
+  // have them. CAPSET_ANY_STAR if it stopped before it looked at each one.
+  capset_t open;
 } capset_status_t;
 
 /** The status if the compiler decided everything. */

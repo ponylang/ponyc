@@ -69,7 +69,8 @@ typedef struct unrefuted_vec_t
 // can end in. The numbers below the limit are about what the functions of each
 // recursive call use together. The limit doesn't count every chain of type
 // parameters that each name the next one in their constraints. It also doesn't
-// count typearg_excludes_bare, or a collection of members without a search.
+// count a collection of members without a search, or a search of one type for
+// bare types (has_bare_tp, type_allows_bare_leaves).
 //
 // A check that another check starts has a limit of its own, so the two can use
 // more than 1 MB together. Otherwise, the result of a check would depend on the
@@ -85,6 +86,7 @@ typedef struct unrefuted_vec_t
 #define DEPTH_FILTER_DECL 6
 #define DEPTH_CAPS 4
 #define DEPTH_CAPS_UNION 1
+#define DEPTH_EXCLUDES_BARE 3
 
 // A pair in progress. The outermost entry has no pair (refute_from_outside).
 // All entries share the caller's `unrefuted`. `depth` counts towards
@@ -1202,11 +1204,11 @@ static capset_t resolve_declared_exact_capset(ast_t* root,
   pass_opt_t* opt);
 
 static bool guard_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
-  int* count, pass_opt_t* opt);
+  int* count, bool* stopped, pass_opt_t* opt);
 
 static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
   int* count, bool declared_only, size_t* min_cycle_depth,
-  exact_capset_ctx_t* ctx, pass_opt_t* opt);
+  exact_capset_ctx_t* ctx, bool* stopped, pass_opt_t* opt);
 
 // Keep absorbed_alias, start_eph, keeps_eph, and outer_eph handling aligned
 // with replay_capset_to_capset in alias.c.
@@ -1909,9 +1911,12 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
   }
 }
 
+// guard_possible_caps, with the context of a search. Sets `*stopped`, if it
+// isn't NULL, when the enumeration went over its limit. An enumeration can also
+// be incomplete for other reasons, and then `*stopped` doesn't change.
 static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
   int* count, bool declared_only, size_t* min_cycle_depth,
-  exact_capset_ctx_t* ctx, pass_opt_t* opt)
+  exact_capset_ctx_t* ctx, bool* stopped, pass_opt_t* opt)
 {
   guard_caps_memo_t memo;
   memo.seen = NULL;
@@ -1929,20 +1934,26 @@ static bool guard_possible_caps_ex(ast_t* type, token_id* caps, token_id* ephs,
   for(int i = 0; i < CAP_DISPATCH_POS_COUNT; i++)
     cap_dispatch_memo_free(&memo.dispatch_memo[i]);
 
+  if(!ok && (stopped != NULL) && (*memo.steps > CONJ_WORK_LIMIT))
+    *stopped = true;
+
   return ok;
 }
 
 // Enumerate every concrete (cap, eph) pair that a type can have under open
 // instantiation, returning false conservatively if enumeration is incomplete.
+// `stopped` is as for guard_possible_caps_ex.
 static bool guard_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
-  int* count, pass_opt_t* opt)
+  int* count, bool* stopped, pass_opt_t* opt)
 {
   return guard_possible_caps_ex(type, caps, ephs, count, false, NULL, NULL,
-    opt);
+    stopped, opt);
 }
 
+// Whether no capability of `l` fits one of `r`. Sets `*indet` if an enumeration
+// of capabilities went over its limit.
 static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
-  pass_opt_t* opt)
+  bool* indet, pass_opt_t* opt)
 {
   token_id l_caps[CAP_SPLIT_MAX];
   token_id l_ephs[CAP_SPLIT_MAX];
@@ -1951,8 +1962,8 @@ static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   int l_count = 0;
   int r_count = 0;
 
-  if(!guard_possible_caps(l, l_caps, l_ephs, &l_count, opt) ||
-    !guard_possible_caps(r, r_caps, r_ephs, &r_count, opt))
+  if(!guard_possible_caps(l, l_caps, l_ephs, &l_count, indet, opt) ||
+    !guard_possible_caps(r, r_caps, r_ephs, &r_count, indet, opt))
     return false;
 
   cap_compare_t* cmp = (cap_mode == REFUTE_CAP_SUB) ?
@@ -1983,8 +1994,10 @@ static capset_t capset_of_all(const token_id* caps, const token_id* ephs,
 }
 
 // Whether two non-tuple, non-union atoms in an intersection (a & b) have no
-// common concrete capability instantiation under constraint matching.
-static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
+// common concrete capability instantiation under constraint matching. Sets
+// `*indet` if an enumeration of capabilities went over its limit.
+static bool caps_intersection_empty(ast_t* a, ast_t* b, bool* indet,
+  pass_opt_t* opt)
 {
   token_id a_caps[CAP_SPLIT_MAX];
   token_id a_ephs[CAP_SPLIT_MAX];
@@ -1993,8 +2006,8 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
   int a_count = 0;
   int b_count = 0;
 
-  if(!guard_possible_caps(a, a_caps, a_ephs, &a_count, opt) ||
-    !guard_possible_caps(b, b_caps, b_ephs, &b_count, opt))
+  if(!guard_possible_caps(a, a_caps, a_ephs, &a_count, indet, opt) ||
+    !guard_possible_caps(b, b_caps, b_ephs, &b_count, indet, opt))
     return false;
 
   return (capset_of_all(a_caps, a_ephs, a_count) &
@@ -2003,8 +2016,10 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
 
 // Whether two non-tuple, non-union atoms in an intersection (a & b) have no
 // common concrete capability under value subtyping. Ephemeral iso^ and trn^
-// are considered only when at least one atom carries TK_EPHEMERAL.
-static bool caps_value_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
+// are considered only when at least one atom carries TK_EPHEMERAL. Sets
+// `*indet` if an enumeration of capabilities went over its limit.
+static bool caps_value_intersection_empty(ast_t* a, ast_t* b, bool* indet,
+  pass_opt_t* opt)
 {
   token_id a_caps[CAP_SPLIT_MAX];
   token_id a_ephs[CAP_SPLIT_MAX];
@@ -2013,8 +2028,8 @@ static bool caps_value_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
   int a_count = 0;
   int b_count = 0;
 
-  if(!guard_possible_caps(a, a_caps, a_ephs, &a_count, opt) ||
-    !guard_possible_caps(b, b_caps, b_ephs, &b_count, opt))
+  if(!guard_possible_caps(a, a_caps, a_ephs, &a_count, indet, opt) ||
+    !guard_possible_caps(b, b_caps, b_ephs, &b_count, indet, opt))
     return false;
 
   bool any_eph = false;
@@ -2775,6 +2790,9 @@ typedef struct atom_cap_info_t
   bool is_bare;
   bool open_or_bare_set;
   bool is_top_nominal;
+
+  // The search for the capabilities went over its limit.
+  bool stopped;
 } atom_cap_info_t;
 
 static void prepare_atom_cap_info(const conj_atom_vec_t* atoms,
@@ -2788,6 +2806,7 @@ static void prepare_atom_cap_info(const conj_atom_vec_t* atoms,
     info[i].is_bare = false;
     info[i].open_or_bare_set = false;
     info[i].is_top_nominal = false;
+    info[i].stopped = false;
 
     if((ast_id(atom) == TK_UNIONTYPE) || (ast_id(atom) == TK_TUPLETYPE))
       continue;
@@ -2816,7 +2835,8 @@ static void prepare_atom_cap_info(const conj_atom_vec_t* atoms,
       int a_count = 0;
 
       if(guard_possible_caps_ex(atom, a_caps, a_ephs, &a_count,
-        search->declared_only, search->min_cycle_depth, search->exact_ctx, opt))
+        search->declared_only, search->min_cycle_depth, search->exact_ctx,
+        &info[i].stopped, opt))
       {
         info[i].capset = capset_of_all(a_caps, a_ephs, a_count);
         info[i].has_capset = true;
@@ -2899,13 +2919,20 @@ static bool has_bare_tp(ast_t* type, const conj_search_t* search)
 }
 
 static bool typeargs_exclude_bare(ast_t* a, ast_t* b,
-  const conj_search_t* search);
+  const conj_search_t* search, size_t depth, bool* indet);
 
 // Whether `a` and `b` can't be the same type if the type argument for
-// `search->bare_tp` has a bare type in it.
+// `search->bare_tp` has a bare type in it. `depth` counts towards
+// GUARD_DEPTH_LIMIT. Sets `*indet` if it can't tell.
 static bool typearg_excludes_bare(ast_t* a, ast_t* b,
-  const conj_search_t* search)
+  const conj_search_t* search, size_t depth, bool* indet)
 {
+  if(depth > GUARD_DEPTH_LIMIT)
+  {
+    *indet = true;
+    return false;
+  }
+
   if((has_bare_tp(a, search) && !type_allows_bare_leaves(b, search->bare)) ||
     (has_bare_tp(b, search) && !type_allows_bare_leaves(a, search->bare)))
     return true;
@@ -2921,7 +2948,7 @@ static bool typearg_excludes_bare(ast_t* a, ast_t* b,
       return false;
 
     bool res = typearg_excludes_bare(first ? unfolded : a, first ? b : unfolded,
-      search);
+      search, depth + DEPTH_EXCLUDES_BARE, indet);
     ast_free_unattached(unfolded);
     return res;
   }
@@ -2934,7 +2961,7 @@ static bool typearg_excludes_bare(ast_t* a, ast_t* b,
     case TK_NOMINAL:
       return (ast_data(a) == ast_data(b)) && (ast_data(a) != NULL) &&
         is_concrete_nominal_def((ast_t*)ast_data(a)) &&
-        typeargs_exclude_bare(a, b, search);
+        typeargs_exclude_bare(a, b, search, depth, indet);
 
     case TK_TUPLETYPE:
     {
@@ -2943,7 +2970,8 @@ static bool typearg_excludes_bare(ast_t* a, ast_t* b,
       for(ast_t* a_elem = ast_child(a); (a_elem != NULL) && (b_elem != NULL);
         a_elem = ast_sibling(a_elem), b_elem = ast_sibling(b_elem))
       {
-        if(typearg_excludes_bare(a_elem, b_elem, search))
+        if(typearg_excludes_bare(a_elem, b_elem, search,
+          depth + DEPTH_EXCLUDES_BARE, indet))
           return true;
       }
 
@@ -2958,7 +2986,7 @@ static bool typearg_excludes_bare(ast_t* a, ast_t* b,
 // typearg_excludes_bare, for the type arguments of two named types with the
 // same class, actor, primitive or struct.
 static bool typeargs_exclude_bare(ast_t* a, ast_t* b,
-  const conj_search_t* search)
+  const conj_search_t* search, size_t depth, bool* indet)
 {
   ast_t* b_arg = ast_child(ast_childidx(b, 2));
 
@@ -2966,7 +2994,8 @@ static bool typeargs_exclude_bare(ast_t* a, ast_t* b,
     (a_arg != NULL) && (b_arg != NULL);
     a_arg = ast_sibling(a_arg), b_arg = ast_sibling(b_arg))
   {
-    if(typearg_excludes_bare(a_arg, b_arg, search))
+    if(typearg_excludes_bare(a_arg, b_arg, search, depth + DEPTH_EXCLUDES_BARE,
+      indet))
       return true;
   }
 
@@ -3072,8 +3101,11 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
     ((a_info->capset & b_info->capset) == CAPSET_NONE))
     return true;
 
+  if(a_info->stopped || b_info->stopped)
+    *indet = true;
+
   if((search->cap_mode == REFUTE_CAP_VALUE_INHABITED) &&
-    caps_value_intersection_empty(a, b, opt))
+    caps_value_intersection_empty(a, b, indet, opt))
     return true;
 
   while(ast_id(a) == TK_ARROW)
@@ -3102,7 +3134,8 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp,
     refute_cycle_t cycles = *search->cycles;
     cycles.depth = search->depth + DEPTH_CONJ_PAIR;
     return typeargs_never_same(a, b, indet, &cycles, opt) ||
-      ((search->bare_tp != NULL) && typeargs_exclude_bare(a, b, search));
+      ((search->bare_tp != NULL) &&
+      typeargs_exclude_bare(a, b, search, cycles.depth, indet));
   }
 
   if(a_conc != b_conc)
@@ -4979,7 +5012,7 @@ static bool refute_unfolded_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     return refute_by_conjunction(l, r, cap_mode, indet, cycles, opt);
   }
 
-  if(guard_caps_incompatible(l, r, cap_mode, opt))
+  if(guard_caps_incompatible(l, r, cap_mode, indet, opt))
     return true;
 
   // With REFUTE_CAP_SUB, refute_by_conjunction doesn't compare capabilities.
@@ -7349,6 +7382,7 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
     !subtype_work_spent(); i++)
   {
     bool first = true;
+    bool indet = false;
 
     for(size_t j = 0; first && (j < i); j++)
       first = !guard_same_tree(subs[i], subs[j], NULL);
@@ -7373,7 +7407,7 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
       for(size_t k = i; (k < j) && (res != GUARD_REL_YES); k++)
       {
         if(guard_same_tree(subs[i], subs[k], NULL) &&
-          caps_intersection_empty(sups[k], sups[j], opt))
+          caps_intersection_empty(sups[k], sups[j], &indet, opt))
           res = GUARD_REL_YES;
       }
 
@@ -7382,12 +7416,10 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
       ast_vec_push(&owned, all);
     }
 
-    bool indet = false;
-
     if((res != GUARD_REL_YES) && refute_by_conjunction(subs[i], all,
       REFUTE_CAP_CONSTRAINT, &indet, &outside, opt))
       res = GUARD_REL_YES;
-    else if(indet)
+    else if((res != GUARD_REL_YES) && indet)
       res = GUARD_REL_INDETERMINATE;
 
     for(size_t k = 0; k < owned.count; k++)
@@ -19306,7 +19338,7 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
   token_id c_ephs[CAP_SPLIT_MAX];
   int c_count = 0;
 
-  if(!guard_possible_caps(constraint, c_caps, c_ephs, &c_count, opt) ||
+  if(!guard_possible_caps(constraint, c_caps, c_ephs, &c_count, NULL, opt) ||
     (c_count == 0))
     return false;
 
@@ -19327,7 +19359,7 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
     int a_count = 0;
 
     if(!guard_possible_caps(atoms.items[i].type, a_caps, a_ephs, &a_count,
-      opt) || (a_count == 0))
+      NULL, opt) || (a_count == 0))
       continue;
 
     any_capped_atom = true;
@@ -19368,7 +19400,7 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
         int a_count = 0;
 
         if(!guard_possible_caps(atoms.items[i].type, a_caps, a_ephs,
-          &a_count, opt) || (a_count == 0))
+          &a_count, NULL, opt) || (a_count == 0))
           continue;
 
         bool in_atom = false;
@@ -19962,7 +19994,7 @@ bool guard_owner_involves_iftype_spec(ast_t* owner, ast_t* orig)
 
 static bool constraint_unsatisfiable_ex(ast_t* constraint, bool declared_only,
   size_t* min_cycle_depth, exact_capset_ctx_t* ctx, ast_t* bare_tp,
-  bare_search_t* bare, bool* out_indet, pass_opt_t* opt)
+  bare_search_t* bare, bool* out_indet, bool* out_limit, pass_opt_t* opt)
 {
   if((constraint == NULL) || (ast_id(constraint) == TK_NONE))
     return false;
@@ -19991,6 +20023,9 @@ static bool constraint_unsatisfiable_ex(ast_t* constraint, bool declared_only,
   if(indet && (out_indet != NULL))
     *out_indet = true;
 
+  if(indet && (out_limit != NULL) && (*search.steps > CONJ_WORK_LIMIT))
+    *out_limit = true;
+
   conj_search_free(&search);
   unrefuted_free(&unrefuted);
 
@@ -20006,7 +20041,7 @@ guard_rel_t guard_constraint_unsatisfiable_rel(ast_t* constraint,
   bool indet = false;
   unfold_scope_begin();
   bool unsat = constraint_unsatisfiable_ex(constraint, false, NULL, NULL, NULL,
-    NULL, &indet, opt);
+    NULL, &indet, NULL, opt);
   unfold_scope_end();
 
   if(unsat)
@@ -20024,11 +20059,6 @@ bool guard_constraint_unsatisfiable_ex(ast_t* constraint, bool* out_indet,
     *out_indet = true;
 
   return rel == GUARD_REL_YES;
-}
-
-bool guard_constraint_unsatisfiable(ast_t* constraint, pass_opt_t* opt)
-{
-  return guard_constraint_unsatisfiable_rel(constraint, opt) == GUARD_REL_YES;
 }
 
 static void collect_forward_tps_in_type(ast_t* type, ast_vec_t* worklist,
@@ -20198,19 +20228,150 @@ static bool may_have_isect(ast_t* type)
   }
 }
 
-// Whether nothing can satisfy `constraint` if the type argument for `bare_tp`
-// has a bare type in it.
-static bool constraint_excludes_bare(ast_t* constraint, ast_t* bare_tp,
-  bare_search_t* bare, pass_opt_t* opt)
+// Adds to `isect` each type that every type argument for `constraint` has to
+// fit: the members of an `&`, also through aliases. Adds each union there to
+// `unions`, because a type argument only has to fit one of its members.
+// `seen` has the aliases that are done.
+static void add_required_members(ast_t* constraint, ast_t* isect,
+  ast_t* unions, alias_memo_t** seen)
 {
-  return (constraint != NULL) && may_have_isect(constraint) &&
-    constraint_unsatisfiable_ex(constraint, false, NULL, NULL, bare_tp, bare,
-      NULL, opt);
+  switch(ast_id(constraint))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(constraint); c != NULL; c = ast_sibling(c))
+        add_required_members(c, isect, unions, seen);
+
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* found;
+
+      if(alias_memo_get(*seen, constraint, &found))
+        return;
+
+      alias_memo_add(seen, constraint, constraint);
+      ast_t* unfolded = typealias_unfold(constraint);
+
+      if(unfolded != NULL)
+        add_required_members(unfolded, isect, unions, seen);
+
+      ast_free_unattached(unfolded);
+      return;
+    }
+
+    case TK_UNIONTYPE:
+      ast_append(unions, ast_dup(constraint));
+      return;
+
+    default:
+      ast_append(isect, ast_dup(constraint));
+  }
+}
+
+// constraint_unsatisfiable_ex, where a check that stops at its limit isn't
+// undecided.
+static bool is_undecided_within_limit(ast_t* constraint, pass_opt_t* opt)
+{
+  bool indet = false;
+  bool limit = false;
+  return !constraint_unsatisfiable_ex(constraint, false, NULL, NULL, NULL,
+    NULL, &indet, &limit, opt) && indet && !limit;
+}
+
+// For a constraint that is too large to check as a whole: whether ponyc can't
+// decide if something can satisfy the types that it requires, or one of its
+// unions (add_required_members). The order of the members makes no difference.
+static bool required_members_undecided(ast_t* constraint, pass_opt_t* opt)
+{
+  ast_t* isect = ast_from(constraint, TK_ISECTTYPE);
+  ast_t* unions = ast_from(constraint, TK_TUPLETYPE);
+  ast_set_scope(isect, ast_parent(constraint));
+  ast_set_scope(unions, ast_parent(constraint));
+  alias_memo_t* seen = NULL;
+  add_required_members(constraint, isect, unions, &seen);
+  alias_memo_free(seen);
+  bool undecided = (ast_childcount(isect) > 1) &&
+    is_undecided_within_limit(isect, opt);
+
+  for(ast_t* u = ast_child(unions); !undecided && (u != NULL);
+    u = ast_sibling(u))
+    undecided = may_have_isect(u) && is_undecided_within_limit(u, opt);
+
+  ast_free_unattached(isect);
+  ast_free_unattached(unions);
+  return undecided;
+}
+
+// Whether nothing can satisfy `constraint`. If it's too large to check, it only
+// counts as undecided if required_members_undecided is true. The program keeps
+// the answers, because many values need the same constraint.
+static guard_rel_t constraint_unsatisfiable_kept(ast_t* constraint,
+  pass_opt_t* opt)
+{
+  alias_memo_t** kept = program_constraint_answers(constraint);
+  const void* known;
+
+  if((kept != NULL) && alias_memo_get(*kept, constraint, &known))
+    return (guard_rel_t)((uintptr_t)known - 1);
+
+  bool indet = false;
+  bool limit = false;
+  guard_rel_t rel = GUARD_REL_NO;
+
+  if(constraint_unsatisfiable_ex(constraint, false, NULL, NULL, NULL, NULL,
+    &indet, &limit, opt))
+    rel = GUARD_REL_YES;
+  else if(limit ? required_members_undecided(constraint, opt) : indet)
+    rel = GUARD_REL_INDETERMINATE;
+
+  // A check that has no work left stops too, and that isn't an answer.
+  if((kept != NULL) && !subtype_work_spent())
+    alias_memo_add(kept, constraint, (const void*)((uintptr_t)rel + 1));
+
+  return rel;
+}
+
+// Whether nothing can satisfy `constraint` if the type argument for `bare_tp`
+// has a bare type in it. Sets `*out_indet` if it can't tell, and `*undecided`
+// to `constraint` unless that was set before. If `bare_tp` is NULL, the answer
+// is from constraint_unsatisfiable_kept.
+static bool constraint_excludes_bare(ast_t* constraint, ast_t* bare_tp,
+  bare_search_t* bare, bool* out_indet, ast_t** undecided, pass_opt_t* opt)
+{
+  if((constraint == NULL) || !may_have_isect(constraint))
+    return false;
+
+  bool indet = false;
+  bool unsat;
+
+  if(bare_tp == NULL)
+  {
+    guard_rel_t rel = constraint_unsatisfiable_kept(constraint, opt);
+    unsat = rel == GUARD_REL_YES;
+    indet = rel == GUARD_REL_INDETERMINATE;
+  } else {
+    unsat = constraint_unsatisfiable_ex(constraint, false, NULL, NULL, bare_tp,
+      bare, &indet, NULL, opt);
+  }
+
+  if(unsat)
+    return true;
+
+  if(indet)
+  {
+    *out_indet = true;
+
+    if(*undecided == NULL)
+      *undecided = constraint;
+  }
+
+  return false;
 }
 
 // Whether a constraint of the type parameters in `tps` can be unsatisfiable.
 // If not, there is no need to look for the ones that are connected.
-static bool may_exclude_bare(const ast_vec_t* tps)
+static bool may_be_unsatisfiable(const ast_vec_t* tps)
 {
   for(size_t i = 0; i < tps->count; i++)
   {
@@ -20680,13 +20841,15 @@ guard_rel_t guard_forced_typeargs(ast_t** defs, size_t count, ast_t* params,
   return f.possible;
 }
 
-bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
-  pass_opt_t* opt)
+// guard_component_excludes_bare, or guard_component_unsatisfiable if `bare` is
+// NULL. `type` and `owner` are only for the second one.
+static guard_rel_t check_component(ast_t* tp, ast_t* type, ast_t* owner,
+  ast_t* pos, bare_search_t* bare, ast_t** undecided, pass_opt_t* opt)
 {
   ast_t* root = typeparam_root(unwrap_narrowed_typeparam(tp));
 
   if(root == NULL)
-    return false;
+    return GUARD_REL_NO;
 
   unfold_scope_begin();
   ast_vec_t scope;
@@ -20697,6 +20860,9 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
   ast_vec_init(&visited);
   add_scope_tps(&scope, root, false);
   add_scope_tps(&scope, pos, true);
+
+  if(owner != NULL)
+    add_typeparams(&scope, typeparam_narrowing_store(owner));
 
   // The type of an expression isn't attached to the tree, so `pos` has nothing
   // around it. The frame has the code that is checked. The frames under it can be
@@ -20712,8 +20878,14 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
 
   ast_vec_push(&visited, root);
   ast_vec_push(&worklist, root);
-  bool possible = may_exclude_bare(&scope);
+
+  if(type != NULL)
+    collect_forward_tps_in_type(type, &worklist, &visited);
+
+  ast_t* bare_tp = (bare != NULL) ? root : NULL;
+  bool possible = may_be_unsatisfiable(&scope);
   bool excluded = false;
+  bool indet = false;
 
   for(size_t i = 0; possible && !excluded && (i < worklist.count); i++)
   {
@@ -20724,7 +20896,7 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
     capset_t capset = CAPSET_NONE;
     excluded = (program_get_typeparam_canon(cur, &capset) &&
       (capset == CAPSET_NONE)) ||
-      constraint_excludes_bare(own, root, bare, opt);
+      constraint_excludes_bare(own, bare_tp, bare, &indet, undecided, opt);
     collect_forward_tps_in_type(own, &worklist, &visited);
 
     for(size_t j = 0; !excluded && (j < scope.count); j++)
@@ -20736,7 +20908,8 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
       if(other_root == cur)
       {
         excluded = (typeparam_origin(other) != NULL) &&
-          constraint_excludes_bare(constraint, root, bare, opt);
+          constraint_excludes_bare(constraint, bare_tp, bare, &indet, undecided,
+            opt);
         collect_forward_tps_in_type(constraint, &worklist, &visited);
         continue;
       }
@@ -20765,7 +20938,23 @@ bool guard_component_excludes_bare(ast_t* tp, ast_t* pos, bare_search_t* bare,
   ast_vec_free(&worklist);
   ast_vec_free(&visited);
   unfold_scope_end();
-  return excluded;
+
+  if(excluded)
+    return GUARD_REL_YES;
+
+  return indet ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
+guard_rel_t guard_component_excludes_bare(ast_t* tp, ast_t* pos,
+  bare_search_t* bare, ast_t** undecided, pass_opt_t* opt)
+{
+  return check_component(tp, NULL, NULL, pos, bare, undecided, opt);
+}
+
+guard_rel_t guard_component_unsatisfiable(ast_t* tp, ast_t* type,
+  ast_t* owner, ast_t** undecided, pass_opt_t* opt)
+{
+  return check_component(tp, type, owner, owner, NULL, undecided, opt);
 }
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
@@ -20919,7 +21108,7 @@ static bool forward_graph_has_unsat(ast_t* start_tp, size_t* min_cycle_depth,
         shared_unfiltered, &indet, opt);
     } else {
       unsat = constraint_unsatisfiable_ex(decl, true, min_cycle_depth, ctx,
-        NULL, NULL, &indet, opt);
+        NULL, NULL, &indet, NULL, opt);
     }
 
     if(indet)
@@ -21226,7 +21415,7 @@ static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,
     token_id ephs[CAP_SPLIT_MAX];
     int count = 0;
     bool complete = guard_possible_caps_ex(constraint, caps, ephs, &count, true,
-      min_cycle_depth, ctx, opt);
+      min_cycle_depth, ctx, NULL, opt);
 
     if(exact_capset_ctx_over_limit(ctx))
     {
@@ -21295,6 +21484,8 @@ done:
   {
     if(min_cycle_depth != NULL)
       *min_cycle_depth = 0;
+
+    status->open = undecided;
 
     if(sat_undecided || (exact == CAPSET_NONE))
       status->sat_undecided = true;

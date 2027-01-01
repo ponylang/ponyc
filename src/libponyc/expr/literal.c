@@ -20,6 +20,7 @@
 #include <string.h>
 
 
+#define UIF_UNDECIDED_PART  -5  // ponyc can't tell which type another value has
 #define UIF_UNDECIDED       -4  // ponyc can't tell which number types fit
 #define UIF_MANY_FORMALS    -3  // More than one type parameter allows numbers
 #define UIF_AMBIGUOUS_UNION -2  // A union of a type parameter and a number type
@@ -29,6 +30,11 @@
 #define UIF_ALL_TYPES   0x0FFFF
 #define UIF_CONSTRAINED 0x10000
 #define UIF_COUNT       16
+
+static bool uifset_is_undecided(int r)
+{
+  return (r == UIF_UNDECIDED) || (r == UIF_UNDECIDED_PART);
+}
 
 static struct
 {
@@ -226,6 +232,7 @@ typedef struct lit_chain_t
   bool undecided; // ponyc can't tell which number types fit a literal
   bool skip_undecided; // literal_can_coerce lets such a literal fit
   bool only_undecided; // report_ambiguous_literal reports only such a literal
+  ast_t* siblings_of; // The control expression whose values give the type
   bool maybe_int; // ponyc can't tell if `formal` can be an integer type
   lit_group_t group;
   struct lit_chain_t* next; // Next node
@@ -260,6 +267,7 @@ static void chain_init_head(lit_chain_t* head)
   head->valid_for_float = false;
   head->undecided = false;
   head->skip_undecided = false;
+  head->siblings_of = NULL;
   head->only_undecided = false;
   head->maybe_int = false;
   head->group = LIT_GROUP_NONE;
@@ -429,6 +437,7 @@ ast_t* literal_drop_number_supertypes(pass_opt_t* opt, ast_t* type,
     }
 
     case TK_DONTCARETYPE:
+    case TK_NONE:
       return type;
 
     default: {}
@@ -641,6 +650,10 @@ static int uifset_parts(pass_opt_t* opt, ast_t* type, lit_chain_t* chain,
   int* undecided)
 {
   pony_assert(chain != NULL);
+
+  // A part that ponyc can't decide (see control_undecided_types).
+  if((type != NULL) && (ast_id(type) == TK_NONE))
+    return UIF_UNDECIDED_PART;
 
   if(is_typecheck_error(type))
     return UIF_NO_TYPES;
@@ -951,6 +964,31 @@ static int uifset_for_literal(int r, ast_t* literal, const lit_chain_t* head)
 }
 
 
+// Replaces each part of `*type` that ponyc can't decide (see
+// control_undecided_types) by a `_`, so that an error can show the type.
+static void show_undecided_parts(ast_t** type)
+{
+  if(ast_id(*type) == TK_NONE)
+  {
+    ast_replace(type, ast_from(*type, TK_DONTCARETYPE));
+    return;
+  }
+
+  if((ast_id(*type) != TK_TUPLETYPE) && (ast_id(*type) != TK_UNIONTYPE))
+    return;
+
+  for(ast_t* part = ast_child(*type); part != NULL; part = ast_sibling(part))
+    show_undecided_parts(&part);
+}
+
+
+// An undecided_part_fn. `env` is the link of the chain below the value.
+static bool literal_needs_part(pass_opt_t* opt, ast_t* type, void* env)
+{
+  return uifset(opt, type, (lit_chain_t*)env) == UIF_UNDECIDED_PART;
+}
+
+
 // Fill the given UIF type cache. Reports an error if `type` allows more than
 // one type for the literal, or if ponyc can't tell which ones fit. If it allows
 // none, reports an error only with `report_errors`. `type` is the type of the
@@ -968,12 +1006,21 @@ static bool uif_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
   int r = uifset_for_literal(uifset(opt, type, at->next), literal, chain_head);
 
   if(undecided != NULL)
-    *undecided = r == UIF_UNDECIDED;
+    *undecided = uifset_is_undecided(r);
 
-  if(r == UIF_UNDECIDED)
+  // The literal only depends on the part of the other values at its own place.
+  if((r == UIF_UNDECIDED) || ((r == UIF_UNDECIDED_PART) &&
+    ((chain_head->siblings_of == NULL) ||
+    !control_report_undecided(opt, chain_head->siblings_of, literal,
+      literal_needs_part, (void*)at->next))))
+  {
+    ast_t* shown = ast_dup(type);
+    show_undecided_parts(&shown);
     ast_error(opt->check.errors, literal,
       "could not infer literal type, because ponyc can't tell which number "
-      "types are subtypes of %s", ast_print_type(type, opt->strtab));
+      "types are subtypes of %s", ast_print_type(shown, opt->strtab));
+    ast_free_unattached(shown);
+  }
 
   if(r == UIF_AMBIGUOUS_UNION)
     ast_error(opt->check.errors, literal,
@@ -1045,6 +1092,7 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
         false, &undecided);
 
       ast_t* too_large = NULL;
+      ast_t* undecided_control = NULL;
 
       for(const lit_fallback_t* fb = sibling_fallback;
         !ok && !undecided && (fb != NULL); fb = fb->next)
@@ -1065,6 +1113,7 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
         {
           error_type = fb->type;
           error_at = fb->at;
+          undecided_control = fb->control;
         }
       }
 
@@ -1074,6 +1123,8 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
       if(!ok)
       {
         chain_clear_cache(chain_head);
+
+        chain_head->siblings_of = undecided_control;
 
         if(report_errors && ((too_large == NULL) ||
           !control_value_too_large(opt, too_large, true)))
@@ -1331,6 +1382,9 @@ static bool coerce_branches(ast_t** astp, ast_t* target_type,
 }
 
 
+static ast_t* with_undecided_types(pass_opt_t* opt, ast_t* control,
+  ast_t* type);
+
 // Sets `fallback` to the type that literals in the control expression `control`
 // can take from its other branches if the expected type gives them none. An
 // iftype has one only if its value is the `whole` value that the expected type
@@ -1356,7 +1410,7 @@ static bool fallback_init(pass_opt_t* opt, ast_t* control, bool whole,
 
   if(!fallback->too_large)
     fallback->type = is_iftype ? iftype_sibling_types(opt, control) :
-      ast_dup(ast_type(type));
+      with_undecided_types(opt, control, ast_dup(ast_type(type)));
 
   return fallback->too_large || (fallback->type != NULL);
 }
@@ -1784,7 +1838,7 @@ static int uifset_with_fallbacks(pass_opt_t* opt, ast_t* literal,
     return r;
 
   for(const lit_fallback_t* fb = siblings->fallback;
-    !uifset_gives_type(r) && (r != UIF_UNDECIDED) && (fb != NULL);
+    !uifset_gives_type(r) && !uifset_is_undecided(r) && (fb != NULL);
     fb = fb->next)
   {
     head->formal = NULL;
@@ -2023,7 +2077,7 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
           siblings);
       }
 
-      if(r == UIF_UNDECIDED)
+      if(uifset_is_undecided(r))
       {
         lit_chain_t* head = chain_base(chain);
         head->undecided = true;
@@ -2278,6 +2332,20 @@ bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
   return r;
 }
 
+// `type`, the joined type of the values of `control`, which isn't an iftype,
+// and the types with the parts that ponyc can't decide, because `type` doesn't
+// show those. Takes `type`.
+static ast_t* with_undecided_types(pass_opt_t* opt, ast_t* control, ast_t* type)
+{
+  ast_t* undecided = control_undecided_types(opt, control);
+
+  if(undecided == NULL)
+    return type;
+
+  ast_append(undecided, type);
+  return undecided;
+}
+
 // The type that the literals in `ast`, a control expression, can take from its
 // other branches. NULL if there is none or if a branch has no value. The type
 // of an iftype joins the tuples from its branches, and that can merge two types
@@ -2295,7 +2363,7 @@ static ast_t* sibling_type(ast_t* ast, pass_opt_t* opt)
 
   ast_t* iftype = iftype_of_value(ast);
   return (iftype != NULL) ? iftype_sibling_types(opt, iftype) :
-    ast_dup(joined);
+    with_undecided_types(opt, ast, ast_dup(joined));
 }
 
 bool literal_unify_iftype(ast_t* ast, pass_opt_t* opt)
@@ -2376,6 +2444,7 @@ static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
   {
     lit_chain_t chain;
     chain_init_head(&chain);
+    chain.siblings_of = ast;
 
     // Sibling types are branch value types, not an outer expected type, so
     // inner iftype narrowings do not apply.
@@ -2648,7 +2717,7 @@ static bool report_ambiguous_literal(ast_t* literal_expr, ast_t* target_type,
         NULL);
 
       if((r == UIF_NO_TYPES) || uifset_gives_type(r) ||
-        (head->only_undecided && (r != UIF_UNDECIDED)) ||
+        (head->only_undecided && !uifset_is_undecided(r)) ||
         uifset_gives_type(uifset_with_fallbacks(opt, literal_expr, target_type,
           chain, siblings)))
         return false;
@@ -2729,6 +2798,7 @@ bool literal_unify_control(ast_t* ast, pass_opt_t* opt)
     // If ponyc can't decide on their types, no other type may be tried.
     lit_chain_t chain;
     chain_init_head(&chain);
+    chain.siblings_of = ast;
 
     lit_siblings_t no_others = {NULL, NULL, false, false};
     ast_t* others = sibling_type(ast, opt);

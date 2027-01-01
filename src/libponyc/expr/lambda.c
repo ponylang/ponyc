@@ -170,26 +170,42 @@ static void strip_internal_annotation(ast_t** annotationp, const char* name,
 }
 
 
+#define CAPTURE_TYPE_HELP \
+  "you can write the type of a lambda's capture, as in `{()(x: T = x) => " \
+  "...}`, or the type of a field in an object literal that isn't an actor, " \
+  "as in `let x: T = x`"
+
 // Reports that `capture`, whose type is `type`, can't be a field of the
-// literal's class, and returns NULL. `too_large` is as for
-// typeparam_write_outside. If it isn't NULL, the error is about that limit.
+// literal's class, and returns NULL. `fault` is as for
+// typeparam_write_outside.
 static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
-  ast_t* type, const char* too_large)
+  ast_t* type, const leaving_fault_t* fault)
 {
   const char* type_text = ast_print_type(type, opt->strtab);
 
-  if(too_large != NULL)
+  if(leaving_type_undecided(fault))
+  {
+    errorframe_t frame = NULL;
+    leaving_error_undecided(opt, &frame, capture, fault);
+    ast_error_frame(&frame, capture,
+      "this value can't be captured: the class built for the lambda, object "
+      "literal, or partial application is defined outside the enclosing "
+      "iftype, and ponyc can't tell which type the value has there");
+    ast_error_frame(&frame, capture, CAPTURE_TYPE_HELP);
+    ast_error_frame(&frame, capture, UNKNOWN_TYPE_HELP);
+    errorframe_report(&frame, opt->check.errors);
+    return NULL;
+  }
+
+  if(fault->reason == LEAVING_TOO_LARGE)
   {
     ast_error(opt->check.errors, capture,
       "this value of type %s can't be captured: the class built for the "
       "lambda, object literal, or partial application is defined outside the "
       "enclosing iftype, and the type that the value has there is too large to "
-      "work out: %s", type_text, too_large);
-    ast_error_continue(opt->check.errors, capture,
-      "you can write the type of a lambda's capture, as in "
-      "`{()(x: T = x) => ...}`, or the type of a field in an object literal "
-      "that isn't an actor, as in `let x: T = x`");
-    ast_error_continue(opt->check.errors, capture, TOO_LARGE_TYPE_HELP);
+      "work out: %s", type_text, fault->limit);
+    ast_error_continue(opt->check.errors, capture, CAPTURE_TYPE_HELP);
+    ast_error_continue(opt->check.errors, capture, UNKNOWN_TYPE_HELP);
     return NULL;
   }
 
@@ -526,7 +542,7 @@ static ast_t* captured_alias(pass_opt_t* opt, ast_t* type)
 }
 
 ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  const char** too_large)
+  leaving_fault_t* fault)
 {
   ast_t* a_type = captured_alias(opt, type);
 
@@ -534,7 +550,7 @@ ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope,
     return a_type;
 
   // The field is in the literal's class, outside every iftype.
-  ast_t* written = typeparam_write_for_literal(opt, a_type, scope, too_large);
+  ast_t* written = typeparam_write_for_literal(opt, a_type, scope, fault);
   ast_free_unattached(a_type);
 
   if((written != NULL) && !is_typecheck_error(written))
@@ -562,13 +578,13 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
       if(!is_literal_field_def(def))
       {
         token_id cap = cap_for_this(&opt->check);
-        const char* too_large = NULL;
+        leaving_fault_t fault = LEAVING_FAULT_NONE;
         ast_t* f_type = typeparam_write_for_literal(opt, ast_type(def),
-          scope, &too_large);
+          scope, &fault);
 
         if(f_type == NULL)
           return capture_type_unwritable(opt, capture, ast_type(def),
-            too_large);
+            &fault);
 
         // As in a read of the field, before the viewpoint changes the members.
         ast_t* held = fold_as_held(f_type, NULL, opt);
@@ -651,12 +667,12 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
       if(is_typecheck_error(type))
         return NULL;
 
-      const char* too_large = NULL;
+      leaving_fault_t fault = LEAVING_FAULT_NONE;
       ast_t* written = typeparam_write_for_literal(opt, type, scope,
-        &too_large);
+        &fault);
 
       if(written == NULL)
-        return capture_type_unwritable(opt, capture, type, too_large);
+        return capture_type_unwritable(opt, capture, type, &fault);
 
       simplify_this_viewpoints(&written, opt);
 
@@ -834,13 +850,13 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
     }
     else
     {
-      const char* too_large = NULL;
+      leaving_fault_t fault = LEAVING_FAULT_NONE;
       computed_type = captured_value_type(opt, ast_type(value), ast,
-        &too_large);
+        &fault);
 
       if(computed_type == NULL)
       {
-        capture_type_unwritable(opt, ast, ast_type(value), too_large);
+        capture_type_unwritable(opt, ast, ast_type(value), &fault);
         ok = false;
       }
       else if(is_typecheck_error(computed_type))
@@ -3969,12 +3985,12 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
 
   // The type is written for the literal's class, as a captured field's is
   // (capture_type).
-  const char* too_large = NULL;
-  ast_t* written = typeparam_write_for_literal(opt, type, literal, &too_large);
+  leaving_fault_t fault = LEAVING_FAULT_NONE;
+  ast_t* written = typeparam_write_for_literal(opt, type, literal, &fault);
 
   if(written == NULL)
   {
-    capture_type_unwritable(opt, term, type, too_large);
+    capture_type_unwritable(opt, term, type, &fault);
 
     // Without a parameter, the name would be captured as if the literal didn't
     // consume it, and get a second error.

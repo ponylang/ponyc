@@ -615,6 +615,9 @@ typedef struct program_t
   typeparam_canon_map_t typeparam_canon;
   uint64_t cap_canon_gen;
   size_t cap_canon_suppress_depth;
+
+  // See program_constraint_answers.
+  alias_memo_t* constraint_answers;
   ast_ptr_map_t effective_decls;
 
   // The origins of the anonymous definitions, and the counts that give
@@ -708,6 +711,7 @@ program_t* program_create()
   alpha_origin_map_init(&p->alpha_origins, 16);
   typeparam_copies_map_init(&p->typeparam_copies, 16);
   typeparam_canon_map_init(&p->typeparam_canon, 64);
+  p->constraint_answers = NULL;
   p->cap_canon_gen = 0;
   p->cap_canon_suppress_depth = 0;
   ast_ptr_map_init(&p->effective_decls, 64);
@@ -792,6 +796,7 @@ void program_free(program_t* program)
 
   ast_ptr_map_destroy(&program->effective_decls);
   typeparam_canon_map_destroy(&program->typeparam_canon);
+  alias_memo_free(program->constraint_answers);
   typeparam_copies_map_destroy(&program->typeparam_copies);
   alpha_origin_map_destroy(&program->alpha_origins);
 
@@ -3147,7 +3152,8 @@ void program_set_typeparam_canon(ast_t* tp, uint8_t capset,
   {
     if((e->capset != capset) ||
       (e->status.sat_undecided != status.sat_undecided) ||
-      (e->status.maybe_only != status.maybe_only))
+      (e->status.maybe_only != status.maybe_only) ||
+      (e->status.open != status.open))
     {
       e->capset = capset;
       e->status = status;
@@ -3163,6 +3169,14 @@ void program_set_typeparam_canon(ast_t* tp, uint8_t capset,
   e->status = status;
   typeparam_canon_map_putindex(&p->typeparam_canon, e, i);
   p->cap_canon_gen++;
+}
+
+
+alias_memo_t** program_constraint_answers(ast_t* constraint)
+{
+  ast_t* program = ast_nearest(constraint, TK_PROGRAM);
+  return (program != NULL) ?
+    &((program_t*)ast_data(program))->constraint_answers : NULL;
 }
 
 
