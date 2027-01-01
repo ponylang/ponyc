@@ -3066,6 +3066,694 @@ TEST_F(RecursiveTypeAliasTest, UnfoldingDoesNotGrow)
   }
 }
 
+
+// An alias that changes the capability of its type parameter keeps a recursive
+// alias as a reference. If it opened that, the type would double with each
+// level, and comparing two of the types would never end.
+TEST_F(RecursiveTypeAliasTest, ChangedTypeArgumentDoesNotGrow)
+{
+  static const struct
+  {
+    int levels;
+    const char* body;
+    const char* arg;
+  } cases[] =
+  {
+    {2, "(X | Box[Y!])", "R"},
+    {3, "(X | Box[Y!])", "R"},
+    {3, "(X | Box[Y^])", "R"},
+    {3, "(X | Box[Y tag])", "R"},
+    {3, "(X | (Box[Y!], U8))", "R"},
+    {3, "(X | Box[Y!] | Box[Box[Y!]])", "R"},
+    {3, "(X | Box[Y!] iso)", "R"},
+    // The type argument has a modifier or a capability already.
+    {3, "(X | Box[Y!])", "R!"},
+    {3, "(X | Box[Y!])", "R iso"},
+    {3, "(X | Box[Y!])", "R iso^"},
+    {3, "(X | Box[Y^])", "R!"},
+    // The recursive alias is only a part of the type argument.
+    {3, "(X | Box[Y!])", "(R | U8)"},
+    {3, "(X | Box[Y!])", "(R, U8)"},
+    {3, "(X | Box[Y!])", "Id[R]"},
+    {3, "(X | Box[Y!])", "Or[R]"},
+    {3, "(X | Box[Y tag])", "Id[R]"},
+    {3, "(X | Box[Y tag])", "(R | U8)"},
+    {3, "(X | Box[Y!])", "Doc"},
+    {3, "(X | Box[Y!])", "Id[R!]!"},
+    {3, "(X | Box[Y!])", "Id[R iso]!"},
+    // An alias with a tuple and another type in a union can have a capability.
+    {3, "(X | (Box[Y tag], U8))", "R"},
+    {3, "(X | (Box[Y tag], U8) | (Box[Y tag], U16))", "R"},
+    {5, "(X | Box[Y!])", "(R, U8)"},
+    {7, "(X | Box[Y!])", "R"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Box[X: Any #any*]\n"
+      "type Id[X: Any #any*] is X\n"
+      "type Or[X: Any #any*] is (X | U8)\n"
+      "type W0[X, Y: Any #any*] is " + std::string(c.body) + "\n";
+
+    for(int i = 1; i <= c.levels; i++)
+    {
+      std::string inner = "W" + std::to_string(i - 1);
+      src += "type W" + std::to_string(i) + "[X, Y: Any #any*] is " + inner +
+        "[" + inner + "[X, Y], Y]\n";
+    }
+
+    src += "type Doc is R\n"
+      "type R is W" + std::to_string(c.levels) + "[None, " + c.arg + "]\n"
+      "primitive P\n"
+      "  fun f(x: R) => None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// `Y iso^` makes the argument `R iso^`, and then the compiler puts the `^` on
+// that reference again. The alias can't be opened yet.
+TEST_F(RecursiveTypeAliasTest, SecondModifierBeforeAliasesAreChecked)
+{
+  for(const char* cap : {"iso^", "trn^"})
+  {
+    std::string src = std::string("class Box[X: Any #any*]\n"
+      "type W[X, Y: Any #any*] is (X | Box[Y ") + cap + "])\n"
+      "type R is W[None, R]\n"
+      "primitive P\n"
+      "  fun f(x: R) => None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// The six states that `!` and `^` can give. Two of them are the same type for
+// an alias if they do the same to each of its parts.
+TEST_F(RecursiveTypeAliasTest, ModifierStatesThatAreTheSameType)
+{
+  static const char* const states[] =
+  {
+    "Box[Tree]", "Aliased[Tree]", "Consumed[Tree]", "Aliased2[Tree]",
+    "ConsumedAlias[Tree]", "Aliased[Tree^]"
+  };
+
+  // States with the same letter are the same type. They are in the order above:
+  // none, `!`, `^`, `!!`, `!^` and `^!`.
+  static const char* const trees[][2] =
+  {
+    {"(None | Box[Tree])", "aaaaaa"},
+    {"(None | Box[Tree] iso)", "abcbba"},
+    {"(None | Box[Tree] trn)", "abcbba"},
+    {"(None | Box[Tree] iso^)", "abacab"},
+    {"(None | Box[Tree] trn^)", "abacab"},
+    {"(None | Box[Tree] iso | C iso^)", "abcdef"}
+  };
+
+  for(const auto& tree : trees)
+  {
+    for(size_t i = 0; i < 6; i++)
+    {
+      for(size_t j = i + 1; j < 6; j++)
+      {
+        std::string src =
+          "class Box[X: Any #any*]\n"
+          "class C\n"
+          "type Tree is " + std::string(tree[0]) + "\n"
+          "type Aliased[X: Any #any*] is Box[X!]\n"
+          "type Consumed[X: Any #any*] is Box[X^]\n"
+          "type Aliased2[X: Any #any*] is Aliased[X!]\n"
+          "type ConsumedAlias[X: Any #any*] is Consumed[X!]\n"
+          "primitive P\n"
+          "  fun two[T: Any #any*](x: Box[T], y: Box[T]) => None\n"
+          "  fun f(x: " + states[i] + ", y: " + states[j] + ") => two(x, y)";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(tree[1][i] == tree[1][j])
+        {
+          DO(test_compile(src.c_str(), "expr"));
+        } else {
+          const char* errs[] =
+            {"conflicting types for type parameter 'T'", NULL};
+          DO(test_expected_errors(src.c_str(), "expr", errs));
+        }
+      }
+    }
+  }
+}
+
+
+// Two arguments have to give exactly the same type for `T`. A modifier that
+// changes no part of the alias is the same as none, whether the program writes
+// it or an alias adds it. An `iso^` takes two `!` to become a tag.
+TEST_F(RecursiveTypeAliasTest, ChangedTypeArgumentIsOneType)
+{
+  static const char* const plain = "(None | Box[Tree])";
+  static const char* const unique = "(None | Box[Tree] iso)";
+  static const char* const ephemeral = "(None | Box[Tree] iso^)";
+
+  static const struct
+  {
+    const char* tree;
+    const char* x;
+    const char* y;
+    bool same;
+  } cases[] =
+  {
+    {plain, "Box[Tree]", "Aliased[Tree]", true},
+    {plain, "Box[Tree]", "Box[Tree!]", true},
+    {plain, "Box[Tree!]", "Box[Tree^]", true},
+    {"(None | (U8, Box[Tree]))", "Box[Tree]", "Box[Tree!]", true},
+    {"(None | Box[Other])", "Box[Tree]", "Aliased[Tree]", true},
+    {"(None | Aliased[Tree])", "Box[Tree]", "Aliased[Tree]", true},
+
+    {unique, "Box[Tree!]", "Aliased[Tree]", true},
+    {unique, "Box[Tree^]", "Consumed[Tree]", true},
+    {"(None | (U8, Box[Tree] iso))", "Box[Tree!]", "Aliased[Tree]", true},
+    {"(None | (U8, Box[Tree] iso))", "Box[Tree]", "Aliased[Tree]", false},
+    {"(None | Box[Other] trn)", "Box[Tree]", "Aliased[Tree]", false},
+
+    {ephemeral, "Box[Tree!]", "Aliased[Tree]", true},
+    {ephemeral, "Box[Tree!]", "Aliased[Tree^]", true},
+    {ephemeral, "Box[Tree!]", "Aliased2[Tree]", false},
+    {ephemeral, "Box[Tree!]", "Aliased[Tree!]", false},
+
+    // A capability replaces each `!` and `^` inside it.
+    {"(None | Id[Box[Tree]!] iso)", "Box[Tree]", "Aliased[Tree]", false},
+    {"(None | Id[Box[Tree]!] iso)", "Box[Tree!]", "Aliased[Tree]", true},
+    {"(None | Not[Box[Tree]] iso)", "Box[Tree]", "Aliased[Tree]", false},
+    {"(None | Not[Box[Tree]] iso^)", "Box[Tree!]", "Aliased2[Tree]", false},
+    {"(None | Not[Box[Tree] iso] trn)", "Box[Tree]", "Aliased[Tree]", false},
+    {"(None | Not[Box[Tree] iso])", "Box[Tree]", "Aliased[Tree]", true},
+    {"(None | Box[Tree] iso!)", "Box[Tree]", "Box[Tree!]", true},
+    {"(None | Id[(Box[Tree] iso | C iso)] val)", "Box[Tree]", "Box[Tree!]",
+      true},
+    {"(None | Id[(Box[Tree] ref | C ref)] iso)", "Box[Tree]", "Box[Tree!]",
+      false},
+
+    // The one further inside comes first: `(iso!)^` is a tag, and `(iso^)!` is
+    // an iso.
+    {"(None | HatNot[Box[Tree] iso])", "Box[Tree]", "Box[Tree!]", true},
+    {"(None | NotHat[Box[Tree] iso])", "Box[Tree]", "Box[Tree!]", false},
+    {"(None | NotHat[Box[Tree] iso])", "Box[Tree!]", "Aliased2[Tree]", true},
+
+    // The same alias with a `!` and without one.
+    {"(None | Not[Part] | Part)", "Box[Tree]", "Aliased[Tree]", false},
+    {"(None | Part | Not[Part])", "Box[Tree]", "Aliased[Tree]", false},
+
+    // The part is a type argument of the alias.
+    {plain, "Box[Gen[C iso]]", "Aliased[Gen[C iso]]", false},
+    {plain, "Box[Gen[C iso]]", "Aliased[Gen[C iso]^]", true},
+    {plain, "Box[Gen[C iso^]]", "Consumed[Gen[C iso^]]", true},
+    {plain, "Box[Gen[C]]", "Box[Gen[C]!]", true},
+    {plain, "Box[GenAlias[C iso]]", "Aliased[GenAlias[C iso]]", true},
+    {plain, "Box[GenAlias[C iso^]]", "Aliased[GenAlias[C iso^]]", false},
+    {plain, "Box[GenConsume[C iso]]", "Consumed[GenConsume[C iso]]", true},
+    {plain, "Box[GenVal[C iso]]", "Aliased[GenVal[C iso]]", true},
+    {plain, "Box[View[C box, C iso]]", "Box[View[C box, C iso]!]", true},
+    {plain, "Box[View[C ref, C iso]]", "Box[View[C ref, C iso]!]", false},
+
+    // With an alias at the left.
+    {plain, "Box[View[CBox, C iso]]", "Box[View[CBox, C iso]!]", true},
+    {plain, "Box[View[CRef, C iso]]", "Box[View[CRef, C iso]!]", false},
+    {plain, "Box[View[CRef, C iso]!]", "Aliased[View[CRef, C iso]]", true},
+    {plain, "Box[View[Id[CRef], C iso]!]", "Aliased[View[Id[CRef], C iso]]",
+      true},
+
+    // With the recursive alias in a type argument at the left.
+    {plain, "Box[View[Box[Tree], C iso]!]", "Aliased[View[Box[Tree], C iso]]",
+      true},
+    {plain, "Box[View[Box[Tree], C iso]]", "Aliased[View[Box[Tree], C iso]]",
+      false},
+
+    {plain, "Box[View2[C box, C iso]]", "Box[View2[C box, C iso]!]", true},
+    {plain, "Box[View2[C ref, C iso]]", "Box[View2[C ref, C iso]!]", false},
+    {plain, "Box[Gen[Read]]", "Box[Gen[Read]!]", true},
+    {plain, "Box[Gen[Read]^]", "Box[Gen[Read]!]", true},
+    {plain, "Box[Gen[Any1]]", "Box[Gen[Any1]!]", false},
+    {plain, "Box[Gen[Iso]]", "Box[Gen[Iso]!]", false},
+    {plain, "Box[Gen[Iso]]", "Aliased[Gen[Iso]]", false},
+
+    // The recursive alias is only a part of the type argument.
+    {unique, "Box[Tree!]", "Aliased[Doc]", true},
+    {unique, "Box[Doc!]", "Aliased[Doc]", true},
+    {unique, "Box[Doc!]", "Aliased[Tree]", true},
+    {unique, "Box[(Tree! | U8)]", "Aliased[Maybe]", true},
+    {unique, "Box[Tree!]", "Aliased[Id[Tree!]!]", true},
+    {plain, "Box[Tree tag]", "Box[Id[Tree iso]!]", true},
+    {plain, "Box[Tree]", "Aliased[Id[Tree]]", true},
+    {unique, "Box[Tree!]", "Aliased[Id[Tree]]", true},
+    {unique, "Box[(Tree! | U8)]", "Aliased[(Tree | U8)]", true},
+    {unique, "Box[(Tree!, U8)]", "Aliased[(Tree, U8)]", true},
+
+    // If the reference has a capability, a modifier changes that one.
+    {plain, "Box[Tree tag]", "Aliased[Tree iso]", true},
+    {plain, "Box[Tree box]", "Aliased[Tree trn]", true},
+    {plain, "Box[Tree val]", "Aliased[Tree val]", true},
+    {plain, "Box[Tree iso^]", "Consumed[Tree iso]", true},
+    {plain, "Box[Tree iso]", "Aliased[Tree iso^]", true},
+    {plain, "Box[Tree tag]", "Consumed[Tree iso!]", true},
+    {plain, "Box[Tree tag]", "Box[Tree iso!]", true},
+
+    // Two tuples that don't become one.
+    {"((U8, (None | Box[Tree])) | (U16, (None | Box[Tree])))", "Box[Tree val]",
+      "Box[((U8, (None | Box[Tree] val)) | (U16, (None | Box[Tree] val)))]",
+      false},
+    {plain, "Box[Tree box]", "Box[Tree trn!]", true},
+    {plain, "Box[Tree val]", "Box[Tree val^]", true},
+    {plain, "Box[Tree val]", "Aliased[Tree val^]", true},
+    {plain, "Box[Tree iso]", "Box[Tree iso!]", false},
+    {plain, "Box[Tree iso]", "Box[Tree iso^]", false},
+    {plain, "Box[Tree box]", "Consumed[Tree trn!]", true},
+    {plain, "Box[Tree tag]", "Aliased2[Tree iso^]", true},
+    {plain, "Box[Tree iso]", "Aliased[Tree iso]", false},
+
+    // A reference isn't the same as the union that it stands for.
+    {plain, "Box[Tree]", "Box[(None | Box[Tree])]", false},
+    {unique, "Box[(None | Box[Tree] tag)]", "Aliased[Tree]", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(bool swap : {false, true})
+    {
+      std::string src =
+        "class Box[X: Any #any*]\n"
+        "class C\n"
+        "type Tree is " + std::string(c.tree) + "\n"
+        "type Other is (U8 | Box[Tree])\n"
+        "type Doc is Tree\n"
+        "type Maybe is (Tree | U8)\n"
+        "type Id[X: Any #any*] is X\n"
+        "type Not[X: Any #any*] is X!\n"
+        "type Gen[X: Any #any*] is (None | X | Box[Gen[X]])\n"
+        "type Part is Box[Tree] iso\n"
+        "type HatNot[X: Any #any*] is Hat[X!]\n"
+        "type NotHat[X: Any #any*] is Not[X^]\n"
+        "type Hat[X: Any #any*] is X^\n"
+        "type GenAlias[X: Any #any*] is (None | X! | Box[GenAlias[X]])\n"
+        "type GenConsume[X: Any #any*] is (None | X^ | Box[GenConsume[X]])\n"
+        "type GenVal[X: Any #any*] is (None | X val | Box[GenVal[X]])\n"
+        "type View[L: Any #any, X: Any #any*] is\n"
+        "  (None | L->X | Box[View[L, X]])\n"
+        "type CRef is C ref\n"
+        "type CBox is C box\n"
+        "type In2[L: Any #any, X: Any #any*] is L->X\n"
+        "type View2[L: Any #any, X: Any #any*] is\n"
+        "  (None | In2[L, X] | Box[View2[L, X]])\n"
+        "type Aliased[X: Any #any*] is Box[X!]\n"
+        "type Consumed[X: Any #any*] is Box[X^]\n"
+        "type Aliased2[X: Any #any*] is Aliased[X!]\n"
+        "type ConsumedAlias[X: Any #any*] is Consumed[X!]\n"
+        "primitive P\n"
+        "  fun two[T: Any #any*](x: Box[T], y: Box[T]) => None\n"
+        "  fun f[Any1: Any #any, Read: Any #read, Iso: C iso](\n"
+        "    x: " + (swap ? c.y : c.x) + ", y: " + (swap ? c.x : c.y) +
+        ") => two(x, y)";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.same)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        const char* errs[] =
+          {"conflicting types for type parameter 'T'", NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      }
+    }
+  }
+}
+
+
+// An `iso!` is a `tag`, and the error says so.
+TEST_F(RecursiveTypeAliasTest, CapabilityWithAModifierIsResolved)
+{
+  const char* src =
+    "class Box[X]\n"
+    "type Tree is (None | Box[Tree])\n"
+    "class G[X: Any #any]\n"
+    "  fun v(): Box[X iso!] => v()\n"
+    "primitive P\n"
+    "  fun two[T](x: Box[T], y: Box[T]) => None\n"
+    "  fun f(x: Box[U8], g: G[Tree]) => two(x, g.v())";
+
+  const char* errs[] = {"conflicting types for type parameter 'T'", NULL};
+  const char* frame[] = {"this argument gives U8 val",
+    "this argument gives Tree tag", "the types must be exactly the same",
+    "write the type argument", NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+
+// The capability of a type parameter goes on the reference. But a recursive
+// alias for a tuple, or with an intersection, has to be opened first.
+TEST_F(RecursiveTypeAliasTest, CapabilityOfTypeArgument)
+{
+  static const struct
+  {
+    const char* tree;
+    const char* x;
+    bool same;
+  } cases[] =
+  {
+    {"(None | Box[Tree])", "Box[Tree val]", true},
+    {"(None | (U8, Box[Tree]))", "Box[Tree val]", true},
+    {"(None | (U8, Box[Tree]))", "Box[(None | (U8, Box[Tree] val))]", false},
+    {"(None | (U8, Box[Tree]) | (C ref, Box[Tree]))",
+      "Box[(None | (U8, Box[Tree] val) | (C val, Box[Tree] val))]", false},
+    {"((U8, (None | Box[Tree])) | (U8, U8, (None | Box[Tree])))",
+      "Box[((U8, (None | Box[Tree] val)) | (U8, U8, (None | Box[Tree] val)))]",
+      false},
+    // The same alias in a tuple and outside of it.
+    {"((U8, Part) | Part)", "Box[Tree val]", true},
+    {"((U8, Part) | Part)", "Box[((U8, Part val) | Part val)]", false},
+    {"(None | Box[Tree])", "Box[Tree]", false},
+    {"(None | Box[Tree])", "Box[(None | Box[Tree] val)]", false},
+    {"((None | Box[Tree]), String ref)",
+      "Box[((None | Box[Tree] val), String val)]", true},
+    {"(None | (T1 ref & T2 ref) | Box[Tree])",
+      "Box[(None | (T1 val & T2 val) | Box[Tree] val)]", true},
+    {"(None | (T1 ref & T2 ref) | Box[Tree])", "Box[Tree val]", true},
+    {"(None | (U8, Box[Tree]) | (U8, U8, Box[Tree]))", "Box[Tree val]", true},
+    {"(None | (U8, Box[Tree]) | (C ref, Box[Tree]))", "Box[Tree val]", true},
+    // The two tuples become one.
+    {"((C ref, (None | Box[Tree])) | (C box, (None | Box[Tree])))",
+      "Box[(C val, (None | Box[Tree] val))]", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    // `Doc` is an alias for `Tree`.
+    for(const char* arg : {"Tree", "Doc"})
+    {
+      std::string src =
+        "class Box[X]\n"
+        "class C\n"
+        "trait T1\n"
+        "trait T2\n"
+        "type Tree is " + std::string(c.tree) + "\n"
+        "type Doc is Tree\n"
+        "type Part is (U16 | Box[Tree])\n"
+        "class G[X: Any #any]\n"
+        "  fun v(): Box[X val] => v()\n"
+        "primitive P\n"
+        "  fun two[T](x: Box[T], y: Box[T]) => None\n"
+        "  fun f(x: " + c.x + ", g: G[" + arg + "]) => two(x, g.v())";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.same)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        const char* errs[] = {"conflicting types for type parameter 'T'", NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      }
+    }
+  }
+}
+
+
+// An intersection under a viewpoint counts too. The type argument gives the
+// left side.
+TEST_F(RecursiveTypeAliasTest, CapabilityOfAViewpointWithAnIntersection)
+{
+  for(const char* part : {"O->(T1 ref & T2 ref)", "O->Both",
+    "View[(T1 ref & T2 ref), O]"})
+  {
+    std::string src =
+      "class Box[X: Any #any*]\n"
+      "class C\n"
+      "trait T1\n"
+      "trait T2\n"
+      "type Both is (T1 ref & T2 ref)\n"
+      "type View[X: Any #any, O: Any #any] is O->X\n"
+      "type Tags[X: Any #any*] is Box[X tag]\n"
+      "type Tree[O: Any #any] is (None | Box[Tree[O]] | " +
+      std::string(part) + ")\n"
+      "primitive P\n"
+      "  fun two[T: Any #any*](x: Box[T], y: Box[T]) => None\n"
+      "  fun f(x: Tags[Tree[C ref]],\n"
+      "    y: Box[(None tag | Box[Tree[C ref]] tag | (T1 tag & T2 tag))]) =>\n"
+      "    two(x, y)";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// The left side of the viewpoint has the recursive alias in a type argument,
+// with a modifier. Only the capability of the left side matters.
+TEST_F(RecursiveTypeAliasTest, ViewpointWithTheAliasInATypeArgument)
+{
+  for(const char* view : {"L->X", "(None | L->X)"})
+  {
+    std::string src =
+      "class Box[X: Any #any]\n"
+      "class C\n"
+      "type View[L: Any #any, X: Any #any] is " + std::string(view) + "\n"
+      "type V[Y: Any #any] is View[Box[Y!] ref, C iso]\n"
+      "type Aliased[X: Any #any] is Box[X!]\n"
+      "type R is (None | V[R])\n"
+      "primitive P\n"
+      "  fun f(x: R, y: Aliased[R]) => None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// The search for the parts of an alias doesn't go through the same alias again.
+// So it finds them all, although this one has the same part 2^20 times.
+TEST_F(RecursiveTypeAliasTest, AliasWithTheSamePartManyTimes)
+{
+  std::string src =
+    "class Box[X: Any #any*]\n"
+    "type D0 is Box[Tree] iso\n";
+
+  for(int i = 1; i <= 20; i++)
+  {
+    std::string inner = "D" + std::to_string(i - 1);
+    src += "type D" + std::to_string(i) + " is (" + inner + " | " + inner +
+      ")\n";
+  }
+
+  src +=
+    "type Tree is (None | D20)\n"
+    "type Aliased[X: Any #any*] is Box[X!]\n"
+    "primitive P\n"
+    "  fun two[T: Any #any*](x: Box[T], y: Box[T]) => None\n"
+    "  fun f(x: Box[Tree!], y: Aliased[Tree]) => two(x, y)";
+  SCOPED_TRACE(src);
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+
+// The search for the parts of an alias has a limit, and here the `iso` comes
+// after it. So ponyc can't tell if the `!` changes something, and then it must
+// not take `Tree!` for the same type as `Tree`.
+TEST_F(RecursiveTypeAliasTest, IsolatedPartAfterTheSearchLimit)
+{
+  std::string src =
+    "class Box[X: Any #any*]\n"
+    "type D0[X: Any #any*] is (X | X)\n";
+
+  for(int i = 1; i <= 16; i++)
+  {
+    std::string inner = "D" + std::to_string(i - 1) + "[X]";
+    src += "type D" + std::to_string(i) + "[X: Any #any*] is (" + inner +
+      " | " + inner + ")\n";
+  }
+
+  src +=
+    "type Tree is (None | D16[Box[Tree]] | Box[Tree] iso)\n"
+    "type Aliased[X: Any #any*] is Box[X!]\n"
+    "primitive P\n"
+    "  fun f(x: Aliased[Tree]): Box[Tree] => x";
+  SCOPED_TRACE(src);
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+
+// An intersection makes these aliases open to get their capability. They're in
+// a union in their own type argument, so comparing the two gets back to the
+// same two unions.
+TEST_F(RecursiveTypeAliasTest, TwoAliasesThatOpenInTheirOwnTypeArgument)
+{
+  static const struct
+  {
+    const char* other;
+    const char* x;
+    const char* y;
+    bool same;
+  } cases[] =
+  {
+    {"", "Box[Tree val]", "Box[Other val]", true},
+    {"", "Box[(Tree val | U8)]", "Box[(Other val | U8)]", true},
+    {" | Box[U16]", "Box[(Tree val | U8)]", "Box[(Other val | U8)]", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Box[X: Any #any*]\n"
+      "interface I1\n"
+      "  fun one() => None\n"
+      "interface I2\n"
+      "  fun two() => None\n"
+      "type Tree is (None | (I1 ref & I2 ref) | Box[(Tree val | U8)])\n"
+      "type Other is\n"
+      "  (None | (I1 ref & I2 ref) | Box[(Other val | U8)]" +
+      std::string(c.other) + ")\n"
+      "primitive P\n"
+      "  fun same[T: Any #any*](x: Box[T], y: Box[T]) => None\n"
+      "  fun f(x: " + c.x + ", y: " + c.y + ") => same(x, y)";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.same)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] =
+        {"conflicting types for type parameter 'T'", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+
+// This isn't valid, and that has to be an error and not a crash.
+TEST_F(RecursiveTypeAliasTest, ViewpointWithTheAliasInAClassAtTheLeft)
+{
+  const char* src =
+    "class Box[X: Any #any]\n"
+    "class C\n"
+    "type V[Y: Any #any] is (None | (Box[Y!] box)->C)\n"
+    "type Tree is V[Tree]\n"
+    "type Aliased[X: Any #any] is Box[X!]\n"
+    "primitive P\n"
+    "  fun f(x: Aliased[Tree]) => None";
+
+  const char* errs[] = {"only 'this', refcaps, and type parameters can be "
+    "viewpoints", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+// Each trait puts another modifier on the type argument of the method's result.
+TEST_F(RecursiveTypeAliasTest, ModifiersFromTwoTraits)
+{
+  static const struct
+  {
+    const char* cap;
+    const char* outer;
+    const char* y;
+  } cases[] =
+  {
+    {"iso", "X!", "Box[Tree!]"},
+    {"iso", "X^", "Box[Tree]"},
+    {"trn", "X!", "Box[Tree!]"},
+    {"iso^", "X^", "Box[Tree!]"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src =
+      "class Box[X: Any #any*]\n"
+      "type Tree is (None | Box[Tree] " + std::string(c.cap) + ")\n"
+      "trait A[X: Any #any*]\n"
+      "  fun v(): Box[X!] => v()\n"
+      "trait B[X: Any #any*] is A[" + c.outer + "]\n"
+      "primitive P\n"
+      "  fun two[T: Any #any*](x: Box[T], y: Box[T]) => None\n"
+      "  fun f(x: B[Tree], y: " + c.y + ") => two(x.v(), y)";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// A capability replaces a `!` inside it, so this alias has an `iso` in it. If
+// the compiler took `R!` for the same type as `R`, two actors could write to
+// the same object.
+TEST_F(RecursiveTypeAliasTest, AliasDoesNotCopyAnIsolatedPart)
+{
+  for(const char* part : {"Not[C] iso", "Not[C] trn", "Not[Not[C] iso] trn",
+    "Id[C!] iso", "Part iso"})
+  {
+    std::string src =
+      "class Store[X: Any #any]\n"
+      "class C\n"
+      "type Id[X: Any #any] is X\n"
+      "type Not[X: Any #any] is X!\n"
+      "type Part is Not[C]\n"
+      "type R is (None | " + std::string(part) + " | Array[R])\n"
+      "type Aliased[X: Any #any] is Store[X!]\n"
+      "primitive P\n"
+      "  fun f(x: Aliased[R]): Store[R] => x";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+
+// The alias of an `iso^` is an `iso`, and the alias of that is a `tag`. If the
+// second `!` got lost, two actors could write to the same object.
+TEST_F(RecursiveTypeAliasTest, AliasOfAnAliasOfAnEphemeralType)
+{
+  static const char* const from[] = {"Aliased2[Tree]", "Aliased[Tree!]"};
+
+  for(const char* type : from)
+  {
+    for(const char* cap : {"tag", "iso"})
+    {
+      std::string src =
+        "class Box[X: Any #any*]\n"
+        "type Tree is (None | Box[Tree] iso^)\n"
+        "type Aliased[X: Any #any*] is Box[X!]\n"
+        "type Aliased2[X: Any #any*] is Aliased[X!]\n"
+        "primitive P\n"
+        "  fun f(x: " + std::string(type) + "): Box[(None | Box[Tree] " + cap +
+        ")] => x";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(cap[0] == 't')
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        const char* errs[] = {"function body isn't the result type", NULL};
+        DO(test_expected_errors(src.c_str(), "expr", errs));
+      }
+    }
+  }
+}
+
 TEST_F(RecursiveTypeAliasTest, UnusedTypeArgumentThatGrows)
 {
   // Each time T is unfolded, a type argument that no alias uses would get

@@ -616,8 +616,11 @@ typedef struct program_t
   uint64_t cap_canon_gen;
   size_t cap_canon_suppress_depth;
 
-  // See program_constraint_answers.
+  // See program_constraint_answer.
   alias_memo_t* constraint_answers;
+
+  // See program_alias_parts.
+  alias_memo_t* alias_parts;
   ast_ptr_map_t effective_decls;
 
   // The origins of the anonymous definitions, and the counts that give
@@ -712,6 +715,7 @@ program_t* program_create()
   typeparam_copies_map_init(&p->typeparam_copies, 16);
   typeparam_canon_map_init(&p->typeparam_canon, 64);
   p->constraint_answers = NULL;
+  p->alias_parts = NULL;
   p->cap_canon_gen = 0;
   p->cap_canon_suppress_depth = 0;
   ast_ptr_map_init(&p->effective_decls, 64);
@@ -797,6 +801,7 @@ void program_free(program_t* program)
   ast_ptr_map_destroy(&program->effective_decls);
   typeparam_canon_map_destroy(&program->typeparam_canon);
   alias_memo_free(program->constraint_answers);
+  alias_memo_free(program->alias_parts);
   typeparam_copies_map_destroy(&program->typeparam_copies);
   alpha_origin_map_destroy(&program->alpha_origins);
 
@@ -2045,6 +2050,10 @@ void program_alias_body_changed(ast_t* def)
 {
   program_t* p = program_of(def);
 
+  // Another alias can have the one that changed as a part.
+  alias_memo_free(p->alias_parts);
+  p->alias_parts = NULL;
+
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
   {
     alias_answer_map_destroy(&p->alias_answers[i]);
@@ -3172,11 +3181,61 @@ void program_set_typeparam_canon(ast_t* tp, uint8_t capset,
 }
 
 
-alias_memo_t** program_constraint_answers(ast_t* constraint)
+// An answer in `memo` is the number that was recorded plus one.
+static bool memo_answer(alias_memo_t* memo, ast_t* type, unsigned* answer)
+{
+  const void* found;
+
+  if(!alias_memo_get(memo, type, &found))
+    return false;
+
+  *answer = (unsigned)((uintptr_t)found - 1);
+  return true;
+}
+
+
+static void set_memo_answer(program_t* p, alias_memo_t** memo, ast_t* type,
+  unsigned answer)
+{
+  if(p->recording_alias_answers)
+    alias_memo_add(memo, type, (const void*)((uintptr_t)answer + 1));
+}
+
+
+bool program_constraint_answer(ast_t* constraint, unsigned* answer)
 {
   ast_t* program = ast_nearest(constraint, TK_PROGRAM);
-  return (program != NULL) ?
-    &((program_t*)ast_data(program))->constraint_answers : NULL;
+  return (program != NULL) && memo_answer(
+    ((program_t*)ast_data(program))->constraint_answers, constraint, answer);
+}
+
+
+void program_set_constraint_answer(ast_t* constraint, unsigned answer)
+{
+  ast_t* program = ast_nearest(constraint, TK_PROGRAM);
+
+  if(program == NULL)
+    return;
+
+  program_t* p = (program_t*)ast_data(program);
+  set_memo_answer(p, &p->constraint_answers, constraint, answer);
+}
+
+
+bool program_alias_parts(ast_t* ref, unsigned* parts)
+{
+  return memo_answer(program_of((ast_t*)ast_data(ref))->alias_parts, ref,
+    parts);
+}
+
+
+void program_set_alias_parts(ast_t* ref, unsigned parts)
+{
+  program_t* p = program_of((ast_t*)ast_data(ref));
+
+  // Until the names in all aliases are resolved, a part can be missing.
+  if(p->aliases_resolved)
+    set_memo_answer(p, &p->alias_parts, ref, parts);
 }
 
 

@@ -6817,7 +6817,8 @@ typedef enum
   AGREE_SAME,
 
   // The same, but a recursive alias is compared as written, not by what it
-  // names.
+  // names, unless it has a capability that it can't keep
+  // (typealias_needs_open).
   AGREE_MERGE,
 
   // As AGREE_SAME, for two types that are subtypes of each other. Viewpoints,
@@ -13367,27 +13368,38 @@ static bool guard_has_same_tree(astlist_t* list, ast_t* type)
   return false;
 }
 
-// Whether `mode` compares a recursive alias as written, not by what it names.
+// Whether `mode` compares a recursive alias as written, not by what it names. A
+// `!` or a `^` that makes no difference for the alias doesn't count
+// (typealias_caps_agree).
 static bool guard_keeps_recursive(guard_agree_mode_t mode)
 {
   return (mode == AGREE_MERGE) || (mode == AGREE_MERGE_EQUIVALENT) ||
     (mode == AGREE_NARROWED);
 }
 
-// Whether a comparison looks at what `alias` names.
+// Whether a comparison looks at what `alias` names. A recursive alias opens in
+// each mode if it can't have the capability that is written on it.
 static bool guard_alias_opens(ast_t* alias, guard_agree_mode_t mode)
 {
   if(guard_keeps_recursive(mode) &&
-    typealias_is_recursive((ast_t*)ast_data(alias)))
+    typealias_is_recursive((ast_t*)ast_data(alias)) &&
+    !typealias_needs_open(alias, pass_active_opt()))
     return false;
 
   return (mode == AGREE_EQUIVALENT) || subj_open_alias_can_unfold(alias);
 }
 
+// Whether opening `alias` stops at a recursive alias.
+static bool guard_opens_to_recursive(ast_t* alias, guard_agree_mode_t mode)
+{
+  return guard_keeps_recursive(mode) &&
+    !typealias_is_recursive((ast_t*)ast_data(alias));
+}
+
 // What `alias` names, if guard_alias_opens. The caller frees it.
 static ast_t* guard_open_alias(ast_t* alias, guard_agree_mode_t mode)
 {
-  return guard_keeps_recursive(mode) ?
+  return guard_opens_to_recursive(alias, mode) ?
     typealias_unfold_nested_keep_recursive(alias) :
     typealias_unfold_nested(alias);
 }
@@ -13821,15 +13833,15 @@ static guard_rel_t guard_members_agree(astlist_t* members_a,
 // Whether one of `opened`, the aliases and viewpoints that were opened, can
 // lead to a recursive alias. A viewpoint counts as one that does: in a type
 // argument, only a viewpoint of a recursive alias stays as written. An alias
-// counts if it names a recursive alias that `mode` opens.
-static bool guard_opens_recursive(astlist_t* opened, guard_agree_mode_t mode)
+// counts if it's recursive or has a recursive alias in its type arguments,
+// because opening it can open that one too.
+static bool guard_opens_recursive(astlist_t* opened)
 {
   for(; opened != NULL; opened = astlist_next(opened))
   {
     ast_t* type = astlist_data(opened);
 
-    if((ast_id(type) == TK_ARROW) ||
-      (!guard_keeps_recursive(mode) && typealias_names_recursive(type)))
+    if((ast_id(type) == TK_ARROW) || typealias_names_recursive(type))
       return true;
   }
 
@@ -13953,8 +13965,8 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b, token_id kind,
     &seen_a);
   guard_collect_members(b, kind, with->mode, &members_b, &owned,
     &seen_b);
-  bool recursive = guard_opens_recursive(seen_a, with->mode) ||
-    guard_opens_recursive(seen_b, with->mode);
+  bool recursive = guard_opens_recursive(seen_a) ||
+    guard_opens_recursive(seen_b);
   astlist_free(seen_a);
   astlist_free(seen_b);
   guard_rel_t res;
@@ -14091,13 +14103,13 @@ bool guard_same_constructable(ast_t* a, ast_t* b)
   return true;
 }
 
-// Whether `a` and `b` are the same type alias, with type arguments that agree.
+// Whether `a` and `b` are the same type alias with the same capability, with
+// type arguments that agree, and with modifiers that give the same type.
 static guard_rel_t guard_same_alias_agrees(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt)
 {
   if((ast_id(a) != ast_id(b)) || (ast_data(a) != ast_data(b)) ||
-    (type_cap(a) != type_cap(b)) || (type_eph(a) != type_eph(b)) ||
-    !cap_series_equal(a, b))
+    !typealias_caps_agree(a, b, opt) || !cap_series_equal(a, b))
     return GUARD_REL_NO;
 
   // An alias that opens is compared by the lambda types in it instead.
@@ -14149,7 +14161,7 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   if(ast_id(alias) == TK_ARROW)
     unfolded = viewpoint_open(alias, opt);
   else
-    unfolded = guard_keeps_recursive(with->mode) ?
+    unfolded = guard_opens_to_recursive(alias, with->mode) ?
       typealias_unfold_keep_recursive(alias) : typealias_unfold(alias);
 
   if(unfolded == NULL)
@@ -20320,11 +20332,10 @@ static bool required_members_undecided(ast_t* constraint, pass_opt_t* opt)
 static guard_rel_t constraint_unsatisfiable_kept(ast_t* constraint,
   pass_opt_t* opt)
 {
-  alias_memo_t** kept = program_constraint_answers(constraint);
-  const void* known;
+  unsigned known;
 
-  if((kept != NULL) && alias_memo_get(*kept, constraint, &known))
-    return (guard_rel_t)((uintptr_t)known - 1);
+  if(program_constraint_answer(constraint, &known))
+    return (guard_rel_t)known;
 
   bool indet = false;
   bool limit = false;
@@ -20337,8 +20348,8 @@ static guard_rel_t constraint_unsatisfiable_kept(ast_t* constraint,
     rel = GUARD_REL_INDETERMINATE;
 
   // A check that has no work left stops too, and that isn't an answer.
-  if((kept != NULL) && !subtype_work_spent())
-    alias_memo_add(kept, constraint, (const void*)((uintptr_t)rel + 1));
+  if(!subtype_work_spent())
+    program_set_constraint_answer(constraint, (unsigned)rel);
 
   return rel;
 }

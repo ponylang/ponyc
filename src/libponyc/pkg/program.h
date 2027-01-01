@@ -725,11 +725,21 @@ capset_status_t program_typeparam_canon_status(ast_t* tp);
 void program_set_typeparam_canon(ast_t* tp, uint8_t capset,
   capset_status_t status);
 
-/**
- * The answers that guard.c keeps for constraints in the same program as
- * `constraint`, or NULL if that isn't in a program.
+/** The answer that guard.c recorded for `constraint`. program_constraint_answer
+ * returns false if there is none, or if `constraint` isn't in a program. Like
+ * program_set_alias_answer, program_set_constraint_answer only records while a
+ * pass runs.
  */
-alias_memo_t** program_constraint_answers(ast_t* constraint);
+bool program_constraint_answer(ast_t* constraint, unsigned* answer);
+void program_set_constraint_answer(ast_t* constraint, unsigned answer);
+
+/** What typealias.c recorded about the parts of the recursive alias that `ref`
+ * refers to. program_alias_parts returns false if there is nothing. Like
+ * program_set_alias_answer, program_set_alias_parts only records while a pass
+ * runs.
+ */
+bool program_alias_parts(ast_t* ref, unsigned* parts);
+void program_set_alias_parts(ast_t* ref, unsigned parts);
 
 /** Remove any cached capset_t entry for `tp` on its enclosing program. */
 void program_clear_typeparam_canon(ast_t* tp);

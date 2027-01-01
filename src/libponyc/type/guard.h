@@ -218,8 +218,10 @@ ast_t* guard_simplify_copy(ast_t* guard, ast_t* narrowing_owner,
  * Whether two types merge into one, as members of a union do: they are the same
  * type, maybe written in different ways. An alias that isn't recursive is the
  * same as what it names, and the order of a union's members doesn't matter. A
- * recursive alias merges only with itself, and two interfaces with the same
- * methods don't merge. False if the comparison can't decide.
+ * recursive alias merges only with itself, unless it has a capability that it
+ * can't keep (typealias_needs_open). A `!` or a `^` that makes no difference
+ * for the alias doesn't count. Two interfaces with the same methods don't
+ * merge. False if the comparison can't decide.
  */
 bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 

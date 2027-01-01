@@ -518,6 +518,14 @@ bool viewpoint_left_side_ok(ast_t* arrow);
 bool viewpoint_typeparams_have_caps(ast_t* ast);
 
 /**
+ * Whether `type` leads to a recursive alias without going into the type
+ * arguments of a nominal type. With `!follow_arrow_left`, follows only the
+ * right side of `TK_ARROW` nodes. May only be called after the names in the
+ * whole program are resolved.
+ */
+bool leads_to_recursive_alias(ast_t* type, bool follow_arrow_left);
+
+/**
  * Whether reducing or modifying `type` would look into an alias too early. No
  * alias can be opened before the names in all aliases of the program are
  * resolved. One that leads to a recursive alias also has to wait until

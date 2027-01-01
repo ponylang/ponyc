@@ -966,6 +966,114 @@ static void scan_reified_typearg_needs(ast_t* type, bool* need_canon,
   }
 }
 
+// Whether `type` can have a recursive alias as a part outside of type
+// arguments, also through other aliases. Doesn't look into an intersection or a
+// viewpoint, because apply_modifier handles those. False if the names in the
+// aliases of the program aren't resolved yet, because then no alias can be
+// opened.
+static bool may_have_recursive_part(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(may_have_recursive_part(c))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+      return program_aliases_resolved((ast_t*)ast_data(type)) &&
+        leads_to_recursive_alias(type, false);
+
+    default:
+      return false;
+  }
+}
+
+// `typearg` with `modifier`, which can be TK_NONE. The result can be `typearg`.
+// A recursive alias in it stays a reference if one can stand for the result.
+// Opening it would double the type with each level of aliases such as
+// `type W1[X, Y] is W0[W0[X, Y], Y]`. apply_modifier opens it, because most of
+// its callers need the parts of a value's type.
+static ast_t* modify_typearg(ast_t* typearg, token_id modifier,
+  pass_opt_t* opt)
+{
+  if((modifier == TK_NONE) || !may_have_recursive_part(typearg) ||
+    viewpoint_waits_for_aliases(typearg))
+    return apply_modifier(typearg, modifier, opt);
+
+  if(ast_id(typearg) != TK_TYPEALIASREF)
+  {
+    ast_t* modified = ast_from(typearg, ast_id(typearg));
+    bool changed = false;
+
+    for(ast_t* c = ast_child(typearg); c != NULL; c = ast_sibling(c))
+    {
+      ast_t* part = modify_typearg(c, modifier, opt);
+      changed = changed || (part != c);
+      ast_append(modified, part);
+    }
+
+    if(changed)
+      return modified;
+
+    ast_free_unattached(modified);
+    return typearg;
+  }
+
+  ast_t* modified = NULL;
+
+  if(typealias_is_recursive((ast_t*)ast_data(typearg)))
+  {
+    modified = typealias_modified(typearg, modifier, opt);
+  } else {
+    ast_t* opened = typealias_unfold_nested_keep_recursive(typearg);
+
+    if(opened != NULL)
+    {
+      modified = modify_typearg(opened, modifier, opt);
+
+      if(modified == opened)
+        modified = typearg;
+
+      ast_free_unattached(opened);
+    }
+  }
+
+  return (modified != NULL) ? modified :
+    apply_modifier(typearg, modifier, opt);
+}
+
+// `typearg` with the recorded changes of `ref`, for which cap_series_eph_only
+// is true, one at a time. The result can be `typearg`.
+static ast_t* modify_typearg_by_series(ast_t* typearg, ast_t* ref,
+  pass_opt_t* opt)
+{
+  token_id modifiers[CAP_MODIFIERS_MAX];
+  int count = cap_series_modifiers(ref, modifiers);
+
+  if(count < 0)
+    return apply_eph_changes(typearg, ref, opt);
+
+  ast_t* result = typearg;
+
+  for(int i = 0; i < count; i++)
+  {
+    ast_t* next = modify_typearg(result, modifiers[i], opt);
+
+    if((result != typearg) && (result != next))
+      ast_free_unattached(result);
+
+    result = next;
+  }
+
+  return result;
+}
+
 ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
 {
   ast_t* orig_typearg = typearg;
@@ -996,7 +1104,7 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
   {
     // Empty pending alias capset: already complete.
   } else if(cap_series_eph_only(ref)) {
-    result = apply_eph_changes(typearg, ref, opt);
+    result = modify_typearg_by_series(typearg, ref, opt);
   } else {
     // Replay the reference's recorded capability changes on the type argument.
     // A type argument that is itself a type parameter reference gets the
@@ -1017,7 +1125,7 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
     {
       result = typearg;
     } else {
-      ast_t* modified = apply_modifier(typearg, type_eph(ref), opt);
+      ast_t* modified = modify_typearg(typearg, type_eph(ref), opt);
 
       if((converted != NULL) && (modified != converted))
         ast_free_unattached(converted);
