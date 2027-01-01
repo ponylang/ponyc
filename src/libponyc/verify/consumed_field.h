@@ -22,7 +22,8 @@ typedef enum consumed_field_error_kind_t
   CONSUMED_FIELD_NO_ERROR,
   // It uses a field that can be the consumed one.
   CONSUMED_FIELD_USE,
-  // It writes something that the consumed field was reached through.
+  // It writes something that the consumed field was reached through, or gives C
+  // the address of it.
   CONSUMED_FIELD_PARENT_WRITE,
   // It consumes something that the consumed field was reached through.
   CONSUMED_FIELD_PARENT_CONSUME,
@@ -64,9 +65,9 @@ bool consumed_field_use_error(const consumed_field_t* f, ast_t* fvar,
   consumed_field_error_t* error);
 
 // Returns true and sets `error` if the method that consumed the field can't
-// write the assignment target `target`: it can be the consumed field, or the
-// local, the parameter or a `var` field that the consumed field was reached
-// through.
+// write `target`, an assignment target or the operand of an `addressof` that C
+// gets: it can be the consumed field, or the local, the parameter or a `var`
+// field that the consumed field was reached through.
 bool consumed_field_write_error(const consumed_field_t* f, ast_t* target,
   consumed_field_error_t* error);
 
@@ -95,10 +96,10 @@ bool consumed_field_pattern_error(consumed_field_t* f, pass_opt_t* opt,
 bool consumed_field_default_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error);
 
-// As consumed_field_call_error, for `arg`, an argument of an FFI call. C can
-// call a bare lambda that it gets, including one from a branch of `arg`. A
-// value whose type is only a bare-lambda type has no error: C can also get a
-// callback only to unregister it.
+// As consumed_field_call_error, for `arg`, an argument of an FFI call or the
+// last expression of one. C can call a bare lambda that it gets, including one
+// from a branch of `arg`. A value whose type is only a bare-lambda type has no
+// error: C can also get a callback only to unregister it.
 bool consumed_field_ffi_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error);
 

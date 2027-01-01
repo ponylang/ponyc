@@ -4,9 +4,11 @@
 // The errors for the use of a consumed field, and their Info lines. `field` is
 // the consumed field. All arguments are string literals.
 //
-// CANT_CALL, CANT_TAKE_ADDRESS and CANT_ITERATE are prefixes of their _UNKNOWN
+// CANT_CALL, CANT_PASS_ADDRESS and CANT_ITERATE are prefixes of their _UNKNOWN
 // texts. test_expected_errors compares with strstr, so it also accepts an
-// _UNKNOWN error for them. VerifyTest's check_all_errors compares whole texts.
+// _UNKNOWN error for them. CANT_PASS_ADDRESS is also a prefix of
+// CANT_PASS_FIELD_ADDRESS and CANT_PASS_PARENT. VerifyTest's check_all_errors
+// compares whole texts.
 
 #define CANT_CALL(method, field) \
   "can't call '" method "' while '" field "' is consumed"
@@ -14,10 +16,10 @@
   CANT_CALL(method, field) \
   ", because the compiler can't tell which method runs"
 
-#define CANT_TAKE_ADDRESS(method, field) \
-  "can't take the address of '" method "' while '" field "' is consumed"
-#define CANT_TAKE_ADDRESS_UNKNOWN(method, field) \
-  CANT_TAKE_ADDRESS(method, field) \
+#define CANT_PASS_ADDRESS(method, field) \
+  "can't pass the address of '" method "' to C while '" field "' is consumed"
+#define CANT_PASS_ADDRESS_UNKNOWN(method, field) \
+  CANT_PASS_ADDRESS(method, field) \
   ", because the compiler can't tell which method '" method "' is here"
 
 #define CANT_PASS_TO_C(field) \
@@ -67,6 +69,29 @@
 #define CANT_CONSUME_PARENT_SAME_NAME(path) \
   "can't consume this '" path "' while another '" path "' is consumed, " \
   "because the consumed one can be reached through it"
+
+// For an address that C gets. `path` and `name` are as for CANT_USE. For
+// CANT_PASS_CONSUMED, `path` is the consumed local or field.
+#define CANT_PASS_CONSUMED(path) \
+  "can't pass the address of '" path "' to C while it's consumed"
+#define CANT_PASS_FIELD_ADDRESS(path, field) \
+  "can't pass the address of '" path "' to C while '" field "' is consumed, " \
+  "because the compiler can't tell them apart"
+#define CANT_PASS_FIELD_ADDRESS_SAME_NAME(path) \
+  "can't pass the address of this '" path "' to C while another '" path \
+  "' is consumed, because the compiler can't tell them apart"
+#define CANT_PASS_FIELD_ADDRESS_NO_PATH(name, field) \
+  "can't pass the address of field '" name "' of this expression to C while '" \
+  field "' is consumed, because the compiler can't tell them apart"
+#define CANT_PASS_PARENT(path, field) \
+  "can't pass the address of '" path "' to C while '" field "' is consumed, " \
+  "because '" field "' can be reached through it"
+#define CANT_PASS_PARENT_SAME_NAME(path) \
+  "can't pass the address of this '" path "' to C while another '" path \
+  "' is consumed, because the consumed one can be reached through it"
+#define CANT_PASS_PARENT_NO_PATH(name, field) \
+  "can't pass the address of field '" name "' of this expression to C while '" \
+  field "' is consumed, because '" field "' can be reached through it"
 
 #define INFO_USES_FIELD(name) \
   "this uses field '" name "', which the compiler can't tell apart " \
