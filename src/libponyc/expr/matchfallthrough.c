@@ -1880,6 +1880,25 @@ static bool has_typeparam_outside_args(ast_t* type)
   }
 }
 
+// Whether both types are the same type parameter, whatever their capabilities
+// are.
+static bool is_same_typeparam(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(a);
+    bool r = (unfolded != NULL) && is_same_typeparam(unfolded, b);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(b) == TK_TYPEALIASREF)
+    return is_same_typeparam(b, a);
+
+  return (ast_id(a) == TK_TYPEPARAMREF) && (ast_id(b) == TK_TYPEPARAMREF) &&
+    (ast_data(a) == ast_data(b));
+}
+
 // Whether `pattern`, a part of a case that isn't a tuple, matches every value
 // that has all the types of `sides` at `path`. `type` is the same part of the
 // type that the whole case requires.
@@ -1906,6 +1925,10 @@ static taken_t leaf_takes(ast_t* pattern, ast_t* type, side_t* sides,
   {
     if(sides[i].path.len != path->len)
       continue;
+
+    // The capabilities make no difference, and neither does the type argument.
+    if(is_same_typeparam(sides[i].type, type))
+      return TAKEN_ALL;
 
     bool stopped = false;
 
@@ -2036,6 +2059,15 @@ static taken_t takes_shared_values(ast_t* pattern, ast_t* type, side_t* sides,
     path_t child = path_child(path, e);
     side_t children[SIDE_COUNT];
     child_sides(unfolded, path, count, e, children);
+
+    // A tuple is an Any only if each of its elements is one.
+    for(int i = 0; i < SIDE_COUNT; i++)
+    {
+      if((unfolded[i].path.len == path->len) &&
+        is_top_type(unfolded[i].type, true, opt))
+        children[i].path = child;
+    }
+
     taken_t r = takes_shared_values(ast_childidx(pattern, e),
       ast_childidx(type, e), children, &child, exposure, use,
       (use_pattern != NULL) ? ast_childidx(use_pattern, e) : NULL, opt);

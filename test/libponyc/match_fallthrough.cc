@@ -3492,6 +3492,17 @@ TEST_F(MatchFallthroughTest, CaseThatTakesEachSharedValueDoesntFallThrough)
     // A type argument makes no difference, because both cases have the same.
     {"(Q | None), Any iso", "($; Q), let y: G[B] val", "Q, let z: G[B] iso",
       false},
+    // The same type parameter, and a match ignores the capability.
+    {"(Q | None), Any val", "($; Q), let y: D2 val", "Q, let z: D2 box", false},
+    {"(Q | None), Any val", "($; Q), let y: Id[D2 val]", "Q, let z: D2 box",
+      false},
+    {"(Q | None), Any val", "($; Q), (let y: D2 val, _)",
+      "Q, (let z: D2 box, _)", false},
+    {"(Q | None), Any val", "($; Q), let y: D2 val", "Q, let z: (D2 box | U8)",
+      true},
+    {"(Q | None), Any val", "($; Q), let y: D2 val", "Q, let z: D3 box", true},
+    // A type argument can take fewer values than its constraint.
+    {"(Q | None), Any val", "($; Q), let y: D2 val", "Q, let z: Any box", true},
     // A match ignores capabilities.
     {"(Q | None), Any iso", "($; Q), let y: D val", "Q, let z: D iso", false},
     // Only the second case shows the type of the value.
@@ -3504,6 +3515,27 @@ TEST_F(MatchFallthroughTest, CaseThatTakesEachSharedValueDoesntFallThrough)
     {"(Q | None), Any val", "($; Q), (_, _)", "Q, let z: (Pair | U8)", true},
     {"(Q | None), Any val", "($; Q), (_, _)", "Q, let z: (Pair | (U8, Q, Q))",
       true},
+    // Each element of a tuple that is an Any is an Any too. The operand can
+    // show that, or the second case.
+    {"(Q | None), (E val, U8)", "($; Q), (let y: Any val, _)",
+      "Q, let z: Any val", false},
+    {"(Q | None), (E val, U8)", "($; Q), (let y: Any val, _)", "Q, (_, _)",
+      true},
+    {"(Q | None), Any val", "($; Q), (let y: Any val, _)", "Q, (_, _)", false},
+    {"(Q | None), Any val", "($; Q), (_, (let y: Any val, _))",
+      "Q, (_, (_, _))", false},
+    {"(Q | None), Any val", "($; Q), ((_, let y: Any val), _)", "Q, (_, _)",
+      true},
+    {"(Q | None), Any val", "($; Q), (let y: U8, _)", "Q, (_, _)", true},
+    {"(Q | None), Any val", "($; Q), (let y: B, _)", "Q, (_, _)", true},
+    {"(Q | None), Any val", "($; Q), (let y: Any val, _)", "Q, _", true},
+    {"(Q | None), Any val", "($; Q), (let y: Any val, _)", "Q, (_, _, _)",
+      true},
+    {"(Q | None), ((NoSup | U8), U8)", "($; Q), (let y: Any val, _)",
+      "Q, (_, _)", true},
+    {"(Q | None), (Any val | ((NoSup | U8), U8))",
+      "($; Q), (let y: Any val, _)", "Q, (_, _)", true},
+    {"(Q | None), Any val", "($; Q), (let y: HasM val, _)", "Q, (_, _)", true},
     // The second case doesn't test an element that the first one does.
     {"(Q | None), Any val", "($; Q), let y: Pair", "Q, (let z: U8, _)", true},
     {"(Q | None), Any val", "($; Q), let y: ((U8, U8) | U8)",
@@ -3540,11 +3572,16 @@ TEST_F(MatchFallthroughTest, CaseThatTakesEachSharedValueDoesntFallThrough)
       "  fun apply(c: C iso) => None\n"
       "primitive OfArg[X]\n"
       "  fun eq(that: X): Bool => this is that\n"
+      "class \\nosupertype\\ val NoSup\n"
+      "interface HasM\n"
+      "  fun m(): U8\n"
       "class G[X]\n"
       "type Id[X] is X\n"
       "type Pair is (U8, U8)\n"
       "class P\n"
-      "  fun f[A: (U8 | None), B: Any val](x: (C iso, " +
+      "  fun f[A: (U8 | None), B: Any val, D2: Any #any, D3: Any #any,\n"
+      "    E](\n"
+      "    x: (C iso, " +
       std::string(c.operand) + "), b: Bool) =>\n"
       "    match consume x\n"
       "    | (let r: C ref, " + first + ")" + (guard ? " if b" : "") +
