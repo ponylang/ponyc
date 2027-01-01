@@ -2074,11 +2074,11 @@ static ast_t* addressof_part_type(ast_t* type, pass_opt_t* opt)
 
 bool expr_addressof(pass_opt_t* opt, ast_t* ast)
 {
-  // Check if we're in an FFI call.
+  // Check that this is the value of an FFI argument.
   ast_t* parent = ast_parent(ast);
   bool ok = false;
 
-  if(ast_id(parent) == TK_SEQ)
+  if((ast_id(parent) == TK_SEQ) && (ast_sibling(ast) == NULL))
   {
     parent = ast_parent(parent);
 
@@ -2094,7 +2094,8 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
   if(!ok)
   {
     ast_error(opt->check.errors, ast,
-      "the addressof operator can only be used for FFI arguments");
+      "addressof can only be the last expression of an FFI argument, and can't "
+      "be inside parentheses or another expression");
     return false;
   }
 
