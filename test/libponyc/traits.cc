@@ -10166,9 +10166,9 @@ TEST_F(TraitsTest, GuardThatMayNeverHoldIsAnErrorBehindAnotherGuard)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-// Over all the combinations of capabilities, the guards have 31,104 pairs of
-// clauses, and the clauses from Z's constraint have another 20,736. The total,
-// 51,840, is under the limit. The first comparison of the guards doesn't
+// Over all the combinations of capabilities, the guards have 34,992 pairs of
+// clauses, and the clauses from Z's constraint have another 23,328. The total,
+// 58,320, is under the limit. The first comparison of the guards doesn't
 // find that Z <: X holds. The second one does, because X is in Z's constraint
 // there, but it brings the count over the limit.
 TEST_F(TraitsTest, SecondComparisonCountsTowardTheGuardComparisonLimit)
@@ -10180,8 +10180,8 @@ TEST_F(TraitsTest, SecondComparisonCountsTowardTheGuardComparisonLimit)
     "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A <: P and Q <: R => 1\n"
-    "class K[Z: (C val & X), X: V #read, W1: C #any, W2: C #any, W3: C #any, "
-      "W4: C #any, W5: C #alias, A: Any #any] "
+    "class K[Z: (C #read & X), X: V #read, W1: C #any, W2: C #any, "
+      "W3: C #any, W4: C #read, W5: C #read, A: Any #any] "
       "is T[A, Box[Z, W1, W2, W3, W4, W5] ref, C val, Z]\n"
     "  fun f(): U8 iftype A <: Box[C val, W1, W2, W3, W4, W5] ref and "
       "Z <: C val and Z <: X => 2\n";

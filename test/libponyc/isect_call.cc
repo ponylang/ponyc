@@ -1144,8 +1144,8 @@ TEST_F(IsectCallTest, LiteralsAndValuesOfANarrowedTypeParameter)
 
 TEST_F(IsectCallTest, BranchWithoutAnAnswerIsAnError)
 {
-  // T is a K if K is a Grow. To know that, the compiler has to compare `next`.
-  // It can't if the type arguments keep growing.
+  // The result is a K if K is a Grow. To know that, the compiler has to compare
+  // `next`. It can't if the type arguments keep growing.
   struct { const char* next; bool compiles; } cases[] =
   {
     {"X", true},
@@ -1154,19 +1154,19 @@ TEST_F(IsectCallTest, BranchWithoutAnAnswerIsAnError)
 
   for(auto& c : cases)
   {
-    for(const char* constraint : {"(Grow[U8, Box[T] val] & K)",
-      "(K & Grow[U8, Box[T] val])"})
+    for(const char* constraint : {"(GetsGrow & GetsK)", "(GetsK & GetsGrow)"})
     {
       std::string src = std::string("class val Box[A]\n"
-        "interface val Grow[X, R: Any val]\n"
-        "  fun next(): Grow[") + c.next + ", R]\n"
-        "  fun get(): R\n"
+        "interface val Grow[X]\n"
+        "  fun next(): Grow[") + c.next + "]\n"
         "interface val Grow2[X]\n"
         "  fun next(): Grow2[" + c.next + "]\n"
-        "  fun get(): Box[K]\n"
         "class val K\n"
         "  fun next(): Grow2[U8] => this.next()\n"
-        "  fun get(): Box[K] => Box[K]\n"
+        "interface val GetsGrow\n"
+        "  fun get(): Grow[U8]\n"
+        "interface val GetsK\n"
+        "  fun get(): K\n"
         "primitive P\n"
         "  fun f[T: " + constraint + "](x: T): Any tag => x.get()\n";
       SCOPED_TRACE(src);
@@ -1181,6 +1181,32 @@ TEST_F(IsectCallTest, BranchWithoutAnAnswerIsAnError)
           "those types can be combined into one type");
       }
     }
+  }
+}
+
+TEST_F(IsectCallTest, ResultWithTheOnlyTypeInAConstraint)
+{
+  // T can only be a K, so Box[T] is Box[K]. The compiler can't tell whether K
+  // is a Grow, but no type fits T if it isn't.
+  for(const char* constraint : {"(Grow[U8, Box[T] val] & K)",
+    "(K & Grow[U8, Box[T] val])"})
+  {
+    std::string src = std::string("class val Box[A]\n"
+      "interface val Grow[X, R: Any val]\n"
+      "  fun next(): Grow[Box[X], R]\n"
+      "  fun get(): R\n"
+      "interface val Grow2[X]\n"
+      "  fun next(): Grow2[Box[X]]\n"
+      "  fun get(): Box[K]\n"
+      "class val K\n"
+      "  fun next(): Grow2[U8] => this.next()\n"
+      "  fun get(): Box[K] => Box[K]\n"
+      "primitive P\n"
+      "  fun f[T: ") + constraint + "](x: T): Box[K] => x.get()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
   }
 }
 

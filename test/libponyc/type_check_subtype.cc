@@ -10930,11 +10930,11 @@ TEST_F(SubTypeTest, DropsOneMemberIndeterminateReverseSubtype)
 }
 
 // Under closed sound refutation (is_subtype_noting_guard and
-// is_eqtype_exact_noting_guard), imprecise lower bounds, discarded union lower
-// bounds, cap-set dependent chains, capset_cover widening, uninhabited
-// union-branch intersections, and uncallable struct constraints record an
-// indeterminate stop rather than definite false, while plain nominal and
-// unconstrained supertype parameters remain definite false.
+// is_eqtype_exact_noting_guard), imprecise lower bounds, cap-set dependent
+// chains, capset_cover widening, uninhabited union-branch intersections, and
+// uncallable struct constraints record an indeterminate stop rather than
+// definite false, while plain nominal and unconstrained supertype parameters
+// remain definite false.
 TEST_F(SubTypeTest, ClosedRefutationIsSoundForNarrowedSuperTypeparam)
 {
   const char* src =
@@ -11126,12 +11126,14 @@ TEST_F(SubTypeTest, ClosedRefutationIsSoundForNarrowedSuperTypeparam)
     ASSERT_TRUE(is_subtype_noting_guard(type_of("mod_s"), type_of("mod_i"),
       &stopped, &opt));
     ASSERT_FALSE(stopped);
+
+    // With A: (C val | B) and B: C val, A can only be a C val.
+    ASSERT_TRUE(is_subtype_noting_guard(type_of("ues_s"), type_of("ues_i"),
+      &stopped, &opt));
+    ASSERT_FALSE(stopped);
   }
 
-  // Pure union (C val | B) with B: C val under CHECK_CAP_EQ drops the union
-  // lower bound without proving it holds, so sound refutation stops;
-  // (C val | D val) has a definite mismatch and stays definite false.
-  check("ues_s", "ues_i", true);
+  // A type argument for A: (C val | D val) can be a D val.
   check("ued_s", "ued_i", false);
 
   // is_eqtype_exact_noting_guard also enables closed sound refutation (here

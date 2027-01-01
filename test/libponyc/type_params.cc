@@ -5079,6 +5079,226 @@ TEST_F(TypeParamsTest, ValueThatFitsAClassInAnIntersectionConstraint)
   }
 }
 
+TEST_F(TypeParamsTest, TypeArgumentThatIsTheOnlyTypeInAConstraint)
+{
+  // The second type is the only one that X can be.
+  const char* valid[][2] = {
+    {"X: (C val & V), V: Any val", "C val"},
+    {"X: (V & C val), V: Any val", "C val"},
+    {"X: (C ref & V), V: Any ref", "C ref"},
+    {"X: (C val & V & W), V: Any val, W: T val", "C val"},
+    {"X: (AliasC & V), V: Any val", "C val"},
+    {"X: (C val & V), V: Any val", "AliasC"},
+    {"X: (G[V] val & V), V: Any val", "G[V] val"},
+    {"X: (C #any & V), V: T ref", "C ref"},
+    {"X: Y, Y: (C val & V), V: Any val", "C val"},
+    {"X: (C val | Y), Y: C val", "C val"},
+    {"X: ((C val | Y) & V), Y: C val, V: Any val", "C val"},
+    {"X: ((C val & V) | (C val & W)), V: Any val, W: Any val", "C val"},
+    {"X: (C val | C val)", "C val"},
+    {"X: (Any tag & W!), W: C iso", "C tag"},
+    {"X: (C tag | W!), W: C iso", "C tag"},
+    {"X: (Any val & W!), W: C val", "C val"},
+    // W! is the same type for each capability that W can have.
+    {"X: (C tag | W!), W: (C iso | C tag)", "C tag"},
+    {"X: (C box | W!), W: (C trn | C box)", "C box"}};
+
+  // The last text is in the details of the error.
+  const char* invalid[][3] = {
+    {"X: (C val & V), V: Any val", "D val",
+      "D val is not in constraint X val: it isn't in constraint C val"},
+    {"X: (C box & V), V: Any box", "C ref",
+      "C ref is not in constraint X box: it isn't in constraint C box"},
+    {"X: (C val & V), V: Any val", "C box",
+      "argument: C box"},
+    {"X: (C val & V), V: Any val", "V",
+      "argument: V"},
+    {"X: (C #read & V), V: Any #read", "C val",
+      "argument: C val"},
+    {"X: (C #any & V), V: T ref", "C val",
+      "argument: C val"},
+    {"X: (T val & V), V: Any val", "C val",
+      "argument: C val"},
+    {"X: (C val & T2 val)", "C val", "C val does not implement trait T2 val"},
+    {"X: (C val | D val)", "C val",
+      "C val is not in constraint X val: it isn't in constraint D val, an "
+      "element of (C val | D val)"},
+    {"X: ((C val | D val) & V), V: Any val", "C val",
+      "argument: C val"},
+    {"X: ((C val & V) | (D val & W)), V: Any val, W: Any val", "C val",
+      "C val is not in constraint X val: it isn't in constraint D val, a "
+      "member of (D val & W val), an element of ((C val & V val) | (D val & "
+      "W val))"},
+    {"X: (C val | Y), Y: D val", "C val",
+      "argument: C val"},
+    {"X: (C val | Y), Y: Any val", "C val",
+      "argument: C val"},
+    {"X: (C val | T val)", "C val",
+      "argument: C val"},
+    {"X: (C #read | Y), Y: C #read", "C val",
+      "argument: C val"},
+    // W! can be a C tag, and so X can be one too.
+    {"X: (Any tag & W!), W: C #any", "C val",
+      "argument: C val"},
+    {"X: (Any tag & W!), W: C #send", "C val",
+      "argument: C val"},
+    {"X: (C tag & W!), W: C #any", "C val",
+      "argument: C val"},
+    {"X: (C val | W!), W: C #send", "C val",
+      "C val is not in constraint X #share: it isn't in constraint W #send !, "
+      "an element of (C val | W #send !)"},
+    {"X: (W! | V), W: C #send, V: C val", "C val",
+      "argument: C val"},
+    {"X: (AliasOf[W!] & Any tag), W: C #any", "C val",
+      "argument: C val"},
+    // W! can be a C box.
+    {"X: (Any box & W!), W: C #any", "C ref",
+      "argument: C ref"},
+    {"X: (Any box & W!), W: C #any", "C val",
+      "argument: C val"}};
+
+  const std::string types =
+    "trait T\n"
+    "trait T2\n"
+    "class C is T\n"
+    "class D is T\n"
+    "class G[Z: Any #any]\n"
+    "type AliasC is C val\n"
+    "type AliasOf[Z: Any #any] is Z\n"
+    "class Two[A: Any #any, B: A]\n"
+    "primitive P\n";
+
+  auto program = [&](const char* const* p)
+  {
+    return types + "  fun f[" + p[0] + "]() =>\n"
+      "    let q: (Two[X, " + p[1] + "] | None) = None\n";
+  };
+
+  for(const auto& v : valid)
+  {
+    std::string src = program(v);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  for(const auto& v : invalid)
+  {
+    std::string src = program(v);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "type argument is outside its constraint", v[2]));
+  }
+
+  // In the branch, the constraint of X is String val & V.
+  std::string src = types +
+    "  fun f[X: String val, V: Any val]() =>\n"
+    "    iftype X <: V then\n"
+    "      let q: (Two[X, String val] | None) = None\n"
+    "    end\n";
+  TearDown();
+  SetUp();
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(TypeParamsTest, TypeArgumentForAConstraintWithSharedTypeParameters)
+{
+  // Each type parameter is in the constraints of the next two, so there are
+  // 2^30 paths to the first two. This must not check each path.
+  for(const char* alias : {"", "!"})
+  {
+    std::string src =
+      "class C\n"
+      "class Two[A: Any #any, B: A]\n"
+      "primitive P\n"
+      "  fun f[X0: C #read, Y0: C #read";
+
+    for(int i = 1; i <= 30; i++)
+    {
+      std::string last = std::to_string(i - 1);
+      std::string x = "X" + last + alias;
+      std::string y = "Y" + last + alias;
+      src += ", X" + std::to_string(i) + ": (" + x + " | " + y + ")";
+      src += ", Y" + std::to_string(i) + ": (" + y + " | " + x + ")";
+    }
+
+    src += "]() =>\n    let q: (Two[X30, C val] | None) = None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+  }
+}
+
+TEST_F(TypeParamsTest, GuardWithATypeParameterThatCanHaveAnotherCapability)
+{
+  // f returns a Text for a C val if X is a C tag.
+  const char* params[] = {
+    "X: (Any tag & W!), W: C #any",
+    "X: (C val | W!), W: C #send",
+    "X: (W! | V), W: C #send, V: C val"};
+
+  for(const char* p : params)
+  {
+    std::string names = strstr(p, "V: ") ? "X, W, V" : "X, W";
+    std::string src = std::string("class C\n"
+      "class val Num\n"
+      "class val Text\n"
+      "class Q[") + p + "]\n"
+      "  fun f[A: Any #any](): Num iftype A <: X => Num\n"
+      "  fun f[A: Any #any](): (Num | Text) => Text\n"
+      "primitive P\n"
+      "  fun g[" + p + "](q: Q[" + names + "] box): Num =>\n"
+      "    q.f[C val]()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(TypeParamsTest, TypeArgumentThatIsTheOnlyTypeInAConstraintIsTheSameType)
+{
+  // X can only be a C val, so G[X] and G[C val] are the same type.
+  const std::string start =
+    "class C\n"
+    "class G[Z: Any #any]\n"
+    "primitive P\n"
+    "  fun f[X: (C val & V), V: Any val](a: G[C val], b: G[X])";
+
+  const char* valid[] = {
+    ": G[X] => a",
+    ": G[C val] => b",
+    ": U8 => match a | let x: G[X] => 1 end"};
+
+  for(const char* v : valid)
+  {
+    std::string src = start + v + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  const char* invalid[][2] = {
+    {": U8 => match a | let x: G[X] => 1 else 2 end",
+      "match is exhaustive, the else clause is unreachable"},
+    {": G[X] ? => a as G[X]", "Cannot cast to same type"}};
+
+  for(const auto& v : invalid)
+  {
+    std::string src = start + v[0] + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), v[1]);
+  }
+}
+
 TEST_F(TypeParamsTest, ValueThatDoesntFitAnIntersectionConstraint)
 {
   const char* body = "function body isn't the result type";
