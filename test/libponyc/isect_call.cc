@@ -1177,7 +1177,8 @@ TEST_F(IsectCallTest, BranchWithoutAnAnswerIsAnError)
       {
         TEST_COMPILE(src.c_str());
       } else {
-        TEST_ERRORS_1(src.c_str(), "return types that can't be combined");
+        TEST_ERRORS_1(src.c_str(), "return types, but ponyc can't tell whether "
+          "those types can be combined into one type");
       }
     }
   }

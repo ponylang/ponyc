@@ -13,6 +13,23 @@ PONY_EXTERN_C_BEGIN
 
 struct deferred_other_t;
 
+/**
+ * Why no type joins the types that several methods have at one position. A
+ * later one counts more than an earlier one.
+ */
+typedef enum join_conflict_t
+{
+  JOIN_OK,
+  // Members of a union don't agree. That only matters for some arguments.
+  JOIN_CONFLICT_SOME,
+  // Members of an intersection don't agree. That matters for each argument.
+  JOIN_CONFLICT_EACH,
+  // ponyc can't tell whether the types join. No other type makes up for this.
+  JOIN_UNDECIDED,
+  // The types have too many combinations. No other type makes up for this.
+  JOIN_TOO_MANY
+} join_conflict_t;
+
 typedef struct deferred_reification_t
 {
   ast_t* ast;
@@ -32,10 +49,10 @@ typedef struct deferred_reification_t
   struct deferred_other_t* others;
   // The signature with the types of `others`, or NULL if nothing needed it yet.
   ast_t* joined;
-  // Set with `joined`, for the result and then for each parameter: TK_NONE, or
-  // if there is no type that joins those of the methods, the kind of type whose
-  // members they are from. `joined` has the type of one of the methods then.
-  token_id* conflicts;
+  // Set with `joined`, for the result and then for each parameter: why no type
+  // joins those of the methods, or JOIN_OK. If there is none, `joined` has the
+  // type of one of the methods.
+  join_conflict_t* conflicts;
   // Set if two of the methods had types that no type joins when
   // deferred_reify_add_other added one. Another one can solve that.
   bool had_conflict;
@@ -572,9 +589,9 @@ ast_t* deferred_reify_can_error(deferred_reification_t* deferred);
 ast_t* guard_typeparam_copies(ast_t* typeparams);
 
 /**
- * Whether no type joins what the methods of `deferred` return.
+ * Why no type joins what the methods of `deferred` return, or JOIN_OK.
  */
-bool deferred_reify_result_conflict(deferred_reification_t* deferred,
+join_conflict_t deferred_reify_result_conflict(deferred_reification_t* deferred,
   pass_opt_t* opt);
 
 /**
@@ -596,17 +613,17 @@ bool deferred_reify_joins_isect(deferred_reification_t* deferred);
  *   equivalent types as one. So use it only to check a value.
  *
  * NULL if there is no such type, or if the joined method doesn't have the
- * parameter. The caller frees it.
+ * parameter. Then `*conflict` says why, and if not, it's JOIN_OK. The caller
+ * frees the type.
  */
 ast_t* deferred_reify_needed_param(deferred_reification_t* deferred,
-  size_t index, isect_use_t use, pass_opt_t* opt);
+  size_t index, isect_use_t use, join_conflict_t* conflict, pass_opt_t* opt);
 
 /**
- * TK_NONE if there is a type that joins those that the methods of `deferred`
- * take for the parameter at `index`. If not, TK_UNIONTYPE or TK_ISECTTYPE,
- * whichever has the members with those methods.
+ * Why no type joins those that the methods of `deferred` take for the parameter
+ * at `index`, or JOIN_OK.
  */
-token_id deferred_reify_param_conflict(deferred_reification_t* deferred,
+join_conflict_t deferred_reify_param_conflict(deferred_reification_t* deferred,
   size_t index, pass_opt_t* opt);
 
 /**

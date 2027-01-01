@@ -2439,7 +2439,8 @@ static ast_t* combine_param_type(pass_opt_t* opt, ast_t* type)
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
     members[i++] = c;
 
-  ast_t* combined = type_intersect_all(opt, ISECT_OF_PARAMS, members, count);
+  ast_t* combined;
+  type_intersect_all(opt, ISECT_OF_PARAMS, members, count, &combined);
   ponyint_pool_free_size(size, members);
 
   if((combined != NULL) && (ast_id(combined) != TK_NOMINAL) &&

@@ -19,6 +19,10 @@ static const char* const disagree = "can't pass 'w' by name, the 'area' "
   "methods of";
 static const char* const no_type = "return types that can't be combined into "
   "one type";
+static const char* const too_many_types =
+  "return types that have too many combinations to check";
+static const char* const undecided = "return types, but ponyc can't tell "
+  "whether those types can be combined into one type";
 // An argument that takes its type from the parameter can't get one.
 static const char* const no_context = "can't get a type for this argument";
 
@@ -1187,7 +1191,7 @@ TEST_F(JoinedSignatureTest, ErrorsShowTheTypeOfEachMember)
     "can't partially apply 'f' of (C val | D val): the 'f' methods take types "
       "for parameter 1 that can't be combined into one type", NULL};
   const char* frame1[] = {"this returns S[W val] ref",
-    "this returns S[H val] ref", NULL};
+    "this returns S[H val] ref", "match on the receiver first", NULL};
   const char* frame2[] = {"this takes S[W val] ref", "this takes S[H val] ref",
     "pass an argument for this parameter, or give the receiver one of the "
       "types first", NULL};
@@ -2344,7 +2348,7 @@ TEST_F(JoinedSignatureTest, IntersectionOfUnionsWithManyBranches)
   static const struct { int shared; const char* error; } cases[] =
   {
     {8, NULL},
-    {20, no_type}
+    {20, too_many_types}
   };
 
   for(const auto& c : cases)
@@ -2438,7 +2442,8 @@ TEST_F(JoinedSignatureTest, NestedConstraintWithoutAResult)
 }
 
 // The types of X and Z have the same names, but they are in different packages.
-// X with Y has too many branches, and X with Z doesn't.
+// X with Y has too many branches, and X with Z doesn't. The order of the `use`
+// commands doesn't matter either.
 TEST_F(JoinedSignatureTest, LimitOnBranchesDoesNotDependOnOrder)
 {
   std::string p1;
@@ -2460,25 +2465,31 @@ TEST_F(JoinedSignatureTest, LimitOnBranchesDoesNotDependOnOrder)
   p1 += "interface val X\n  fun f(): (" + names + "U8)\n  fun x()\n";
   p2 += "interface val Z\n  fun f(): (" + names + "U8)\n  fun z()\n";
   y += "interface val Y\n  fun f(): (" + others + "U8)\n  fun y()\n";
-  add_module("p1", p1.c_str());
-  add_module("p2", p2.c_str());
 
-  std::string src = std::string("use p1 = \"p1\"\nuse p2 = \"p2\"\n") +
-    prelude + y + "primitive Q\n";
-  size_t count = 0;
+  for(const char* uses : {"use p1 = \"p1\"\nuse p2 = \"p2\"\n",
+    "use p2 = \"p2\"\nuse p1 = \"p1\"\n"})
+  {
+    TearDown();
+    SetUp();
+    add_module("p1", p1.c_str());
+    add_module("p2", p2.c_str());
 
-  for(const char* type : {"(p1.X & Y & p2.Z)", "(p1.X & p2.Z & Y)",
-    "(Y & p1.X & p2.Z)", "(Y & p2.Z & p1.X)", "(p2.Z & p1.X & Y)",
-    "(p2.Z & Y & p1.X)"})
-    src += "  fun q" + std::to_string(count++) + "(x: " + type + ") =>\n"
-      "    let r: Any val = x.f()\n";
+    std::string src = std::string(uses) + prelude + y + "primitive Q\n";
+    size_t count = 0;
 
-  DO(test_error(src.c_str(), "expr"));
-  ASSERT_EQ(count, errors_get_count(opt.check.errors));
+    for(const char* type : {"(p1.X & Y & p2.Z)", "(p1.X & p2.Z & Y)",
+      "(Y & p1.X & p2.Z)", "(Y & p2.Z & p1.X)", "(p2.Z & p1.X & Y)",
+      "(p2.Z & Y & p1.X)"})
+      src += "  fun q" + std::to_string(count++) + "(x: " + type + ") =>\n"
+        "    let r: Any val = x.f()\n";
 
-  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
-    e = e->next)
-    ASSERT_NE((void*)NULL, strstr(e->msg, no_type)) << e->msg;
+    DO(test_error(src.c_str(), "expr"));
+    ASSERT_EQ(count, errors_get_count(opt.check.errors));
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+      ASSERT_NE((void*)NULL, strstr(e->msg, too_many_types)) << e->msg;
+  }
 }
 
 // The results of Tr and E name the type parameter, so the one of (C1 | C2) adds
@@ -4602,4 +4613,298 @@ TEST_F(JoinedSignatureTest, DeepEquivalentTuplesTakeLittleWork)
 
   // If each level doubles the work, that is a factor of 256.
   EXPECT_LT(work[1], work[0] * 8) << work[0] << " " << work[1];
+}
+
+// Programs with `body` in a method that has a parameter `x`: a union of the
+// types that declare `f` with each of `methods`, or with `join` "&" an
+// intersection. There is one program for each order of the types.
+static std::vector<std::string> each_order(const std::string& decls,
+  const std::vector<std::string>& methods, const char* join,
+  const std::string& body)
+{
+  std::string src = decls;
+  std::vector<size_t> order;
+
+  for(size_t i = 0; i < methods.size(); i++)
+  {
+    std::string n = std::to_string(i);
+    src += "interface M" + n + "\n  fun f" + methods[i] + "\n  fun m" + n +
+      "()\n";
+    order.push_back(i);
+  }
+
+  std::vector<std::string> programs;
+
+  do
+  {
+    std::string type;
+
+    for(size_t i : order)
+      type += (type.empty() ? "M" : std::string(" ") + join + " M") +
+        std::to_string(i) + " box";
+
+    programs.push_back(std::string(prelude) + src + "primitive Q\n"
+      "  fun q(x: (" + type + ")) =>\n    " + body + "\n");
+  } while(std::next_permutation(order.begin(), order.end()));
+
+  return programs;
+}
+
+static const char* const combination_types =
+  "class C\n"
+  "interface I1\n  fun i1()\n"
+  "interface I2\n  fun i2()\n"
+  "interface I3\n  fun i3()\n"
+  "type A1 is I1\n"
+  "type A3 is I3\n"
+  "interface Ex1[Z: Any val]\n  fun nx(): Ex1[Array[Z] val]\n"
+  "interface Ex2[Z: Any val]\n  fun nx(): Ex2[Array[Z] val]\n";
+
+// A lambda type with ref and the same one with val have no value together. But
+// with iso it stands for both, and only all three types show that. The name of
+// a type doesn't matter.
+TEST_F(JoinedSignatureTest, NameOfATypeDoesntDecideIfTypesCombine)
+{
+  const std::string f = "{(U8): U8}";
+
+  for(const char* name : {"Pa", "Pd", "Pz"})
+  {
+    std::string decls = std::string("primitive Pb\nprimitive Pc\nprimitive ") +
+      name + "\n";
+
+    for(const std::string& src : each_order(decls, {"(p: (" + f + " ref | Pb))",
+      "(p: (" + f + " val | Pc))", "(p: (" + f + " iso | " + name + "))"}, "|",
+      "x.f({(n) => n})"))
+      DO(check(src, NULL));
+  }
+}
+
+TEST_F(JoinedSignatureTest, CombinationOfAllTypesDecides)
+{
+  static const struct
+  {
+    std::vector<std::string> methods;
+    const char* body;
+    const char* error;
+  } cases[] =
+  {
+    // An alias in an intersection has a capability too.
+    {{"(p: (U8 | (A1 ref & A3 ref)))", "(p: (U8 | I2 val))"}, "x.f(1)", NULL},
+
+    // The C iso isn't in the combination of the C ref, the C val and the I3.
+    {{"(p: (C ref | U8))", "(p: (C val | U8))", "(p: (C iso | I3 box | U8))"},
+      "x.f(1)", NULL},
+
+    // Only the two iso types can be the same value.
+    {{"(p: (I1 ref | U8))", "(p: (I2 val | U8))", "(p: (I1 iso | U8 | U16))",
+      "(p: (I2 iso | U8 | U16 | U32))"}, "x.f(1)", NULL},
+
+    // ponyc can't tell whether an Ex1 is an Ex2, but no iso is a ref.
+    {{"(p: (U8, (Ex1[U8] iso | U16)))", "(p: (U8, (Ex2[U8] ref | U16)))"},
+      "x.f((1, 2))", NULL},
+
+    {{"(p: ({(U8): U8} ref | U8))", "(p: ({(U8): U8} val | U16))"},
+      "x.f({(n) => n})", "that can't be combined into one type"},
+    {{"(p: ({(U8): U8} val | Ex1[U8] val))",
+      "(p: ({(U8): U8} val | Ex2[U8] val))"}, "x.f({(n) => n})",
+      ", but ponyc can't tell whether those types can be combined"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const std::string& src : each_order(combination_types, c.methods, "|",
+      c.body))
+      DO(check(src, c.error));
+  }
+}
+
+// If ponyc can't tell whether two results combine, or if they have too many
+// combinations, the result of another member doesn't make up for it.
+TEST_F(JoinedSignatureTest, NoTypeMakesUpForAnUndecidedCombination)
+{
+  std::string many = combination_types;
+  std::string left;
+  std::string right;
+
+  for(int i = 0; i < 40; i++)
+  {
+    std::string n = std::to_string(i);
+    many += "interface val L" + n + "\n  fun l" + n + "()\n"
+      "interface val R" + n + "\n  fun r" + n + "()\n";
+    left += "L" + n + " | ";
+    right += "R" + n + " | ";
+  }
+
+  left = "(" + left + "None)";
+  right = "(" + right + "None)";
+
+  const struct { std::string a; std::string b; const char* error; } cases[] =
+  {
+    {"Ex1[U8]", "Ex2[U8]", undecided},
+    {left, right, too_many_types},
+    {"C ref", "C val", NULL},
+
+    // ponyc can only compare these after it has narrowed the capabilities.
+    {"Ex1[U8] val", "Ex2[U8] box", undecided},
+    {"Ex1[U8] box", "Ex2[U8] val", undecided},
+
+    // The U8 alone would be a type.
+    {"(U8 | Ex1[U8] val)", "(U8 | Ex2[U8] val)", undecided},
+
+    // Two positions of a tuple give different answers.
+    {"(Ex1[U8] val, Array[W] val)", "(Ex2[U8] val, Array[H] val)", undecided},
+    {"(Array[W] val, Ex1[U8] val)", "(Array[H] val, Ex2[U8] val)", undecided},
+    {"(" + left + ", Array[W] val)", "(" + right + ", Array[H] val)",
+      too_many_types},
+    {"(Array[W] val, " + left + ")", "(Array[H] val, " + right + ")",
+      too_many_types},
+    {"(" + left + ", Ex1[U8] val)", "(" + right + ", Ex2[U8] val)",
+      too_many_types},
+    {"(Ex1[U8] val, " + left + ")", "(Ex2[U8] val, " + right + ")",
+      too_many_types}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = many + "interface A\n  fun f(): " + c.a +
+      "\n  fun a()\ninterface B\n  fun f(): " + c.b + "\n  fun b()\n"
+      "interface D\n  fun f(): Any tag\n  fun d()\n";
+    DO(check_types(decls, {"((A & B) | D)", "(D | (A & B))", "((B & A) | D)",
+      "(D | (B & A))"}, "x.f()", c.error));
+
+    if(c.error != NULL)
+      DO(check_types(decls, {"(A & B)", "(B & A)"}, "x.f()", c.error));
+  }
+}
+
+// There are more than a million ways to take one type of each union, but only
+// a few of them have a value.
+TEST_F(JoinedSignatureTest, CombinationsWithoutAValueDontCount)
+{
+  std::string decls;
+  std::string all;
+
+  for(int i = 0; i < 10; i++)
+  {
+    decls += "primitive P" + std::to_string(i) + "\n";
+    all += "P" + std::to_string(i) + " | ";
+  }
+
+  std::string type;
+
+  for(int i = 0; i < 6; i++)
+  {
+    std::string n = std::to_string(i);
+    decls += "primitive R" + n + "\ninterface M" + n + "\n  fun f(): (" + all +
+      "R" + n + ")\n  fun m" + n + "()\n";
+    type += (i == 0 ? "(M" : " & M") + n;
+  }
+
+  type += ")";
+  DO(check_types(decls, {type.c_str()}, "let r: Any val = x.f()", NULL));
+}
+
+// One position has no value, and the other one has too many combinations. Both
+// only show inside of a tuple at that position. Either order is an error.
+TEST_F(JoinedSignatureTest, NestedPositionsGiveTheSameAnswerInEachOrder)
+{
+  std::string decls = "class A1\nclass A2\nclass A3\n";
+  std::string many[3];
+  static const char* dead[] = {"(A1 | A2)", "(A2 | A3)", "(A1 | A3)"};
+
+  for(int m = 0; m < 3; m++)
+  {
+    for(int i = 0; i < 12; i++)
+    {
+      std::string n = std::to_string(m) + "x" + std::to_string(i);
+      decls += "interface J" + n + "\n  fun j" + n + "()\n";
+      many[m] += (i == 0 ? "(J" : " | J") + n;
+    }
+
+    many[m] += ")";
+  }
+
+  for(bool swap : {false, true})
+  {
+    std::string methods;
+
+    for(int m = 0; m < 3; m++)
+    {
+      std::string a = std::string("(") + dead[m] + ", U8)";
+      std::string b = "(" + many[m] + ", U8)";
+      std::string n = std::to_string(m);
+      methods += "interface M" + n + "\n  fun f(): ((" + (swap ? b : a) + ", " +
+        (swap ? a : b) + ") | None)\n  fun m" + n + "()\n";
+    }
+
+    DO(check_types(decls + methods, {"(M0 & M1 & M2)"}, "x.f()",
+      too_many_types));
+  }
+}
+
+// A match only needs to know that `eq` returns a Bool. But that doesn't help if
+// ponyc can't tell whether the results of other members combine.
+TEST_F(JoinedSignatureTest, EqWithCombinationsThatPonycCantTell)
+{
+  static const struct
+  {
+    std::vector<std::string> methods;
+    const char* join;
+    const char* error;
+  } cases[] =
+  {
+    {{"(that: (U8 | (A1 ref & A3 ref))): Bool", "(that: (U8 | I2 val)): Bool"},
+      "|", NULL},
+    {{"(that: (U8 | Ex1[U8] val)): Bool", "(that: (U8 | Ex2[U8] val)): Bool"},
+      "|", "take types, but ponyc can't tell whether those types can be"},
+    {{"(that: U8): Ex1[U8]", "(that: U8): Ex2[U8]"}, "&", undecided}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(std::string src : each_order(combination_types, c.methods, c.join,
+      "match U8(1) | x => None end"))
+    {
+      // each_order makes methods with the name `f`.
+      DO(check(with(src, "fun f(", "fun eq("), c.error));
+    }
+  }
+}
+
+// The last position has no value for any combination of the unions. So ponyc
+// doesn't have to make the types of the other one, which takes long.
+TEST_F(JoinedSignatureTest, PositionWithoutAValueEndsATuple)
+{
+  std::string decls;
+  std::string types[3];
+
+  for(int k = 0; k < 4; k++)
+  {
+    for(int m = 0; m < 3; m++)
+    {
+      std::string many;
+
+      for(int i = 0; i < 6; i++)
+      {
+        std::string name = "N" + std::to_string(k) + "x" + std::to_string(m) +
+          "x" + std::to_string(i);
+        decls += "interface val " + name + "\n  fun " + with(name, "N", "n") +
+          "()\n";
+        many += (i == 0 ? "(" : " | ") + name;
+      }
+
+      static const char* dead[] = {"(U8 | U16)", "(U16 | U32)", "(U8 | U32)"};
+      types[m] += std::string("(") + dead[m] + ", " + many + ")) | ";
+    }
+  }
+
+  for(int m = 0; m < 3; m++)
+  {
+    std::string n = std::to_string(m);
+    decls += "interface val M" + n + "\n  fun f(): (" + types[m] +
+      "String)\n  fun m" + n + "()\n";
+  }
+
+  DO(check_types(decls, {"(M0 & M1 & M2)", "(M2 & M0 & M1)"},
+    "let r: String = x.f()", NULL));
 }
