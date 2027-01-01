@@ -1129,7 +1129,7 @@ else()
     # gtest divides libponyc's tests over these entries, which `ctest -j` can run
     # at the same time. Each entry has its own working directory because some
     # tests create files and directories with fixed names there.
-    set(_libponyc_shards 4)
+    set(_libponyc_shards 8)
     set(_libponyc_tests "")
     foreach(_shard RANGE 1 ${_libponyc_shards})
         set(_name libponyc.tests-${_shard})
@@ -1151,9 +1151,10 @@ else()
     # Some libponyc tests guard against type checks whose cost grows
     # exponentially. With such a bug, their compile runs for hours or never
     # ends, and this timeout turns that into a failure. The tests' input sizes
-    # rely on the timeout staying far below that cost. 7200 s for one entry is
-    # several times the whole suite's time under AddressSanitizer. gtest prints
-    # each test's name before it runs, so the log shows the test that was running.
+    # rely on the timeout staying far below that cost. With AddressSanitizer and
+    # the debug runtime, the whole suite takes about 4.6 hours on a CI runner, an
+    # average of about 2100 s for each of eight entries. gtest prints each test's
+    # name before it runs, so the log shows the test that was running.
     set_tests_properties(${_libponyc_tests} PROPERTIES TIMEOUT 7200)
 
     if(TARGET libponyrt.noscript)

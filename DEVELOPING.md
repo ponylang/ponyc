@@ -30,7 +30,7 @@ Use `-L` to select tests by label. This example runs the core tests.
 ctest --preset debug -L ci-core
 ```
 
-The compiler's unit tests are divided over the tests `libponyc.tests-1` to `libponyc.tests-4`. Add `-j 4` to run those four at the same time. Each one needs up to 2 GB of memory in a debug build.
+The compiler's unit tests are divided over the tests `libponyc.tests-1` to `libponyc.tests-8`. Add `-j 4` to run four of them at the same time. Each one needs up to 2 GB of memory in a debug build.
 
 ```bash
 ctest --preset debug -j 4 -R "^libponyc.tests-"

@@ -412,14 +412,17 @@ jobs:
       needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-latest
 
-    # One job per runtime and suite, so each gets its own job time limit. The
-    # core tests are two suites: with AddressSanitizer and the debug runtime,
-    # ci-core alone takes about four hours of the six-hour job limit. The thin
-    # LTO tests are two suites too: with the runtime instrumented, the debug
-    # runtime's four thin LTO test sets take more than the six-hour job limit.
-    # The stdlib tests run one package at a time (stdlib-per-package): a ponyc
-    # built with AddressSanitizer runs out of the runner's memory when it
-    # compiles the whole stdlib as one program.
+    # One job per runtime and suite, so each gets its own job time limit. With
+    # AddressSanitizer and the debug runtime, the compiler's unit tests take
+    # about 4.6 hours and the rest of ci-core more than an hour, and the job
+    # limit is six. So compiler-tests-1 and compiler-tests-2 each run half of
+    # the unit tests, and ci-core leaves them out. The unit tests run one ctest
+    # entry at a time: an entry can grow to more than 7 GB, and the runner has
+    # 16 GB. The thin LTO tests are two suites too: with the runtime
+    # instrumented, the debug runtime's four thin LTO test sets take more than
+    # the six-hour job limit. The stdlib tests run one package at a time
+    # (stdlib-per-package): a ponyc built with AddressSanitizer runs out of the
+    # runner's memory when it compiles the whole stdlib as one program.
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -430,7 +433,7 @@ jobs:
           - pool_memalign,address_sanitizer,undefined_behavior_sanitizer
           - thread_sanitizer,undefined_behavior_sanitizer
         runtime: [debug, release]
-        suite: [ci-core, weekly-stdlib, thin-lto-programs, thin-lto-libs]
+        suite: [ci-core, compiler-tests-1, compiler-tests-2, weekly-stdlib, thin-lto-programs, thin-lto-libs]
 
     name: with sanitizers ${{ matrix.directives }} (${{ matrix.runtime }} runtime, ${{ matrix.suite }})
     container:
@@ -469,7 +472,15 @@ jobs:
         # those are for the compiler front end, which runs on one thread.
         # full-programs tests the runtime's threads. The thin-lto-programs suite
         # keeps the frontend tests, because ThinLTO links use several threads.
-        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-core ${{ contains(matrix.directives, 'thread_sanitizer') && '-LE frontend' || '' }} -E "^stdlib$"
+        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-core ${{ contains(matrix.directives, 'thread_sanitizer') && '-LE frontend' || '' }} -E "^(stdlib|libponyc\.tests-[0-9]+)$"
+      # Split by odd and even entry number, so every entry still runs when
+      # _libponyc_shards in CMakeLists.txt changes.
+      - name: Test the compiler's unit tests, odd entries
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'compiler-tests-1' }}
+        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} --no-tests=error -R "^libponyc\.tests-[0-9]*[13579]$"
+      - name: Test the compiler's unit tests, even entries
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'compiler-tests-2' }}
+        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} --no-tests=error -R "^libponyc\.tests-[0-9]*[02468]$"
       - name: Test ci-weekly
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'weekly-stdlib' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-weekly
