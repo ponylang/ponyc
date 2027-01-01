@@ -898,6 +898,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check the type arguments of an alias in a provides list ([PR #9761](https://github.com/ponylang/ponyc/pull/9761))
 - Fix valid type arguments rejected for a constraint that only one type can meet ([PR #9767](https://github.com/ponylang/ponyc/pull/9767))
 - Fix memory that `pony-lsp` lost each time it compiled ([PR #9768](https://github.com/ponylang/ponyc/pull/9768))
+- Fix valid matches on tuples with many union elements being rejected ([PR #9772](https://github.com/ponylang/ponyc/pull/9772))
 
 ### Added
 
