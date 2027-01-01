@@ -13,7 +13,6 @@
 #include "../../common/lto_metadata.h"
 #include "../../common/runtime_names.h"
 #include "gentype.h"
-#include "../pass/scope.h"
 #include "../pass/timing.h"
 #include "../pkg/package.h"
 #include "../reach/paint.h"
@@ -40,8 +39,6 @@ struct compile_local_t
   const char* name;
   LLVMValueRef alloca;
   ast_t* decl;
-  bool alive;
-  bool no_lifetime_markers;
 };
 
 static size_t compile_local_hash(compile_local_t* p)
@@ -2353,10 +2350,6 @@ static void push_scope(compile_t* c, ast_t* ast, LLVMMetadataRef file)
   frame->error_target = frame->prev->error_target;
   frame->di_file = file;
 
-  // `@f(var e: U32 = 0; addressof e)` passes a pointer to `e` to a call that
-  // runs after the argument's scope ends.
-  frame->keeps_local_storage = scope_is_subexpr_scope(c->opt, ast);
-
   if(frame->prev->di_scope != NULL)
   {
     frame->di_scope = LLVMDIBuilderCreateLexicalBlock(c->di,
@@ -2383,173 +2376,6 @@ void codegen_pushscope_in_source(compile_t* c, ast_t* ast)
 void codegen_popscope(compile_t* c)
 {
   pop_frame(c);
-}
-
-static compile_local_t* find_local(compile_t* c, const char* name, ast_t* decl)
-{
-  compile_frame_t* frame = c->frame;
-
-  compile_local_t k;
-  k.name = name;
-  size_t index = HASHMAP_UNKNOWN;
-
-  while(frame != NULL)
-  {
-    compile_local_t* p = compile_locals_get(&frame->locals, &k, &index);
-
-    if((p != NULL) && (p->decl == decl))
-      return p;
-
-    if(frame->is_function)
-      return NULL;
-
-    frame = frame->prev;
-  }
-
-  return NULL;
-}
-
-void codegen_local_lifetime_start(compile_t* c, const char* name, ast_t* decl)
-{
-  compile_local_t* p = find_local(c, name, decl);
-
-  if((p != NULL) && !p->alive && !p->no_lifetime_markers)
-  {
-    gencall_lifetime_start(c, p->alloca);
-    p->alive = true;
-  }
-}
-
-void codegen_local_lifetime_resume(compile_t* c, const char* name,
-  ast_t* decl)
-{
-  compile_local_t* p = find_local(c, name, decl);
-
-  if((p != NULL) && !p->no_lifetime_markers)
-    p->alive = true;
-}
-
-void codegen_local_lifetime_end(compile_t* c, const char* name, ast_t* decl)
-{
-  compile_local_t* p = find_local(c, name, decl);
-
-  if((p != NULL) && p->alive)
-  {
-    gencall_lifetime_end(c, p->alloca);
-    p->alive = false;
-  }
-}
-
-void codegen_scope_lifetime_end(compile_t* c)
-{
-  // Inspect only c->frame, without walking is_scope, so a jump inside a loop
-  // or try frame does not end an enclosing scope's locals early.
-  if(c->frame->keeps_local_storage)
-    return;
-
-  if(!c->frame->early_termination)
-  {
-    compile_frame_t* frame = c->frame;
-    size_t i = HASHMAP_BEGIN;
-    compile_local_t* p;
-
-    while ((p = compile_locals_next(&frame->locals, &i)) != NULL)
-    {
-      if(p->alive)
-        gencall_lifetime_end(c, p->alloca);
-    }
-    c->frame->early_termination = true;
-  }
-}
-
-void codegen_local_lifetime_save(compile_t* c,
-  codegen_local_lifetime_state_t* state)
-{
-  state->alive = NULL;
-  state->count = 0;
-
-  size_t count = 0;
-  compile_frame_t* frame = c->frame;
-
-  while(frame != NULL)
-  {
-    size_t i = HASHMAP_BEGIN;
-    compile_local_t* p;
-
-    while((p = compile_locals_next(&frame->locals, &i)) != NULL)
-    {
-      if(p->alive)
-        count++;
-    }
-
-    if(frame->is_function)
-      break;
-
-    frame = frame->prev;
-  }
-
-  if(count == 0)
-    return;
-
-  state->alive = (compile_local_t**)ponyint_pool_alloc_size(
-    count * sizeof(compile_local_t*));
-  state->count = count;
-
-  size_t idx = 0;
-  frame = c->frame;
-
-  while(frame != NULL)
-  {
-    size_t i = HASHMAP_BEGIN;
-    compile_local_t* p;
-
-    while((p = compile_locals_next(&frame->locals, &i)) != NULL)
-    {
-      if(p->alive)
-        state->alive[idx++] = p;
-    }
-
-    if(frame->is_function)
-      break;
-
-    frame = frame->prev;
-  }
-
-  pony_assert(idx == count);
-}
-
-void codegen_local_lifetime_restore(compile_t* c,
-  const codegen_local_lifetime_state_t* state)
-{
-  compile_frame_t* frame = c->frame;
-
-  while(frame != NULL)
-  {
-    size_t i = HASHMAP_BEGIN;
-    compile_local_t* p;
-
-    while((p = compile_locals_next(&frame->locals, &i)) != NULL)
-      p->alive = false;
-
-    if(frame->is_function)
-      break;
-
-    frame = frame->prev;
-  }
-
-  for(size_t i = 0; i < state->count; i++)
-    state->alive[i]->alive = true;
-}
-
-void codegen_local_lifetime_free(codegen_local_lifetime_state_t* state)
-{
-  if(state->alive != NULL)
-  {
-    ponyint_pool_free_size(state->count * sizeof(compile_local_t*),
-      state->alive);
-    state->alive = NULL;
-    state->count = 0;
-  }
 }
 
 LLVMMetadataRef codegen_difile(compile_t* c)
@@ -2633,12 +2459,26 @@ void codegen_debugloc(compile_t* c, ast_t* ast)
 
 LLVMValueRef codegen_getlocal(compile_t* c, const char* name, ast_t* decl)
 {
-  compile_local_t* p = find_local(c, name, decl);
+  compile_frame_t* frame = c->frame;
 
-  if(p == NULL)
-    return NULL;
+  compile_local_t k;
+  k.name = name;
+  size_t index = HASHMAP_UNKNOWN;
 
-  return p->alloca;
+  while(frame != NULL)
+  {
+    compile_local_t* p = compile_locals_get(&frame->locals, &k, &index);
+
+    if((p != NULL) && (p->decl == decl))
+      return p->alloca;
+
+    if(frame->is_function)
+      return NULL;
+
+    frame = frame->prev;
+  }
+
+  return NULL;
 }
 
 void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca,
@@ -2660,8 +2500,6 @@ void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca,
   p->name = name;
   p->alloca = alloca;
   p->decl = decl;
-  p->alive = false;
-  p->no_lifetime_markers = frame->omit_new_local_lifetimes;
 
   compile_locals_put(&frame->locals, p);
 }

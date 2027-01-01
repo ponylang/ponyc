@@ -140,10 +140,6 @@ typedef struct compile_frame_t
   ast_t* try_ast;
 
   compile_locals_t locals;
-  // When this frame's scope ends, the lifetimes of its locals do not end.
-  bool keeps_local_storage;
-  // Locals bound in this scope while true get no lifetime intrinsics.
-  bool omit_new_local_lifetimes;
   LLVMMetadataRef di_file;
   LLVMMetadataRef di_scope;
   struct compile_frame_t* function;
@@ -179,7 +175,6 @@ typedef struct compile_frame_t
   // True for lexical scope frames; false for loop and try frames, which do not
   // hold locals.
   bool is_scope;
-  bool early_termination;
   bool bare_function;
   bool is_partial;
   uint16_t literal_mutation_exclusions;
@@ -536,48 +531,6 @@ void codegen_pushscope_in_source(compile_t* c, ast_t* ast);
 
 void codegen_popscope(compile_t* c);
 
-/** Mark the visible local named name that decl declared as alive and emit a
- * lifetime start intrinsic if it was not already alive, unless it was
- * registered with omit_new_local_lifetimes set on its scope frame. Matches
- * decl with the same rules as codegen_getlocal.
- */
-void codegen_local_lifetime_start(compile_t* c, const char* name, ast_t* decl);
-
-/** Mark the visible local named name that decl declared as alive without
- * emitting a lifetime start intrinsic, which would end the value it holds.
- * Matches decl with the same rules as codegen_getlocal.
- */
-void codegen_local_lifetime_resume(compile_t* c, const char* name,
-  ast_t* decl);
-
-/** Mark the visible local named name that decl declared as no longer alive and
- * emit a lifetime end intrinsic if it was alive. Matches decl with the same
- * rules as codegen_getlocal.
- */
-void codegen_local_lifetime_end(compile_t* c, const char* name, ast_t* decl);
-
-void codegen_scope_lifetime_end(compile_t* c);
-
-typedef struct codegen_local_lifetime_state_t
-{
-  compile_local_t** alive;
-  size_t count;
-} codegen_local_lifetime_state_t;
-
-/** Save and restore local lifetime flags across mutually exclusive branches
- * where codegen emits the same AST. codegen_local_lifetime_restore marks locals
- * declared after save as not alive. Do not pop any frame active at save until
- * after the final restore. Call codegen_local_lifetime_free on every exit path
- * after save.
- */
-void codegen_local_lifetime_save(compile_t* c,
-  codegen_local_lifetime_state_t* state);
-
-void codegen_local_lifetime_restore(compile_t* c,
-  const codegen_local_lifetime_state_t* state);
-
-void codegen_local_lifetime_free(codegen_local_lifetime_state_t* state);
-
 LLVMMetadataRef codegen_difile(compile_t* c);
 
 /** The debug info file for source. If source has no file name, as when it is
@@ -608,9 +561,7 @@ LLVMValueRef codegen_getlocal(compile_t* c, const char* name, ast_t* decl);
 
 /** Record alloca as the local named name in the nearest enclosing scope frame
  * (walking past loop and try frames). decl is the declaration that made it, or
- * NULL for a parameter or the receiver. When the target scope frame has
- * omit_new_local_lifetimes set, codegen emits no lifetime intrinsics for this
- * local.
+ * NULL for a parameter or the receiver.
  */
 void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca,
   ast_t* decl);

@@ -88,12 +88,9 @@ static match_result_t static_match(compile_t* c, LLVMValueRef value,
 static match_result_t match_never(compile_t* c, LLVMBasicBlockRef next_block)
 {
   if(next_block != NULL)
-  {
-    codegen_scope_lifetime_end(c);
     LLVMBuildBr(c->builder, next_block);
-  } else {
+  else
     LLVMBuildUnreachable(c->builder);
-  }
 
   return MATCH_NEVER;
 }
@@ -963,12 +960,6 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef test = LLVMBuildIsNull(c->builder, field_desc, "");
   LLVMBuildCondBr(c->builder, test, null_block, nonnull_block);
 
-  // Both branches emit the same element pattern as sibling paths, so isolate
-  // local lifetimes and early_termination.
-  codegen_local_lifetime_state_t lifetime_state;
-  codegen_local_lifetime_save(c, &lifetime_state);
-  bool saved_early_term = c->frame->early_termination;
-
   // Load the object, load its descriptor, and continue from there.
   LLVMPositionBuilderAtEnd(c->builder, null_block);
   LLVMValueRef object_ptr = field_ptr;
@@ -983,7 +974,6 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
   if(null_res == MATCH_ERR)
   {
     ast_free_unattached(leaf_type);
-    codegen_local_lifetime_free(&lifetime_state);
     return MATCH_ERR;
   }
 
@@ -991,10 +981,6 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
     LLVMBuildBr(c->builder, continue_block);
 
   // Continue with the pointer and descriptor.
-  codegen_local_lifetime_restore(c, &lifetime_state);
-  codegen_local_lifetime_free(&lifetime_state);
-  c->frame->early_termination = saved_early_term;
-
   LLVMMoveBasicBlockAfter(nonnull_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
 
@@ -1857,7 +1843,6 @@ static bool case_body(compile_t* c, ast_t* match, bool polls_branches,
     LLVMAddIncoming(phi, &body_value, &block, 1);
   }
 
-  codegen_scope_lifetime_end(c);
   LLVMBuildBr(c->builder, post_block);
   return true;
 }
@@ -2248,11 +2233,7 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     {
       case MATCH_OK:
       {
-        // Check the guard. Omit lifetime markers for guard locals because
-        // guard_match branches to next_block without ending lifetimes.
-        c->frame->omit_new_local_lifetimes = true;
         match_result_t guard_res = guard_match(c, guard, next_block);
-        c->frame->omit_new_local_lifetimes = false;
 
         // Case body.
         if(guard_res == MATCH_OK)
@@ -2315,8 +2296,6 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     codegen_pushscope(c, else_expr);
     bool ok = case_body(c, ast, polls_branches, else_expr,
       post_block, phi, phi_type);
-    if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)) == NULL)
-      codegen_scope_lifetime_end(c);
     codegen_popscope(c);
 
     if(!ok)

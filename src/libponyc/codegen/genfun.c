@@ -692,7 +692,6 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
   {
     if(finaliser || reach_method_is_bare_void(m))
     {
-      codegen_scope_lifetime_end(c);
       codegen_debugloc(c, ast_childlast(body));
 
       genfun_build_ret_void(c);
@@ -713,7 +712,6 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
           return false;
 
         ret = gengc_exit_poll(c, ret, body, NULL);
-        codegen_scope_lifetime_end(c);
         codegen_debugloc(c, ast_childlast(body));
 
         ret = wrap_result(c, ret, LLVMConstInt(c->i1, 0, false));
@@ -747,7 +745,6 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
         ast_free_unattached(body_type);
 
         ret = gengc_exit_poll(c, ret, body, NULL);
-        codegen_scope_lifetime_end(c);
         codegen_debugloc(c, ast_childlast(body));
 
         if(collecting && genfun_gc_returns_nothing(m))
@@ -859,10 +856,7 @@ static bool genfun_be(compile_t* c, reach_type_t* t, reach_method_t* m)
     return false;
 
   if(value != GEN_NOVALUE)
-  {
-    codegen_scope_lifetime_end(c);
     genfun_build_ret_void(c);
-  }
 
   codegen_finishfun(c);
 
@@ -950,7 +944,6 @@ static bool genfun_new(compile_t* c, reach_type_t* t, reach_method_t* m)
   if(c_t->primitive == NULL)
     value = LLVMGetParam(c_m->func, 0);
 
-  codegen_scope_lifetime_end(c);
   codegen_debugloc(c, ast_childlast(body));
   if(t->underlying == TK_CLASS)
   {
@@ -1000,10 +993,7 @@ static bool genfun_newbe(compile_t* c, reach_type_t* t, reach_method_t* m)
     return false;
 
   if(value != GEN_NOVALUE)
-  {
-    codegen_scope_lifetime_end(c);
     genfun_build_ret_void(c);
-  }
   codegen_finishfun(c);
 
   // Generate the sender.

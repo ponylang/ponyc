@@ -8425,6 +8425,24 @@ TEST_F(CodegenOptimisationTest, CallRootsOnlyWhatIsLive)
       "    churn(n)\n"
       "    a = recover Array[U64] end\n"
       "    give(consume a)"},
+    {"consumed local that gets a new value in a loop",
+      "var a: Array[U64] iso = recover Array[U64] end\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      give(consume a)\n"
+      "      churn(n)\n"
+      "      a = recover Array[U64] end\n"
+      "      i = i + 1\n"
+      "    end"},
+    {"local that a case consumes before it returns, and the other path reads",
+      "var a: Array[U64] iso = recover Array[U64] end\n"
+      "    match n\n"
+      "    | 5 =>\n"
+      "      give(consume a)\n"
+      "      churn(n)\n"
+      "      return\n"
+      "    end\n"
+      "    give(consume a)"},
     {"pointer", "let p = @make_pointer()\n"
       "    @take(p)\n"
       "    churn(n)"},
@@ -8578,7 +8596,6 @@ TEST_F(CodegenOptimisationTest, LocalWhoseAddressIsTakenIsARoot)
       "      i = i + 1\n"
       "    end\n"
       "    @fill(addressof a, 1)",
-    // A local of a condition has no lifetime markers.
     "if var a = Array[U64]; n > 5 then\n"
       "      if n > 6 then churn(n) end\n"
       "      @fill(addressof a, 1)\n"

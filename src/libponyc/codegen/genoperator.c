@@ -915,14 +915,6 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
       const char* name = ast_name(ast_child(left));
       ast_t* decl = (ast_t*)ast_data(left);
 
-      // A start would end the previous value, which the result still needs. The
-      // local can be marked as not alive here only because of a `consume` on
-      // another path.
-      if(result_needed)
-        codegen_local_lifetime_resume(c, name, decl);
-      else
-        codegen_local_lifetime_start(c, name, decl);
-
       LLVMValueRef l_value = codegen_getlocal(c, name, decl);
       pony_assert(l_value != NULL);
 
@@ -1003,10 +995,6 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
           phi = LLVMBuildPhi(c->builder, result_type, "");
         }
 
-        codegen_local_lifetime_state_t lifetime_state;
-        codegen_local_lifetime_save(c, &lifetime_state);
-        bool saved_early_term = c->frame->early_termination;
-        bool first_variant = true;
         bool any_fallthrough = false;
         bool any_jumped = false;
 
@@ -1017,14 +1005,6 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
         {
           if(sub->underlying != TK_TUPLETYPE)
             continue;
-
-          if(!first_variant)
-          {
-            codegen_local_lifetime_restore(c, &lifetime_state);
-            c->frame->early_termination = saved_early_term;
-          }
-
-          first_variant = false;
 
           LLVMBasicBlockRef sub_block =
             codegen_block(c, "destructure_variant");
@@ -1038,8 +1018,6 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
 
           if(sub_result == NULL)
           {
-            codegen_local_lifetime_free(&lifetime_state);
-
             if(unfolded_r != NULL)
               ast_free_unattached(unfolded_r);
 
@@ -1067,11 +1045,6 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
             LLVMAddIncoming(phi, &sub_result, &exit_block, 1);
           }
         }
-
-        codegen_local_lifetime_free(&lifetime_state);
-
-        if(any_fallthrough)
-          c->frame->early_termination = saved_early_term;
 
         LLVMMoveBasicBlockAfter(unreachable_block,
           LLVMGetInsertBlock(c->builder));
@@ -1125,7 +1098,6 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
       // We have recursed here from a VAR, LET or MATCH_CAPTURE.
       const char* name = ast_name(left);
       ast_t* decl = ast_parent(left);
-      codegen_local_lifetime_start(c, name, decl);
       LLVMValueRef l_value = codegen_getlocal(c, name, decl);
       pony_assert(l_value != NULL);
 

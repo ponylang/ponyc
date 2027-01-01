@@ -106,16 +106,11 @@ LLVMValueRef gen_expr(compile_t* c, ast_t* ast)
       ret = gen_expr(c, ref);
       switch(ast_id(ref))
       {
-        case TK_LETREF:
-        case TK_VARREF:
-        {
-          const char* name = ast_name(ast_child(ref));
-          codegen_local_lifetime_end(c, name, (ast_t*)ast_data(ref));
-          break;
-        }
         case TK_FVARREF:
           c->frame->function->gc_field_consumed = true;
           break;
+        case TK_LETREF:
+        case TK_VARREF:
         case TK_THIS:
         case TK_PARAMREF:
           break;
@@ -223,13 +218,7 @@ LLVMValueRef gen_expr(compile_t* c, ast_t* ast)
   }
 
   if(has_scope)
-  {
-    LLVMBasicBlockRef current_bb = LLVMGetInsertBlock(c->builder);
-    LLVMValueRef terminator = LLVMGetBasicBlockTerminator(current_bb);
-    if(terminator == NULL)
-      codegen_scope_lifetime_end(c);
     codegen_popscope(c);
-  }
 
   return gengc_value(c, ret, ast);
 }

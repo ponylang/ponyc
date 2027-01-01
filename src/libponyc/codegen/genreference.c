@@ -292,6 +292,10 @@ LLVMValueRef gen_localdecl(compile_t* c, ast_t* ast)
   else
     LLVMPositionBuilderAtEnd(c->builder, entry_block);
 
+  // No lifetime markers. If one path uses the local without a start marker,
+  // LLVM can give the local the same memory as another local that is in use
+  // there. C can also use a pointer to the local after the local's scope ends,
+  // as in `@f(var e: U32 = 0; addressof e)`.
   LLVMValueRef alloc = LLVMBuildAlloca(c->builder, c_t->mem_type, name);
 
   // Store the alloca to use when we reference this local.

@@ -25,6 +25,7 @@ add_executable(libponyc.tests
     codegen_embed.cc
     codegen_ffi.cc
     codegen_debug_info.cc
+    codegen_local_storage.cc
     codegen_match_errors.cc
     codegen_match_narrow.cc
     codegen_optimisation.cc
