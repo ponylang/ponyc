@@ -2067,9 +2067,9 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       return result;
     }
 
-    // The program can't write a tuple or an arrow as a constraint, but a type
-    // argument can put one there. A type parameter with a tuple as its bound
-    // has every capability that an element has.
+    // A condition or a type argument can put a tuple here. Only a type argument
+    // can put an arrow here. A type parameter with a tuple as its bound has
+    // every capability that an element has.
     case TK_TUPLETYPE:
     {
       cap_eph_mask_t mask = 0;
@@ -3436,6 +3436,205 @@ static bool constraint_chain_is_cycle(ast_t* def, ast_t* last_def)
     !is_own_constraint(direct, end_def);
 }
 
+// As type_may_have_tuple. `defs` has the aliases and the type parameters that
+// this has looked at.
+static bool may_have_tuple(ast_t* type, astlist_t** defs)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_ARROW:
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typeargs = ast_childidx(type, 1);
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(may_have_tuple(arg, defs))
+          return true;
+      }
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(astlist_find(*defs, def) != NULL)
+        return false;
+
+      *defs = astlist_push(*defs, def);
+      ast_t* body = typealias_body(def);
+      return (body != NULL) && may_have_tuple(body, defs);
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def == NULL) || (astlist_find(*defs, def) != NULL))
+        return false;
+
+      *defs = astlist_push(*defs, def);
+      return may_have_tuple(ast_childidx(def, 1), defs);
+    }
+
+    default:
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(may_have_tuple(child, defs))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` has an `&` with a tuple in it, outside of type arguments.
+// `in_isect` is whether it's in an `&` itself. `memo` is only for aliases in an
+// `&`.
+static bool has_tuple_in_isect(ast_t* type, bool in_isect, alias_memo_t** memo)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      if(in_isect)
+        return true;
+      break;
+
+    case TK_ISECTTYPE:
+      in_isect = true;
+      break;
+
+    case TK_UNIONTYPE:
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(in_isect && alias_memo_get(*memo, type, &known))
+        return known != NULL;
+
+      if(in_isect)
+        alias_memo_add(memo, type, NULL);
+
+      ast_t* unfolded = typealias_unfold_nested(type);
+      bool found = (unfolded != NULL) &&
+        has_tuple_in_isect(unfolded, in_isect, memo);
+      ast_free_unattached(unfolded);
+
+      if(in_isect && found)
+        alias_memo_add(memo, type, (const void*)type);
+
+      return found;
+    }
+
+    default:
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(has_tuple_in_isect(child, in_isect, memo))
+      return true;
+  }
+
+  return false;
+}
+
+bool type_may_have_tuple(ast_t* type)
+{
+  astlist_t* defs = NULL;
+  bool found = may_have_tuple(type, &defs);
+  astlist_free(defs);
+  return found;
+}
+
+// As has_tuple_in_isect, but takes little time if `type` has no tuple at all.
+static bool has_tuple(ast_t* type, bool in_isect)
+{
+  if(!type_may_have_tuple(type))
+    return false;
+
+  alias_memo_t* memo = NULL;
+  bool found = has_tuple_in_isect(type, in_isect, &memo);
+  alias_memo_free(memo);
+  return found;
+}
+
+bool typeparam_names_tuple(ast_t* typeparamref)
+{
+  ast_t* constraint = typeparam_constraint(typeparamref);
+
+  if(constraint == NULL)
+    return false;
+
+  // A tuple counts in an `&` or not.
+  return has_tuple(constraint, true);
+}
+
+// The type parameters whose constraints combine_tuples works on. The checks for
+// that can need the bound of one of them again.
+static __pony_thread_local astlist_t* combining = NULL;
+
+// `type`, a condition or the constraint of the type parameter `def`, with each
+// `&` combined, if one has a tuple in it. Nothing has the type
+// `(C, Any) & (Any, D)`, but a type argument that meets it is a `(C, D)`. NULL
+// if there is nothing to combine, if no type argument meets `type`, or if it
+// can't be done. In the last case, sets `*why_not` to the reason. An `&` of two
+// type parameters that are both tuples stays as it is. The caller frees the
+// result.
+static ast_t* combine_tuples(ast_t* def, ast_t* type, cond_params_t params,
+  const char** why_not, pass_opt_t* opt)
+{
+  *why_not = NULL;
+
+  if((ast_id(type) != TK_ISECTTYPE) && (ast_id(type) != TK_UNIONTYPE) &&
+    (ast_id(type) != TK_TUPLETYPE) && (ast_id(type) != TK_TYPEALIASREF))
+    return NULL;
+
+  // A narrowing that isn't finished yet.
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+    return NULL;
+
+  if(!has_tuple(type, false))
+    return NULL;
+
+  if(astlist_find(combining, def) != NULL)
+  {
+    *why_not = "the constraints of the type parameters depend on each other";
+    return NULL;
+  }
+
+  combining = astlist_push(combining, def);
+  ast_t* alts = type_condition_alts(opt, type, params, why_not);
+  ast_t* popped;
+  combining = astlist_pop(combining, &popped);
+
+  if((alts == NULL) || (ast_childcount(alts) > 1))
+    return alts;
+
+  ast_t* only = NULL;
+
+  if(ast_child(alts) != NULL)
+  {
+    only = ast_dup(ast_child(alts));
+    ast_set_scope(only, ast_scope_parent(type));
+  }
+
+  ast_free_unattached(alts);
+  return only;
+}
+
 // The constraint of `typeparamref` as a bound: with the type parameter's
 // capability applied. With `nested`, the bound can keep the aliases that are in
 // the constraint.
@@ -3494,12 +3693,23 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
   if(eph_only || (type_start_eph(typeparamref) == TK_EPHEMERAL))
     outer_eph = type_start_eph(typeparamref);
 
+  // This comes before the capability and the changes of the reference. With
+  // `[A: Any val]` and `A <: (C #read, U8)`, the C is a val, and not a box.
+  const char* not_combined = NULL;
+  ast_t* combined = is_lower ? NULL :
+    combine_tuples((last_def != NULL) ? last_def : def, constraint,
+      COND_PARAMS_KEEP, &not_combined, opt);
+
+  if(combined != NULL)
+    constraint = combined;
+
   // Recorded changes on the type parameter reference are applied to each member
   // of the bound, so with those the bound can't keep an alias.
   constraint_mask_memo_t memo;
   constraint_mask_memo_empty(&memo);
   memo.nested = nested && !has_series;
   memo.wide_cap = tcap;
+  memo.narrowed_skipped = not_combined != NULL;
 
   ast_t* r_constraint = NULL;
 
@@ -3514,11 +3724,14 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
         *imprecise = true;
 
       constraint_mask_memo_destroy(&memo);
+      ast_free_unattached(combined);
       return NULL;
     }
 
     r_constraint = apply_pending_capset_to_type(constraint, p_cap, p_eph,
       typeparamref, true, opt);
+    ast_free_unattached(combined);
+    combined = NULL;
 
     if(r_constraint == NULL)
     {
@@ -3532,6 +3745,8 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower, bool nested,
     memo.narrowed_skipped = true;
   } else {
     r_constraint = ast_dup(constraint);
+    ast_free_unattached(combined);
+    combined = NULL;
     bool ok = apply_cap(&r_constraint, tcap, chain_map, outer_eph, is_lower,
       NULL, &memo, opt);
 
@@ -5040,6 +5255,12 @@ typedef struct unmodified_t
 
   // Whether the narrowed type parameter's outer constraint allows a tuple.
   bool may_be_tuple;
+
+  // The type parameter that the iftype narrows. It differs from `def` for an
+  // element of a tuple.
+  ast_t* narrowed;
+
+  pass_opt_t* opt;
 } unmodified_t;
 
 static bool bound_may_be_tuple(ast_t* bound, astlist_t* seen,
@@ -5172,7 +5393,11 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
   unmodified_t* search)
 {
   if(search->left == 0)
+  {
+    // A type argument can meet what this didn't look at.
+    search->met = true;
     return NULL;
+  }
 
   search->left--;
 
@@ -5228,14 +5453,53 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
       return ((r == NULL) && (id == TK_UNIONTYPE)) ? search->unmet : r;
     }
 
+    case TK_TUPLETYPE:
+    {
+      // A `!` or a `^` on a tuple is one on each element.
+      ast_t* r = ast_from(type, TK_TUPLETYPE);
+      bool met = search->met;
+      bool all_met = true;
+
+      for(ast_t* elem = ast_child(type); elem != NULL;
+        elem = ast_sibling(elem))
+      {
+        search->met = false;
+        ast_t* c = unmodified_bound(elem, chain, search);
+        all_met = all_met && ((c == NULL) || search->met);
+
+        if((c != NULL) && (c == search->unmet))
+        {
+          search->met = met;
+          ast_free_unattached(r);
+          return c;
+        }
+
+        // The element can be anything. The others still say what they are.
+        if(c == NULL)
+          c = type_bare_cap_set(elem, TK_CAP_ANY_STAR, search->opt);
+
+        if(c == NULL)
+        {
+          search->met = met;
+          ast_free_unattached(r);
+          return NULL;
+        }
+
+        ast_append(r, c);
+      }
+
+      search->met = met || all_met;
+      return r;
+    }
+
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
       break;
 
     default:
-      // A tuple or an arrow is from a type argument for the trait of an
-      // inherited method. A TK_DONTCARETYPE is from typeparam_subject_right.
+      // An arrow is from a type argument for the trait of an inherited method.
+      // A TK_DONTCARETYPE is from typeparam_subject_right.
       return NULL;
   }
 
@@ -5272,7 +5536,7 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
     // constraint.
     bool stays = own_cap && same && eph_map_is_identity(chain) &&
       ((caps & (CAPSET_ISO_EPH | CAPSET_TRN_EPH)) == 0) &&
-      !flatten_leads_to_itself(search->def, type);
+      !flatten_leads_to_itself(search->narrowed, type);
 
     if(stays && (before == caps))
       return ast_dup(type);
@@ -5314,7 +5578,67 @@ static ast_t* unmodified_bound(ast_t* type, eph_map_t chain,
   return with_each_cap(type, before);
 }
 
-void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
+// What a type argument for `def` has to be so that it meets `right`, from
+// typeparam_subject_right, after each `!` and `^` of the subject. NULL if that
+// can be any type. `current` is the constraint of `def` without the condition.
+// Sets `*met` to false if no type argument can meet both. The result then only
+// has capabilities from `right`. `narrowed` is `def`, or for an element of a
+// tuple (write_narrowed_elem) the type parameter that the iftype narrows. The
+// caller frees the result.
+static ast_t* bound_before_subject(ast_t* def, ast_t* narrowed, ast_t* current,
+  ast_t* right, bool* met, pass_opt_t* opt)
+{
+  // A type parameter without a declared constraint has itself as its
+  // constraint.
+  bool any = is_own_constraint(current, def);
+
+  // `allowed` has what the type argument can be without the condition.
+  // `changed` has the same, but with no constraint only the iso and the trn,
+  // because `from` has the others anyway.
+  capset_t changed = CAPSET_ISO | CAPSET_TRN;
+  capset_t allowed = (capset_t)(CAPSET_ALIAS | changed);
+
+  if(!any)
+  {
+    cap_eph_mask_t mask = cap_constraint_mask_or_unmet(current, def);
+    changed = typeparam_declared_can_be_ephemeral(def) ?
+      cap_eph_mask_to_capset(mask) : cap_eph_mask_to_plain_capset(mask);
+    allowed = changed;
+  }
+
+  unmodified_t search = {(capset_t)(CAPSET_ALIAS | changed), allowed, false,
+    eph_map_identity(), CAPSET_NONE, NULL, def, UNMODIFIED_BOUND_MAX_TYPES,
+    ast_from(right, TK_NONE), any || constraint_may_be_tuple(current),
+    narrowed, opt};
+
+  if(any)
+    search.expanded = astlist_push(NULL, typeparam_root(def));
+
+  ast_t* bound = unmodified_bound(right, eph_map_identity(), &search);
+  *met = (bound == NULL) || ((bound != search.unmet) && search.met);
+
+  if(!*met)
+  {
+    // No type argument takes the branch. Some programs with such a branch
+    // compile, so use what the right side allows instead of nothing. The
+    // constraint without the condition may still allow none of it
+    // (ponylang/ponyc#8002).
+    if(bound != search.unmet)
+      ast_free_unattached(bound);
+
+    ast_free_unattached(search.unmet);
+    search.unmet = NULL;
+    search.left = UNMODIFIED_BOUND_MAX_TYPES;
+    bound = unmodified_bound(right, eph_map_identity(), &search);
+  }
+
+  ast_free_unattached(search.unmet);
+  astlist_free(search.expanded);
+  return bound;
+}
+
+void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right,
+  pass_opt_t* opt)
 {
   pony_assert(ast_checkflag(narrowing, AST_FLAG_MODIFIED_SUBJECT));
   AST_GET_CHILDREN(narrowing, current, right);
@@ -5326,46 +5650,8 @@ void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
 
   if(use_right)
   {
-    // `allowed` has what the type argument can be without the condition.
-    // `changed` has the same, but with no constraint only the iso and the trn,
-    // because `from` has the others anyway.
-    capset_t changed = CAPSET_ISO | CAPSET_TRN;
-    capset_t allowed = (capset_t)(CAPSET_ALIAS | changed);
-
-    if(!any)
-    {
-      cap_eph_mask_t mask = cap_constraint_mask_or_unmet(current, def);
-      changed = typeparam_declared_can_be_ephemeral(def) ?
-        cap_eph_mask_to_capset(mask) : cap_eph_mask_to_plain_capset(mask);
-      allowed = changed;
-    }
-
-    unmodified_t search = {(capset_t)(CAPSET_ALIAS | changed), allowed, false,
-      eph_map_identity(), CAPSET_NONE, NULL, def, UNMODIFIED_BOUND_MAX_TYPES,
-      ast_from(right, TK_NONE), any || constraint_may_be_tuple(current)};
-
-    if(any)
-      search.expanded = astlist_push(NULL, typeparam_root(def));
-
-    bound = unmodified_bound(right, eph_map_identity(), &search);
-
-    if((bound != NULL) && ((bound == search.unmet) || !search.met))
-    {
-      // No type argument takes the branch. Some programs with such a branch
-      // compile, so use what the right side allows instead of nothing. The
-      // constraint without the condition may still allow none of it
-      // (ponylang/ponyc#8002).
-      if(bound != search.unmet)
-        ast_free_unattached(bound);
-
-      ast_free_unattached(search.unmet);
-      search.unmet = NULL;
-      search.left = UNMODIFIED_BOUND_MAX_TYPES;
-      bound = unmodified_bound(right, eph_map_identity(), &search);
-    }
-
-    ast_free_unattached(search.unmet);
-    astlist_free(search.expanded);
+    bool met;
+    bound = bound_before_subject(def, def, current, right, &met, opt);
   }
 
   if(bound == NULL)
@@ -5395,7 +5681,7 @@ void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right)
   ast_replace(&narrowing, bound);
 }
 
-void typeparam_narrow_argument(ast_t* narrowed, ast_t* arg)
+void typeparam_narrow_argument(ast_t* narrowed, ast_t* arg, pass_opt_t* opt)
 {
   bool modified = false;
   ast_t* constraint = ast_childidx(narrowed, 1);
@@ -5410,7 +5696,7 @@ void typeparam_narrow_argument(ast_t* narrowed, ast_t* arg)
   ast_t* both = typeparam_narrowed_constraint(
     ast_dup(ast_childidx(typeparam_root(narrowed), 1)), right, modified);
   ast_replace(&constraint, both);
-  typeparam_finish_narrowing(narrowed, both, true);
+  typeparam_finish_narrowing(narrowed, both, true, opt);
 }
 
 ast_t* typeparam_parent(ast_t* def)
@@ -6025,17 +6311,76 @@ static ast_t* with_fixed_cap(ast_t* type, ast_t* ref, pass_opt_t* opt)
   return convert_cap_and_ephemeral(type, cap, eph, CAPENTRY_NEED, ref);
 }
 
-// `type`, which is not a union, an intersection or a type alias, written for a
-// value of `ref`, a reference to a type parameter that an iftype narrows. A
-// type parameter is written as reification writes it for `ref`: it keeps its
-// own start capability and gets `ref`'s recorded capability changes and `!` or
-// `^`. If the result isn't a supertype of `ref` for some start capability, it
-// gets one fixed capability instead (with_fixed_cap). If ponyc can't decide
-// that, adds it to `undecided`, which can be NULL. A nominal type gets `ref`'s
-// capability, a set made concrete, and `ref`'s ephemerality.
-static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref,
-  leaving_fault_t* undecided, pass_opt_t* opt)
+// The value that leaves an iftype, and what its condition says about it.
+typedef struct leaving_t
 {
+  // A reference to the type parameter that the iftype narrows. For an element
+  // of a tuple, one to a temporary type parameter (write_narrowed_elem).
+  ast_t* ref;
+
+  // The type parameter that the iftype narrows.
+  ast_t* narrowed;
+
+  // The subject of the condition, or NULL if the condition doesn't name the
+  // type parameter.
+  ast_t* subject;
+
+  // What the `!` and `^` on the subject of the condition do.
+  eph_map_t change;
+
+  // Take each type parameter `B` in the condition as `B!`.
+  bool aliased;
+
+  // The constraint that the narrowed type parameter has outside the iftype. For
+  // an element of a tuple, what it says about the element. NULL if it says
+  // nothing.
+  ast_t* constraint;
+
+  // The right side of the condition, or for an element of a tuple that element.
+  // NULL if the condition doesn't name the type parameter.
+  ast_t* condition;
+
+  // Set to true if a value can have a type that can't be written outside. The
+  // other types that it can have aren't enough then.
+  bool* unwritable;
+
+  // Set to the reason if the type of an element is over a limit.
+  const char** elem_too_large;
+
+  // Gets what ponyc can't decide about a tuple that can't be written.
+  leaving_fault_t* elem_undecided;
+
+  // The capabilities that a value of `ref` can start from.
+  capset_t starts;
+
+  // Each one of those, and what `ref` turns it into.
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  token_id end_caps[CAP_SPLIT_MAX];
+  token_id end_ephs[CAP_SPLIT_MAX];
+  int count;
+
+  // Whether the capabilities in the condition and in the constraint say which
+  // of `starts` a value of one of the types can have. If not, each type can
+  // have all of them.
+  bool use_starts;
+
+  pass_opt_t* opt;
+} leaving_t;
+
+// `type`, which is not a union, an intersection or a type alias, written for a
+// value of `leaving->ref` (`ref` here), a reference to a type parameter that an
+// iftype narrows. A type parameter is written as reification writes it for
+// `ref`: it keeps its own start capability and gets `ref`'s recorded capability
+// changes and `!` or `^`. If the result isn't a supertype of `ref` for some
+// start capability, it gets one fixed capability instead (with_fixed_cap). If
+// ponyc can't decide that, adds it to `undecided`, which can be NULL. A nominal
+// type gets `ref`'s capability, a set made concrete, and `ref`'s ephemerality.
+static ast_t* write_narrowed_leaf(leaving_t* leaving, ast_t* type,
+  leaving_fault_t* undecided)
+{
+  ast_t* ref = leaving->ref;
+  pass_opt_t* opt = leaving->opt;
   pony_assert(ast_id(ref) == TK_TYPEPARAMREF);
 
   switch(ast_id(type))
@@ -6049,12 +6394,10 @@ static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref,
       // members of other capabilities.
       ast_t* arg = ast_dup(type);
 
-      eph_map_t change;
-      ast_t* super = narrowing_condition((ast_t*)ast_data(ref), &change);
-
       guard_rel_t fits = (!cap_series_empty(ref) &&
-        super_has_other_cap(change)) ?
-        fits_other_cap_at_end(ref, ref, super, change, opt) : GUARD_REL_YES;
+        super_has_other_cap(leaving->change)) ?
+        fits_other_cap_at_end(ref, ref, leaving->condition, leaving->change,
+          opt) : GUARD_REL_YES;
 
       if((fits == GUARD_REL_INDETERMINATE) && (undecided != NULL))
         fault_add_types(undecided, LEAVING_SUBTYPE,
@@ -6138,36 +6481,6 @@ typedef struct values_t
   // on the order of the types. A type with AST_FLAG_EACH_CAP counts once.
   size_t size;
 } values_t;
-
-// The value that leaves an iftype, and what its condition says about it.
-typedef struct leaving_t
-{
-  // A reference to the type parameter that the iftype narrows.
-  ast_t* ref;
-
-  // What the `!` and `^` on the subject of the condition do.
-  eph_map_t change;
-
-  // Take each type parameter `B` in the condition as `B!`.
-  bool aliased;
-
-  // The capabilities that a value of `ref` can start from.
-  capset_t starts;
-
-  // Each one of those, and what `ref` turns it into.
-  token_id caps[CAP_SPLIT_MAX];
-  token_id ephs[CAP_SPLIT_MAX];
-  token_id end_caps[CAP_SPLIT_MAX];
-  token_id end_ephs[CAP_SPLIT_MAX];
-  int count;
-
-  // Whether the capabilities in the condition and in the constraint say which
-  // of `starts` a value of one of the types can have. If not, each type can
-  // have all of them.
-  bool use_starts;
-
-  pass_opt_t* opt;
-} leaving_t;
 
 static void leaving_find_caps(leaving_t* leaving)
 {
@@ -6329,18 +6642,12 @@ static ast_t* values_type(value_t* first)
   return type;
 }
 
-// The value of the macro `limit` as a string literal.
-#define LIMIT_TEXT(limit) LIMIT_TEXT_OF(limit)
-#define LIMIT_TEXT_OF(value) #value
-
 // The most members that one `&` of unions can give, or that a union can have
 // once constraints have taken the place of type parameters. This doesn't limit
 // a union written in the condition, but DEPENDENT_SIZE_MAX does for a dependent
 // narrowing.
-#define VALUES_SIZE_MAX 128
-#define VALUES_TOO_LARGE \
-  "the condition and the constraints of the type parameters have more than " \
-  LIMIT_TEXT(VALUES_SIZE_MAX) " combinations of types"
+#define VALUES_SIZE_MAX CONDITION_COMBINATIONS_MAX
+#define VALUES_TOO_LARGE CONDITION_TOO_MANY
 
 // Frees `v`.
 static values_t values_too_many(values_t v)
@@ -6556,13 +6863,249 @@ static void collect_both(ast_t* super, ast_t* members, bool unfold,
   ast_append(members, ast_dup(super));
 }
 
+static ast_t* write_narrowed_value(leaving_t* leaving, ast_t* super,
+  const char** too_large, leaving_fault_t* undecided);
+
+// The element `elem` of a tuple in the condition, written for the same element
+// of a value of `leaving->ref`. Each element has its own capabilities, and a
+// `!` or `^` on the type parameter is one on each element. So this takes the
+// element as the value of a type parameter with `elem` as its condition.
+// `constraint` is what the constraint of the narrowed type parameter says about
+// the element. NULL if the element has no valid type outside. Then
+// `*leaving->unwritable` is true, unless nothing meets the constraint and the
+// condition.
+static ast_t* write_narrowed_elem(leaving_t* leaving, ast_t* elem,
+  ast_t* constraint, leaving_fault_t* undecided)
+{
+  ast_t* def = ast_from(elem, TK_TYPEPARAM);
+  ast_append(def, ast_dup(ast_child((ast_t*)ast_data(leaving->ref))));
+  ast_t* current = constraint;
+
+  if(current == NULL)
+  {
+    // Without a constraint, a type parameter has itself as its constraint.
+    current = ast_from(elem, TK_TYPEPARAMREF);
+    ast_append(current, ast_dup(ast_child(def)));
+    ast_append(current, ast_from(elem, TK_NONE));
+    ast_append(current, ast_from(elem, TK_NONE));
+    ast_setdata(current, def);
+  } else {
+    current = ast_dup(current);
+  }
+
+  ast_append(def, current);
+  ast_append(def, ast_from(elem, TK_NONE));
+  ast_t* bound = ast_dup(elem);
+  bool modified = false;
+
+  if(leaving->subject != NULL)
+  {
+    ast_t* right = typeparam_subject_right(elem, leaving->subject, &modified);
+
+    if(modified)
+    {
+      bool met;
+      ast_free_unattached(bound);
+      bound = bound_before_subject(def, leaving->narrowed, current, right, &met,
+        leaving->opt);
+
+      if(!met)
+      {
+        ast_free_unattached(right);
+        ast_free_unattached(bound);
+        ast_free(def);
+        return NULL;
+      }
+    }
+
+    ast_free_unattached(right);
+  }
+
+  if((bound != NULL) && (constraint != NULL))
+    bound = join_types(TK_ISECTTYPE, ast_dup(constraint), bound);
+
+  // If the element can be anything, it only has the constraint.
+  if(bound != NULL)
+    ast_replace(&current, bound);
+
+  leaving_t of_elem = *leaving;
+  of_elem.ref = ast_dup(leaving->ref);
+  of_elem.constraint = constraint;
+  of_elem.condition = elem;
+  ast_setdata(of_elem.ref, def);
+  typeparam_set_cap(of_elem.ref);
+  ast_t* r = NULL;
+
+  if(type_start_cap(of_elem.ref) != TK_NONE)
+  {
+    const char* too_large = NULL;
+    leaving_find_caps(&of_elem);
+    r = write_narrowed_value(&of_elem, elem, &too_large, undecided);
+
+    if(too_large != NULL)
+      *leaving->elem_too_large = too_large;
+
+    if(r == NULL)
+      *leaving->unwritable = true;
+  } else if(modified) {
+    // Something meets the condition, and this doesn't know what.
+    *leaving->unwritable = true;
+  }
+
+  ast_free_unattached(of_elem.ref);
+  ast_free(def);
+  return r;
+}
+
+// What `alts`, the types that the constraint of a type parameter allows, say
+// about element `index` of a type argument that is a tuple with `count`
+// elements. Sets `*met` to false if they don't allow such a tuple. NULL if they
+// say nothing. The caller frees the result.
+static ast_t* element_constraint(ast_t* alts, size_t index, size_t count,
+  bool* met, pass_opt_t* opt)
+{
+  ast_t* r = ast_from(alts, TK_UNIONTYPE);
+  *met = false;
+
+  for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+  {
+    if(ast_id(alt) == TK_TUPLETYPE)
+    {
+      if(ast_childcount(alt) == count)
+      {
+        ast_append(r, ast_dup(ast_childidx(alt, index)));
+        *met = true;
+      }
+
+      continue;
+    }
+
+    // A constraint such as `Any val` is about each element. A type parameter
+    // here has no constraint, so it says nothing. Nothing is both a tuple and
+    // another type.
+    bool isect = ast_id(alt) == TK_ISECTTYPE;
+    ast_t* each = ast_from(alt, TK_ISECTTYPE);
+    bool tuple = true;
+
+    for(ast_t* m = isect ? ast_child(alt) : alt; tuple && (m != NULL);
+      m = isect ? ast_sibling(m) : NULL)
+    {
+      if(ast_id(m) != TK_NOMINAL)
+        continue;
+
+      tuple = is_bare_cap_set(m) || is_top_type(m, true, opt);
+      ast_append(each, ast_dup(m));
+    }
+
+    if(!tuple)
+    {
+      ast_free_unattached(each);
+      continue;
+    }
+
+    *met = true;
+
+    if(ast_child(each) == NULL)
+    {
+      ast_free_unattached(each);
+      ast_free_unattached(r);
+      return NULL;
+    }
+
+    if(ast_childcount(each) == 1)
+    {
+      ast_append(r, ast_dup(ast_child(each)));
+      ast_free_unattached(each);
+    } else {
+      ast_append(r, each);
+    }
+  }
+
+  if(ast_childcount(r) != 1)
+    return r;
+
+  ast_t* only = ast_dup(ast_child(r));
+  ast_set_scope(only, ast_scope_parent(alts));
+  ast_free_unattached(r);
+  return only;
+}
+
+// The tuple `tuple` in the condition, written for a value of `leaving->ref`.
+// NULL if an element has no valid type outside.
+static ast_t* write_narrowed_tuple(leaving_t* leaving, ast_t* tuple,
+  leaving_fault_t* undecided)
+{
+  ast_t* constraint = leaving->constraint;
+  ast_t* alts = NULL;
+
+  // A type parameter without a declared constraint has itself as its
+  // constraint.
+  if((constraint != NULL) && (ast_id(constraint) != TK_NONE) &&
+    !is_own_constraint(constraint, (ast_t*)ast_data(leaving->ref)))
+  {
+    const char* limit = NULL;
+    alts = type_condition_alts(leaving->opt, constraint, COND_PARAMS_BOUND,
+      &limit);
+
+    if(alts == NULL)
+    {
+      *leaving->elem_too_large = limit;
+      *leaving->unwritable = true;
+      return NULL;
+    }
+  }
+
+  ast_t* written = ast_from(tuple, TK_TUPLETYPE);
+  size_t count = ast_childcount(tuple);
+
+  // An element without a type outside doesn't matter if nothing meets another
+  // one.
+  bool* unwritable = leaving->unwritable;
+  bool any_unwritable = false;
+
+  for(size_t i = 0; (written != NULL) && (i < count); i++)
+  {
+    bool elem_unwritable = false;
+    leaving->unwritable = &elem_unwritable;
+    bool met = true;
+    ast_t* part = (alts != NULL) ?
+      element_constraint(alts, i, count, &met, leaving->opt) : NULL;
+    ast_t* r = met ? write_narrowed_elem(leaving, ast_childidx(tuple, i), part,
+      undecided) : NULL;
+    ast_free_unattached(part);
+
+    if(r != NULL)
+    {
+      ast_append(written, r);
+    } else if(elem_unwritable) {
+      any_unwritable = true;
+    } else {
+      ast_free_unattached(written);
+      written = NULL;
+    }
+  }
+
+  leaving->unwritable = unwritable;
+  ast_free_unattached(alts);
+
+  if((written != NULL) && any_unwritable)
+  {
+    *unwritable = true;
+    ast_free_unattached(written);
+    return NULL;
+  }
+
+  return written;
+}
+
 // The values of `super`, with each type in it written for a value of
-// `leaving->ref` by write_narrowed_leaf. A capability set without a type gives
-// VALUES_ALL, so the caller has to apply it (limit_starts). With `unfold`, a
-// type parameter stands for its constraint. The constraint's own capabilities,
-// and a `!` or `^` on the type parameter, don't matter then: each value can
-// start from the capabilities in `starts`.
-// `unfolded` holds the type parameters that already limit the values.
+// `leaving->ref` by write_narrowed_leaf, or for a tuple by
+// write_narrowed_tuple. A capability set without a type gives VALUES_ALL, so
+// the caller has to apply it (limit_starts). With `unfold`, a type parameter
+// stands for its constraint. The constraint's own capabilities, and a `!` or
+// `^` on the type parameter, don't matter then: each value can start from the
+// capabilities in `starts`. `unfolded` holds the type parameters that already
+// limit the values.
 static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
   capset_t starts, astlist_t* unfolded)
 {
@@ -6584,6 +7127,22 @@ static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
       if(is_bare_cap_set(m))
       {
         member = (values_t){VALUES_ALL, NULL, 1};
+      } else if((ast_id(m) == TK_TUPLETYPE) && unfold) {
+        // This is from the constraint of a type parameter. Each element has its
+        // own capabilities, so `starts` doesn't say what a `!` or a `^` on that
+        // type parameter does to it.
+        *leaving->unwritable = true;
+      } else if(ast_id(m) == TK_TUPLETYPE) {
+        leaving_fault_t open = LEAVING_FAULT_NONE;
+        ast_t* tuple = write_narrowed_tuple(leaving, m, &open);
+
+        if(tuple != NULL)
+        {
+          member = values_one(tuple, starts);
+          member.first->undecided = open;
+        } else {
+          fault_add(leaving->elem_undecided, &open);
+        }
       } else {
         // This has no effect with `unfold`, which leaves no type parameter.
         ast_t* leaf = (leaving->aliased && (ast_id(m) == TK_TYPEPARAMREF)) ?
@@ -6592,7 +7151,7 @@ static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
           (capset_t)(starts & starts_for(leaving, m, leaving->change));
         leaving_fault_t open = LEAVING_FAULT_NONE;
         ast_t* narrowed = (leaf_starts != CAPSET_NONE) ?
-          write_narrowed_leaf(leaf, leaving->ref, &open, leaving->opt) : NULL;
+          write_narrowed_leaf(leaving, leaf, &open) : NULL;
 
         if(narrowed != NULL)
         {
@@ -6925,8 +7484,7 @@ static starts_alts_t starts_from(starts_search_t* search, ast_t* super)
       // Both types get the same capability, so that only the types count. A
       // struct meets a constraint like `Any`, but could_overlap says that no
       // value is both.
-      ast_t* member = write_narrowed_leaf(super, leaving->ref, NULL,
-        leaving->opt);
+      ast_t* member = write_narrowed_leaf(leaving, super, NULL);
       overlap_t overlap = ((member == NULL) ||
         is_top_type(super, true, leaving->opt) ||
         is_top_type(search->type, true, leaving->opt)) ? OVERLAP_MAYBE :
@@ -7046,9 +7604,9 @@ static void add_value_open_caps(leaving_t* leaving, value_t* value)
 
 // Takes the capabilities from each value that `super`, the condition, or
 // `constraint`, the one that the narrowed type parameter has outside the
-// iftype, rules out. If they allow more than one set of capabilities for its
-// type, there is a value for each of them after this. Frees a value that has
-// none left. Returns the first value.
+// iftype or NULL, rules out. If they allow more than one set of capabilities
+// for its type, there is a value for each of them after this. Frees a value
+// that has none left. Returns the first value.
 static value_t* limit_starts(leaving_t* leaving, value_t* first, ast_t* super,
   ast_t* constraint)
 {
@@ -7063,13 +7621,26 @@ static value_t* limit_starts(leaving_t* leaving, value_t* first, ast_t* super,
     value_t* value = first;
     first = value->next;
 
+    // Each element has its own capabilities already.
+    if(ast_id(value->type) == TK_TUPLETYPE)
+    {
+      value->next = NULL;
+      *end = value;
+      end = &value->next;
+      continue;
+    }
+
     starts_alts_t alts = alts_one(value->starts);
     starts_alts_t allowed = starts_of_type(leaving, value->type, super,
       leaving->change, true);
     alts = alts_both(&alts, &allowed);
-    allowed = starts_of_type(leaving, value->type, constraint,
-      eph_map_identity(), false);
-    alts = alts_both(&alts, &allowed);
+
+    if(constraint != NULL)
+    {
+      allowed = starts_of_type(leaving, value->type, constraint,
+        eph_map_identity(), false);
+      alts = alts_both(&alts, &allowed);
+    }
 
     for(unsigned set = 1; set <= UINT8_MAX; set++)
     {
@@ -7166,16 +7737,16 @@ static void add_undecided_members(ast_t* type, leaving_fault_t* undecided,
 // combine constraints that no intersection type can, so it is applied to each
 // member of a union in it, a union member that no value can have is left out,
 // and a type parameter is replaced by its constraint where it can't be a
-// member. `constraint` is the one that the narrowed type parameter has outside
-// the iftype. NULL if no value can have the type, if the condition doesn't
+// member. NULL if no value can have the type, if the condition doesn't
 // limit the values, if the result isn't a valid type, or if there are more than
 // VALUES_SIZE_MAX combinations. Sets `*too_large` in the last case. Adds to
 // `undecided` what ponyc can't decide about the result. That can also be why it
 // is NULL.
 static ast_t* write_narrowed_value(leaving_t* leaving, ast_t* super,
-  ast_t* constraint, const char** too_large, leaving_fault_t* undecided)
+  const char** too_large, leaving_fault_t* undecided)
 {
   pass_opt_t* opt = leaving->opt;
+  ast_t* constraint = leaving->constraint;
   values_t written = values_of(leaving, super, false, leaving->starts,
     NULL);
 
@@ -7729,8 +8300,9 @@ static bool is_refused_union(ast_t* type, pass_opt_t* opt)
 // that the condition gives it (dependent_super for a dependent narrowing), with
 // the iftype's own narrowings replaced by their parents, written by
 // write_narrowed_value. `in_val_view` is as for super_is_aliased_for. NULL if:
-// - the type is over a limit (VALUES_SIZE_MAX, or for a dependent narrowing
-//   DEPENDENT_WORK_MAX and DEPENDENT_SIZE_MAX). Adds that to `faults`;
+// - the type is over a limit (VALUES_SIZE_MAX, with tuples CONDITION_WORK_MAX,
+//   or for a dependent narrowing DEPENDENT_WORK_MAX and DEPENDENT_SIZE_MAX).
+//   Adds that to `faults`;
 // - the condition gives no supertype;
 // - the supertype breaks a constraint once the narrowings are replaced;
 // - the supertype has no valid type to write;
@@ -7743,13 +8315,20 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
 {
   ast_t* def = (ast_t*)ast_data(ref);
   bool dependent = typeparam_is_dependent_narrowing(def);
-  ast_t* constraint = ast_childidx(typeparam_parent(def), 1);
   leaving_t leaving;
   memset(&leaving, 0, sizeof(leaving_t));
+  leaving.constraint = ast_childidx(typeparam_parent(def), 1);
   leaving.ref = ref;
+  leaving.narrowed = def;
   leaving.change = eph_map_identity();
   leaving.use_starts = true;
   leaving.opt = opt;
+  bool unwritable = false;
+  const char* elem_too_large = NULL;
+  leaving.unwritable = &unwritable;
+  leaving.elem_too_large = &elem_too_large;
+  leaving_fault_t elem_undecided = LEAVING_FAULT_NONE;
+  leaving.elem_undecided = &elem_undecided;
   dependent_ctx_t ctx = {owner, NULL, DEPENDENT_WORK_MAX, false, opt};
   ast_t* super;
 
@@ -7769,11 +8348,29 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
     ast_t* t = condition_super_for(owner, ast_name(ast_child(def)), &subject);
     pony_assert(t != NULL);
     super = ast_dup(t);
+    leaving.condition = t;
+    leaving.subject = subject;
     leaving.change = eph_map_from_series(subject);
     leaving.aliased = super_is_aliased_for(subject, ref, in_val_view);
   }
 
   narrowings_to_parents(&super, owner);
+  const char* not_combined;
+  ast_t* combined = combine_tuples(def, super, COND_PARAMS_DROP, &not_combined,
+    opt);
+
+  if(not_combined != NULL)
+  {
+    faults_add_limit(faults, not_combined);
+    ast_free_unattached(super);
+    return NULL;
+  }
+
+  if(combined != NULL)
+  {
+    ast_free_unattached(super);
+    super = combined;
+  }
 
   const char* too_large = NULL;
   leaving_fault_t of_super = LEAVING_FAULT_NONE;
@@ -7804,23 +8401,34 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   leaving_find_caps(&leaving);
   leaving_fault_t of_type = LEAVING_FAULT_NONE;
   bool no_value = unsat == GUARD_REL_YES;
-  ast_t* typed = write_narrowed_value(&leaving, super, constraint, &too_large,
+  ast_t* typed = write_narrowed_value(&leaving, super, &too_large,
     &of_type);
 
   // The value needs a type even if no type argument meets the condition. So try
   // again without the limits on capabilities.
-  if((typed == NULL) && (too_large == NULL) &&
+  if((typed == NULL) && (too_large == NULL) && !unwritable &&
     ((of_type.reason == LEAVING_NONE) || no_value))
   {
     leaving.use_starts = false;
-    typed = write_narrowed_value(&leaving, super, constraint, &too_large,
+    typed = write_narrowed_value(&leaving, super, &too_large,
       &of_type);
   }
 
   ast_free_unattached(super);
 
+  if(too_large == NULL)
+    too_large = elem_too_large;
+
   if(too_large != NULL)
     faults_add_limit(faults, too_large);
+
+  // `typed` leaves out a type that the value can have.
+  if(unwritable)
+  {
+    fault_add(&of_type, &elem_undecided);
+    ast_free_unattached(typed);
+    typed = NULL;
+  }
 
   // Without a type, only what ponyc can't decide about the type itself can be
   // the reason.
@@ -9433,7 +10041,7 @@ static capset_t permitted_capset_walk(ast_t* type,
       return acc;
     }
 
-    // A type argument can put a tuple in a constraint. As in
+    // A condition or a type argument can put a tuple in a constraint. As in
     // cap_constraint_mask_walk, it has every capability that an element has.
     case TK_TUPLETYPE:
     {

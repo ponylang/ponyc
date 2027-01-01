@@ -1201,10 +1201,812 @@ ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a, ast_t* b)
   return joined;
 }
 
+// What a type argument is if it meets both `a` and `b`, parts of a condition or
+// a constraint that are neither unions, intersections, tuples nor aliases, or
+// `a` from an earlier call. NULL if nothing meets both. If the two can't be
+// combined into one type, this is the one that says more, so the result can
+// allow more than both do, and never less. The caller frees it.
+static ast_t* meet_two(pass_opt_t* opt, ast_t* a, ast_t* b)
+{
+  if(is_subtype_constraint(a, b, NULL, opt))
+    return ast_dup(a);
+
+  if(is_subtype_constraint(b, a, NULL, opt))
+    return ast_dup(b);
+
+  // Nothing is of two classes.
+  if((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
+    !is_bare_cap_set(a) && !is_bare_cap_set(b) &&
+    (ast_data(a) != ast_data(b)) && is_concrete(a) && is_concrete(b))
+    return NULL;
+
+  ast_t* both = ast_from(a, TK_ISECTTYPE);
+  ast_append(both, ast_dup(a));
+  ast_append(both, ast_dup(b));
+  ast_t* limited = NULL;
+
+  switch(typeparam_combine_constraint_caps(both, &limited))
+  {
+    case COMBINE_CAPS_IMPOSSIBLE:
+      ast_free_unattached(both);
+      return NULL;
+
+    case COMBINE_CAPS_CHANGED:
+      ast_free_unattached(both);
+      both = limited;
+      break;
+
+    case COMBINE_CAPS_SAME:
+    case COMBINE_CAPS_TOO_LARGE:
+      break;
+  }
+
+  // With the capabilities that both allow, one can say all that the other does.
+  // In `(C #read & Any val)`, that's the `C val`.
+  ast_t* met = NULL;
+
+  if((ast_id(both) == TK_ISECTTYPE) && (ast_childcount(both) == 2))
+  {
+    AST_GET_CHILDREN(both, x, y);
+
+    if(is_bare_cap_set(y) || is_subtype_constraint(x, y, NULL, opt))
+      met = ast_dup(x);
+    else if(is_bare_cap_set(x) || is_subtype_constraint(y, x, NULL, opt))
+      met = ast_dup(y);
+    else
+      met = type_isect(opt, x, y);
+
+    if(met == NULL)
+      met = ast_dup(is_top_type(x, true, opt) ? y : x);
+    else if(ast_parent(met) != NULL)
+      met = ast_dup(met);
+  } else {
+    met = ast_dup(both);
+  }
+
+  ast_free_unattached(both);
+  return met;
+}
+
+// Limits the work of type_condition_alts.
+typedef struct combine_t
+{
+  pass_opt_t* opt;
+
+  // The combinations so far, with those of elements of tuples.
+  size_t work;
+
+  // Set to the reason if something is over a limit.
+  const char* limit;
+} combine_t;
+
+static ast_t* condition_alts(combine_t* combine, ast_t* type,
+  cond_params_t params);
+
+// Appends to `all` the combinations of parts that meet `type`, a condition or a
+// constraint: each one is a TK_ISECTTYPE with parts that are neither unions,
+// intersections nor aliases. With COND_PARAMS_BOUND, a type parameter and a
+// viewpoint stand for their upper bounds. Returns false if there are more than
+// CONDITION_COMBINATIONS_MAX. This counts the combinations that nothing meets
+// too, so the limit doesn't depend on the order of the parts.
+static bool add_combinations(pass_opt_t* opt, ast_t* type, cond_params_t params,
+  ast_t* all)
+{
+  ast_t* unfolded = NULL;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(!add_combinations(opt, m, params, all))
+          return false;
+      }
+
+      return true;
+
+    case TK_ISECTTYPE:
+    {
+      ast_t* found = ast_from(type, TK_UNIONTYPE);
+      ast_append(found, ast_from(type, TK_ISECTTYPE));
+      bool ok = true;
+
+      for(ast_t* m = ast_child(type); ok && (m != NULL); m = ast_sibling(m))
+      {
+        ast_t* part = ast_from(type, TK_UNIONTYPE);
+        ast_t* next = ast_from(type, TK_UNIONTYPE);
+        ok = add_combinations(opt, m, params, part) &&
+          ((ast_childcount(found) * ast_childcount(part)) <=
+            CONDITION_COMBINATIONS_MAX);
+
+        for(ast_t* x = ast_child(found); ok && (x != NULL); x = ast_sibling(x))
+        {
+          for(ast_t* y = ast_child(part); y != NULL; y = ast_sibling(y))
+          {
+            ast_t* both = ast_dup(x);
+
+            for(ast_t* c = ast_child(y); c != NULL; c = ast_sibling(c))
+              ast_append(both, ast_dup(c));
+
+            ast_append(next, both);
+          }
+        }
+
+        ast_free_unattached(part);
+        ast_free_unattached(found);
+        found = next;
+      }
+
+      for(ast_t* x = ast_child(found); ok && (x != NULL); x = ast_sibling(x))
+        ast_append(all, ast_dup(x));
+
+      ast_free_unattached(found);
+      return ok && (ast_childcount(all) <= CONDITION_COMBINATIONS_MAX);
+    }
+
+    case TK_TYPEALIASREF:
+      unfolded = typealias_unfold(type);
+      break;
+
+    case TK_TYPEPARAMREF:
+      unfolded = (params == COND_PARAMS_BOUND) ?
+        typeparam_upper(type, opt) : NULL;
+      break;
+
+    case TK_ARROW:
+      unfolded = (params == COND_PARAMS_BOUND) ?
+        viewpoint_full_upper(type, opt) : NULL;
+      break;
+
+    default:
+      break;
+  }
+
+  if(unfolded == NULL)
+  {
+    ast_t* one = ast_from(type, TK_ISECTTYPE);
+    ast_append(one, ast_dup(type));
+    ast_append(all, one);
+    return ast_childcount(all) <= CONDITION_COMBINATIONS_MAX;
+  }
+
+  bool ok = add_combinations(opt, unfolded, params, all);
+  ast_free_unattached(unfolded);
+  return ok;
+}
+
+// As condition_alts, and gives one type, or NULL if nothing meets `type`. If
+// something is over a limit, this returns a copy of `type`.
+static ast_t* combine_condition(combine_t* combine, ast_t* type,
+  cond_params_t params)
+{
+  ast_t* alts = condition_alts(combine, type, params);
+
+  if(alts == NULL)
+    return ast_dup(type);
+
+  if(ast_childcount(alts) > 1)
+    return alts;
+
+  ast_t* only = (ast_child(alts) != NULL) ? ast_dup(ast_child(alts)) : NULL;
+  ast_free_unattached(alts);
+  return only;
+}
+
+// An `&` of the types in `each` and element `index` of each tuple in `parts`.
+static ast_t* elements_at(ast_t* parts, ast_t* each, size_t index)
+{
+  ast_t* elem = ast_dup(each);
+
+  for(ast_t* p = ast_child(parts); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) == TK_TUPLETYPE)
+      ast_append(elem, ast_dup(ast_childidx(p, index)));
+  }
+
+  return elem;
+}
+
+// Whether element `index` of each tuple in `parts` could have a tuple in it.
+static bool elements_may_have_tuple(ast_t* parts, size_t index)
+{
+  for(ast_t* p = ast_child(parts); p != NULL; p = ast_sibling(p))
+  {
+    if((ast_id(p) == TK_TUPLETYPE) &&
+      !type_may_have_tuple(ast_childidx(p, index)))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether `type` is an `&`, or has one as a member of a union or as an element
+// of a tuple.
+static bool needs_combining(ast_t* type)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+    return true;
+
+  if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_TUPLETYPE))
+    return false;
+
+  for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+  {
+    if(needs_combining(m))
+      return true;
+  }
+
+  return false;
+}
+
+// What a type argument is if it meets each part in `parts`, which is from
+// add_combinations. NULL if nothing does.
+static ast_t* meet_all(combine_t* combine, ast_t* parts, cond_params_t params)
+{
+  pass_opt_t* opt = combine->opt;
+  ast_t* tuple = NULL;
+  size_t tuples = 0;
+
+  for(ast_t* p = ast_child(parts); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) != TK_TUPLETYPE)
+      continue;
+
+    if(tuple == NULL)
+      tuple = p;
+    else if(ast_childcount(p) != ast_childcount(tuple))
+      return NULL;
+
+    tuples++;
+  }
+
+  if(tuple == NULL)
+  {
+    ast_t* met = ast_dup(ast_child(parts));
+
+    for(ast_t* p = ast_childidx(parts, 1); (met != NULL) && (p != NULL);
+      p = ast_sibling(p))
+    {
+      ast_t* next = meet_two(opt, met, p);
+      ast_free_unattached(met);
+      met = next;
+    }
+
+    return met;
+  }
+
+  // A tuple meets an empty interface, such as `Any val`, or a capability set if
+  // each element does. It never meets another type that isn't a tuple.
+  ast_t* each = ast_from(parts, TK_ISECTTYPE);
+  ast_t* kept = ast_from(parts, TK_ISECTTYPE);
+
+  for(ast_t* p = ast_child(parts); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) == TK_TUPLETYPE)
+      continue;
+
+    if((ast_id(p) == TK_TYPEPARAMREF) || (ast_id(p) == TK_ARROW))
+    {
+      if(params == COND_PARAMS_KEEP)
+        ast_append(kept, ast_dup(p));
+
+      continue;
+    }
+
+    if(!is_bare_cap_set(p) && !is_top_type(p, true, opt))
+    {
+      ast_free_unattached(each);
+      ast_free_unattached(kept);
+      return NULL;
+    }
+
+    bool implied = false;
+
+    for(ast_t* t = tuple; !implied && (t != NULL); t = ast_sibling(t))
+      implied = (ast_id(t) == TK_TUPLETYPE) &&
+        is_subtype_constraint(t, p, NULL, opt);
+
+    if(!implied)
+      ast_append(each, ast_dup(p));
+  }
+
+  ast_t* met;
+
+  // An element that is in no `&` stays as written.
+  bool alone = (tuples == 1) && (ast_child(each) == NULL);
+
+  if(alone && !needs_combining(tuple))
+  {
+    met = ast_dup(tuple);
+  } else {
+    // A value of an element has the type parameter as its type, and not the
+    // bound of that.
+    cond_params_t in_elem = (params == COND_PARAMS_KEEP) ?
+      COND_PARAMS_KEEP : COND_PARAMS_DROP;
+    size_t count = ast_childcount(tuple);
+    met = ast_dup(tuple);
+
+    // Combining tuples inside an element can take much more work than the other
+    // elements. It's not necessary if nothing meets one of those.
+    for(int with_tuple = 0; (met != NULL) && (with_tuple < 2); with_tuple++)
+    {
+      for(size_t i = 0; (met != NULL) && (i < count); i++)
+      {
+        if((elements_may_have_tuple(parts, i) != (with_tuple == 1)) ||
+          (alone && !needs_combining(ast_childidx(tuple, i))))
+          continue;
+
+        ast_t* both = elements_at(parts, each, i);
+        ast_t* m = combine_condition(combine, both, in_elem);
+        ast_free_unattached(both);
+
+        if(m != NULL)
+        {
+          ast_t* elem = ast_childidx(met, i);
+          ast_replace(&elem, m);
+        } else {
+          ast_free_unattached(met);
+          met = NULL;
+        }
+      }
+    }
+  }
+
+  if((met != NULL) && (ast_child(kept) != NULL))
+  {
+    ast_add(kept, met);
+    met = kept;
+  } else {
+    ast_free_unattached(kept);
+  }
+
+  ast_free_unattached(each);
+  return met;
+}
+
+// As type_condition_alts.
+static ast_t* condition_alts(combine_t* combine, ast_t* type,
+  cond_params_t params)
+{
+  if(combine->limit != NULL)
+    return NULL;
+
+  ast_t* all = ast_from(type, TK_UNIONTYPE);
+
+  if(!add_combinations(combine->opt, type, params, all))
+    combine->limit = CONDITION_TOO_MANY;
+
+  combine->work += ast_childcount(all);
+
+  if((combine->limit == NULL) && (combine->work > CONDITION_WORK_MAX))
+    combine->limit = CONDITION_TOO_MUCH_WORK;
+
+  ast_t* alts = ast_from(type, TK_UNIONTYPE);
+
+  for(ast_t* parts = ast_child(all);
+    (combine->limit == NULL) && (parts != NULL); parts = ast_sibling(parts))
+  {
+    ast_t* met = meet_all(combine, parts, params);
+
+    if(met != NULL)
+      ast_append(alts, met);
+  }
+
+  ast_free_unattached(all);
+
+  if(combine->limit == NULL)
+    return alts;
+
+  ast_free_unattached(alts);
+  return NULL;
+}
+
+static bool has_cap(combine_t* combine, ast_t* type);
+
+// Whether something can have a capability that each part in `parts`, which is
+// from add_combinations, allows.
+static bool parts_have_cap(combine_t* combine, ast_t* parts)
+{
+  ast_t* tuple = NULL;
+  ast_t* each = ast_from(parts, TK_ISECTTYPE);
+  bool same_count = true;
+
+  for(ast_t* p = ast_child(parts); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) == TK_TUPLETYPE)
+    {
+      if(tuple == NULL)
+        tuple = p;
+
+      same_count = same_count && (ast_childcount(p) == ast_childcount(tuple));
+    } else if(ast_id(p) == TK_NOMINAL) {
+      ast_append(each, ast_dup(p));
+    }
+  }
+
+  bool ok = true;
+
+  if(tuple == NULL)
+  {
+    ok = typeparam_constraint_has_cap(
+      (ast_childcount(parts) == 1) ? ast_child(parts) : parts);
+  } else if(same_count) {
+    size_t count = ast_childcount(tuple);
+
+    for(size_t i = 0; ok && (i < count); i++)
+    {
+      ast_t* elem = elements_at(parts, each, i);
+      ok = has_cap(combine, elem);
+      ast_free_unattached(elem);
+    }
+  }
+
+  ast_free_unattached(each);
+  return ok;
+}
+
+static bool has_cap(combine_t* combine, ast_t* type)
+{
+  ast_t* all = ast_from(type, TK_UNIONTYPE);
+  bool ok = !add_combinations(combine->opt, type, COND_PARAMS_KEEP, all);
+  combine->work += ast_childcount(all);
+  ok = ok || (combine->work > CONDITION_WORK_MAX);
+
+  for(ast_t* parts = ast_child(all); !ok && (parts != NULL);
+    parts = ast_sibling(parts))
+    ok = parts_have_cap(combine, parts);
+
+  ast_free_unattached(all);
+  return ok;
+}
+
+bool type_condition_has_cap(pass_opt_t* opt, ast_t* type)
+{
+  if(!type_may_have_tuple(type))
+    return typeparam_constraint_has_cap(type);
+
+  combine_t combine = {opt, 0, NULL};
+  return has_cap(&combine, type);
+}
+
+ast_t* type_condition_alts(pass_opt_t* opt, ast_t* type, cond_params_t params,
+  const char** limit)
+{
+  combine_t combine = {opt, 0, NULL};
+  ast_t* alts = condition_alts(&combine, type, params);
+
+  if((alts == NULL) && (limit != NULL))
+    *limit = combine.limit;
+
+  return alts;
+}
+
+// Gives each type in `*typep`, an element of a tuple from a condition, one
+// capability in place of a set: the least one that covers the set. A value
+// can't have a type with a set. A type parameter keeps its own.
+static void cover_capsets(pass_opt_t* opt, ast_t** typep)
+{
+  ast_t* type = *typep;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        cover_capsets(opt, &child);
+      return;
+
+    case TK_ARROW:
+    {
+      // A viewpoint stays, unless its right side has a set.
+      ast_t* right = viewpoint_right_end(type);
+
+      if((ast_id(right) != TK_NOMINAL) || is_bare_cap_set(right) ||
+        !is_cap_set(type_cap(right)))
+        return;
+
+      ast_t* upper = viewpoint_full_upper(type, opt);
+
+      if(upper == NULL)
+        return;
+
+      ast_replace(typep, upper);
+      cover_capsets(opt, typep);
+      return;
+    }
+
+    case TK_NOMINAL:
+    {
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+      token_id cap;
+      token_id eph;
+
+      // has_element_type reports an element without a type.
+      if(is_bare_cap_set(type) ||
+        !viewpoint_written_caps(type, caps, ephs, &count, opt) ||
+        (count < 2) ||
+        !viewpoint_join_caps(caps, ephs, count, true, NULL, &cap, &eph, NULL))
+        return;
+
+      ast_t* covered = ast_dup(type);
+      type_clear_changes(covered);
+      type_set_eph(covered, TK_NONE);
+      ast_replace(typep, set_start_cap_and_ephemeral(covered, cap, eph));
+      ast_free_unattached(covered);
+      return;
+    }
+
+    default: {}
+  }
+}
+
+// Whether `type` has a capability set without a type in it, outside of type
+// arguments.
+static bool has_bare_cap_set(ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+    type = viewpoint_right_end(type);
+
+  if(is_bare_cap_set(type))
+    return true;
+
+  if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE) &&
+    (ast_id(type) != TK_TUPLETYPE))
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(has_bare_cap_set(child))
+      return true;
+  }
+
+  return false;
+}
+
+bool has_element_type(pass_opt_t* opt, ast_t* pos, ast_t* elem)
+{
+  if(!has_bare_cap_set(elem))
+    return true;
+
+  ast_error(opt->check.errors, pos,
+    "this element has no type, because the condition has only a capability for "
+    "it, or for a part of it");
+  return false;
+}
+
+// False if `type` certainly can be something other than a tuple, going by its
+// aliases and the constraints of its type parameters. Otherwise, its
+// alternatives say what it is (type_condition_alts). This doesn't write out the
+// bound of a type parameter, which can be exponentially larger than its
+// constraint, and finds that out first for the many types without tuples.
+// `seen` has the type parameters for which this is false, and the ones whose
+// constraint is being checked. `tuples` has the ones that always are.
+static bool can_be_only_tuples(ast_t* type, astlist_t** seen,
+  astlist_t** tuples, alias_memo_t* memo)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(!can_be_only_tuples(m, seen, tuples, memo))
+          return false;
+      }
+
+      return true;
+
+    case TK_ISECTTYPE:
+    {
+      // Only a tuple is both a `((C, D) | None)` and a `((C, D) | E)`.
+      size_t with_tuple = 0;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(can_be_only_tuples(m, seen, tuples, memo))
+          return true;
+
+        if(type_may_have_tuple(m))
+          with_tuple++;
+      }
+
+      return with_tuple > 1;
+    }
+
+    case TK_ARROW:
+      return can_be_only_tuples(ast_childidx(type, 1), seen, tuples, memo);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(astlist_find(*tuples, def) != NULL)
+        return true;
+
+      if(astlist_find(*seen, def) != NULL)
+        return false;
+
+      *seen = astlist_push(*seen, def);
+
+      if(!can_be_only_tuples(ast_childidx(def, 1), seen, tuples, memo))
+        return false;
+
+      *tuples = astlist_push(*tuples, def);
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* known;
+
+      if(alias_memo_get(memo, type, &known))
+        return known != NULL;
+
+      // An alias that leads back to itself doesn't add anything.
+      alias_memo_put(memo, type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+      bool r = (unfolded != NULL) &&
+        can_be_only_tuples(unfolded, seen, tuples, memo);
+      ast_free_unattached(unfolded);
+
+      if(r)
+        alias_memo_put(memo, type, (const void*)type);
+
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// The tuples that `type` stands for, as a union, or NULL if it can be something
+// else. In a viewpoint `T->A`, each element keeps the `T->`, unless that can't
+// go to the elements. Then they are from the upper bound of the viewpoint.
+static ast_t* tuple_alts(pass_opt_t* opt, ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+  {
+    AST_GET_CHILDREN(type, left, right);
+    ast_t* alts = tuple_alts(opt, right);
+
+    if(alts == NULL)
+      return NULL;
+
+    ast_t* viewed = ast_from(type, TK_UNIONTYPE);
+    bool ok = true;
+
+    for(ast_t* alt = ast_child(alts); ok && (alt != NULL);
+      alt = ast_sibling(alt))
+    {
+      ast_t* v = viewpoint_type(left, alt, opt);
+      ok = (v != NULL) && (ast_id(v) == TK_TUPLETYPE);
+
+      if(ok)
+        ast_append(viewed, v);
+      else if(v != alt)
+        ast_free_unattached(v);
+    }
+
+    ast_free_unattached(alts);
+
+    if(ok)
+      return viewed;
+
+    ast_free_unattached(viewed);
+  }
+
+  ast_t* alts = type_condition_alts(opt, type, COND_PARAMS_BOUND, NULL);
+
+  if(alts == NULL)
+    return NULL;
+
+  for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+  {
+    if(ast_id(alt) != TK_TUPLETYPE)
+    {
+      ast_free_unattached(alts);
+      return NULL;
+    }
+
+  }
+
+  return alts;
+}
+
+static bool maybe_only_tuples(ast_t* type)
+{
+  if(!type_may_have_tuple(type))
+    return false;
+
+  alias_memo_t* memo = alias_memo_create();
+  astlist_t* seen = NULL;
+  astlist_t* tuples = NULL;
+  bool maybe = can_be_only_tuples(type, &seen, &tuples, memo);
+  astlist_free(seen);
+  astlist_free(tuples);
+  alias_memo_free(memo);
+  return maybe;
+}
+
+ast_t* type_tuple_bound(pass_opt_t* opt, ast_t* type)
+{
+  if(!maybe_only_tuples(type))
+    return NULL;
+
+  ast_t* alts = tuple_alts(opt, type);
+
+  if(alts == NULL)
+    return NULL;
+
+  ast_t* result = NULL;
+
+  for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+  {
+    ast_t* prev = result;
+    result = type_union(opt, prev, alt);
+
+    if(result != prev)
+      ast_free_unattached(prev);
+  }
+
+  if((result != NULL) && (ast_parent(result) != NULL))
+  {
+    result = ast_dup(result);
+    ast_set_scope(result, ast_scope_parent(type));
+  }
+
+  ast_free_unattached(alts);
+
+  if(result != NULL)
+    cover_capsets(opt, &result);
+
+  return result;
+}
+
+void explain_no_tuple(pass_opt_t* opt, ast_t* pos, ast_t* type)
+{
+  if(((ast_id(type) != TK_TYPEPARAMREF) && (ast_id(type) != TK_ARROW)) ||
+    !type_may_have_tuple(type))
+    return;
+
+  const char* limit = NULL;
+  ast_t* alts = type_condition_alts(opt, type, COND_PARAMS_BOUND, &limit);
+
+  if(alts == NULL)
+  {
+    ast_error_continue(opt->check.errors, pos, "%s", limit);
+  } else if(ast_child(alts) == NULL) {
+    ast_error_continue(opt->check.errors, pos,
+      "no type argument meets both the condition and the constraint of %s",
+      ast_print_type(type, opt->strtab));
+  } else if(ast_childcount(alts) > 1) {
+    bool has_tuple = false;
+
+    for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+      has_tuple = has_tuple || (ast_id(alt) == TK_TUPLETYPE);
+
+    if(has_tuple)
+      ast_error_continue(opt->check.errors, pos,
+        "%s can be any type in %s, so use a match to find out which one it is",
+        ast_print_type(type, opt->strtab), ast_print_type(alts, opt->strtab));
+  }
+
+  ast_free_unattached(alts);
+}
+
 // Append the members of `type` to `members`, as a destructuring assignment
-// sees them: type aliases expanded and nested unions flattened. `seen` has the
+// sees them: type aliases expanded, nested unions flattened, and a type
+// parameter or a viewpoint as its tuples (type_tuple_bound). `seen` has the
 // aliases already expanded, which add nothing when they repeat.
-static void destructure_members(ast_t* type, ast_t* members,
+static void destructure_members(pass_opt_t* opt, ast_t* type, ast_t* members,
   alias_memo_t* seen)
 {
   switch(ast_id(type))
@@ -1221,7 +2023,7 @@ static void destructure_members(ast_t* type, ast_t* members,
 
       if(unfolded != NULL)
       {
-        destructure_members(unfolded, members, seen);
+        destructure_members(opt, unfolded, members, seen);
         ast_free_unattached(unfolded);
       } else {
         ast_append(members, ast_dup(type));
@@ -1232,8 +2034,23 @@ static void destructure_members(ast_t* type, ast_t* members,
     case TK_UNIONTYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        destructure_members(child, members, seen);
+        destructure_members(opt, child, members, seen);
       return;
+
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      ast_t* bound = type_tuple_bound(opt, type);
+
+      if(bound != NULL)
+      {
+        destructure_members(opt, bound, members, seen);
+        ast_free_unattached(bound);
+      } else {
+        ast_append(members, ast_dup(type));
+      }
+      return;
+    }
 
     default:
       // A copy: `type` can be a type with no parent, such as an expression's
@@ -1243,18 +2060,18 @@ static void destructure_members(ast_t* type, ast_t* members,
   }
 }
 
-static ast_t* destructure_member_list(ast_t* type)
+static ast_t* destructure_member_list(pass_opt_t* opt, ast_t* type)
 {
   ast_t* members = ast_blank(TK_NONE);
   alias_memo_t* seen = alias_memo_create();
-  destructure_members(type, members, seen);
+  destructure_members(opt, type, members, seen);
   alias_memo_free(seen);
   return members;
 }
 
-token_id type_destructure_check(ast_t* type, size_t arity)
+token_id type_destructure_check(pass_opt_t* opt, ast_t* type, size_t arity)
 {
-  ast_t* members = destructure_member_list(type);
+  ast_t* members = destructure_member_list(opt, type);
   token_id result = TK_TUPLETYPE;
 
   if(ast_childcount(members) == 1)
@@ -1287,7 +2104,7 @@ token_id type_destructure_check(ast_t* type, size_t arity)
 
 ast_t* type_destructure_elem(pass_opt_t* opt, ast_t* type, size_t index)
 {
-  ast_t* members = destructure_member_list(type);
+  ast_t* members = destructure_member_list(opt, type);
   ast_t* elem_type = NULL;
 
   for(ast_t* member = ast_child(members); member != NULL;

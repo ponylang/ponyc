@@ -14886,7 +14886,7 @@ primitive P
 
 This program compiles now.
 
-The same crash happened with `iftype T <: (U8, U8)`, and when the constraint was a type alias for a tuple or for a viewpoint, as in `[T: Pair]` with `type Pair is (U8, U8)`. You now get an error that says what the constraint contains.
+The same crash happened with `iftype T <: (U8, U8)` in this program, and that compiles now too. If the constraint of `T` allows a tuple, as in `[T]`, you get an error, because `T` can't be a viewpoint then. The crash also happened when the constraint was a type alias for a tuple or for a viewpoint, as in `[T: Pair]` with `type Pair is (U8, U8)`. For such a constraint, you now get an error that says what it contains.
 
 ## Reject two packages with the same C names
 

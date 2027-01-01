@@ -4335,9 +4335,9 @@ static ast_t* dispatch_view_left(ast_t* l_type, ast_t* r_type,
       break;
     }
 
-    // Nothing can be read through a tuple. A type argument can put one here
-    // before the flatten pass has checked it, so leave the arrow for that
-    // check.
+    // Nothing can be read through a tuple. A condition or a type argument can
+    // put one here before the flatten pass has checked it, so leave the arrow
+    // for that check.
     case TK_TUPLETYPE:
     {
       BUILD(arrow, l_type,

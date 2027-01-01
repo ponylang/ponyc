@@ -251,14 +251,103 @@ void report_undecided_union(pass_opt_t* opt, ast_t* pos, const char* what,
 ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 
 /**
+ * The tuple that each value of `type` is, if `type` is a tuple, or a type
+ * parameter, an alias or a viewpoint that can only stand for a tuple. In the
+ * then branch of an `iftype A <: (U8, U8)`, that's `(U8, U8)` for an A. It's a
+ * union if it can be one of several tuples. An element with a capability set
+ * gets the least capability that covers the set: a `C #read` is a `C box`.
+ *
+ * NULL if a value of `type` can be something else, or if the condition has too
+ * many combinations of types. The caller frees it with ast_free_unattached.
+ */
+ast_t* type_tuple_bound(pass_opt_t* opt, ast_t* type);
+
+/**
+ * The most combinations of types that one condition can have, together with the
+ * constraint. An `&` of two unions has one for each pair of members.
+ */
+#define CONDITION_COMBINATIONS_MAX 128
+#define CONDITION_TOO_MANY \
+  "the condition and the constraints of the type parameters have more than " \
+  LIMIT_TEXT(CONDITION_COMBINATIONS_MAX) " combinations of types"
+
+/**
+ * The most combinations that a condition and the elements of the tuples in it
+ * can have all together. Each level of tuples in tuples can multiply them.
+ */
+#define CONDITION_WORK_MAX 4096
+#define CONDITION_TOO_MUCH_WORK \
+  "the condition and the constraints of the type parameters have more than " \
+  LIMIT_TEXT(CONDITION_WORK_MAX) " combinations of types, with those of the " \
+  "elements of tuples"
+
+// The value of the macro `limit` as a string literal.
+#define LIMIT_TEXT(limit) LIMIT_TEXT_OF(limit)
+#define LIMIT_TEXT_OF(value) #value
+
+/**
+ * What type_condition_alts does with a type parameter or a viewpoint.
+ */
+typedef enum
+{
+  // It stands for its upper bound.
+  COND_PARAMS_BOUND,
+
+  // It stays as it is, also in an `&` with a tuple: `B & (U8, U8)`.
+  COND_PARAMS_KEEP,
+
+  // It stays as it is, but not in an `&` with a tuple. That is only the tuple.
+  COND_PARAMS_DROP
+} cond_params_t;
+
+/**
+ * What a type argument that meets `type`, a condition or a constraint, can be:
+ * a union of types that are neither unions nor aliases, in which each `&` is
+ * combined. For `((C ref, U8) | None) & (Any #any, Any val)`, that's only the
+ * tuple `(C ref, U8)`. If two parts can't be combined into one type, it has the
+ * one that says more, so it can allow more than `type`, and never less. The
+ * union has no members if nothing meets `type`. The caller frees it with
+ * ast_free_unattached.
+ *
+ * NULL if `type` is over CONDITION_COMBINATIONS_MAX, also in an element of a
+ * tuple, or over CONDITION_WORK_MAX. Then `*limit` (if `limit` isn't NULL) is
+ * the text for an error message. This doesn't depend on the order of the types
+ * in an `&` or a union. It can depend on the order of the elements of a tuple.
+ */
+ast_t* type_condition_alts(pass_opt_t* opt, ast_t* type, cond_params_t params,
+  const char** limit);
+
+/**
+ * As typeparam_constraint_has_cap, for a condition that can have tuples in it:
+ * each element of a tuple has to allow a capability. The first element of
+ * `(C ref, U8) & (C val, U8)` doesn't. Also true if `type` is over a limit.
+ * The flatten pass can use this, because it doesn't compare types.
+ */
+bool type_condition_has_cap(pass_opt_t* opt, ast_t* type);
+
+/**
+ * Adds to the error that was reported last why type_tuple_bound gives no single
+ * tuple for `type`, if a condition or a constraint with a tuple is the reason.
+ */
+void explain_no_tuple(pass_opt_t* opt, ast_t* pos, ast_t* type);
+
+/**
+ * Whether `elem`, an element from type_tuple_bound, is a type that a value can
+ * have. With a condition like `A <: (#read, U8)`, the first element isn't.
+ * Reports an error at `pos` if it returns false.
+ */
+bool has_element_type(pass_opt_t* opt, ast_t* pos, ast_t* elem);
+
+/**
  * Whether a tuple pattern with `arity` elements can destructure `type` in an
  * assignment: once type aliases are expanded and nested unions flattened,
- * `type` is a tuple with that many elements, or a union of such tuples.
+ * `type` is a tuple with that many elements, or a union of such tuples. A type
+ * parameter or a viewpoint counts as the tuples from type_tuple_bound.
  * Returns TK_TUPLETYPE if it can. Otherwise returns the kind of type that
  * can't be destructured, such as TK_UNIONTYPE or TK_ISECTTYPE, or TK_NONE for
  * a tuple with another number of elements.
  */
-token_id type_destructure_check(ast_t* type, size_t arity);
+token_id type_destructure_check(pass_opt_t* opt, ast_t* type, size_t arity);
 
 /**
  * The type of element `index` of a type that type_destructure_check accepts:

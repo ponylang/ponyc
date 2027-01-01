@@ -5301,7 +5301,8 @@ static fits_t choice_fits(ast_t* isect, fits_walk_t* walk, pass_opt_t* opt)
 {
   bool has_skipped_member = false;
 
-  // A type argument for a type parameter can put a tuple in its constraint.
+  // A condition, or a type argument, can put a tuple in the constraint of a
+  // type parameter.
   for(ast_t* m = ast_child(isect); m != NULL; m = ast_sibling(m))
   {
     ast_t* bound = (ast_id(m) == TK_TYPEPARAMREF) ?
@@ -11668,9 +11669,9 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
 
     case TK_TUPLETYPE:
     {
-      // A type argument can give a type parameter a tuple as its bound. A
-      // viewpoint changes only capabilities, and nothing at all for a type
-      // parameter that is always val or tag.
+      // A type argument or a condition can give a type parameter a tuple as
+      // its bound. A viewpoint changes only capabilities, and nothing at all
+      // for a type parameter that is always val or tag.
       ast_t* right = ast_childidx(sub, 1);
 
       if((check_cap == CHECK_CAP_IGNORE) ||

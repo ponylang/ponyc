@@ -3138,7 +3138,8 @@ ast_t* find_illegal_alias_in_constraints(ast_t* type, pass_opt_t* opt)
 
 // Finish the constraints of `defs`, in order, until restore_narrowings puts the
 // unfinished ones back. The flatten pass checks the conditions on those.
-static finished_narrowing_t* finish_narrowings_for_now(astlist_t* defs)
+static finished_narrowing_t* finish_narrowings_for_now(astlist_t* defs,
+  pass_opt_t* opt)
 {
   finished_narrowing_t* finished = NULL;
 
@@ -3155,7 +3156,7 @@ static finished_narrowing_t* finish_narrowings_for_now(astlist_t* defs)
 
     while(narrowing != NULL)
     {
-      typeparam_finish_narrowing(f->def, narrowing, true);
+      typeparam_finish_narrowing(f->def, narrowing, true, opt);
       narrowing = typeparam_modified_narrowing(f->def);
     }
   }
@@ -3307,7 +3308,7 @@ static reify_default_status_t reify_default_with_temps(ast_t* typeparam,
     }
 
     if(can_finish)
-      finished = finish_narrowings_for_now(defs);
+      finished = finish_narrowings_for_now(defs, opt);
     else
       ready = CONSTRAINT_WAITING;
 

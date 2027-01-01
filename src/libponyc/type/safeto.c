@@ -159,7 +159,7 @@ bool safe_to_move(ast_t* ast, ast_t* declared, ast_t* type,
       ast_t* child_declared = ast_child(declared);
       // An intersection of tuples has an error already and doesn't destructure.
       bool destructures = (type != NULL) &&
-        (type_destructure_check(type, arity) == TK_TUPLETYPE);
+        (type_destructure_check(opt, type, arity) == TK_TUPLETYPE);
       size_t i = 0;
 
       for(ast_t* child = ast_child(ast); child != NULL;

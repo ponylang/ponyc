@@ -118,66 +118,45 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
-// What a condition, or a constraint that the compiler built, can't hold after
-// its type aliases are expanded. For a constraint that the program wrote,
-// check_constraint in written_type.c has these rules, and report_written_error
-// reports the error.
-typedef enum
-{
-  FORBIDDEN_NONE,
-  FORBIDDEN_TUPLE,
-  FORBIDDEN_ARROW
-} forbidden_t;
-
-// The memo stores a pointer, so each recorded kind points into this table.
-static const forbidden_t forbidden_kinds[] =
-{
-  FORBIDDEN_NONE,
-  FORBIDDEN_TUPLE,
-  FORBIDDEN_ARROW
-};
-
-// The kind of the first forbidden type in `type`: the type itself, a union or
-// intersection member, or a type behind an alias reference or with recorded
-// steps. Type arguments, lambda type signatures and tuple elements are not part
-// of the constraint, so the walk doesn't enter them.
-static forbidden_t forbidden_walk(ast_t* type, alias_memo_t* memo,
-  pass_opt_t* opt)
+// Whether `type`, a condition or a constraint that the compiler built, has a
+// viewpoint in it after its type aliases are expanded: the type itself, a union
+// or intersection member, a tuple element, or a type behind an alias reference
+// or with recorded steps. Type arguments and lambda type signatures are not
+// part of the constraint, so the walk doesn't enter them. For a constraint that
+// the program wrote, check_constraint in written_type.c has this rule, and
+// report_written_error reports the error.
+static bool arrow_walk(ast_t* type, alias_memo_t* memo, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
-    case TK_TUPLETYPE:
-      return FORBIDDEN_TUPLE;
-
     case TK_ARROW:
     {
       if(viewpoint_recorded_type(type) == NULL)
-        return FORBIDDEN_ARROW;
+        return true;
 
       ast_t* recorded = viewpoint_only_steps(type, opt);
 
       if(recorded == NULL)
-        return FORBIDDEN_NONE;
+        return false;
 
-      forbidden_t found = forbidden_walk(recorded, memo, opt);
+      bool found = arrow_walk(recorded, memo, opt);
       ast_free_unattached(recorded);
       return found;
     }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
       // A constraint may not be flattened yet, so a member can be a union or
       // an intersection.
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        forbidden_t found = forbidden_walk(child, memo, opt);
-
-        if(found != FORBIDDEN_NONE)
-          return found;
+        if(arrow_walk(child, memo, opt))
+          return true;
       }
 
-      return FORBIDDEN_NONE;
+      return false;
 
     case TK_TYPEALIASREF:
     {
@@ -185,23 +164,24 @@ static forbidden_t forbidden_walk(ast_t* type, alias_memo_t* memo,
       const void* known;
 
       if(alias_memo_get(memo, type, &known))
-        return *(const forbidden_t*)known;
+        return known != NULL;
 
       ast_t* unfolded = typealias_unfold_nested(type);
-      forbidden_t found = FORBIDDEN_NONE;
+      bool found = false;
 
       if(unfolded != NULL)
       {
-        found = forbidden_walk(unfolded, memo, opt);
+        found = arrow_walk(unfolded, memo, opt);
         ast_free_unattached(unfolded);
       }
 
-      alias_memo_put(memo, type, &forbidden_kinds[found]);
+      // Only whether it's NULL matters.
+      alias_memo_put(memo, type, found ? (const void*)type : NULL);
       return found;
     }
 
     default:
-      return FORBIDDEN_NONE;
+      return false;
   }
 }
 
@@ -311,41 +291,24 @@ static void viewpoint_error(pass_opt_t* opt, ast_t* constraint)
     "arrow types can't be used as type constraints");
 }
 
-// The kind of a forbidden type in `type`. A viewpoint that unfolding an alias
-// reduces counts only if there is no other forbidden type.
-static forbidden_t forbidden_kind(ast_t* type, alias_memo_t* memo,
-  pass_opt_t* opt)
+// As arrow_walk, and also true for a viewpoint that unfolding an alias reduces.
+static bool has_arrow(ast_t* type, alias_memo_t* memo, pass_opt_t* opt)
 {
-  forbidden_t found = forbidden_walk(type, memo, opt);
-
-  if(found != FORBIDDEN_NONE)
-    return found;
-
-  return written_type_has_arrow(type) ? FORBIDDEN_ARROW : FORBIDDEN_NONE;
+  return arrow_walk(type, memo, opt) || written_type_has_arrow(type);
 }
 
-// Report a tuple or an arrow in `constraint`.
-static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint)
+// Report a viewpoint in `constraint`, a condition or a constraint that the
+// compiler built. Returns false if there is one.
+static bool check_no_arrow(pass_opt_t* opt, ast_t* constraint)
 {
   alias_memo_t* memo = alias_memo_create();
-  forbidden_t kind = forbidden_kind(constraint, memo, opt);
+  bool found = has_arrow(constraint, memo, opt);
   alias_memo_free(memo);
 
-  switch(kind)
-  {
-    case FORBIDDEN_NONE:
-      return true;
+  if(found)
+    viewpoint_error(opt, constraint);
 
-    case FORBIDDEN_TUPLE:
-      tuple_error(opt, constraint);
-      return false;
-
-    case FORBIDDEN_ARROW:
-      viewpoint_error(opt, constraint);
-      return false;
-  }
-
-  return true;
+  return !found;
 }
 
 // Whether the viewpoint origin `type` is always one concrete type, or only
@@ -1264,9 +1227,9 @@ static ast_result_t check_typealiasref(pass_opt_t* opt, ast_t* ast,
 // Report a viewpoint in the written right side of `clause`, an iftype or a
 // clause of a guard, if the names pass replaced that side by a tuple. Unfolding
 // the alias can reduce the viewpoint, so the tuple might not have it. If the
-// tuple has a type that a constraint can't have, this reports nothing, because
-// the checks of the narrowings report that type. Call this before the walk
-// reduces the viewpoints that are left in the tuple.
+// tuple has a viewpoint, this reports nothing, because the checks of the
+// narrowings report that. Call this before the walk reduces the viewpoints that
+// are left in the tuple.
 static bool check_written_viewpoints(pass_opt_t* opt, ast_t* clause)
 {
   ast_t* written = iftype_written_right(clause);
@@ -1279,7 +1242,7 @@ static bool check_written_viewpoints(pass_opt_t* opt, ast_t* clause)
 
   for(ast_t* p = ast_child(ast_childidx(clause, 1));
     (p != NULL) && !tuple_has_error; p = ast_sibling(p))
-    tuple_has_error = forbidden_kind(p, memo, opt) != FORBIDDEN_NONE;
+    tuple_has_error = has_arrow(p, memo, opt);
 
   alias_memo_free(memo);
 
@@ -1639,8 +1602,8 @@ static bool finish_narrowing(pass_opt_t* opt, ast_t* def, bool use_right)
     // Leave out a right side that has an error, so no later check reports the
     // error again.
     ast_t* right = ast_childidx(narrowing, 1);
-    bool right_ok = use_right && check_forbidden_constraint(opt, right);
-    typeparam_finish_narrowing(def, narrowing, right_ok);
+    bool right_ok = use_right && check_no_arrow(opt, right);
+    typeparam_finish_narrowing(def, narrowing, right_ok, opt);
     // The new constraint can have a copy of what an alias stands for. That copy
     // can be marked as finished for this pass when the type arguments in it
     // aren't.
@@ -1929,8 +1892,7 @@ static void keep_outer_dependents(ast_t* owner)
 }
 
 // Report each type in `right`, the right side for `subject` in an iftype
-// condition, that allows no capability. A tuple or a viewpoint in it has
-// another error.
+// condition, that allows no capability. A viewpoint in it has another error.
 static bool check_written_caps(pass_opt_t* opt, ast_t* subject, ast_t* right)
 {
   if(ast_id(subject) == TK_TUPLETYPE)
@@ -1948,10 +1910,10 @@ static bool check_written_caps(pass_opt_t* opt, ast_t* subject, ast_t* right)
   }
 
   alias_memo_t* memo = alias_memo_create();
-  forbidden_t kind = forbidden_kind(right, memo, opt);
+  bool arrow = has_arrow(right, memo, opt);
   alias_memo_free(memo);
 
-  if((kind != FORBIDDEN_NONE) || typeparam_constraint_has_cap(right))
+  if(arrow || type_condition_has_cap(opt, right))
     return true;
 
   ast_error(opt->check.errors, right,
@@ -2488,7 +2450,7 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
     {
       if(!written_type_can_be_constraint(constraint))
         return AST_ERROR;
-    } else if(!check_forbidden_constraint(opt, constraint)) {
+    } else if(!check_no_arrow(opt, constraint)) {
       return AST_ERROR;
     }
   }

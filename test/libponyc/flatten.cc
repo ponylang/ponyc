@@ -668,8 +668,6 @@ TEST_F(FlattenTest, ConstraintNeedsItsOwnCapabilityToUnfold)
 {
   // The `!` of Al goes on a viewpoint with a type parameter on the left. That
   // needs the capability of the type parameter, whose constraint is this alias.
-  static const char* const tuple = "constraint contains a tuple; tuple types "
-    "can't be used as type constraints";
   static const char* const own = "type parameter 'A' can't appear directly in "
     "its own constraint";
 
@@ -686,7 +684,8 @@ TEST_F(FlattenTest, ConstraintNeedsItsOwnCapabilityToUnfold)
     {"Al[Z->T]", {arrow_error, NULL}},
     {"OrNone[A->T]", {arrow_error, NULL}},
     {"Eph[A->T]", {arrow_error, NULL}},
-    {"((U8, T) | Al[A->T])", {tuple, NULL}}
+    {"((U8, T) | Al[A->T])", {arrow_error, NULL}},
+    {"(U8, Al[A->T])", {arrow_error, NULL}}
   };
 
   const char* decls = "type Al[X] is X!\n"
@@ -960,9 +959,7 @@ TEST_F(FlattenTest, TupleInAliasInIftypeOnAliasedSubject)
     "  fun f[A: Any #any*](a: A): Bool =>\n"
     "    iftype A! <: T then true else false end";
 
-  DO(expect_errors_at(src,
-    "constraint contains a tuple; tuple types can't be used as type "
-    "constraints", 1, 4, 18));
+  DO(test_compile(src, "flatten"));
 }
 
 TEST_F(FlattenTest, ArrowInNominalTypeArgThroughAliasInIftypeOnAliasedSubjectAllowed)
@@ -3933,14 +3930,28 @@ TEST_F(FlattenTest, ViewpointThroughTypeParamNarrowedToTuple)
     "trait T1\n"
     "class C is T1\n"
     "class X\n"
-    "  fun f[T: Con #any](x: T) =>\n"
+    "  fun f[T: Any #any](x: T) =>\n"
     "    iftype T <: (U8, U8) then\n"
     "      let g: T->T1 ref = C\n"
     "    end";
 
   TEST_ERRORS_1(src,
-    "constraint contains a tuple; tuple types can't be used as type "
-    "constraints");
+    "type parameter 'T' can't be a viewpoint, because it isn't always one "
+    "concrete type");
+}
+
+TEST_F(FlattenTest, ViewpointThroughTypeParamThatCannotBeTheTuple)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: String val](x: T) =>\n"
+    "    iftype T <: (U8, U8) then\n"
+    "      let g: T->T1 ref = C\n"
+    "    end";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(FlattenTest, ViewpointThroughLaterTypeParamWithTupleAliasConstraint)

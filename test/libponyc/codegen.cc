@@ -1206,6 +1206,43 @@ namespace
   }
 }
 
+TEST_F(CodegenTest, ElementOfATupleConditionDoesNotBoxTheOthers)
+{
+  // The first element is an Any val in the condition, and a U64 in the value.
+  const char* src =
+    "primitive P\n"
+    "  fun second[A: Any val](a: A): U64 =>\n"
+    "    iftype A <: (Any val, U64) then a._2 else 0 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.second[(U64, U64)]((1, 2))";
+
+  TEST_COMPILE(src);
+  auto module = llvm::unwrap(compile->module);
+  bool found = false;
+
+  for(auto& function : *module)
+  {
+    if(function.isDeclaration() || !function.getName().contains("_second_"))
+      continue;
+
+    found = true;
+
+    for(auto& block : function)
+    {
+      for(auto& inst : block)
+      {
+        auto call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+        if((call != nullptr) && (call->getCalledFunction() != nullptr))
+          EXPECT_FALSE(call->getCalledFunction()->getName().starts_with(
+            "pony_alloc"));
+      }
+    }
+  }
+
+  ASSERT_TRUE(found);
+}
+
 TEST_F(CodegenTest, SubExpressionLocalStorageLastsUntilTheCall)
 {
   // The argument declares `e` and passes its address. The argument's scope

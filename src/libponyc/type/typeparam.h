@@ -134,7 +134,7 @@ ast_t* typeparam_written_right(ast_t* right);
 // constraint from what `arg` has to meet to what that type parameter has to
 // meet. They differ if `arg` has a `!` or a `^`. If `A!` has to be a C tag, A
 // can be a C iso. `narrowed` has to be in the store of a condition or a clause.
-void typeparam_narrow_argument(ast_t* narrowed, ast_t* arg);
+void typeparam_narrow_argument(ast_t* narrowed, ast_t* arg, pass_opt_t* opt);
 
 // The innermost TK_ISECTTYPE in the constraint of `def`, a type parameter, that
 // typeparam_finish_narrowing has to change, or NULL. In `iftype A! <: R`, R
@@ -149,12 +149,13 @@ ast_t* typeparam_modified_narrowing(ast_t* def);
 // `A! <: C box`, a C box or a C trn. For `A! <: C iso`, T can only be a C iso^.
 // This adds such a capability only if the constraint without the condition
 // allows it. The result can allow more than such a T, and never less: it leaves
-// out tuples, arrows and parts of a very large R. If no T meets R, the result
-// only has capabilities from R, and the constraint without the condition may
-// allow none of them (ponylang/ponyc#8002). If
-// `use_right` is false, it also leaves out R. Call this only when every name
-// that the constraint of `def` leads to is resolved.
-void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right);
+// out arrows and parts of a very large R. If no T meets R, the result only has
+// capabilities from R, and the constraint without the condition may allow none
+// of them (ponylang/ponyc#8002). If `use_right` is false, it also leaves out R.
+// Call this only when every name that the constraint of `def` leads to is
+// resolved.
+void typeparam_finish_narrowing(ast_t* def, ast_t* narrowing, bool use_right,
+  pass_opt_t* opt);
 
 // The iftype or guard clause whose store holds `def`, or NULL if `def` is not
 // a narrowing. An `or` guard keeps its one narrowing on its first clause.
@@ -287,36 +288,36 @@ void leaving_error_undecided(pass_opt_t* opt, errorframe_t* frame, ast_t* pos,
 // type in the supertype gets the least capability that covers each one that a
 // value of that type can have in the branch, going by the condition and the
 // constraints. If no type argument meets the condition, it gets the one that
-// covers all of `A`. A type parameter in it keeps its own start capability and
-// gets the narrowing's recorded capability changes and `!` or `^`, as
-// reification writes it. An iftype on `A^ <: B` limits an `A` that isn't
-// consumed only to a `B!`, so `B` gets a `!` before those changes, except where
-// a `val` views it. A type alias in that supertype is written as what it stands
-// for. If that supertype breaks a constraint, can't have the capability that it
-// needs, or doesn't limit the values, as in an iftype on `A <: #share`, the
-// narrowing becomes typeparam_parent of it.
-// So does each narrowing in a union that would get a struct or a bare type in
-// it. Inside a type argument, a narrowing becomes typeparam_parent of it,
-// because the type argument is part of the runtime type. On the left of an
-// arrow it does too, unless nothing can be read through that type outside the
-// branch. Then an `Any` with the capability that the narrowing has in the
-// branch takes its place. When the right side of an arrow becomes a union or an
-// intersection, the arrow's viewpoint applies to each member. A type alias at
-// the top level is written as what it stands for. A nominal type whose
-// rewritten type arguments break its definition's constraints becomes what its
-// class provides. For example, with `class Inc[X: (U8 | None)] is Show`, an
-// `Inc[A]` becomes `Show`. An arrow that names one of the narrowings gets the
-// ephemeral downgrade that holds in the branch (viewpoint_settle). It can still
-// vary if its right end is a type parameter that isn't written as a supertype.
-// If the result doesn't cover every value of the arrow, the arrow becomes
-// `box->T` for the type T at its right end, or else its upper bound in the
-// branch. If that isn't valid, or if there is no value because nothing meets
-// the constraints, each narrowing in the arrow becomes typeparam_parent of it.
-// NULL if that leaves nothing valid, or if a type inside a type
-// argument breaks its constraint, because then no type outside the branch
-// describes the value. NULL also if the type is over a limit, or if it depends
-// on something that ponyc can't decide. If the result is NULL, `*fault` says
-// why. `fault` can be NULL.
+// covers all of `A`. In a tuple, each element gets its own capability. A type
+// parameter in it keeps its own start capability and gets the narrowing's
+// recorded capability changes and `!` or `^`, as reification writes it. An
+// iftype on `A^ <: B` limits an `A` that isn't consumed only to a `B!`, so `B`
+// gets a `!` before those changes, except where a `val` views it. A type alias
+// in that supertype is written as what it stands for. If that supertype breaks
+// a constraint, can't have the capability that it needs, or doesn't limit the
+// values, as in an iftype on `A <: #share` or `A <: (#share, U8)`, the
+// narrowing becomes typeparam_parent of it. So does each narrowing in a union
+// that would get a struct or a bare type in it. Inside a type argument, a
+// narrowing becomes typeparam_parent of it, because the type argument is part
+// of the runtime type. On the left of an arrow it does too, unless nothing can
+// be read through that type outside the branch. Then an `Any` with the
+// capability that the narrowing has in the branch takes its place. When the
+// right side of an arrow becomes a union or an intersection, the arrow's
+// viewpoint applies to each member. A type alias at the top level is written as
+// what it stands for. A nominal type whose rewritten type arguments break its
+// definition's constraints becomes what its class provides. For example, with
+// `class Inc[X: (U8 | None)] is Show`, an `Inc[A]` becomes `Show`. An arrow
+// that names one of the narrowings gets the ephemeral downgrade that holds in
+// the branch (viewpoint_settle). It can still vary if its right end is a type
+// parameter that isn't written as a supertype. If the result doesn't cover
+// every value of the arrow, the arrow becomes `box->T` for the type T at its
+// right end, or else its upper bound in the branch. If that isn't valid, or if
+// there is no value because nothing meets the constraints, each narrowing in
+// the arrow becomes typeparam_parent of it. NULL if that leaves nothing valid,
+// or if a type inside a type argument breaks its constraint, because then no
+// type outside the branch describes the value. NULL also if the type is over a
+// limit, or if it depends on something that ponyc can't decide. If the result
+// is NULL, `*fault` says why. `fault` can be NULL.
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner,
   leaving_fault_t* fault, pass_opt_t* opt);
 
@@ -418,6 +419,20 @@ ast_t* typeparam_resolve(ast_t* ref, ast_t* scope, strtable_t* strtab);
  * Whether `type` refers to a type parameter anywhere in it.
  */
 bool type_has_typeparamref(ast_t* type);
+
+/**
+ * Whether `type` could have a tuple in it, outside of the type arguments of
+ * classes, also through aliases and the constraints of type parameters. This
+ * looks at each definition only once, whatever the type arguments are. So it
+ * takes little time for aliases whose type arguments grow.
+ */
+bool type_may_have_tuple(ast_t* type);
+
+/**
+ * Whether the constraint of `typeparamref` has a tuple in it, outside of type
+ * arguments, from a condition or a type argument.
+ */
+bool typeparam_names_tuple(ast_t* typeparamref);
 
 /**
  * If the upper bounds of a typeparamref is a subtype of a type T, then every

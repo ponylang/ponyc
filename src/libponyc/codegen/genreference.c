@@ -140,37 +140,55 @@ LLVMValueRef gen_fieldembed(compile_t* c, ast_t* ast)
   return gen_fieldptr(c, ast, NULL);
 }
 
-static LLVMValueRef make_tupleelemptr(compile_t* c, LLVMValueRef l_value,
-  ast_t* l_type, ast_t* right)
-{
-  (void)l_type;
-  pony_assert(ast_id(l_type) == TK_TUPLETYPE);
-  int index = (int)ast_int(right)->low;
-
-  return LLVMBuildExtractValue(c->builder, l_value, index, "");
-}
-
 LLVMValueRef gen_tupleelemptr(compile_t* c, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, left, right);
 
-  LLVMValueRef l_value = gen_expr(c, left);
+  LLVMValueRef value = gen_expr(c, left);
 
-  if((l_value == NULL) || (l_value == GEN_NOVALUE))
-    return l_value;
+  if((value == NULL) || (value == GEN_NOVALUE))
+    return value;
 
   deferred_reification_t* reify = c->frame->reify;
+  ast_t* tuple = deferred_reify(reify, ast_type(left), c->opt);
+
+  if(ast_id(tuple) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(tuple);
+    pony_assert(unfolded != NULL);
+    ast_free_unattached(tuple);
+    tuple = unfolded;
+  }
+
+  // The value can be boxed (see make_tuple_access). A tuple that isn't can have
+  // other types of elements than the one that the expression was checked with.
+  // Then only the element is converted, because converting the others can
+  // allocate memory.
+  if(ast_id(tuple) != TK_TUPLETYPE)
+  {
+    pony_assert(ast_type(right) != NULL);
+    ast_t* from = tuple;
+    tuple = deferred_reify(reify, ast_type(right), c->opt);
+    reach_type_t* t = reach_type(c->reach, tuple, c->opt);
+    pony_assert(t != NULL);
+    value = gen_assign_cast(c, ((compile_type_t*)t->c_type)->use_type, value,
+      from);
+    ast_free_unattached(from);
+  }
+
+  pony_assert(ast_id(tuple) == TK_TUPLETYPE);
+  unsigned index = (unsigned)ast_int(right)->low;
+  value = LLVMBuildExtractValue(c->builder, value, index, "");
 
   ast_t* type = deferred_reify(reify, ast_type(ast), c->opt);
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   pony_assert(t != NULL);
   ast_free_unattached(type);
-  compile_type_t* c_t = (compile_type_t*)t->c_type;
 
-  ast_t* l_type = deferred_reify(reify, ast_type(left), c->opt);
-  LLVMValueRef value = make_tupleelemptr(c, l_value, l_type, right);
-  ast_free_unattached(l_type);
-  return gen_assign_cast(c, c_t->use_type, value, t->ast_cap);
+  value = gen_assign_cast(c, ((compile_type_t*)t->c_type)->use_type, value,
+    ast_childidx(tuple, index));
+  ast_free_unattached(tuple);
+  return value;
 }
 
 // Generates the elements of a tuple into `values`. Returns false if one of them

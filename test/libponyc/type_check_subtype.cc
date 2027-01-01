@@ -11635,10 +11635,12 @@ TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
 
   check("us_s", "us_i", true);
   check("uc_s", "uc_i", true);
-  check("ut_s", "ut_i", true);
+  // No tuple is a C, so that part of the constraint doesn't count.
+  check_true("ut_s", "ut_i");
   check("up_s", "up_i", true);
   check("pc_s", "pc_i", true);
-  check("pt_s", "pt_i", true);
+  // A (U8, U8) is neither a T2 nor a (U8, U8, U8).
+  check_true("pt_s", "pt_i");
   check("pi_s", "pi_i", false);
   check("av_s", "av_i", true);
   check("ab_s", "ab_i", true);
@@ -11675,7 +11677,8 @@ TEST_F(SubTypeTest, ClosedSoundRefutationEdgeCases)
   check_true("ad_s", "ad_i");
   check("am_s", "am_i", true);
   check_true("at_s", "at_i");
-  check("tn_s", "tn_i", true);
+  // With `& Any val`, each element of the tuple is a val.
+  check_true("tn_s", "tn_i");
   check("an_s", "an_i", true);
   // Direct check that typeparam_upper_nested_ex flags TK_ARROW narrowing loss
   // independent of choice_fits.

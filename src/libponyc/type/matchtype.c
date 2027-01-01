@@ -5379,9 +5379,10 @@ static matchtype_t arrow_null_bound_result(ast_t* operand, ast_t* pattern,
 //
 // The split takes both types as the same whole type argument. In a tuple, a
 // type parameter is only a part of it, and the parts of one type argument can
-// have different capabilities. With A: #share, box->A can be a (C val, C tag).
-// If A is ((C val, C tag) | C val), a pattern (_, A) would take the C tag as an
-// A, and an A can be a C val.
+// have different capabilities. The same goes for a type parameter that a
+// condition or a type argument makes a tuple. With A: #share, box->A can be a
+// (C val, C tag). If A is ((C val, C tag) | C val), a pattern (_, A) would take
+// the C tag as an A, and an A can be a C val.
 static bool accepts_each_instance(ast_t* operand, ast_t* pattern,
   bool arrow_is_operand, pass_opt_t* opt)
 {
@@ -5389,6 +5390,11 @@ static bool accepts_each_instance(ast_t* operand, ast_t* pattern,
     return true;
 
   if(has_typeparam_part(arrow_is_operand ? pattern : operand, true))
+    return false;
+
+  ast_t* end = viewpoint_right_end(arrow_is_operand ? operand : pattern);
+
+  if((ast_id(end) == TK_TYPEPARAMREF) && typeparam_names_tuple(end))
     return false;
 
   ast_t* r_operand = NULL;
