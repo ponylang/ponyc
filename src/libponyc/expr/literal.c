@@ -2263,9 +2263,9 @@ static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
   }
 }
 
-static bool literal_fits_type_impl(ast_t* literal_expr, ast_t* target_type,
-  pass_opt_t* opt, bool narrow_iftype, ast_t* outer_target, ast_t* outer_stop,
-  const lit_siblings_t* siblings)
+static guard_rel_t literal_fits_type_impl(ast_t* literal_expr,
+  ast_t* target_type, pass_opt_t* opt, bool narrow_iftype, ast_t* outer_target,
+  ast_t* outer_stop, const lit_siblings_t* siblings)
 {
   lit_chain_t chain;
   chain_init_head(&chain);
@@ -2283,10 +2283,8 @@ static bool literal_fits_type_impl(ast_t* literal_expr, ast_t* target_type,
     narrow_iftype, false, outer_stop, siblings,
     needs_outside ? &outside : NULL);
 
-  // If ponyc can't decide on a literal or on the type of the expression, that
-  // doesn't mean that it doesn't fit. The coercion, or the subtype check after
-  // it, reports the error. If another literal doesn't fit, the expression
-  // doesn't either.
+  // If ponyc can't tell whether one literal fits, another one can still be
+  // known not to. Then the expression doesn't fit.
   bool undecided = chain.undecided;
 
   if(undecided)
@@ -2304,22 +2302,27 @@ static bool literal_fits_type_impl(ast_t* literal_expr, ast_t* target_type,
     ast_free_unattached(outside);
   }
 
-  r = r || undecided;
   errors_free(opt->check.errors);
   opt->check.errors = errors;
-  return r;
+  return r ? GUARD_REL_YES :
+    (undecided ? GUARD_REL_INDETERMINATE : GUARD_REL_NO);
 }
 
-bool literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
+guard_rel_t literal_fits_type_leaving(ast_t* literal_expr, ast_t* target_type,
   ast_t* outer_stop, const lit_siblings_t* siblings, pass_opt_t* opt)
 {
   ast_t* narrowed = (outer_stop != NULL) ?
     narrow_branch_target(target_type, literal_expr, outer_stop, true) :
     target_type;
   bool whole = (siblings != NULL) && siblings->whole;
-  bool r = (!whole && literal_fits_type_impl(literal_expr, narrowed, opt, true,
-      target_type, outer_stop, NULL)) ||
-    ((siblings != NULL) && literal_fits_type_impl(literal_expr, narrowed, opt,
+  guard_rel_t r = GUARD_REL_NO;
+
+  if(!whole)
+    r = literal_fits_type_impl(literal_expr, narrowed, opt, true, target_type,
+      outer_stop, NULL);
+
+  if((r != GUARD_REL_YES) && (siblings != NULL))
+    r = guard_rel_or(r, literal_fits_type_impl(literal_expr, narrowed, opt,
       true, target_type, outer_stop, siblings));
 
   if(narrowed != target_type)
@@ -2453,10 +2456,10 @@ bool coerce_literals_no_target(ast_t** astp, pass_opt_t* opt)
   // A control expression in a branch adds the types of its own other branches.
   // The coercion comes next and reports the errors.
   lit_siblings_t no_others = {NULL, NULL, false, true};
-  bool fits = literal_fits_type_impl(*astp, siblings, opt, false, NULL, NULL,
-    &no_others);
+  guard_rel_t fits = literal_fits_type_impl(*astp, siblings, opt, false, NULL,
+    NULL, &no_others);
   ast_free_unattached(siblings);
-  return !fits || coerce_literals(astp, NULL, opt);
+  return (fits == GUARD_REL_NO) || coerce_literals(astp, NULL, opt);
 }
 
 

@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../pass/pass.h"
 #include "../type/reify.h"
+#include "../type/guard.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -32,6 +33,17 @@ size_t written_typeargs(ast_t* typeargs);
 bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
   ast_t* written, ast_t* positional, const infer_names_t* names,
   bool visit_args, ast_t** typeargs);
+
+// Whether the receiver of `call` can still make the call if its method gets
+// `typeargs`. They can give the method a result that an iso or trn receiver, or
+// one from outside the enclosing recover expression, can't return.
+// GUARD_REL_INDETERMINATE if ponyc can't tell whether it can return that.
+// `out_result` and `must_be_sendable` can be NULL. `*out_result` is that
+// result, or NULL. The caller frees it. If ponyc can't tell,
+// `*must_be_sendable` is whether the reason is that the receiver isn't sendable
+// and is from outside the enclosing recover expression.
+guard_rel_t receiver_allows_typeargs(pass_opt_t* opt, ast_t* call,
+  ast_t* typeargs, ast_t** out_result, bool* must_be_sendable);
 
 // Whether `typeargs` can be the type arguments of `method`, a reference to a
 // method without type arguments. Reports an error if they can't.
@@ -174,7 +186,13 @@ void newref_target_cache_free(newref_target_cache_t* cache);
  * NULL if `value` isn't such a call or can't be recovered. If checking a
  * TK_TYPEPARAMREF target for a single concrete capability is indeterminate,
  * returns NULL, and when `report_indet` is true also reports a compile error
- * and sets `*had_error` (when non-NULL) to true. When `cache` is non-NULL,
+ * and sets `*had_error` (when non-NULL) to true. When `undecided` is non-NULL,
+ * sets it to whether ponyc can't tell if the call can be recovered. If the
+ * capability of the target is indeterminate, the result is NULL, even if the
+ * arguments rule out every capability. If ponyc can't tell whether an argument
+ * can be written into the recovered object, the result is the type that the
+ * call has if every such argument can. When `undecided` is NULL, an argument
+ * like that counts as one that can't be written. When `cache` is non-NULL,
  * caches the normalized target and indeterminacy outcome across calls sharing
  * `(dest_type, target_pos)`. When `out_resolved` is non-NULL, initializes
  * `*out_resolved` to NULL and, when returning non-NULL for a resolved
@@ -183,7 +201,7 @@ void newref_target_cache_free(newref_target_cache_t* cache);
  * with ast_free_unattached.
  */
 ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
-  ast_t* value, bool report_indet, bool* had_error,
+  ast_t* value, bool report_indet, bool* had_error, bool* undecided,
   newref_target_cache_t* cache, ast_t** out_resolved, pass_opt_t* opt);
 
 /**
@@ -213,6 +231,17 @@ ast_t* recovered_newref_type_try_at(ast_t* dest_type, ast_t* target_pos,
  */
 bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
   bool bare_arg, errorframe_t* errorf, pass_opt_t* opt);
+
+/**
+ * Whether the constructor call `value` can fit `target` if the call recovers
+ * the new object to some capability, for a `target` whose capability ponyc
+ * can't tell. True if a check can't tell. A type parameter can turn out to have
+ * only the capability that the call recovers to, whatever its constraint says.
+ * If `value` is in another expression whose value it can be, `outer` is that
+ * one, or else NULL. `target_pos` is as for recovered_newref_type_cached.
+ */
+bool newref_may_recover_to_fit(ast_t* value, ast_t* target, ast_t* outer,
+  ast_t* target_pos, pass_opt_t* opt);
 
 /**
  * Checks whether `value` is a direct constructor call whose capability can

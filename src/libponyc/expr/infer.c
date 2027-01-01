@@ -1381,11 +1381,48 @@ typedef enum question_kind_t
 
   // Whether `type` and `other` agree (see typeargs_agree). The order of the two
   // doesn't matter.
-  QUESTION_AGREE
+  QUESTION_AGREE,
+
+  // Whether `type`, a union, is one concrete type.
+  QUESTION_CONCRETE,
+
+  // Whether a receiver of type `other` can return `type`.
+  QUESTION_RESULT,
+
+  // Whether an expression that has a literal type fits `other`.
+  QUESTION_LITERAL,
+
+  // Whether the result `type` is sendable. It has to be if the receiver, of
+  // type `other`, isn't sendable and is from outside the enclosing recover
+  // expression.
+  QUESTION_SENDABLE,
+
+  // Whether a constructor call, which is an argument, fits `other` once its
+  // new object is recovered.
+  QUESTION_RECOVERY
 } question_kind_t;
 
-// A check that has no answer (see is_subtype_noting_guard and typeargs_agree),
-// and the answer that the current resolution uses for it.
+// How the types of the other branches count in the check of a literal (see
+// literal_fits_type_leaving).
+typedef enum
+{
+  SIBLINGS_NONE,
+  SIBLINGS_TOO,
+  SIBLINGS_ONLY
+} siblings_use_t;
+
+// What a check of an expression depends on, other than the type.
+typedef struct expr_check_t
+{
+  ast_t* expr;
+
+  // For a literal, see literal_fits_type_leaving.
+  ast_t* outer;
+  siblings_use_t siblings;
+} expr_check_t;
+
+// A check that has no answer, and the answer that the current resolution uses
+// for it.
 typedef struct question_t
 {
   question_kind_t kind;
@@ -1393,7 +1430,13 @@ typedef struct question_t
   // For QUESTION_CONSTRAINT, the type parameter. NULL for the other kinds.
   ast_t* typeparam;
 
+  // For QUESTION_LITERAL and QUESTION_RECOVERY. All zero for the other kinds.
+  expr_check_t check;
+
+  // NULL for the kinds that use `check`.
   ast_t* type;
+
+  // For QUESTION_CONCRETE, see one_concrete_members.
   ast_t* other;
   bool answer;
 
@@ -1460,32 +1503,69 @@ static void remove_idle_eph(ast_t* type)
   }
 }
 
+static bool same_question_type(ast_t* a, ast_t* b)
+{
+  return ((a == NULL) || (b == NULL)) ? (a == b) :
+    type_assume_same(a, b, true);
+}
+
 // Whether the types of `q` are `type` and `other`, in that order.
 static bool question_names(question_t* q, ast_t* type, ast_t* other)
 {
-  return type_assume_same(q->type, type, true) &&
-    type_assume_same(q->other, other, true);
+  return same_question_type(q->type, type) &&
+    same_question_type(q->other, other);
 }
 
-// The question in `questions` for this check, or NULL. The check of a
-// constraint is the same question for every type parameter that has that
-// constraint. Whether two types agree is the same question in either order. An
-// argument is checked as an ephemeral value and as its alias. That's one
-// question if the types only differ in a `^` that has no effect.
+// A copy of `type` for a question, or NULL if it's NULL.
+static ast_t* question_type(ast_t* type)
+{
+  if(type == NULL)
+    return NULL;
+
+  type = ast_dup(type);
+  remove_idle_eph(type);
+  return type;
+}
+
+// Whether `expr` is one number, as in `1`.
+static bool is_plain_number(ast_t* expr)
+{
+  return (ast_id(expr) == TK_INT) || (ast_id(expr) == TK_FLOAT);
+}
+
+// A type accepts either every integer or none, whatever their values are, and
+// the same goes for floats. So two integers, or two floats, are one check,
+// except where the position of the number matters (see literal_fits_answered).
+static bool same_expr_check(const expr_check_t* a, const expr_check_t* b)
+{
+  if((a->outer != b->outer) || (a->siblings != b->siblings))
+    return false;
+
+  return (a->expr == b->expr) || (is_plain_number(a->expr) &&
+    (ast_id(a->expr) == ast_id(b->expr)) && (a->outer == NULL) &&
+    (a->siblings == SIBLINGS_NONE));
+}
+
+// The question in `questions` for this check, or NULL. `check` is NULL for a
+// kind that doesn't use it. The check of a constraint is the same question for
+// every type parameter that has that constraint. Whether two types agree is the
+// same question in either order. Whether a type is one concrete type only
+// depends on `other`. An argument is checked as an ephemeral value and as its
+// alias. That's one question if the types only differ in a `^` that has no
+// effect.
 static question_t* find_question(question_t* questions, question_kind_t kind,
-  ast_t* type, ast_t* other)
+  const expr_check_t* check, ast_t* type, ast_t* other)
 {
   if(questions == NULL)
     return NULL;
 
-  type = ast_dup(type);
-  other = ast_dup(other);
-  remove_idle_eph(type);
-  remove_idle_eph(other);
+  type = question_type(type);
+  other = question_type(other);
   question_t* q = questions;
 
   while((q != NULL) && ((q->kind != kind) ||
-    !(question_names(q, type, other) ||
+    ((check != NULL) && !same_expr_check(&q->check, check)) ||
+    !(question_names(q, (kind == QUESTION_CONCRETE) ? q->type : type, other) ||
     ((kind == QUESTION_AGREE) && question_names(q, other, type)))))
     q = q->next;
 
@@ -1494,21 +1574,43 @@ static question_t* find_question(question_t* questions, question_kind_t kind,
   return q;
 }
 
-// Adds a question to `questions`, with the answer "no".
-static void add_question(question_t** questions, question_kind_t kind,
-  ast_t* typeparam, ast_t* type, ast_t* other)
+// Adds a question to `questions`, with the answer "no". `check` is as for
+// find_question.
+static question_t* add_question(question_t** questions, question_kind_t kind,
+  ast_t* typeparam, const expr_check_t* check, ast_t* type, ast_t* other)
 {
   pony_assert((kind == QUESTION_CONSTRAINT) == (typeparam != NULL));
   question_t* q = POOL_ALLOC(question_t);
   q->kind = kind;
   q->typeparam = typeparam;
-  q->type = ast_dup(type);
-  q->other = ast_dup(other);
-  remove_idle_eph(q->type);
-  remove_idle_eph(q->other);
+  memset(&q->check, 0, sizeof(expr_check_t));
+
+  if(check != NULL)
+    q->check = *check;
+
+  q->type = question_type(type);
+  q->other = question_type(other);
   q->answer = false;
   q->next = *questions;
   *questions = q;
+  return q;
+}
+
+// The answer for a check that has none, from `questions`. If it isn't there,
+// adds it with "no". Without `questions`, the answer is "yes". `check` is as
+// for find_question.
+static bool ask(question_t** questions, question_kind_t kind,
+  const expr_check_t* check, ast_t* type, ast_t* other)
+{
+  if(questions == NULL)
+    return true;
+
+  question_t* q = find_question(*questions, kind, check, type, other);
+
+  if(q == NULL)
+    q = add_question(questions, kind, NULL, check, type, other);
+
+  return q->answer;
 }
 
 static void free_newest_question(question_t** questions)
@@ -1520,9 +1622,11 @@ static void free_newest_question(question_t** questions)
   POOL_FREE(question_t, q);
 }
 
-static void free_questions(question_t** questions)
+// Removes the questions that are newer than `before`, one of `questions`, or
+// all of them if it's NULL.
+static void free_questions_after(question_t** questions, question_t* before)
 {
-  while(*questions != NULL)
+  while(*questions != before)
     free_newest_question(questions);
 }
 
@@ -1541,13 +1645,15 @@ static bool next_answers(question_t** questions)
   return true;
 }
 
-// Adds to `frame` which check `question` is, at `error_at`, or at the
-// constraint for the check of a constraint. For a subtype or a constraint, also
-// adds why it has no answer.
-static void explain_question(question_t* question, ast_t* error_at,
+// Adds to `frame` which check `question` is. The position is the constraint for
+// the check of a constraint, the expression for a question that uses `check`,
+// `call` for one about the result of the call, and otherwise `error_at`. For a
+// subtype or a constraint, also adds why it has no answer.
+static void explain_question(question_t* question, ast_t* error_at, ast_t* call,
   errorframe_t* frame, pass_opt_t* opt)
 {
-  const char* type = ast_print_type(question->type, opt->strtab);
+  const char* type = (question->type != NULL) ?
+    ast_print_type(question->type, opt->strtab) : NULL;
 
   switch(question->kind)
   {
@@ -1568,6 +1674,35 @@ static void explain_question(question_t* question, ast_t* error_at,
     case QUESTION_AGREE:
       ast_error_frame(frame, error_at,
         "ponyc can't tell whether %s and %s are the same type", type,
+        ast_print_type(question->other, opt->strtab));
+      break;
+
+    case QUESTION_CONCRETE:
+      ast_error_frame(frame, error_at,
+        "ponyc can't tell whether all the types in %s are the same type", type);
+      break;
+
+    case QUESTION_RESULT:
+      ast_error_frame(frame, call,
+        "ponyc can't tell whether a receiver of type %s can return %s",
+        ast_print_type(question->other, opt->strtab), type);
+      break;
+
+    case QUESTION_SENDABLE:
+      ast_error_frame(frame, call, "ponyc can't tell whether %s is sendable. "
+        "The receiver isn't sendable and is from outside this recover "
+        "expression, so it can only return something sendable", type);
+      break;
+
+    case QUESTION_LITERAL:
+      ast_error_frame(frame, question->check.expr,
+        "ponyc can't tell which number types are subtypes of %s",
+        ast_print_type(question->other, opt->strtab));
+      break;
+
+    case QUESTION_RECOVERY:
+      ast_error_frame(frame, question->check.expr,
+        "ponyc can't tell whether this new object can be %s",
         ast_print_type(question->other, opt->strtab));
       break;
   }
@@ -1601,12 +1736,13 @@ static ast_t* undecided_member(ast_t* sub, ast_t* super, pass_opt_t* opt)
 // Whether `sub` is a subtype of `super`. If that has no answer, returns the one
 // in `questions`. If it isn't there, adds it with "no" and returns false. A
 // question about a union is the one about its undecided_member. Two questions
-// could get answers that can't both be right.
+// could get answers that can't both be right. Without `questions`, the answer
+// is "yes".
 static bool is_subtype_answered(ast_t* sub, ast_t* super,
   question_t** questions, pass_opt_t* opt)
 {
-  question_t* question = find_question(*questions, QUESTION_SUBTYPE, sub,
-    super);
+  question_t* question = (questions != NULL) ?
+    find_question(*questions, QUESTION_SUBTYPE, NULL, sub, super) : NULL;
 
   if(question != NULL)
     return question->answer;
@@ -1617,6 +1753,9 @@ static bool is_subtype_answered(ast_t* sub, ast_t* super,
   if(!stopped)
     return ok;
 
+  if(questions == NULL)
+    return true;
+
   if((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_UNIONTYPE))
   {
     ast_t* member = undecided_member(sub, super, opt);
@@ -1625,7 +1764,7 @@ static bool is_subtype_answered(ast_t* sub, ast_t* super,
       return is_subtype_answered(sub, member, questions, opt);
   }
 
-  add_question(questions, QUESTION_SUBTYPE, NULL, sub, super);
+  add_question(questions, QUESTION_SUBTYPE, NULL, NULL, sub, super);
   return ok;
 }
 
@@ -2574,14 +2713,15 @@ static ast_t* viewpoints_to_wider(ast_t* type, wider_t wider, bool only_varying,
 }
 
 // Whether `typearg` satisfies `typeparam`'s constraint with `typeargs` for
-// `typeparams`. `questions` is as for is_subtype_answered.
+// `typeparams`. `questions` is as for is_subtype_answered, but it can't be
+// NULL.
 static bool meets_constraint_answered(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, question_t** questions, pass_opt_t* opt)
 {
   ast_t* constraint = reify(ast_childidx(typeparam, 1), typeparams, typeargs,
     opt, true);
   question_t* question = find_question(*questions, QUESTION_CONSTRAINT,
-    typearg, constraint);
+    NULL, typearg, constraint);
   bool ok;
 
   if(question != NULL)
@@ -2593,11 +2733,45 @@ static bool meets_constraint_answered(ast_t* typeparam, ast_t* typearg,
       typeargs, &stopped, opt);
 
     if(stopped)
-      add_question(questions, QUESTION_CONSTRAINT, typeparam, typearg,
+      add_question(questions, QUESTION_CONSTRAINT, typeparam, NULL, typearg,
         constraint);
   }
 
   ast_free_unattached(constraint);
+  return ok;
+}
+
+// typearg_concrete_if_required, or the answer in `questions` if ponyc can't
+// tell. `questions` can't be NULL.
+static bool concrete_answered(ast_t* typeparam, ast_t* typearg,
+  question_t** questions, pass_opt_t* opt)
+{
+  // Every constructable type parameter needs the same answer. If there is a
+  // question about it, don't check again: that can take long.
+  question_t* question = NULL;
+  ast_t* members = NULL;
+
+  if((*questions != NULL) && !is_concrete(typearg) &&
+    is_constructable(typeparam))
+  {
+    members = one_concrete_members(typearg, opt);
+    question = find_question(*questions, QUESTION_CONCRETE, NULL, typearg,
+      members);
+  }
+
+  guard_rel_t concrete = (question != NULL) ? GUARD_REL_INDETERMINATE :
+    typearg_concrete_if_required_3val(typeparam, typearg, opt);
+  bool ok = concrete == GUARD_REL_YES;
+
+  if(concrete == GUARD_REL_INDETERMINATE)
+  {
+    if(members == NULL)
+      members = one_concrete_members(typearg, opt);
+
+    ok = ask(questions, QUESTION_CONCRETE, NULL, typearg, members);
+  }
+
+  ast_free_unattached(members);
   return ok;
 }
 
@@ -2610,7 +2784,7 @@ static bool typearg_is_valid(ast_t* typeparam, ast_t* typearg,
   // argument, such as the type of a method that isn't called. is_concrete
   // asserts on that.
   return meets_constraint_answered(typeparam, typearg, typeparams, typeargs,
-    questions, opt) && typearg_concrete_if_required(typeparam, typearg, opt);
+    questions, opt) && concrete_answered(typeparam, typearg, questions, opt);
 }
 
 // Whether `typearg` is valid as the type argument after the decided `typeargs`.
@@ -2790,6 +2964,26 @@ static bool trial_covers_type(ast_t* type, ast_t* typeparams, ast_t* trial)
   return true;
 }
 
+// How a call can recover the constructor call `expr` for the type `target`.
+// `recovered`, `resolved` and `undecided` are the results of
+// recovered_newref_type_cached.
+typedef struct newref_fit_t
+{
+  ast_t* expr;
+  ast_t* outer;
+  ast_t* target_pos;
+  ast_t* target;
+  ast_t* recovered;
+  ast_t* resolved;
+  bool undecided;
+
+  // Whether it can fit `target` although ponyc can't tell which capability it
+  // would have to recover to (see newref_may_recover_to_fit).
+  bool may_fit;
+
+  struct newref_fit_t* next;
+} newref_fit_t;
+
 // What is the same for every type parameter and argument of one call.
 typedef struct
 {
@@ -2827,11 +3021,20 @@ typedef struct
   // the `answer` of these.
   question_t* undecided_pairs;
 
+  // The checks of literals that literal_fits_type_leaving has no answer for. As
+  // for undecided_pairs, that can be slow to find out, and nothing uses the
+  // `answer` of these.
+  question_t* undecided_literals;
+
   // The pairs that agree_answered has opened an alias for, and that agree with
   // the current answers. An alias can name a second one twice, the second one a
   // third one twice, and so on. So there can be too many types to compare each
   // of them again. Nothing uses the `answer` of these either.
   question_t* agreed_pairs;
+
+  // Checking one of these can also be slow, if ponyc can't tell whether the
+  // arguments of the constructor let it recover. None depend on `questions`.
+  newref_fit_t* newref_fits;
 } infer_call_t;
 
 // Appends to `trial`, which holds type arguments for the first of
@@ -2998,6 +3201,48 @@ typedef enum fits_as_t
   FITS_AS_RECOVERED
 } fits_as_t;
 
+// How `call` can recover the constructor call `expr` for `target`. `outer` and
+// `target_pos` are as for newref_may_recover_to_fit. The result belongs to
+// `call`.
+static newref_fit_t* find_newref_fit(infer_call_t* call, ast_t* expr,
+  ast_t* target, ast_t* outer, ast_t* target_pos, pass_opt_t* opt)
+{
+  for(newref_fit_t* f = call->newref_fits; f != NULL; f = f->next)
+  {
+    if((f->expr == expr) && (f->outer == outer) &&
+      (f->target_pos == target_pos) && type_same_tree(f->target, target))
+      return f;
+  }
+
+  newref_fit_t* f = POOL_ALLOC(newref_fit_t);
+  f->expr = expr;
+  f->outer = outer;
+  f->target_pos = target_pos;
+  f->target = ast_dup(target);
+  f->resolved = NULL;
+  f->undecided = false;
+  f->recovered = recovered_newref_type_cached(target, target_pos, expr, false,
+    NULL, &f->undecided, NULL, &f->resolved, opt);
+  f->may_fit = f->undecided && (f->recovered == NULL) &&
+    newref_may_recover_to_fit(expr, target, outer, target_pos, opt);
+  f->next = call->newref_fits;
+  call->newref_fits = f;
+  return f;
+}
+
+static void free_newref_fits(infer_call_t* call)
+{
+  while(call->newref_fits != NULL)
+  {
+    newref_fit_t* f = call->newref_fits;
+    call->newref_fits = f->next;
+    ast_free_unattached(f->target);
+    ast_free_unattached(f->recovered);
+    ast_free_unattached(f->resolved);
+    POOL_FREE(newref_fit_t, f);
+  }
+}
+
 // Whether the constructor call `expr` fits `param_type`, with the type
 // arguments in `trial`, after the call recovers it for the parameter. The other
 // parameters are as for arg_fits_trial_leaving.
@@ -3012,27 +3257,33 @@ static bool newref_fits_trial(infer_call_t* call, ast_t* typeparam,
     narrow_stop, opt);
   ast_t* target_pos = (outer != NULL) ?
     outer : ((narrow_from != NULL) ? narrow_from : expr);
-  ast_t* resolved = NULL;
-  ast_t* recovered = (wp != NULL) ?
-    recovered_newref_type_cached(wp, target_pos, expr, false, NULL, NULL,
-      &resolved, opt) : NULL;
-  bool fits = (recovered != NULL) && arg_fits_trial_leaving(call, typeparam,
-    trial, param_type, expr, recovered, outer, narrow_from, narrow_stop, opt);
+
+  if(wp == NULL)
+    return false;
+
+  newref_fit_t* f = find_newref_fit(call, expr, wp, outer, target_pos, opt);
+  bool fits = (f->recovered != NULL) && arg_fits_trial_leaving(call, typeparam,
+    trial, param_type, expr, f->recovered, outer, narrow_from, narrow_stop,
+    opt);
 
   // Like newref_recovered_fits, passing call->questions to subtype checking.
-  if(!fits && (recovered != NULL) && (resolved != NULL) &&
-    (ast_id(resolved) == TK_TYPEPARAMREF))
+  if(!fits && (f->recovered != NULL) && (f->resolved != NULL) &&
+    (ast_id(f->resolved) == TK_TYPEPARAMREF))
   {
-    ast_t* outside = type_at_outer(opt, recovered, expr, outer);
+    ast_t* outside = type_at_outer(opt, f->recovered, expr, outer);
     fits = (outside != NULL) &&
-      is_subtype_answered(outside, resolved, call->questions, opt);
+      is_subtype_answered(outside, f->resolved, call->questions, opt);
 
-    if(outside != recovered)
+    if(outside != f->recovered)
       ast_free_unattached(outside);
   }
 
-  ast_free_unattached(resolved);
-  ast_free_unattached(recovered);
+  if(f->undecided && (fits || f->may_fit))
+  {
+    expr_check_t check = {expr, NULL, SIBLINGS_NONE};
+    fits = ask(call->questions, QUESTION_RECOVERY, &check, NULL, wp);
+  }
+
   ast_free_unattached(wp);
   return fits;
 }
@@ -3163,6 +3414,45 @@ static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   return fits;
 }
 
+// literal_fits_type_leaving, or the answer in `call->questions` if ponyc can't
+// tell.
+static bool literal_fits_answered(infer_call_t* call, ast_t* expr, ast_t* type,
+  ast_t* outer, const lit_siblings_t* siblings, pass_opt_t* opt)
+{
+  ast_t* value = unwrap_seq(expr);
+
+  // For a number that isn't in a branch, only `type` makes a difference. Equal
+  // checks then count as one (see same_expr_check).
+  if(is_plain_number(value) &&
+    ((siblings == NULL) || (siblings->fallback == NULL)) &&
+    ((outer == NULL) || (typeparam_then_iftype(expr, outer) == NULL)))
+  {
+    expr = value;
+    outer = NULL;
+    siblings = NULL;
+  }
+
+  expr_check_t check = {expr, outer, SIBLINGS_NONE};
+
+  if(siblings != NULL)
+    check.siblings = siblings->whole ? SIBLINGS_ONLY : SIBLINGS_TOO;
+
+  if(find_question(call->undecided_literals, QUESTION_LITERAL, &check, NULL,
+    type) == NULL)
+  {
+    guard_rel_t fits = literal_fits_type_leaving(expr, type, outer, siblings,
+      opt);
+
+    if(fits != GUARD_REL_INDETERMINATE)
+      return fits == GUARD_REL_YES;
+
+    add_question(&call->undecided_literals, QUESTION_LITERAL, NULL, &check,
+      NULL, type);
+  }
+
+  return ask(call->questions, QUESTION_LITERAL, &check, NULL, type);
+}
+
 // expr_fits_trial for a `param_type` that names `typeparam`, after a control
 // expression at `expr` added the types of its other branches to `siblings`.
 static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
@@ -3269,10 +3559,10 @@ static bool parts_fit_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
   ast_t* wp = required_trial_type(call, trial, param_type, narrow_from,
     narrow_stop, opt);
-  bool fits = (wp != NULL) && literal_fits_type_leaving(expr, wp, outer,
+  bool ok = (wp != NULL) && literal_fits_answered(call, expr, wp, outer,
     siblings, opt);
   ast_free_unattached(wp);
-  return fits;
+  return ok;
 }
 
 // Whether the typed argument `arg` fits `param_type` with the type arguments in
@@ -3335,6 +3625,41 @@ static bool default_may_recover(infer_call_t* call, infer_record_t* rec,
   return call->loose && (inferred_fit(call, rec, typeargs, opt) == FIT_NO);
 }
 
+// Whether the default for `typeparam` can only stay if `arg`, the argument at
+// `index`, fits it. reject_default_for_literal checks one with a literal type.
+static bool arg_checks_default(infer_call_t* call, size_t index, ast_t* param,
+  ast_t* arg, ast_t* typeparam)
+{
+  ast_t* arg_type = (ast_id(arg) != TK_NONE) ? ast_type(arg) : NULL;
+  return (arg_type != NULL) && !is_typecheck_error(arg_type) &&
+    !call->dep_cache[index] &&
+    type_mentions_one_typeparam(ast_childidx(param, 1), typeparam) &&
+    !is_type_literal(arg_type);
+}
+
+// Whether an argument that has a type is known not to fit the type argument for
+// `typeparam` in `trial` in any way, even if a call recovers it. Only checks
+// the arguments from `first` on.
+static bool typed_arg_misfits(infer_call_t* call, ast_t* typeparam,
+  ast_t* trial, size_t first, pass_opt_t* opt)
+{
+  question_t** questions = call->questions;
+  call->questions = NULL;
+  bool misfits = false;
+  ast_t* param = ast_child(call->params);
+  ast_t* arg = ast_child(call->positional);
+
+  for(size_t i = 0; !misfits && (param != NULL) && (arg != NULL);
+    i++, param = ast_sibling(param), arg = ast_sibling(arg))
+    misfits = (i >= first) &&
+      arg_checks_default(call, i, param, arg, typeparam) &&
+      !typed_arg_fits_trial(call, typeparam, trial, ast_childidx(param, 1), arg,
+        FITS_AS_RECOVERED, opt);
+
+  call->questions = questions;
+  return misfits;
+}
+
 // Whether to keep the default type argument `defarg` of the type parameter
 // after the decided `typeargs`, for which the arguments give a type. Arguments
 // with a literal type, or whose type depends on the parameter's type, don't
@@ -3344,33 +3669,32 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
 {
   ast_t* typeparam = rec->typeparam;
   ast_t* trial = build_trial_typeargs(call, defarg, typeargs);
+  question_t* before = *call->questions;
 
   // Arguments fit as their aliases and as their own types, which differ for
   // an iso^ or trn^ argument. A constructor call can also fit only after it's
   // recovered.
   bool own_ok = true;
+  size_t first_asked = 0;
   ast_t* param = ast_child(call->params);
   ast_t* arg = ast_child(call->positional);
 
   for(size_t i = 0; own_ok && (param != NULL) && (arg != NULL);
     i++, param = ast_sibling(param), arg = ast_sibling(arg))
   {
+    // The arguments before the first one that adds a question fit.
+    if(*call->questions == before)
+      first_asked = i;
+
+    if(!arg_checks_default(call, i, param, arg, typeparam))
+      continue;
+
     ast_t* param_type = ast_childidx(param, 1);
-    ast_t* arg_type = (ast_id(arg) != TK_NONE) ? ast_type(arg) : NULL;
-
-    if((arg_type == NULL) || is_typecheck_error(arg_type) ||
-      call->dep_cache[i] ||
-      !type_mentions_one_typeparam(param_type, typeparam))
-      continue;
-
-    // reject_default_for_literal checks these.
-    if(is_type_literal(arg_type))
-      continue;
 
     // Only the argument's own type counts if its alias is the same type, or if
     // the parameter type names a type parameter that is inferred later, with
     // the method call, or not at all.
-    bool alias_counts = type_tracks_eph(arg_type) &&
+    bool alias_counts = type_tracks_eph(ast_type(arg)) &&
       ((call->other_typeparams == NULL) ||
       !type_mentions_typeparams(param_type, call->other_typeparams)) &&
       trial_covers_type(param_type, call->all_typeparams, trial);
@@ -3391,6 +3715,15 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
       own_ok = default_may_recover(call, rec, typeargs, opt) &&
         typed_arg_fits_trial(call, typeparam, trial, param_type, arg,
           FITS_AS_RECOVERED, opt);
+  }
+
+  // As in literal_arg_misfits, the new questions make no difference if an
+  // argument is known not to fit.
+  if((*call->questions != before) &&
+    typed_arg_misfits(call, typeparam, trial, first_asked, opt))
+  {
+    free_questions_after(call->questions, before);
+    own_ok = false;
   }
 
   ast_free_unattached(trial);
@@ -3546,11 +3879,9 @@ static bool default_is_ruled_out(infer_call_t* call, infer_record_t* rec,
   return !ok && !stopped;
 }
 
-// Whether an argument with a literal type doesn't fit the type argument for
-// `typeparam` in `trial`, which has a type argument, or a TK_NONE, for each of
-// all_typeparams. `as` is for the typed branches of an argument with a literal
-// type. `siblings` is as for expr_fits_trial.
-static bool literal_arg_misfits(infer_call_t* call, ast_t* typeparam,
+// literal_arg_misfits, but an argument that comes before a misfit can add
+// questions.
+static bool any_literal_misfits(infer_call_t* call, ast_t* typeparam,
   ast_t* trial, fits_as_t as, const lit_siblings_t* siblings, pass_opt_t* opt)
 {
   ast_t* param = ast_child(call->params);
@@ -3569,6 +3900,32 @@ static bool literal_arg_misfits(infer_call_t* call, ast_t* typeparam,
   }
 
   return false;
+}
+
+// Whether an argument with a literal type doesn't fit the type argument for
+// `typeparam` in `trial`, which has a type argument, or a TK_NONE, for each of
+// all_typeparams. `as` is for the typed branches of an argument with a literal
+// type. `siblings` is as for expr_fits_trial.
+static bool literal_arg_misfits(infer_call_t* call, ast_t* typeparam,
+  ast_t* trial, fits_as_t as, const lit_siblings_t* siblings, pass_opt_t* opt)
+{
+  question_t** questions = call->questions;
+  question_t* before = *questions;
+  bool misfits = any_literal_misfits(call, typeparam, trial, as, siblings, opt);
+
+  if(*questions == before)
+    return misfits;
+
+  // If an argument is known not to fit, the new questions make no difference.
+  // Each of them can double the combinations of answers to try.
+  call->questions = NULL;
+  bool known = any_literal_misfits(call, typeparam, trial, as, siblings, opt);
+  call->questions = questions;
+
+  if(known)
+    free_questions_after(questions, before);
+
+  return known || misfits;
 }
 
 // A copy of `typeargs` with only the first `count` of them.
@@ -3933,8 +4290,8 @@ static fit_t typearg_fits_call(infer_call_t* call, ast_t* typeparam,
 // are. These are the checks that the call runs later, so they give the same
 // answer for code that never runs and for intersections that no type satisfies.
 // check_constraints accepts a type argument outside its constraint in code that
-// never runs only if it reports errors, so this throws the errors away. If the
-// check of a constraint has no answer, this uses the one in `call->questions`.
+// never runs only if it reports errors, so this throws the errors away. If a
+// check has no answer, this uses the one in `call->questions`.
 // This doesn't refuse a type argument with a viewpoint that the compiler can't
 // decide on (viewpoint_report_undecided), because the call would then get other
 // type arguments instead of the error. check_method_typeargs skips that check
@@ -3960,9 +4317,13 @@ static bool typeargs_are_valid(infer_call_t* call, ast_t* typeargs,
   for(ast_t* typeparam = ast_child(call->typeparams); valid &&
     (typeparam != NULL); typeparam = ast_sibling(typeparam))
   {
-    valid = (typearg_fault(typeparam, typearg, call->typeparams, typeargs, NULL,
-      opt) != TYPEARG_UNDECIDED) || meets_constraint_answered(typeparam,
-      typearg, call->typeparams, typeargs, call->questions, opt);
+    typearg_fault_t fault = typearg_fault(typeparam, typearg, call->typeparams,
+      typeargs, NULL, opt);
+
+    if((fault == TYPEARG_UNDECIDED) || (fault == TYPEARG_CONCRETE_UNDECIDED))
+      valid = typearg_is_valid(typeparam, typearg, call->typeparams, typeargs,
+        call->questions, opt);
+
     typearg = ast_sibling(typearg);
   }
 
@@ -3979,8 +4340,8 @@ static guard_rel_t typeargs_agree(infer_call_t* call, ast_t* typearg,
   if(type_same_tree(typearg, other))
     return GUARD_REL_YES;
 
-  if(find_question(call->undecided_pairs, QUESTION_AGREE, typearg, other) !=
-    NULL)
+  if(find_question(call->undecided_pairs, QUESTION_AGREE, NULL, typearg,
+    other) != NULL)
     return GUARD_REL_INDETERMINATE;
 
   bool stopped = false;
@@ -4011,7 +4372,7 @@ static guard_rel_t typeargs_agree(infer_call_t* call, ast_t* typearg,
 
   if(agree == GUARD_REL_INDETERMINATE)
   {
-    add_question(&call->undecided_pairs, QUESTION_AGREE, NULL, typearg,
+    add_question(&call->undecided_pairs, QUESTION_AGREE, NULL, NULL, typearg,
       other);
   }
 
@@ -4260,8 +4621,8 @@ static bool agree_answered(infer_call_t* call, ast_t* typearg, ast_t* other,
 
   if(is_plain_alias(typearg) || is_plain_alias(other))
   {
-    if(find_question(call->agreed_pairs, QUESTION_AGREE, typearg, other) !=
-      NULL)
+    if(find_question(call->agreed_pairs, QUESTION_AGREE, NULL, typearg,
+      other) != NULL)
       return true;
 
     ast_t* opened_a = open_plain_alias(typearg);
@@ -4273,7 +4634,7 @@ static bool agree_answered(infer_call_t* call, ast_t* typearg, ast_t* other,
 
       if(same)
       {
-        add_question(&call->agreed_pairs, QUESTION_AGREE, NULL, typearg,
+        add_question(&call->agreed_pairs, QUESTION_AGREE, NULL, NULL, typearg,
           other);
       }
 
@@ -4293,13 +4654,13 @@ static bool agree_answered(infer_call_t* call, ast_t* typearg, ast_t* other,
     return true;
 
   question_t* question = find_question(*call->questions, QUESTION_AGREE,
-    typearg, other);
+    NULL, typearg, other);
 
   if(question != NULL)
     return question->answer;
 
   if(add)
-    add_question(call->questions, QUESTION_AGREE, NULL, typearg, other);
+    add_question(call->questions, QUESTION_AGREE, NULL, NULL, typearg, other);
 
   return false;
 }
@@ -4373,6 +4734,17 @@ static fit_t typeargs_fit_call(infer_call_t* call, ast_t* typeargs,
   return fit;
 }
 
+// Whether `strict`, the type arguments without the loose rule for defaults, are
+// valid, and no type argument that is known to differ from the one in `loose`
+// is known not to fit the call.
+static bool strict_may_fit(infer_call_t* call, ast_t* strict, ast_t* loose,
+  typeargs_agreement_t* agree, ast_t* error_at, pass_opt_t* opt)
+{
+  return typeargs_are_valid(call, strict, error_at, opt) &&
+    (typeargs_fit_call(call, strict, loose, agree, GUARD_REL_NO, FIT_YES,
+      error_at, opt) != FIT_NO);
+}
+
 // Whether the type arguments `loose`, which are valid, replace `strict`, the
 // ones without the loose rule for defaults. `agree` has no results yet.
 static bool loose_replaces_strict(infer_call_t* call, ast_t* loose,
@@ -4387,9 +4759,7 @@ static bool loose_replaces_strict(infer_call_t* call, ast_t* loose,
   if((loose_fit == FIT_NO) || ((loose_fit == FIT_YES) && !agree->undecided))
     return loose_fit == FIT_YES;
 
-  bool strict_fits = typeargs_are_valid(call, strict, error_at, opt) &&
-    (typeargs_fit_call(call, strict, loose, agree, GUARD_REL_NO, FIT_YES,
-    error_at, opt) != FIT_NO);
+  bool strict_fits = strict_may_fit(call, strict, loose, agree, error_at, opt);
 
   // If the call doesn't accept `strict`, only a FIT_NO rules out `loose`. From
   // FIT_UNKNOWN, typeargs_fit_call adds a question only for a FIT_NO.
@@ -4406,6 +4776,37 @@ static bool loose_replaces_strict(infer_call_t* call, ast_t* loose,
     GUARD_REL_INDETERMINATE, FIT_UNKNOWN, error_at, opt) == FIT_NO);
 }
 
+// Whether the receiver of the call at `error_at` rules out `loose`, so that the
+// call needs `strict`, which has fewer defaults. `loose` stays if the receiver
+// isn't known to allow `strict`, or if `strict` isn't valid or is known not to
+// fit the arguments. Then the check of the receiver reports the error.
+static bool receiver_needs_strict(infer_call_t* call, ast_t* loose,
+  ast_t* strict, typeargs_agreement_t* agree, ast_t* error_at, pass_opt_t* opt)
+{
+  if(ast_id(error_at) != TK_CALL)
+    return false;
+
+  ast_t* result;
+  bool must_be_sendable;
+  guard_rel_t allows_loose = receiver_allows_typeargs(opt, error_at, loose,
+    &result, &must_be_sendable);
+  bool needs = false;
+
+  if(allows_loose != GUARD_REL_YES)
+    needs = (receiver_allows_typeargs(opt, error_at, strict, NULL, NULL) ==
+      GUARD_REL_YES) &&
+      strict_may_fit(call, strict, loose, agree, error_at, opt);
+
+  // This question comes last. It only matters if nothing else rules out
+  // `strict`.
+  if(needs && (allows_loose == GUARD_REL_INDETERMINATE))
+    needs = !ask(call->questions, must_be_sendable ? QUESTION_SENDABLE :
+      QUESTION_RESULT, NULL, result, ast_type(ast_child(ast_child(error_at))));
+
+  ast_free_unattached(result);
+  return needs;
+}
+
 static void record_used_defaults(infer_call_t* call, bool* used_defaults,
   size_t tp_count)
 {
@@ -4418,10 +4819,11 @@ static void record_used_defaults(infer_call_t* call, bool* used_defaults,
 }
 
 // Resolves the type arguments again, with the loose rule for defaults (see
-// infer_call_t). `typeargs` is the result without that rule. Returns the new
-// result if the call is known to accept it. Also returns it if that isn't known
-// and the call is known not to accept `typeargs`. Otherwise returns `typeargs`.
-// Frees the one that it doesn't return.
+// infer_call_t). `typeargs` is the result without that rule. Returns `typeargs`
+// if the receiver of the call needs them (see receiver_needs_strict).
+// Otherwise, returns the new result if the call is known to accept it, or if
+// that isn't known and the call is known not to accept `typeargs`. In all other
+// cases, returns `typeargs`. Frees the one that it doesn't return.
 static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
   ast_t* typeargs, bool* used_defaults, size_t tp_count, bool has_untyped,
   ast_t* error_at, const infer_names_t* names)
@@ -4446,6 +4848,7 @@ static ast_t* resolve_loosely(pass_opt_t* opt, infer_call_t* call,
       tp_count * sizeof(guard_rel_t));
 
   bool use_loose = loose_replaces_strict(call, loose, typeargs, &agree,
+    error_at, opt) && !receiver_needs_strict(call, loose, typeargs, &agree,
     error_at, opt);
 
   if(tp_count > 16)
@@ -4685,7 +5088,7 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
 static ast_t* resolve_with_answers(pass_opt_t* opt, infer_call_t* call,
   bool has_untyped, ast_t* error_at, const infer_names_t* names)
 {
-  free_questions(&call->agreed_pairs);
+  free_questions_after(&call->agreed_pairs, NULL);
   free_records(call->records, call->count);
   call->records = record_args(opt, call->typeparams, call->other_typeparams,
     call->params, call->positional, call->count, &has_untyped, call->questions);
@@ -4746,15 +5149,15 @@ static void report_undecided(pass_opt_t* opt, infer_call_t* call,
       ast_name(ast_child(rec->typeparam)));
   }
 
-  explain_question(question, (arg != NULL) ? arg : error_at, &frame, opt);
+  explain_question(question, (arg != NULL) ? arg : error_at, error_at, &frame,
+    opt);
   errorframe_report(&frame, opt->check.errors);
   report_typeargs_hint(opt, error_at, "write the type arguments explicitly",
     names);
 }
 
 // Whether `call->typeparams` accept `typeargs` at `error_at`. If a check has no
-// answer, this is true. Unlike typeargs_are_valid, this doesn't look at the
-// other members of the call's receiver.
+// answer, this is true, whatever the answer in `call->questions` is.
 static bool typeparams_may_accept(infer_call_t* call, ast_t* typeargs,
   ast_t* error_at, pass_opt_t* opt)
 {
@@ -4968,7 +5371,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     if(!visit_waiting_args(opt, records, typeparams, params, positional,
       namedargs, &visited, &has_untyped))
     {
-      free_questions(&questions);
+      free_questions_after(&questions, NULL);
       free_records(records, count);
       ast_free_unattached(all_typeparams);
       return NULL;
@@ -4976,7 +5379,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
     if(visited)
     {
-      free_questions(&questions);
+      free_questions_after(&questions, NULL);
       free_records(records, count);
       records = record_args(opt, typeparams, other_typeparams, params,
         positional, count, &has_untyped, &questions);
@@ -5012,9 +5415,11 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   call.questions = &questions;
   ast_t* typeargs = resolve_decided(opt, &call, has_untyped, error_at, names,
     undecided);
-  free_questions(&questions);
-  free_questions(&call.undecided_pairs);
-  free_questions(&call.agreed_pairs);
+  free_questions_after(&questions, NULL);
+  free_questions_after(&call.undecided_pairs, NULL);
+  free_questions_after(&call.undecided_literals, NULL);
+  free_questions_after(&call.agreed_pairs, NULL);
+  free_newref_fits(&call);
   free_records(call.records, count);
   ast_free_unattached(all_typeparams);
   if(dep_cache != NULL)

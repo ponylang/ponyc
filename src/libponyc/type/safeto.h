@@ -5,6 +5,7 @@
 #include "../ast/ast.h"
 #include "../pass/pass.h"
 #include "cap.h"
+#include "guard.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -31,7 +32,12 @@ bool receiver_type_mutable(ast_t* type);
 
 // Checks whether `type` is safe to move into or out of `receiver` for
 // automatic recovery. Pass `alias_type = true` for call-site arguments and
-// `false` for results or declared method parameter types.
+// `false` for results or declared method parameter types. Returns
+// GUARD_REL_INDETERMINATE if ponyc can't tell.
+guard_rel_t safe_to_autorecover_3val(ast_t* receiver, ast_t* type,
+  direction direction, bool alias_type, pass_opt_t* opt);
+
+// Like safe_to_autorecover_3val, but returns false if ponyc can't tell.
 bool safe_to_autorecover(ast_t* receiver, ast_t* type, direction direction,
   bool alias_type, pass_opt_t* opt);
 

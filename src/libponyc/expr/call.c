@@ -162,34 +162,6 @@ bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs)
       return false;
   }
 
-  switch(ast_id(method))
-  {
-    case TK_FUNREF:
-    case TK_BEREF:
-    case TK_FUNAPP:
-    case TK_BEAPP:
-    case TK_FUNCHAIN:
-    case TK_BECHAIN:
-    {
-      AST_GET_CHILDREN(method, receiver, id);
-      ast_t* r_type = ast_type(receiver);
-
-      if((r_type == NULL) || is_typecheck_error(r_type))
-        return true;
-
-      ast_t* called = called_receiver_type(opt, method, r_type);
-      bool ok = (called == NULL) || lookup_check_concrete(opt, method, called,
-        ast_name(id), typeargs, true);
-
-      if(called != r_type)
-        ast_free_unattached(called);
-
-      return ok;
-    }
-
-    default: {}
-  }
-
   return true;
 }
 
@@ -442,6 +414,8 @@ static ast_t* infer_from_shared(pass_opt_t* opt, ast_t* typeparams,
 }
 
 static bool receiver_may_use(pass_opt_t* opt, ast_t* call, ast_t* fun);
+
+static bool has_members(ast_t* type, bool unions);
 
 // The type arguments for `method`, or NULL. Sets `*undecided` to whether it's
 // NULL because a check has no answer. If the receiver can't use the method, the
@@ -809,7 +783,8 @@ bool find_members_typeargs(pass_opt_t* opt, ast_t* call, ast_t* lhs,
     // type, the error can be about that.
     if((m.report == REPORT_UNDECIDED) &&
       ((positional == NULL) || args_have_types(call)) &&
-      (ast_id(ast_type(ast_child(lhs))) == TK_ISECTTYPE) &&
+      (ast_id(method->ast) != TK_NEW) &&
+      has_members(ast_type(ast_child(lhs)), false) &&
       any_member_has_typeargs(opt, &m, method))
       ast_error_continue(opt->check.errors, call, "to use the '%s' method of "
         "another member of %s, first assign the receiver to a variable that "
@@ -964,55 +939,33 @@ bool apply_typeargs(pass_opt_t* opt, ast_t** astp, ast_t* typeargs,
 
 static bool place_args_to_infer(pass_opt_t* opt, ast_t* call, ast_t* params);
 
-static bool receiver_allows_typeargs(pass_opt_t* opt, ast_t* call,
-  ast_t* typeargs);
-
 static ast_t* method_receiver_type(ast_t* method);
 
-// The type arguments that the arguments of `call` give for its method with
-// `names`. Doesn't check whether the receiver can make the call with them.
-// Returns NULL after reporting an error. Can change the type of the method
-// reference to the signature that its members have with the result.
-static ast_t* infer_typeargs_unchecked(pass_opt_t* opt, ast_t* call,
-  const infer_names_t* names, bool visit_args)
-{
-  AST_GET_CHILDREN(call, lhs, positional);
-  ast_t* typeargs;
-
-  if(!find_members_typeargs(opt, call, lhs, NULL, positional, names, visit_args,
-    &typeargs))
-    return NULL;
-
-  if(typeargs != NULL)
-    return typeargs;
-
-  AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params);
-  return infer_from_shared(opt, typeparams, params, call, names, visit_args);
-}
-
-// Whether a method of `type` can come from several members of a union or an
-// intersection.
-static bool has_members(ast_t* type)
+// Whether a method of `type` can come from several members of an intersection
+// or, with `unions`, of a union.
+static bool has_members(ast_t* type, bool unions)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
+      return unions;
+
     case TK_ISECTTYPE:
       return true;
 
     case TK_ARROW:
-      return has_members(ast_childidx(type, 1));
+      return has_members(ast_childidx(type, 1), unions);
 
     case TK_TYPEPARAMREF:
     {
       ast_t* constraint = typeparam_constraint(type);
-      return (constraint != NULL) && has_members(constraint);
+      return (constraint != NULL) && has_members(constraint, unions);
     }
 
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
-      bool result = (unfolded != NULL) && has_members(unfolded);
+      bool result = (unfolded != NULL) && has_members(unfolded, unions);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -1023,7 +976,8 @@ static bool has_members(ast_t* type)
 }
 
 // The type arguments that the arguments of `call` give for its method. Returns
-// NULL after reporting an error. `visit_args` is as in infer_typeargs. The
+// NULL after reporting an error. `visit_args` is as in infer_typeargs. Can give
+// the method reference the signature that its members have with the result. The
 // caller frees the result.
 static ast_t* infer_method_typeargs(pass_opt_t* opt, ast_t* call,
   bool visit_args)
@@ -1038,32 +992,20 @@ static ast_t* infer_method_typeargs(pass_opt_t* opt, ast_t* call,
   // make a call an error that compiles without it.
   infer_names_t names = {.method = callee_name, .owner = callee_name,
     .strict = call_is_partial_app(opt, call) ||
-      has_members(method_receiver_type(ast_child(call)))};
+      has_members(method_receiver_type(ast_child(call)), true)};
 
-  ast_t* typeargs = infer_typeargs_unchecked(opt, call, &names, visit_args);
+  AST_GET_CHILDREN(call, lhs, positional);
+  ast_t* typeargs;
 
-  if((typeargs == NULL) || names.strict ||
-    receiver_allows_typeargs(opt, call, typeargs))
+  if(!find_members_typeargs(opt, call, lhs, NULL, positional, &names,
+    visit_args, &typeargs))
+    return NULL;
+
+  if(typeargs != NULL)
     return typeargs;
 
-  // The call might work without a default that stays only because of the loose
-  // rule for defaults.
-  names.strict = true;
-  errors_t* errors = opt->check.errors;
-  opt->check.errors = errors_alloc();
-  ast_t* strict = infer_typeargs_unchecked(opt, call, &names, false);
-  errors_free(opt->check.errors);
-  opt->check.errors = errors;
-
-  if((strict != NULL) && receiver_allows_typeargs(opt, call, strict))
-  {
-    ast_free_unattached(typeargs);
-    return strict;
-  }
-
-  // Neither works. The check of the receiver reports why.
-  ast_free_unattached(strict);
-  return typeargs;
+  AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params);
+  return infer_from_shared(opt, typeparams, params, call, &names, visit_args);
 }
 
 static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp)
@@ -1144,8 +1086,8 @@ static ast_t* method_receiver_type(ast_t* method)
 static bool args_safe_to_recover(pass_opt_t* opt, ast_t* positional,
   ast_t* receiver_type, bool all);
 
-static bool recover_allows_method(pass_opt_t* opt, ast_t* call, token_id cap,
-  ast_t* result, bool all);
+static guard_rel_t recover_allows_method(pass_opt_t* opt, ast_t* call,
+  token_id cap, ast_t* result, bool all);
 
 // Whether the receiver of `call` has the capability to run `m`, which comes
 // from a lookup in the called_receiver_type of `call`. If the receiver
@@ -2270,6 +2212,14 @@ static bool safe_to_write_receiver(ast_t* receiver_type, ast_t* target,
   return safe_to_autorecover(receiver_type, type, WRITE, true, opt);
 }
 
+static bool may_be_safe_to_write_receiver(ast_t* receiver_type, ast_t* target,
+  ast_t* type, pass_opt_t* opt)
+{
+  (void)target;
+  return safe_to_autorecover_3val(receiver_type, type, WRITE, true, opt) !=
+    GUARD_REL_NO;
+}
+
 static bool safe_to_write_iso(ast_t* context, ast_t* target, ast_t* type,
   pass_opt_t* opt)
 {
@@ -2286,10 +2236,11 @@ static bool safe_to_write_trn(ast_t* context, ast_t* target, ast_t* type,
   return safe_to_write_cap(TK_TRN, type, opt);
 }
 
-// Whether `arg` is safe to write into an object of type `dest_type`. `in_tuple`
-// is whether it's an element of a tuple that is the argument.
+// Whether `arg` is safe to write into an object of type `dest_type`, by
+// `check`. `in_tuple` is whether it's an element of a tuple that is the
+// argument.
 static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
-  bool in_tuple, pass_opt_t* opt)
+  bool in_tuple, value_type_check_t check, pass_opt_t* opt)
 {
   ast_t* expr = unwrap_tuple_seq(arg);
 
@@ -2309,7 +2260,7 @@ static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
     for(ast_t* child = ast_child(expr); child != NULL;
       child = ast_sibling(child))
     {
-      if(!arg_safe_to_autorecover(dest_type, child, true, opt))
+      if(!arg_safe_to_autorecover(dest_type, child, true, check, opt))
         return false;
     }
 
@@ -2317,11 +2268,9 @@ static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
   }
 
   if(in_tuple)
-    return tuple_elem_type_safe(opt, arg, ast_type(arg),
-      safe_to_write_receiver, dest_type);
+    return tuple_elem_type_safe(opt, arg, ast_type(arg), check, dest_type);
 
-  return value_type_safe(opt, arg, ast_type(arg), NULL,
-    safe_to_write_receiver, dest_type);
+  return value_type_safe(opt, arg, ast_type(arg), NULL, check, dest_type);
 }
 
 static bool is_concrete_single_cap(token_id cap)
@@ -3779,11 +3728,14 @@ static ast_t* unwrap_lifting_newref_call(ast_t* value, bool* is_nominal,
 }
 
 ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
-  ast_t* value, bool report_indet, bool* had_error,
+  ast_t* value, bool report_indet, bool* had_error, bool* undecided,
   newref_target_cache_t* cache, ast_t** out_resolved, pass_opt_t* opt)
 {
   if(had_error != NULL)
     *had_error = false;
+
+  if(undecided != NULL)
+    *undecided = false;
 
   if(out_resolved != NULL)
     *out_resolved = NULL;
@@ -3866,6 +3818,9 @@ ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
           *had_error = true;
       }
 
+      if(undecided != NULL)
+        *undecided = true;
+
       return NULL;
     }
 
@@ -3888,17 +3843,26 @@ ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
   }
 
   ast_t* positional = ast_childidx(call, 1);
+  bool undecided_arg = false;
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
-    if(!arg_is_omitted(arg, opt->strtab) &&
-      !arg_safe_to_autorecover(resolved, arg, false, opt))
-    {
-      if(free_resolved)
-        ast_free_unattached(resolved);
+    if(arg_is_omitted(arg, opt->strtab) ||
+      arg_safe_to_autorecover(resolved, arg, false, safe_to_write_receiver,
+        opt))
+      continue;
 
-      return NULL;
+    if((undecided != NULL) && arg_safe_to_autorecover(resolved, arg, false,
+      may_be_safe_to_write_receiver, opt))
+    {
+      undecided_arg = true;
+      continue;
     }
+
+    if(free_resolved)
+      ast_free_unattached(resolved);
+
+    return NULL;
   }
 
   ast_t* recovered = is_nominal ?
@@ -3913,6 +3877,9 @@ ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
 
     return NULL;
   }
+
+  if(undecided_arg)
+    *undecided = true;
 
   if((out_resolved != NULL) && (resolved != NULL) &&
     (ast_id(resolved) == TK_TYPEPARAMREF))
@@ -3936,7 +3903,7 @@ ast_t* recovered_newref_type_resolved(ast_t* dest_type, ast_t* value,
   bool* had_error, ast_t** out_resolved, pass_opt_t* opt)
 {
   return recovered_newref_type_cached(dest_type, value, value, true, had_error,
-    NULL, out_resolved, opt);
+    NULL, NULL, out_resolved, opt);
 }
 
 ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, bool* had_error,
@@ -3949,7 +3916,7 @@ ast_t* recovered_newref_type_try_at(ast_t* dest_type, ast_t* target_pos,
   ast_t* value, pass_opt_t* opt)
 {
   return recovered_newref_type_cached(dest_type, target_pos, value, false,
-    NULL, NULL, NULL, opt);
+    NULL, NULL, NULL, NULL, opt);
 }
 
 bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
@@ -3972,6 +3939,83 @@ bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
     errorframe_append(errorf, &frame);
 
   return false;
+}
+
+// Whether `sub` can be a subtype of `super`, if that's a type parameter, or of
+// a type parameter that is a member of `super`. The type parameter has the
+// capability `cap` then.
+static bool may_fit_typeparam_at(ast_t* sub, ast_t* super, token_id cap,
+  pass_opt_t* opt)
+{
+  switch(ast_id(super))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* target = replace_cap_and_ephemeral(super, cap, TK_NONE);
+      bool may = (target != NULL) &&
+        (guard_is_subtype_3val(sub, target, opt) != GUARD_REL_NO);
+      ast_free_unattached(target);
+      return may;
+    }
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(super); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(may_fit_typeparam_at(sub, child, cap, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ARROW:
+    case TK_TYPEALIASREF:
+    {
+      ast_t* opened = viewpoint_or_alias_open(super, opt);
+      bool may = (opened != NULL) &&
+        may_fit_typeparam_at(sub, opened, cap, opt);
+      ast_free_unattached(opened);
+      return may;
+    }
+
+    default:
+      return false;
+  }
+}
+
+bool newref_may_recover_to_fit(ast_t* value, ast_t* target, ast_t* outer,
+  ast_t* target_pos, pass_opt_t* opt)
+{
+  const token_id caps[] = {TK_ISO, TK_TRN, TK_VAL};
+  bool may = false;
+
+  for(size_t i = 0; !may && (i < (sizeof(caps) / sizeof(caps[0]))); i++)
+  {
+    ast_t* made = replace_cap_and_ephemeral(ast_type(value), caps[i],
+      TK_EPHEMERAL);
+    bool undecided = false;
+    ast_t* recovered = (made != NULL) ?
+      recovered_newref_type_cached(made, target_pos, value, false, NULL,
+        &undecided, NULL, NULL, opt) : NULL;
+
+    if(recovered != NULL)
+    {
+      ast_t* outside = type_at_outer(opt, recovered, value, outer);
+      may = (outside != NULL) &&
+        ((guard_is_subtype_3val(outside, target, opt) != GUARD_REL_NO) ||
+        may_fit_typeparam_at(outside, target, caps[i], opt));
+
+      if(outside != recovered)
+        ast_free_unattached(outside);
+    } else {
+      may = undecided;
+    }
+
+    ast_free_unattached(recovered);
+    ast_free_unattached(made);
+  }
+
+  return may;
 }
 
 bool newref_value_is_indeterminate(ast_t* dest_type, ast_t* target_pos,
@@ -4551,14 +4595,16 @@ static bool args_safe_to_recover(pass_opt_t* opt, ast_t* positional,
 
 // Whether a receiver of type `receiver_type` can recover for the call of `lhs`,
 // if that gives a `result`: the result is safe or unused.
-static bool result_safe_to_recover(pass_opt_t* opt, ast_t* lhs,
+static guard_rel_t result_safe_to_recover(pass_opt_t* opt, ast_t* lhs,
   ast_t* receiver_type, ast_t* result)
 {
   // The result of a chained method is always unused, even when the chain's
   // value, which is its receiver, is used.
-  return (ast_id(lhs) == TK_FUNCHAIN) || (ast_id(lhs) == TK_BECHAIN) ||
-    !is_result_needed(ast_parent(lhs), opt) ||
-    safe_to_autorecover(receiver_type, result, EXTRACT, false, opt);
+  if((ast_id(lhs) == TK_FUNCHAIN) || (ast_id(lhs) == TK_BECHAIN) ||
+    !is_result_needed(ast_parent(lhs), opt))
+    return GUARD_REL_YES;
+
+  return safe_to_autorecover_3val(receiver_type, result, EXTRACT, false, opt);
 }
 
 static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
@@ -4578,7 +4624,8 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
 
   // We can recover the receiver (ie not alias the receiver type) if all
   // arguments are safe and the result is either safe or unused.
-  return result_safe_to_recover(opt, ast, receiver_type, result) &&
+  return (result_safe_to_recover(opt, ast, receiver_type, result) ==
+    GUARD_REL_YES) &&
     args_safe_to_recover(opt, positional, receiver_type, true);
 }
 
@@ -4601,9 +4648,10 @@ static ast_t* known_type(pass_opt_t* opt, ast_t* typeparams, ast_t* type,
 
 // call_may_use_method for a method with the receiver capability `cap` and this
 // result. `result` is NULL if it isn't known yet, and then it doesn't rule out
-// the call.
-static bool receiver_allows_result(pass_opt_t* opt, ast_t* call, ast_t* r_type,
-  token_id cap, ast_t* result)
+// the call. Returns GUARD_REL_INDETERMINATE if ponyc can't tell whether the
+// result is safe. If it can't tell about an argument, that isn't safe.
+static guard_rel_t receiver_allows_result(pass_opt_t* opt, ast_t* call,
+  ast_t* r_type, token_id cap, ast_t* result)
 {
   AST_GET_CHILDREN(call, lhs, positional);
 
@@ -4612,11 +4660,22 @@ static bool receiver_allows_result(pass_opt_t* opt, ast_t* call, ast_t* r_type,
   // argument's own type isn't.
   bool check_args = (ast_id(lhs) != TK_FUNAPP) ||
     (typeparam_then_iftype(call, NULL) == NULL);
-  bool recovers = (!check_args ||
-    args_safe_to_recover(opt, positional, r_type, false)) &&
-    ((result == NULL) || result_safe_to_recover(opt, lhs, r_type, result));
-  return receiver_type_may_call(opt, call, lhs, r_type, cap, recovers) &&
-    recover_allows_method(opt, call, cap, result, false);
+  guard_rel_t recovers = (check_args &&
+    !args_safe_to_recover(opt, positional, r_type, false)) ? GUARD_REL_NO :
+    ((result == NULL) ? GUARD_REL_YES :
+    result_safe_to_recover(opt, lhs, r_type, result));
+  guard_rel_t allowed = GUARD_REL_NO;
+
+  // A receiver that can be used without recovering doesn't need the answer.
+  if(receiver_type_may_call(opt, call, lhs, r_type, cap,
+    recovers == GUARD_REL_YES))
+    allowed = GUARD_REL_YES;
+  else if((recovers == GUARD_REL_INDETERMINATE) &&
+    receiver_type_may_call(opt, call, lhs, r_type, cap, true))
+    allowed = GUARD_REL_INDETERMINATE;
+
+  return (allowed == GUARD_REL_NO) ? allowed : guard_rel_and(allowed,
+    recover_allows_method(opt, call, cap, result, false));
 }
 
 bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
@@ -4625,7 +4684,7 @@ bool call_may_use_method(pass_opt_t* opt, ast_t* call, ast_t* r_type,
   ast_t* result = known_type(opt, ast_childidx(fun, 2), ast_childidx(fun, 4),
     typeargs);
   bool ok = receiver_allows_result(opt, call, r_type, ast_id(ast_child(fun)),
-    result);
+    result) == GUARD_REL_YES;
   ast_free_unattached(result);
   return ok;
 }
@@ -4705,37 +4764,48 @@ bool addressof_may_use_method(pass_opt_t* opt, ast_t* from, ast_t* r_type,
     any_call_can_recover(opt, r_type, typeparams, params, result, typeargs));
 }
 
-// Whether the receiver of `call` can still make the call if its method gets
-// these type arguments. They can give the method a result that an iso or trn
-// receiver, or one from outside the enclosing recover expression, can't return.
-static bool receiver_allows_typeargs(pass_opt_t* opt, ast_t* call,
-  ast_t* typeargs)
+guard_rel_t receiver_allows_typeargs(pass_opt_t* opt, ast_t* call,
+  ast_t* typeargs, ast_t** out_result, bool* must_be_sendable)
 {
+  if(out_result != NULL)
+    *out_result = NULL;
+
+  if(must_be_sendable != NULL)
+    *must_be_sendable = false;
+
   ast_t* lhs = ast_child(call);
 
   if((ast_id(lhs) != TK_FUNREF) && (ast_id(lhs) != TK_FUNCHAIN))
-    return true;
+    return GUARD_REL_YES;
 
   AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params, result);
   ast_t* r_type = method_receiver_type(lhs);
 
   if((ast_id(cap) == TK_AT) || is_typecheck_error(r_type))
-    return true;
+    return GUARD_REL_YES;
 
   ast_t* effective_r = method_ref_effective_receiver_type(lhs, r_type, opt);
 
   if(effective_r == NULL)
-    return true;
+    return GUARD_REL_YES;
 
   ast_t* r_result = reify(result, typeparams, typeargs, opt, true);
-  bool ok = receiver_allows_result(opt, call, effective_r, ast_id(cap),
-    r_result);
-  ast_free_unattached(r_result);
+  guard_rel_t allowed = receiver_allows_result(opt, call, effective_r,
+    ast_id(cap), r_result);
+
+  if((must_be_sendable != NULL) && (allowed == GUARD_REL_INDETERMINATE))
+    *must_be_sendable = recover_allows_method(opt, call, ast_id(cap), r_result,
+      false) != GUARD_REL_YES;
 
   if(effective_r != r_type)
     ast_free_unattached(effective_r);
 
-  return ok;
+  if(out_result != NULL)
+    *out_result = r_result;
+  else
+    ast_free_unattached(r_result);
+
+  return allowed;
 }
 
 bool is_method_ref(ast_t* ast)
@@ -5004,28 +5074,33 @@ static bool is_sendable(ast_t* context, ast_t* target, ast_t* type,
 // result under the rule about receivers from outside the enclosing recover
 // expression, if there is one. That rule needs sendable arguments and a
 // sendable result. A NULL result counts as sendable. `all` is as in
-// args_type_safe.
-static bool recover_allows_method(pass_opt_t* opt, ast_t* call, token_id cap,
-  ast_t* result, bool all)
+// args_type_safe. Returns GUARD_REL_INDETERMINATE if ponyc can't tell whether
+// the result is sendable. If it can't tell about an argument, that isn't.
+static guard_rel_t recover_allows_method(pass_opt_t* opt, ast_t* call,
+  token_id cap, ast_t* result, bool all)
 {
   // If the method is tag, the call is always safe.
   if((opt->check.frame->recover == NULL) || (cap == TK_TAG))
-    return true;
+    return GUARD_REL_YES;
 
   AST_GET_CHILDREN(call, lhs, positional);
   ast_t* receiver = ast_child(method_ref_unqualified(lhs));
 
-  return !is_outer_reference(opt, receiver) ||
-    sendable(ast_type(receiver), opt) ||
-    (args_type_safe(opt, positional, is_sendable, NULL, all) &&
-    ((result == NULL) || sendable(result, opt)));
+  if(!is_outer_reference(opt, receiver) || sendable(ast_type(receiver), opt))
+    return GUARD_REL_YES;
+
+  if(!args_type_safe(opt, positional, is_sendable, NULL, all))
+    return GUARD_REL_NO;
+
+  return (result == NULL) ? GUARD_REL_YES : sendable_3val(result, opt);
 }
 
 // Whether the call in `ast` obeys the rule of recover_allows_method.
 static bool nonsendable_recover_allows(pass_opt_t* opt, ast_t* ast)
 {
   AST_GET_CHILDREN(ast_type(ast_child(ast)), cap, typeparams, params, result);
-  return recover_allows_method(opt, ast, ast_id(cap), result, true);
+  return recover_allows_method(opt, ast, ast_id(cap), result, true) ==
+    GUARD_REL_YES;
 }
 
 // Whether a ref or box method may treat a receiver of type `r_type` as ref when

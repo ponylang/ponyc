@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+#include <type/subtype.h>
 
 #include "util.h"
 
@@ -9882,11 +9883,11 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_InvalidWhereCodeNeverRuns)
 }
 
 // The argument fits the default for X only branch by branch. With that default,
-// Y would be a union. In code that never runs, a union meets a constraint with
-// a constructor, but the method still needs a concrete type for Y.
-TEST_F(TypeArgInferenceTest, DefaultDropped_NotConcreteWhereCodeNeverRuns)
+// Y is a union. In code that never runs, a union of concrete types meets a
+// constraint with a constructor, so the default stays.
+TEST_F(TypeArgInferenceTest, DefaultKept_NotConcreteWhereCodeNeverRuns)
 {
-  const char* src =
+  std::string src =
     "interface val Ctor\n"
     "  new val create()\n"
     "primitive U\n"
@@ -9900,11 +9901,65 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_NotConcreteWhereCodeNeverRuns)
     "  fun g() ? =>\n"
     "    iftype B <: U then\n"
     "      iftype B <: V then\n"
-    "        f(iftype A <: U then U else error end)\n"
+    "        f";
+  std::string args = "(iftype A <: U then U else error end)\n"
     "      end\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_EQUIV((src + args).c_str(), (src + "[(A | K[B] val)]" + args).c_str());
+}
+
+// In code that never runs, a function and a constructor accept the same type
+// arguments: one outside its constraint, and a union of concrete types. But not
+// one inside its constraint that isn't concrete itself.
+TEST_F(TypeArgInferenceTest, WrittenTypeArg_NotConcreteWhereCodeNeverRuns)
+{
+  const char* not_concrete = "a constructable constraint can only be "
+    "fulfilled by a concrete type argument";
+  const char* outside = "type argument is outside its constraint";
+
+  // `never` is the error in code that never runs, and `runs` in other code.
+  const struct { const char* arg; const char* never; const char* runs; }
+    rows[] =
+  {
+    {"(U | K[B] val)", NULL, outside},
+    {"(M[U8] | M[B])", NULL, not_concrete},
+    {"(M[Nested[B]] | M[Other[B]])", NULL, not_concrete},
+    {"Ctor val", not_concrete, not_concrete}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(const char* method : {"f", "make"})
+    {
+      std::string head = "interface val Ctor\n"
+        "  new val create()\n"
+        "primitive U\n"
+        "primitive V\n"
+        "  fun v() => None\n"
+        "interface val Nested[T: Any #any]\n"
+        "  fun add(y: U8): Nested[Nested[T]]\n"
+        "interface val Other[T: Any #any]\n"
+        "  fun add(y: U8): Other[Other[T]]\n"
+        "class val M[T: Any #any]\n"
+        "  new val create() => None\n"
+        "class K[T: Any #any]\n"
+        "  new create() => None\n"
+        "class C\n"
+        "  new create() => None\n"
+        "  new make[Y: Ctor val]() => None\n"
+        "  fun f[Y: Ctor val]() => None\n"
+        "primitive P[B: Any val]\n"
+        "  fun g() =>\n";
+      std::string call = std::string("C.") + method + "[" + row.arg + "]()";
+      std::string never = head + "    iftype B <: U then iftype B <: V then " +
+        call + " end end\n";
+      std::string runs = head + "    " + call + "\n";
+      SCOPED_TRACE(never);
+      DO(check_default_row(never, row.never));
+      DO(check_default_row(runs, row.runs));
+    }
+  }
 }
 
 // The argument fits the default for X only branch by branch. But no type
@@ -13493,5 +13548,1217 @@ TEST_F(TypeArgInferenceTest, UndecidedCheck_EquivalentResultsDontAgree)
         "could not infer the type arguments of 'f' from this call's arguments",
         row.info));
     }
+  }
+}
+
+// ponyc can't always tell whether a literal argument fits a default. Each row
+// gives the two choices and the reason in the error, or NULL if the call
+// compiles.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_Literal)
+{
+  const char* error =
+    "could not infer the type arguments of 'f' from this call's arguments";
+
+  const struct { const char* method; const char* call; const char* choice;
+    const char* reason; } rows[] =
+  {
+    {"fun f[X: Any val = (Nested[None] | String)](x: X, y: X) => None",
+      "f(s, 1)", "use (Nested[None val] val | String val) or String val",
+      "which number types are subtypes of (Nested[None val] val | String val)"},
+    {"fun f[X: Any val = (Nested[None] | String)](x: X, y: X) => None",
+      "f(1, s)", "use (Nested[None val] val | String val) or String val",
+      "which number types are subtypes of (Nested[None val] val | String val)"},
+    {"fun f[X: Any val = (Nested[None] | F32)](x: X, y: X) => None",
+      "f(F32(2), 1.5)", "use (Nested[None val] val | F32 val) or F32 val",
+      "which number types are subtypes of (Nested[None val] val | F32 val)"},
+    {"fun f[X: Any val = (Nested[None] | U16)](x: X, y: (X, String)) => None",
+      "f(u, (1, s))", "use (Nested[None val] val | U16 val) or U16 val for 'X'",
+      "which number types are subtypes of"},
+
+    // Only a U8 has an `add` like the one of Nested, so the literal is one.
+    {"fun f[X: Any val = (Nested[None] | U8)](x: X, y: X) => None",
+      "f(U8(1), 1)", NULL, NULL},
+
+    // Another branch has a type that the literal can get.
+    {"fun f[X: Any val = (Nested[None] | U16)](x: X, y: (X | None)) => None",
+      "f(u, iftype Q <: U8 then 1 else u end)",
+      "use (Nested[None val] val | U16 val) or U16 val for 'X'",
+      "which number types are subtypes of"},
+
+    // The type argument is written.
+    {"fun f[X: Any val = (Nested[None] | U16)](x: X, y: (X | None)) => None",
+      "f[U16](u, iftype Q <: U8 then 1 else u end)", NULL, NULL},
+
+    // One number type is enough, and a String isn't one.
+    {"fun f[X: Any val = (U8 | String)](x: X, y: X) => None", "f(s, 1)", NULL,
+      NULL},
+    {"fun f[X: Any val = (Bool | U16)](x: X, y: X) => None", "f(u, 1)", NULL,
+      NULL},
+
+    // The second 1 is known not to fit the default, so the call can't keep it.
+    {"fun f[X: Any val = ((Nested[None] | U16), (U8 | U16))]\n"
+      "    (x: X, y: X) => None",
+      "f((u, u), (1, 1))", NULL, NULL},
+    {"fun f[X: Any val = ((Nested[None] | U16), (U8 | U16))]\n"
+      "    (x: X, y: X) => None",
+      "f((u, u), (1, u))", "ponyc can't tell whether to use",
+      "which number types are subtypes of ((Nested[None val] val | U16 val), "}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) + "primitive P\n  " +
+      row.method + "\n  fun g[Q: (U8 | String)](u: U16, s: String) =>\n    " +
+      row.call + "\n    None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.choice == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+      continue;
+    }
+
+    DO(test_expected_error_with_frame(src.c_str(), "expr", error, row.choice));
+    DO(check_frame_contains(0, row.reason));
+  }
+}
+
+// The receiver can't return a C ref, so each type parameter gets the type of
+// its argument whether or not the literals fit its default. If each literal
+// were a check of its own, there would be too many.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_NumberLiteralsAreOneCheck)
+{
+  const struct { const char* type; const char* suffix; } lits[] =
+  {
+    {"U16", ""},
+    {"F32", ".5"}
+  };
+
+  for(const auto& lit : lits)
+  {
+    std::string typeparams;
+    std::string params;
+    std::string args;
+    std::string results;
+    std::string values;
+    std::string targets;
+
+    for(const char* name : {"X", "Y", "Z"})
+    {
+      std::string t = name;
+      std::string n = (t == "X") ? "x" : ((t == "Y") ? "y" : "z");
+      typeparams += ", " + t + ": Any #any = (A | C ref | Nested[None])";
+      params += ", " + n + ": " + t;
+      args += ", iftype A <: Bool then true else a end";
+      results += ((t == "X") ? "" : ", ") + t;
+      values += ((t == "X") ? "consume " : ", consume ") + n;
+      targets += ((t == "X") ? "let " : ", let ") + n + ": (A | Bool)";
+    }
+
+    for(const char* name : {"X", "Y", "Z"})
+    {
+      for(int i = 0; i < 4; i++)
+      {
+        std::string n = std::to_string(i);
+        params += std::string(", ") + ((name[0] == 'X') ? "x" :
+          ((name[0] == 'Y') ? "y" : "z")) + n + ": (" + name + " | " +
+          lit.type + ")";
+        args += ", " + n + lit.suffix;
+      }
+    }
+
+    std::string src = std::string(undecided_types) +
+      "class C\n"
+      "  new create() => None\n"
+      "class R\n"
+      "  new create() => None\n"
+      "  fun ref f[A: Any val" + typeparams + "]\n"
+      "    (a: A" + params + "): (" + results + ")\n"
+      "  =>\n"
+      "    (" + values + ")\n"
+      "primitive P\n"
+      "  fun g[A: (Bool | String)](a: A) =>\n"
+      "    let r: R iso = recover iso R end\n"
+      "    (" + targets + ") = r.f(a" + args + ")\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// ponyc can't tell whether the first parts of the tuples fit the default. A
+// last argument of `(1, 1)` is known not to fit it, so the others don't matter.
+// If each tuple before it were a check of its own, there would be too many.
+// With `(1, u)`, no argument is known not to fit, and the call is an error.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_LiteralKnownNotToFitComesLast)
+{
+  std::string params;
+  std::string args;
+
+  for(int i = 0; i < 12; i++)
+  {
+    params += ", y" + std::to_string(i) + ": (X | (U16, Bool))";
+    args += ", (1, true)";
+  }
+
+  const struct { const char* last; bool ok; } rows[] =
+  {
+    {"(1, 1)", true},
+    {"(1, u)", false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "primitive P\n"
+      "  fun f[X: Any val = ((Nested[None] | U16), (U8 | U16))]\n"
+      "    (x: X" + params + ", z: X) => None\n"
+      "  fun g(u: U16) =>\n"
+      "    f((u, u)" + args + ", " + row.last + ")\n"
+      "    None";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.ok ? NULL :
+      "could not infer the type arguments of 'f' from this call's arguments"));
+  }
+}
+
+// It can be slow to find out that ponyc can't tell whether a literal fits. The
+// limit on the work fails if each of the resolutions of the call does it again.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_LiteralsTakeLittleWork)
+{
+  std::string params;
+  std::string args;
+
+  for(int i = 0; i < 10; i++)
+  {
+    std::string n = std::to_string(i);
+    params += ", x" + n + ": (X | U16)";
+    args += ", recover val " + n + " end";
+  }
+
+  std::string src = std::string(undecided_types) +
+    "class C\n"
+    "  new create() => None\n"
+    "class R\n"
+    "  new create() => None\n"
+    "  fun ref f[A: Any val, X: Any #any = (A | C ref | Nested[None])]\n"
+    "    (a: A, x: X" + params + "): X => consume x\n"
+    "primitive P\n"
+    "  fun g[A: (Bool | String)](a: A) =>\n"
+    "    let r: R iso = recover iso R end\n"
+    "    let z: (A | Bool) =\n"
+    "      r.f(a, iftype A <: Bool then true else a end" + args + ")\n"
+    "    None\n";
+  SCOPED_TRACE(src);
+
+  size_t before = subtype_work_count();
+  subtype_count_work(true);
+  test_compile(src.c_str(), "expr");
+  subtype_count_work(false);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_LT(subtype_work_count() - before, (size_t)1000000);
+}
+
+static const char* const undecided_boxes =
+  "interface val Other[T: Any #any]\n"
+  "  fun add(y: U8): Other[Other[T]]\n"
+  "interface val Make\n"
+  "  new val create()\n"
+  "class val Box[A: Any #any]\n"
+  "  new val create() => None\n"
+  "type Boxes is (Box[Nested[None]] | Box[Other[None]])\n"
+  "type Same is (Box[Nested[None]] | Box[Nested[None]])\n"
+  "type Differ is (Box[U8] | Box[U16])\n";
+
+// Each B and each C is an A, so a union of them with A is one concrete type. A
+// B isn't a C.
+TEST_F(TypeArgInferenceTest, WrittenTypeArg_UnionWithASubtypeIsConcrete)
+{
+  const struct { const char* type; const char* error; } rows[] =
+  {
+    {"(A | B)", NULL},
+    {"(B | A)", NULL},
+    {"(A | B | C)", NULL},
+    {"(B | C | A)", NULL},
+    {"(C | A | B)", NULL},
+    {"(B | C)", "a constructable constraint can only be fulfilled by a "
+      "concrete type argument"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(
+      "interface val Make\n"
+      "  new val create()\n"
+      "class val Need[T: Make val]\n"
+      "  new val create() => None\n"
+      "primitive P\n"
+      "  fun f[A: Make val, B: A, C: A](x: Need[") + row.type + "]) => None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// It can be slow to find out that ponyc can't tell whether two types are the
+// same. The limit on the work fails if each type in a union is compared with
+// all the others.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ConcreteUnionTakesLittleWork)
+{
+  std::string types;
+  std::string members;
+
+  for(int i = 0; i < 16; i++)
+  {
+    std::string n = "Grow" + std::to_string(i);
+    types += "interface val " + n + "[T: Any #any, U: Any #any]\n"
+      "  fun add(y: U8): " + n + "[" + n + "[T, U], " + n + "[U, T]]\n";
+    members += ((i == 0) ? "Box[" : " | Box[") + n + "[None, None]]";
+  }
+
+  std::string src = std::string(undecided_types) + undecided_boxes + types +
+    "primitive P\n"
+    "  fun f[X: Make val = (" + members + ")](x: X) => None\n"
+    "  fun g(x: Box[Grow0[None, None]]) => f(x)\n";
+  SCOPED_TRACE(src);
+
+  const char* errors[] = {"could not infer the type arguments of 'f' from this "
+    "call's arguments", NULL};
+  size_t before = subtype_work_count();
+  subtype_count_work(true);
+  test_expected_errors(src.c_str(), "expr", errors);
+  subtype_count_work(false);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_LT(subtype_work_count() - before, (size_t)2000000);
+}
+
+// The limit on the work fails if each of the resolutions of the call checks
+// again whether a new object can become a val.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_NewObjectsTakeLittleWork)
+{
+  std::string params;
+  std::string args;
+
+  for(int i = 0; i < 20; i++)
+  {
+    params += ((i == 0) ? "x" : ", x") + std::to_string(i) + ": X";
+    args += (i == 0) ? "C(b)" : ", C(b)";
+  }
+
+  std::string src = std::string(undecided_types) +
+    "type B is (NT[None] tag | V ref)\n"
+    "class C\n"
+    "  new create(b: B) => None\n"
+    "primitive P\n"
+    "  fun f[X: (C box | C val) = C val](" + params + ") => None\n"
+    "  fun g(b: B) => f(" + args + ")\n";
+  SCOPED_TRACE(src);
+
+  const char* errors[] = {"could not infer the type arguments of 'f' from this "
+    "call's arguments", NULL};
+  size_t before = subtype_work_count();
+  subtype_count_work(true);
+  test_expected_errors(src.c_str(), "expr", errors);
+  subtype_count_work(false);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_LT(subtype_work_count() - before, (size_t)200000);
+}
+
+// A union is one concrete type only if all of its types are the same.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_UnionThatMayBeOneType)
+{
+  const char* of_f =
+    "could not infer the type arguments of 'f' from this call's arguments";
+  const char* of_names =
+    "could not infer the type arguments of 'names' from this call's arguments";
+  const char* of_make =
+    "could not infer the type arguments of 'make' from this call's arguments";
+
+  const struct { const char* call; const char* error; const char* choice; }
+    rows[] =
+  {
+    {"P.f(b)", of_f, "ponyc can't tell whether to use Boxes or"},
+    {"P.f[Box[Nested[None]]](b)", NULL, NULL},
+    {"P.same(b)", NULL, NULL},
+    {"P.differ(Box[U8])", NULL, NULL},
+
+    // A Box[U8] is known to be another type than a Box[Nested[None]].
+    {"P.three(b)", NULL, NULL},
+    {"P.last(b)", NULL, NULL},
+    {"W[Box[Nested[None]]](b)", NULL, NULL},
+
+    // The default names another type parameter.
+    {"P.names(n, b)", of_names, "ponyc can't tell whether to use"},
+
+    // The type parameter is the constructor's own.
+    {"W0.make(b)", of_make, "ponyc can't tell whether to use Boxes or"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) + undecided_boxes +
+      "class W[X: Make val = Boxes]\n"
+      "  new create(x: X) => None\n"
+      "class W0\n"
+      "  new make[X: Make val = Boxes](x: X) => None\n"
+      "primitive P\n"
+      "  fun f[X: Make val = Boxes](x: X) => None\n"
+      "  fun same[X: Make val = Same](x: X) => None\n"
+      "  fun differ[X: Make val = Differ](x: X) => None\n"
+      "  fun three[X: Make val =\n"
+      "    (Box[U8] | Box[Nested[None]] | Box[Other[None]])](x: X) => None\n"
+      "  fun last[X: Make val =\n"
+      "    (Box[Nested[None]] | Box[Other[None]] | Box[U8])](x: X) => None\n"
+      "  fun names[A: Any #any, X: Make val = (Box[A] | Box[Other[None]])]\n"
+      "    (a: A, x: X) => None\n"
+      "  fun g(b: Box[Nested[None]], n: Nested[None]) =>\n"
+      "    " + row.call + "\n    None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+      continue;
+    }
+
+    DO(test_expected_error_with_frame(src.c_str(), "expr", row.error,
+      row.choice));
+    DO(check_frame_contains(0, "whether all the types in"));
+  }
+
+  // If the inference fails for a class, its default is checked too, and that
+  // gives a second error.
+  std::string src = std::string(undecided_types) + undecided_boxes +
+    "class W[X: Make val = Boxes]\n"
+    "  new create(x: X) => None\n"
+    "primitive P\n"
+    "  fun g(b: Box[Nested[None]]) => W(b)";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_2(src.c_str(),
+    "could not infer the type arguments of 'W' from this call's arguments",
+    "a constructable constraint can only be fulfilled by a concrete type "
+    "argument");
+}
+
+// Each method of an intersection that needs a concrete type counts if ponyc
+// can't tell whether the type argument is one.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_IsectDefaultThatMayBeOneType)
+{
+  const char* not_concrete = "a constructable constraint can only be fulfilled "
+    "by a concrete type argument";
+  const char* of_n =
+    "could not infer the type arguments of 'n' from this call's arguments";
+
+  const struct { const char* type; const char* call; const char* error; }
+    rows[] =
+  {
+    {"Boxes", "r.m()", not_concrete},
+    {"Boxes", "r.n(b)", of_n},
+
+    // Only the other method takes this default.
+    {"Differ", "r.m()", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string type = row.type;
+    std::string src = std::string(undecided_types) + undecided_boxes +
+      "trait Need\n"
+      "  fun m[X: Make val = " + type + "](): None\n"
+      "  fun n[X: Make val = " + type + "](x: X): None\n"
+      "trait Take\n"
+      "  fun m[X: Any val = " + type + "](): None\n"
+      "  fun n[X: Any val = " + type + "](x: X): None\n"
+      "  fun only_take(): None\n"
+      "primitive P\n"
+      "  fun g(r: (Need & Take), b: Box[Nested[None]]) =>\n"
+      "    " + row.call + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+
+    if(row.error != NULL)
+    {
+      DO(check_frame_contains(0, "whether all the types in Boxes"));
+      DO(check_frame_contains(0, "first assign the receiver to a variable"));
+    }
+  }
+}
+
+// Whether (M[Nested[B]] | M[Other[B]]) is one type is the same check with every
+// capability. So no answer gives the call a wider one, and the type argument is
+// the type of the argument.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_OneTypeWithEachCapability)
+{
+  const struct { const char* constraint; const char* cap; } rows[] =
+  {
+    {"Make2 #read", "ref"},
+    {"Make2 #any", "val"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string cap = row.cap;
+    std::string head = std::string(undecided_types) +
+      "interface val Other[T: Any #any]\n"
+      "  fun add(y: U8): Other[Other[T]]\n"
+      "interface Make2\n"
+      "  new create()\n"
+      "class M[T: Any #any]\n"
+      "  new create() => None\n"
+      "primitive Q\n"
+      "primitive N\n"
+      "class C[Y: " + row.constraint + "]\n"
+      "  new create(y: Y) => None\n"
+      "primitive P[B: Any val]\n"
+      "  fun g(m: (M[Nested[B]] " + cap + " | M[Other[B]] " + cap + ")) =>\n"
+      "    ";
+    std::string never = head +
+      "iftype B <: Q then iftype B <: N then C(m) end end\n";
+    std::string runs = head + "C(m)\n    None\n";
+    SCOPED_TRACE(head);
+    DO(check_default_row(never, NULL));
+    DO(check_default_row(runs, "a constructable constraint can only be "
+      "fulfilled by a concrete type argument"));
+    DO(check_frame_contains(0, "whether all the types in"));
+  }
+}
+
+// The type arguments depend on the check in code that never runs too. But a
+// call that writes either of the two compiles there.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_DefaultWhereCodeNeverRuns)
+{
+  const struct { const char* call; const char* error; } rows[] =
+  {
+    {"f(b)",
+      "could not infer the type arguments of 'f' from this call's arguments"},
+    {"f[(Box[Nested[B]] | Box[Other[B]])](b)", NULL},
+    {"f[Box[Nested[B]]](b)", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) + undecided_boxes +
+      "primitive M\n"
+      "primitive N\n"
+      "primitive P[B: Any val]\n"
+      "  fun f[X: Make val = (Box[Nested[B]] | Box[Other[B]])](x: X) => None\n"
+      "  fun g(b: Box[Nested[B]]) =>\n"
+      "    iftype B <: M then iftype B <: N then " + row.call + " end end\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// Only `X` needs one concrete type, so `Y` keeps its default whatever the
+// answer is.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_SameDefaultWithoutAConstructor)
+{
+  std::string src = std::string(undecided_types) + undecided_boxes +
+    "primitive M\n"
+    "primitive N\n"
+    "type Bs[B: Any val] is (Box[Nested[B]] | Box[Other[B]])\n"
+    "primitive P[B: Any val]\n"
+    "  fun f[X: Make val = Bs[B], Y: Any val = Bs[B]](x: X, y: Y) => None\n"
+    "  fun g(m: Bs[B], b: Box[Nested[B]]) =>\n"
+    "    iftype B <: M then iftype B <: N then f(m, b) end end\n";
+  SCOPED_TRACE(src);
+  TEST_COMPILE(src.c_str());
+}
+
+// An iso^ and an iso are never the same type. It doesn't matter that ponyc
+// can't tell whether the two types of the other default are.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_UnionsWithOtherCapsAreOtherChecks)
+{
+  std::string src = std::string(undecided_types) +
+    "interface Mk\n"
+    "  new val create()\n"
+    "class Bx[A: Any #any]\n"
+    "  new val create() => None\n"
+    "class val Out[A: Any #any*]\n"
+    "  new val create() => None\n"
+    "interface val Other2[T: Any #any]\n"
+    "  fun add(y: U8): Other2[Other2[T]]\n"
+    "primitive M\n"
+    "primitive N\n"
+    "primitive P[B: Any val]\n"
+    "  fun f[X: Mk #any* = (Bx[Nested[B]] val | Bx[Other2[B]] val),\n"
+    "    Y: Mk #any* = (Bx[Nested[B]] iso^ | Bx[Other2[B]] iso)]\n"
+    "    (x: X!, y: Y!): Out[Y]\n"
+    "  =>\n"
+    "    Out[Y]\n"
+    "  fun g(x: (Bx[Nested[B]] val | Bx[Other2[B]] val),\n"
+    "    y: Bx[Nested[B]] tag)\n"
+    "  =>\n"
+    "    iftype B <: M then\n"
+    "      iftype B <: N then\n"
+    "        let z: Out[Bx[Nested[B]] tag] = f(x, y)\n"
+    "      end\n"
+    "    end\n";
+  SCOPED_TRACE(src);
+  TEST_COMPILE(src.c_str());
+}
+
+// ponyc can't tell whether `Gs` is inside the constraint, or whether it's one
+// concrete type.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ConstraintAndConcreteType)
+{
+  std::string src = std::string(undecided_types) + undecided_boxes +
+    "interface val Mk[T: Any #any]\n"
+    "  new val create()\n"
+    "  fun go(y: U8): Mk[Mk[T]]\n"
+    "class val G[A: Any #any]\n"
+    "  new val create() => None\n"
+    "  fun go(y: U8): G[A] => G[A]\n"
+    "type Gs is (G[Nested[None]] | G[Other[None]])\n"
+    "primitive P\n"
+    "  fun f[X: Mk[None] = Gs](x: X) => None\n"
+    "  fun g(b: G[Nested[None]]) => f(b)\n";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "could not infer the type arguments of 'f' from this call's arguments",
+    "ponyc can't tell whether to use Gs or"));
+  DO(check_frame_contains(0, "whether all the types in Gs are the same type"));
+}
+
+// The note about a check is at what it checks: the literal or the new object in
+// an argument, or the call for its result.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_PointsAtWhatItChecks)
+{
+  const struct { const char* call; const char* note; const char* at; } rows[] =
+  {
+    {"lit(\n"
+      "      u, (\n"
+      "      1, s))",
+      "ponyc can't tell which number types are subtypes of "
+      "(Nested[None val] val | U16 val)", "      1, s))"},
+    {"obj(if k then\n"
+      "      C(b) else\n"
+      "      C(b) end)",
+      "ponyc can't tell whether this new object can be C val",
+      "      C(b) end)"},
+    {"let z: (Q | U8) = r.res(\n"
+      "      q,\n"
+      "      iftype Q <: U8 then U8(1) else q end)",
+      "ponyc can't tell whether a receiver of type R iso can return "
+      "(Q val | B)", "    let z: (Q | U8) = r.res("},
+    {"let z: (Q | U8) = recover val o.res(\n"
+      "      q,\n"
+      "      iftype Q <: U8 then U8(1) else q end) end",
+      "ponyc can't tell whether (Q val | B) is sendable. The receiver isn't "
+      "sendable and is from outside this recover expression, so it can only "
+      "return something sendable", "    let z: (Q | U8) = recover val o.res("}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "type B is (NT[None] tag | V ref)\n"
+      "class C\n"
+      "  new create(b: Any tag) => None\n"
+      "class R\n"
+      "  new create() => None\n"
+      "  fun ref res[D: Any val, X: Any #any = (D | B)](d: D, x: X): X =>\n"
+      "    consume x\n"
+      "primitive P\n"
+      "  fun lit[X: Any val = (Nested[None] | U16)](x: X, y: (X, String)) =>\n"
+      "    None\n"
+      "  fun obj[X: (C box | C val) = C val](x: X) => None\n"
+      "  fun g[Q: (U8 | String)](q: Q, u: U16, s: String, k: Bool, b: B,\n"
+      "    o: R)\n"
+      "  =>\n"
+      "    let r: R iso = recover iso R end\n"
+      "    " + row.call + "\n"
+      "    None\n";
+    size_t at = src.find(row.at);
+    ASSERT_NE(at, std::string::npos);
+    size_t line =
+      (size_t)std::count(src.begin(), src.begin() + (long)at, '\n') + 1;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "could not infer the type arguments of", row.note));
+    DO(check_frame_at_line(0, line, row.note, row.at));
+  }
+}
+
+// `may` can leave an iso or trn object only if every V is an NT[None], and
+// ponyc can't tell. `can` always can, and `cannot` never can.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ResultThatMayNotLeaveTheReceiver)
+{
+  const char* error =
+    "could not infer the type arguments of 'f' from this call's arguments";
+  const char* may = "(NT[None] tag | V ref)";
+  const char* can = "(Any tag | V ref)";
+  const char* cannot = "(String tag | V ref)";
+
+  const struct { const char* b; const char* call; const char* error; } rows[] =
+  {
+    {may, "let z: (Q | U8) = r.f(", error},
+    {may, "let z: (Q | U8) = r.b(", "could not infer the type arguments of 'b' "
+      "from this call's arguments"},
+    {may, "let z: (Q | U8) = recover val o.f(", error},
+    {may, "let z: (Q | U8) = t.f(", error},
+    {may, "let z: (Q | U8) = ra.f(", error},
+    {may, "let z: (Q | U8) = ta.f(", error},
+    {may, "let z: (Q | U8) = tp.f(", error},
+    {may, "let z = r.f[Q, (Q | U8)](", NULL},
+
+    // The call doesn't need the result, or the receiver can return anything.
+    {may, "r.f(", NULL},
+    {may, "r.>f(", NULL},
+    {may, "o.f(", NULL},
+
+    {cannot, "let z: (Q | U8) = r.f(", NULL},
+    {cannot, "let z: (Q | U8) = r.b(", NULL},
+    {cannot, "let z: (Q | U8) = tp.f(", NULL},
+    {cannot, "let z: (Q | U8) = recover val o.f(", NULL},
+
+    // The default stays.
+    {can, "let z: Any tag = r.f(", NULL},
+    {can, "let z: (Q | U8) = r.f(",
+      "right side must be a subtype of left side"},
+    {can, "let z: (Q | U8) = recover val o.f(",
+      "can't recover to this capability"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string call = row.call;
+    std::string b = row.b;
+    std::string src = std::string(undecided_types) +
+      "class R[B: Any #any]\n"
+      "  new create() => None\n"
+      "  fun ref f[D: Any val, X: Any #any = (D | B)](d: D, x: X): X =>\n"
+      "    consume x\n"
+      "  fun b[D: Any val, X: Any #any = (D | B)](d: D, x: X): X =>\n"
+      "    consume x\n"
+      "type RIso is R[" + b + "] iso\n"
+      "type RTrn is R[" + b + "] trn\n"
+      "primitive P\n"
+      "  fun g[Q: (U8 | String), T: R[" + b + "] iso](q: Q, o: R[" + b + "],\n"
+      "    tp: T)\n"
+      "  =>\n"
+      "    let r: R[" + b + "] iso = recover iso R[" + b + "] end\n"
+      "    let t: R[" + b + "] trn = recover trn R[" + b + "] end\n"
+      "    let ra: RIso = recover iso R[" + b + "] end\n"
+      "    let ta: RTrn = recover trn R[" + b + "] end\n"
+      "    " + call + "q, iftype Q <: U8 then U8(1) else q end)" +
+      ((call.find("recover") != std::string::npos) ? " end" : "") + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+
+    if((row.error != NULL) && (b == may))
+      DO(check_frame_contains(0,
+        (call.find("recover") != std::string::npos) ?
+        "The receiver isn't sendable and is from outside this recover "
+        "expression" :
+        "ponyc can't tell whether a receiver of"));
+  }
+}
+
+// The result also has a B, so the receiver can rule out every type argument. In
+// the first row, ponyc can't tell whether it does. No type argument is known to
+// work then, so the error is about the receiver. In the second row, the
+// receiver can return a B, and in the last one it can't.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ResultWithoutTheDefault)
+{
+  const struct { const char* b; const char* error; } rows[] =
+  {
+    {"(NT[None] tag | V ref)", "receiver type is not a subtype of target type"},
+    {"(Any tag | V ref)", NULL},
+    {"(String tag | V ref)", "receiver type is not a subtype of target type"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "class C\n"
+      "  new create() => None\n"
+      "type B is " + row.b + "\n"
+      "class R\n"
+      "  new create() => None\n"
+      "  fun ref f[A: Any val, X: Any #any = (A | C ref)](a: A, x: X): (X, B)\n"
+      "  =>\n"
+      "    f[A, X](a, consume x)\n"
+      "  fun ref h[A: Any val, X: Any #any = (A | B)](a: A, x: X): (X, B) =>\n"
+      "    h[A, X](a, consume x)\n"
+      "primitive P\n"
+      "  fun g[A: (U8 | String)](a: A) =>\n"
+      "    let r: R iso = recover iso R end\n"
+      "    (let z: ";
+    std::string args = "(a, iftype A <: U8 then U8(1) else a end)\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src + "(A | U8), let b: B) = r.f" + args, row.error));
+    DO(check_default_row(src + "Any tag, let b: B) = r.h" + args, row.error));
+  }
+}
+
+// Each branch of the argument fits the default of X if a CV is an NV[None]. But
+// the receiver can't return a C ref, so the type argument is the type of the
+// argument whether or not it is.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ReceiverRulesTheDefaultOut)
+{
+  const char* const calls[] =
+  {
+    "let z: (A | U8 | CV val) = r.f(",
+    "let z: (A | U8 | CV val) = r.b(",
+    "let z: (A | U8 | CV val) = recover val o.f(",
+    "let z: (A | U8 | CV val) = r.f[A, (A | U8 | CV val)]("
+  };
+
+  for(const char* text : calls)
+  {
+    std::string call = text;
+    std::string src = std::string(undecided_types) +
+      "class C\n"
+      "  new create() => None\n"
+      "class R\n"
+      "  new create() => None\n"
+      "  fun ref f[A: Any val, X: Any #any = (A | C ref | NV[None])]\n"
+      "    (a: A, x: X): X => consume x\n"
+      "  fun b[A: Any val, X: Any #any = (A | C ref | NV[None])]\n"
+      "    (a: A, x: X): X => consume x\n"
+      "primitive P\n"
+      "  fun g[A: (U8 | String)](a: A, k: Bool, o: R, c: CV val) =>\n"
+      "    let r: R iso = recover iso R end\n"
+      "    " + call + "a,\n"
+      "      iftype A <: U8 then U8(1) else if k then a else c end end)" +
+      ((call.find("recover") != std::string::npos) ? " end" : "") + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, NULL));
+  }
+}
+
+// If ponyc can't tell whether an argument can be written into an iso receiver,
+// the error is about the receiver, whatever the type arguments are. In `h`, the
+// default and the type of the argument differ.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ArgumentForAnIsoReceiver)
+{
+  const struct { const char* b; const char* error; } rows[] =
+  {
+    {"(NT[None] tag | V ref)", "receiver type is not a subtype of target type"},
+    {"(String tag | V ref)", "receiver type is not a subtype of target type"},
+    {"(Any tag | V ref)", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string b = row.b;
+    std::string src = std::string(undecided_types) +
+      "class R[B: Any #any]\n"
+      "  new create() => None\n"
+      "  fun ref f[X: Any #any = B](b: B, x: X) => None\n"
+      "  fun ref h[D: Any val, X: Any #any = (D | V ref)]\n"
+      "    (b: B, d: D, x: X): X\n"
+      "  =>\n"
+      "    consume x\n"
+      "primitive P\n"
+      "  fun g[Q: (U8 | String)](b: " + b + ", q: Q) =>\n"
+      "    let r: R[" + b + "] iso = recover iso R[" + b + "] end\n"
+      "    ";
+    std::string f = src + "r.f(b, U8(1))\n";
+    std::string h = src + "let z: (Q | U8) =\n"
+      "      r.h(b, q, iftype Q <: U8 then U8(1) else q end)\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(f, row.error));
+    DO(check_default_row(h, row.error));
+  }
+}
+
+// If the receiver rules the default out, but no other type argument works, the
+// error is about the receiver. An error about the other type argument would
+// name a type that the program doesn't have.
+TEST_F(TypeArgInferenceTest, DefaultKept_ReceiverErrorIfNoTypeArgWorks)
+{
+  const char* error = "receiver type is not a subtype of target type";
+  const struct { const char* typeparams; const char* params; const char* args;
+    const char* error; } rows[] =
+  {
+    // The type of the argument works.
+    {"", "", "", NULL},
+
+    {", Z: G[X] = G[(A | U16 | C ref)]", "", "", error},
+    {"", ", y: (X | None)", ", C", error},
+    {"", ", y: (X | None)", ", 7", error}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class C\n"
+      "  new create() => None\n"
+      "class val G[T: Any #any]\n"
+      "  new val create() => None\n"
+      "class R\n"
+      "  new create() => None\n"
+      "  fun ref f[A: Any val, X: Any #any = (A | U16 | C ref)") +
+      row.typeparams + "]\n"
+      "    (a: A, x: X" + row.params + "): X\n"
+      "  =>\n"
+      "    consume x\n"
+      "primitive P\n"
+      "  fun g[A: (Bool | String)](a: A) =>\n"
+      "    let r: R iso = recover iso R end\n"
+      "    let z: (A | Bool) =\n"
+      "      r.f(a, iftype A <: Bool then true else a end" + row.args + ")\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+  }
+}
+
+// A new object can become a val only if the arguments of its constructor can be
+// in a val.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ConstructorThatMayBeRecovered)
+{
+  const char* error =
+    "could not infer the type arguments of 'f' from this call's arguments";
+  const char* may = "(NT[None] tag | V ref)";
+  const char* can = "(Any tag | V ref)";
+  const char* cannot = "(String tag | V ref)";
+
+  // `result` is the capability of the C that the call returns.
+  const struct { const char* b; const char* call; const char* result;
+    const char* error; } rows[] =
+  {
+    {may, "f(C[B](b))", "box", error},
+    {may, "f(if k then C[B](b) else C[B](b) end)", "box", error},
+    {may, "f(C[B].tuple((b, 1)))", "box", error},
+    {can, "f(C[B](b))", "val", NULL},
+    {cannot, "f(C[B](b))", "box", NULL},
+    {cannot, "f(C[B](b))", "val", "right side must be a subtype of left side"},
+
+    // The V ref is known not to fit in a val.
+    {may, "f(C[B].two(b, v))", "box", NULL},
+    {may, "f(C[B].two_reversed(v, b))", "box", NULL},
+
+    // A C doesn't fit the default, whether or not it can be a val.
+    {may, "other(C[B](b))", "box", NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string(undecided_types) +
+      "class C[T: Any #any]\n"
+      "  new create(t: T) => None\n"
+      "  new two(t: T, v: V ref) => None\n"
+      "  new two_reversed(v: V ref, t: T) => None\n"
+      "  new tuple(t: (T, U8)) => None\n"
+      "class D\n"
+      "  new create() => None\n"
+      "type B is " + row.b + "\n"
+      "primitive F[T: Any #any]\n"
+      "  fun f[X: (C[T] box | C[T] val) = C[T] val](x: X): X => consume x\n"
+      "  fun other[X: (C[T] box | C[T] val | D val) = D val](x: X): X =>\n"
+      "    consume x\n"
+      "primitive P\n"
+      "  fun g(b: B, k: Bool, v: V ref) =>\n"
+      "    let z: C[B] " + row.result + " = F[B]." + row.call + "\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
+
+    if(row.error == error)
+      DO(check_frame_contains(0, "can't tell whether this new object can be"));
+  }
+}
+
+// A C ref is known not to fit the defaults, so it doesn't matter whether the
+// new objects do. If each of them were a check, there would be too many.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ArgumentKnownNotToFitComesLast)
+{
+  std::string params;
+  std::string args;
+
+  for(const char* name : {"X", "Y"})
+  {
+    std::string param = (name[0] == 'X') ? "x" : "y";
+
+    for(int i = 0; i < 8; i++)
+    {
+      params += ", " + param + std::to_string(i) + ": " + name;
+      args += ", C(b)";
+    }
+
+    params += ", " + param + ": " + name;
+    args += ", r";
+  }
+
+  std::string src = std::string(undecided_types) +
+    "type B is (NT[None] tag | V ref)\n"
+    "class C\n"
+    "  new create(b: B) => None\n"
+    "class val Out[A: Any #any]\n"
+    "  new val create() => None\n"
+    "primitive P\n"
+    "  fun f[X: (C box | C val) = C val, Y: (C box | C val) = C val]\n"
+    "    (u: U8" + params + "): Out[(X, Y)]\n"
+    "  =>\n"
+    "    Out[(X, Y)]\n"
+    "  fun g(b: B, r: C ref): Out[(C box, C box)] =>\n"
+    "    f(0" + args + ")\n";
+  SCOPED_TRACE(src);
+  TEST_COMPILE(src.c_str());
+}
+
+// Each argument has a branch with a C ref, which is known not to fit the
+// default, and one with a new object. If each new object were a check, there
+// would be too many.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_BranchKnownNotToFitComesLast)
+{
+  std::string typeparams;
+  std::string params;
+  std::string args;
+  std::string results;
+  std::string types;
+
+  for(int i = 0; i < 7; i++)
+  {
+    std::string sep = (i == 0) ? "" : ", ";
+    std::string n = std::to_string(i);
+    typeparams += sep + "X" + n + ": (C box | C val) = C val";
+    params += sep + "x" + n + ": X" + n;
+    args += sep + "if k then C(b) else r end";
+    results += sep + "X" + n;
+    types += sep + "C box";
+  }
+
+  std::string src = std::string(undecided_types) +
+    "type B is (NT[None] tag | V ref)\n"
+    "class C\n"
+    "  new create(b: B) => None\n"
+    "class val Out[A: Any #any]\n"
+    "  new val create() => None\n"
+    "primitive P\n"
+    "  fun f[" + typeparams + "](" + params + "): Out[(" + results + ")] =>\n"
+    "    Out[(" + results + ")]\n"
+    "  fun g(b: B, r: C ref, k: Bool): Out[(" + types + ")] =>\n"
+    "    f(" + args + ")\n";
+  SCOPED_TRACE(src);
+  TEST_COMPILE(src.c_str());
+}
+
+// ponyc can't tell which capability a new object needs to be an `A`.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_CapThatAConstructorNeeds)
+{
+  const struct { const char* call; bool ok; } rows[] =
+  {
+    {"f(Impl)", false},
+    {"f(if k then Impl else Impl end)", false},
+
+    // A V ref can't be in an iso, a trn or a val. A V trn can be in a val, and
+    // ponyc can't tell about `b`.
+    {"f(Impl.with_ref(v))", true},
+    {"f(Impl.with_trn(consume t))", false},
+    {"f(Impl.with_b(b))", false},
+
+    // No capability makes a Z an `A`.
+    {"f(Z)", true},
+    {"f(if k then Z else Z end)", true},
+
+    // The type argument is written.
+    {"f[Impl box](Impl)", true}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class W[A]\n"
+      "interface Grow2[A]\n"
+      "  fun f(): Grow2[W[A]]\n"
+      "interface Grow3[A]\n"
+      "  fun f(): Grow3[W[A]]\n"
+      "interface tag NT[T: Any #any]\n"
+      "  fun tag go(y: U8): NT[NT[T]]\n"
+      "class V\n"
+      "  fun tag go(y: U8): V tag => this\n"
+      "type B is (NT[None] tag | V ref)\n"
+      "class Z\n"
+      "  new create() => None\n"
+      "class Impl\n"
+      "  new create() => None\n"
+      "  new with_ref(v: V ref) => None\n"
+      "  new with_trn(v: V trn) => None\n"
+      "  new with_b(b: B) => None\n"
+      "  fun f(): Grow3[W[U8]] => f()\n"
+      "primitive P[A: (Impl val & Grow2[U8] val)]\n"
+      "  fun f[X: (Impl box | Impl val | Z box) = A](x: X): X => consume x\n"
+      "  fun g(k: Bool, v: V ref, t: V trn, b: B) =>\n"
+      "    ") + row.call + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.ok)
+    {
+      TEST_COMPILE(src.c_str());
+      continue;
+    }
+
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "could not infer the type arguments of 'f' from this call's arguments",
+      "ponyc can't tell whether this new object can be A val"));
+  }
+}
+
+// If nothing can be in the second part of A's constraint, each `A` is a val.
+// Then the call can recover the new object to one.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_TypeParameterThatMayHaveOneCap)
+{
+  const char* error =
+    "could not infer the type arguments of 'f' from this call's arguments";
+  const char* not_subtype = "right side must be a subtype of left side";
+
+  const struct { const char* other; const char* as_default;
+    const char* as_box; } rows[] =
+  {
+    {"(Impl ref & Bad ref)", NULL, not_subtype},
+    {"(Impl ref & Grow2[U8] ref)", error, error},
+    {"Impl ref", not_subtype, NULL}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string src = std::string("class W[A]\n"
+      "interface Grow2[A]\n"
+      "  fun f(): Grow2[W[A]]\n"
+      "interface Grow3[A]\n"
+      "  fun f(): Grow3[W[A]]\n"
+      "interface Bad\n"
+      "  fun nope(): U8\n"
+      "class Impl\n"
+      "  new create() => None\n"
+      "  fun f(): Grow3[W[U8]] => f()\n"
+      "class Plain\n"
+      "  new create() => None\n"
+      "primitive P[A: (Plain val | ") + row.other + ")]\n"
+      "  fun f[X: (Plain box | Plain val | Impl ref) = A](x: X): X =>\n"
+      "    consume x\n"
+      "  fun g() =>\n"
+      "    let z: ";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src + "A = f(Plain)\n", row.as_default));
+
+    if(row.as_default == error)
+      DO(check_frame_contains(0, "can't tell whether this new object can be"));
+
+    DO(check_default_row(src + "Plain box = f(Plain)\n", row.as_box));
+  }
+}
+
+// A written union has to be one concrete type too, if the constraint has a
+// constructor. On an intersection, a member counts if ponyc can't tell whether
+// its method takes the type arguments.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_WrittenUnionThatMayBeOneType)
+{
+  // `hint` is whether the error says how to use the other member's method.
+  const struct { const char* call; bool ok; bool hint; } rows[] =
+  {
+    {"P.f[Boxes]()", false, false},
+    {"P.f[Same]()", true, false},
+    {"P.f[Differ]()", false, false},
+    {"W[Boxes]", false, false},
+    {"W[Same]", true, false},
+
+    {"r.m[Boxes]()", false, true},
+    {"a.m[Boxes]()", false, true},
+    {"t.m[Boxes]()", false, true},
+    {"q.m[Boxes]()", false, true},
+
+    // There is no receiver to assign.
+    {"T.make[Boxes]()", false, false},
+    {"r.m[Same]()", true, false},
+
+    // Only the other member takes this one.
+    {"r.m[Differ]()", true, false}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string call = row.call;
+    std::string src = std::string(undecided_types) + undecided_boxes +
+      "class W[X: Make val]\n"
+      "  new create() => None\n"
+      "primitive P\n"
+      "  fun f[X: Make val]() => None\n"
+      "trait Need\n"
+      "  new make[X: Make val]()\n"
+      "  fun m[X: Make val](): None\n"
+      "trait Take\n"
+      "  new make[X: Any val]()\n"
+      "  fun m[X: Any val](): None\n"
+      "  fun only_take(): None\n"
+      "type Both is (Need & Take)\n"
+      "primitive Q\n"
+      "  fun g[T: (Need & Take)](r: (Need & Take), a: Both, t: T, q: box->T)\n"
+      "  =>\n"
+      "    " + call + "\n"
+      "    None";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.ok)
+    {
+      TEST_COMPILE(src.c_str());
+      continue;
+    }
+
+    const char* error = "a constructable constraint can only be fulfilled by a "
+      "concrete type argument";
+    const char* note = "ponyc can't tell whether all the types in Boxes are "
+      "the same type";
+
+    if(call.find("Boxes") != std::string::npos)
+    {
+      DO(test_expected_error_with_frame(src.c_str(), "expr", error, note));
+
+      if(row.hint)
+        DO(check_frame_contains(0, "first assign the receiver to a variable"));
+      else
+        DO(check_no_frame_contains(0, "first assign the receiver"));
+    } else {
+      TEST_ERRORS_1(src.c_str(), error);
+      DO(check_no_frame_contains(0, "can't tell"));
+    }
+  }
+}
+
+// A val receiver can return any result, so the check without an answer makes no
+// difference. For an iso receiver, the two answers give different type
+// arguments.
+TEST_F(TypeArgInferenceTest, UndecidedCheck_ResultOfAValReceiver)
+{
+  const struct { const char* cap; const char* error; } rows[] =
+  {
+    {"val", NULL},
+    {"iso", "could not infer the type arguments of 'f' from this call's "
+      "arguments"}
+  };
+
+  for(const auto& row : rows)
+  {
+    std::string cap = row.cap;
+    std::string src = std::string(undecided_types) +
+      "class R[B: Any #any]\n"
+      "  new create() => None\n"
+      "  fun box f[D: Any val, X: Any #any = (D | B)](d: D, x: X): X =>\n"
+      "    consume x\n"
+      "primitive P\n"
+      "  fun g[Q: (U8 | String)]\n"
+      "    (q: Q, r: R[(NT[None] tag | V ref)] " + cap + ")\n"
+      "  =>\n"
+      "    let z = r.f(q, iftype Q <: U8 then U8(1) else q end)\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, row.error));
   }
 }

@@ -1321,7 +1321,7 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
     ast_t* target_pos = (outer != NULL) ? outer : value;
     bool indet_err = false;
     recovered = recovered_newref_type_cached(target, target_pos, value,
-      !try_only, &indet_err, target_cache, &resolved, opt);
+      !try_only, &indet_err, NULL, target_cache, &resolved, opt);
 
     if(!try_only && indet_err)
     {
@@ -2090,7 +2090,7 @@ control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
   bool indet_err = false;
   ast_t* resolved = NULL;
   ast_t* recovered = recovered_newref_type_cached(target, pos, value, true,
-    &indet_err, target_cache, &resolved, opt);
+    &indet_err, NULL, target_cache, &resolved, opt);
 
   if(indet_err)
   {
@@ -2948,7 +2948,7 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
     bool indet_err = false;
     ast_t* branch_resolved = NULL;
     recovered = recovered_newref_type_cached(ctx->target, target_pos, value,
-      !ctx->try_only, &indet_err, cache,
+      !ctx->try_only, &indet_err, NULL, cache,
       (ctx->want_resolved && !ctx->unrecovered_mismatch &&
         (ctx->resolved == NULL)) ? &branch_resolved : NULL,
       opt);

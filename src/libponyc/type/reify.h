@@ -7,6 +7,7 @@
 #include "assemble.h"
 #include "intersect.h"
 #include "subtype.h"
+#include "guard.h"
 #include "typealias.h"
 
 PONY_EXTERN_C_BEGIN
@@ -679,22 +680,26 @@ bool typeargs_meet_constraints(ast_t* typeparams, ast_t* typeargs,
 bool is_union_of_one_concrete(ast_t* type, pass_opt_t* opt);
 
 /**
+ * The union that `type` is, for comparing it with another one: if this gives
+ * the same union for both, both or neither are one concrete type. If all
+ * members have the same capability, it doesn't matter which one that is. So
+ * each is a tag then. The caller frees the result.
+ */
+ast_t* one_concrete_members(ast_t* type, pass_opt_t* opt);
+
+/**
  * Whether `typearg` is concrete, or `typeparam` doesn't need it to be. A
  * type parameter needs a concrete type argument if it is constructable
  * (is_constructable), whatever its constraint has been reified to. A union in
  * which every member is the same concrete type also counts then. If it isn't
  * constructable but its constraint admits only concrete types
  * (admits_only_concrete), the type argument has to admit only those too.
+ * GUARD_REL_INDETERMINATE if `typeparam` is constructable and ponyc can't tell
+ * whether the members of a union are the same type. That answer is the same for
+ * every constructable type parameter.
  */
-bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
+guard_rel_t typearg_concrete_if_required_3val(ast_t* typeparam, ast_t* typearg,
   pass_opt_t* opt);
-
-/**
- * Report at `orig` that `typearg` fails typearg_concrete_if_required for
- * `typeparam`.
- */
-void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
-  ast_t* typearg, pass_opt_t* opt);
 
 /**
  * For a `type` that isn't concrete (is_concrete). If it is a type parameter, or
@@ -715,7 +720,11 @@ typedef enum
   // type argument is concrete.
   TYPEARG_UNDECIDED,
 
-  TYPEARG_NOT_CONCRETE
+  TYPEARG_NOT_CONCRETE,
+
+  // It's inside the constraint, but ponyc can't tell whether it's concrete
+  // where it has to be.
+  TYPEARG_CONCRETE_UNDECIDED
 } typearg_fault_t;
 
 /**
@@ -738,10 +747,12 @@ typearg_fault_t typearg_fault(ast_t* typeparam, ast_t* typearg,
 
 /**
  * Why `typeargs` can't be the type arguments for `typeparams`: the first fault
- * that typearg_fault finds. TYPEARG_UNDECIDED is only the result if there is no
- * other fault, and each type argument is concrete where it has to be. With
- * another fault, the type arguments aren't valid, whatever the missing answer
- * is. This doesn't look for the unsatisfiable intersection that
+ * that isn't a missing answer. If ponyc can't tell whether a type argument is
+ * inside its constraint, but it isn't concrete where it has to be, that's
+ * TYPEARG_NOT_CONCRETE. If only answers are missing, the result is
+ * TYPEARG_UNDECIDED, also for TYPEARG_CONCRETE_UNDECIDED. With another fault,
+ * the type arguments aren't valid, whatever the missing answer is. This
+ * doesn't look for the unsatisfiable intersection that
  * check_constraints rejects. Both lists must have the same length.
  */
 typearg_fault_t typeargs_fault(ast_t* typeparams, ast_t* typeargs,

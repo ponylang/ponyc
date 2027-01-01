@@ -534,13 +534,7 @@ static guard_rel_t member_is_subtype(member_t* sub, member_t* super,
   if(defs_are_unrelated(sub->def, super->def))
     return GUARD_REL_NO;
 
-  bool stopped = false;
-
-  if(is_subtype_exact_dontcare_noting_guard(sub->type, super->type, &stopped,
-    opt))
-    return GUARD_REL_YES;
-
-  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+  return guard_is_exact_subtype_3val(sub->type, super->type, opt);
 }
 
 // Compares `a` and `b`. Returns whether they are the same type. If they aren't,

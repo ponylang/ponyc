@@ -5329,6 +5329,8 @@ TEST_F(LiteralTest, NumberTypesThatCannotBeDecided)
 {
 #define UNDECIDED(type) "could not infer literal type, because ponyc can't " \
   "tell which number types are subtypes of " type
+#define NO_TYPEARGS \
+  "could not infer the type arguments of 't' from this call's arguments"
 
   const struct
   {
@@ -5432,12 +5434,22 @@ TEST_F(LiteralTest, NumberTypesThatCannotBeDecided)
       "(Exp[None val] val^ | U8 val) has a member that is a subtype of another "
       "one"},
 
-    // A default type argument stays, so the literal still reports it.
+    // The call can keep a default type argument, or use the type of the other
+    // argument.
     {"fun t[X: Any val = (Exp[None] | U16)](x: X, y: X) => None\n"
-      "  fun f() => t(1, U16(2))", UNDECIDED("(Exp[None val] val | U16 val")},
+      "  fun f() => t(1, U16(2))", NO_TYPEARGS},
     {"fun t[X: Any val = (Exp[None] | U16)](x: (X, U8), y: X) => None\n"
-      "  fun f() => t((1, 2), U16(2))",
+      "  fun f() => t((1, 2), U16(2))", NO_TYPEARGS},
+
+    // With a written type argument, only the literal can be an error.
+    {"fun t[X: Any val = (Exp[None] | U16)](x: X, y: X) => None\n"
+      "  fun f() => t[(Exp[None] | U16)](1, U16(2))",
+      UNDECIDED("(Exp[None val] val | U16 val")},
+    {"fun t[X: Any val = (Exp[None] | U16)](x: (X, U8), y: X) => None\n"
+      "  fun f() => t[(Exp[None] | U16)]((1, 2), U16(2))",
       UNDECIDED("((Exp[None val] val | U16 val")},
+    {"fun t[X: Any val = (Exp[None] | U16)](x: X, y: X) => None\n"
+      "  fun f() => t[U16](1, U16(2))", NULL},
 
     // The type that ponyc can't decide on makes no difference here.
     {"fun f(): (Exp[None] | U8) => 300",
@@ -5461,6 +5473,7 @@ TEST_F(LiteralTest, NumberTypesThatCannotBeDecided)
   };
 
 #undef UNDECIDED
+#undef NO_TYPEARGS
 
   for(const auto& row : rows)
     check_row(std::string("interface val Many[T: Any #any]\n"

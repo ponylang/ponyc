@@ -51,6 +51,13 @@ guard_rel_t guard_rel_not(guard_rel_t a);
 guard_rel_t guard_is_subtype_3val(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
+ * is_subtype_exact_dontcare, with GUARD_REL_INDETERMINATE if the check stopped
+ * before it had an answer.
+ */
+guard_rel_t guard_is_exact_subtype_3val(ast_t* sub, ast_t* super,
+  pass_opt_t* opt);
+
+/**
  * Whether `type` holds no type parameter and no `this` viewpoint once its
  * aliases are unfolded. A type argument that an alias doesn't use, and a `this`
  * viewpoint that simplifies away, don't count.

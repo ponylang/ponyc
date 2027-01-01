@@ -614,18 +614,19 @@ void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt);
 
 // Whether `type` is concrete: a class, an actor, a primitive or a struct, or a
 // type parameter that is constructable. A union isn't, even one of a single
-// class, but typearg_concrete_if_required accepts that one. This is also
+// class, but typearg_concrete_if_required_3val accepts that one. This is also
 // whether `type` can be T in `T.f(...)`, `T~f()` and `addressof T.f`, or the
 // type of r in `r~f()`, for a bare method f.
 bool is_concrete(ast_t* type);
 
 // Whether the constraint `type` leaves only concrete types, as a class does.
 // False if it can't tell. A method that needs a concrete type argument can
-// implement one that has such a constraint, so typearg_concrete_if_required
-// rejects a type argument that fits the constraint but isn't concrete, such as
-// a type parameter with the constraint ((C & I1) | (C & I2)), for a class C
-// that is neither an I1 nor an I2. A type parameter in `type` counts by its own
-// declaration, not by what the call passes for it.
+// implement one that has such a constraint, and then
+// typearg_concrete_if_required_3val rejects a type argument that fits the
+// constraint but isn't concrete, such as a type parameter with the constraint
+// ((C & I1) | (C & I2)), for a class C that is neither an I1 nor an I2. A type
+// parameter in `type` counts by its own declaration, not by what the call
+// passes for it.
 bool admits_only_concrete(ast_t* type, pass_opt_t* opt);
 
 // Whether a method with the type parameter `needs` can take every type argument

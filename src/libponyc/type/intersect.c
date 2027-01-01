@@ -49,16 +49,6 @@ bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt)
   return takes_fewer_3val(sub, super, opt) == GUARD_REL_YES;
 }
 
-static guard_rel_t is_exact_subtype(ast_t* sub, ast_t* super, pass_opt_t* opt)
-{
-  bool stopped = false;
-
-  if(is_subtype_exact_dontcare_noting_guard(sub, super, &stopped, opt))
-    return GUARD_REL_YES;
-
-  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
-}
-
 // Whether `a` stands for `b` too in an intersection. For parameters, so does
 // one that takes fewer arguments. For those of eq methods, equivalent types
 // count as one.
@@ -80,11 +70,11 @@ static guard_rel_t stands_for(ast_t* a, ast_t* b, isect_use_t use,
       types_are_equivalent(a, b, opt) : guard_types_merge(a, b, opt)))
       stands = GUARD_REL_YES;
   } else {
-    stands = is_exact_subtype(a, b, opt);
+    stands = guard_is_exact_subtype_3val(a, b, opt);
 
     if((stands != GUARD_REL_NO) && !guard_types_merge(a, b, opt))
       stands = guard_rel_and(stands,
-        guard_rel_not(is_exact_subtype(b, a, opt)));
+        guard_rel_not(guard_is_exact_subtype_3val(b, a, opt)));
   }
 
   if((stands != GUARD_REL_NO) &&
