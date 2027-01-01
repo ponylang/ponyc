@@ -11176,12 +11176,12 @@ TEST_F(RecoverTest, CantAutoRecover_ConstructableTypeParamCtorAndTargets)
     ASSERT_NE((void*)NULL, b_target);
 
     auto check_sendable = [](ast_t*, ast_t*, ast_t* type,
-      pass_opt_t* check_opt) -> bool
+      pass_opt_t* check_opt) -> guard_rel_t
     {
-      return (type != NULL) && sendable(type, check_opt);
+      return (type != NULL) ? sendable_3val(type, check_opt) : GUARD_REL_NO;
     };
-    EXPECT_FALSE(value_type_safe(&opt, if_expr, ast_type(if_expr), b_target,
-      check_sendable, NULL));
+    EXPECT_EQ(GUARD_REL_NO, value_type_safe(&opt, if_expr, ast_type(if_expr),
+      b_target, check_sendable, NULL));
 
     EXPECT_TRUE(is_subtype_ignore_cap(type_of("s_ref"), type_of("u"), NULL,
       &opt));

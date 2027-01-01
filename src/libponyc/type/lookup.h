@@ -66,6 +66,13 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 // receiver can call a method also depends on its parameter and result types
 // (see addressof_may_use_method).
 //
+// A member's method also doesn't count if ponyc can't tell whether the receiver
+// can call it, or whether it can take `typeargs`. The result then silently has
+// only the types of the others. So before a call or an `addressof` uses the
+// result, check with lookup_undecided_member that there is no method that the
+// receiver may be able to call.
+// TODO(#9558): that doesn't find one that only the type arguments leave out.
+//
 // Before the reach pass, a guard that takes too much work to check is
 // undecided, which gives the default method. The reach pass always finds the
 // method that runs.
@@ -82,6 +89,64 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
 deferred_reification_t* lookup_called(pass_opt_t* opt, ast_t* call, ast_t* from,
   ast_t* type, const char* name, ast_t* typeargs, bool errors,
   bool allow_private);
+
+typedef enum undecided_rule_t
+{
+  // Nothing is recorded.
+  UNDECIDED_NONE,
+  // Whether a value of `type` is safe to store in the receiver.
+  UNDECIDED_STORE,
+  // Whether the receiver can return a `type`.
+  UNDECIDED_RETURN,
+  // Whether `type` is sendable. The receiver is from outside the enclosing
+  // recover expression.
+  UNDECIDED_SENDABLE_ARG,
+  UNDECIDED_SENDABLE_RESULT,
+  UNDECIDED_SENDABLE_RECEIVER
+} undecided_rule_t;
+
+// Why ponyc can't tell whether a receiver can call a method: the first thing
+// that it can't tell about. The pointers are NULL with UNDECIDED_NONE.
+typedef struct undecided_cause_t
+{
+  undecided_rule_t rule;
+  // A node with the position that errors point to.
+  ast_t* pos;
+  ast_t* type;
+  // The type of the receiver, or of the member of it that decides this.
+  ast_t* r_type;
+} undecided_cause_t;
+
+void undecided_cause_free(undecided_cause_t* cause);
+
+// A method of a member of an intersection for which ponyc can't tell whether
+// the receiver of a call can call it.
+typedef struct undecided_member_t
+{
+  // The definition of the method, with the type arguments of its type.
+  ast_t* fun;
+  undecided_cause_t cause;
+  // Whether the receiver can call another member's method with this name.
+  bool has_other;
+} undecided_member_t;
+
+// Finds a method that lookup_called, or lookup_call if `call` is NULL, leaves
+// out although ponyc can't tell whether the receiver can call it. If there is
+// such a method, sets `*member` to the first one, which the caller frees with
+// undecided_member_free. Reports no errors.
+//
+// A method with the same types as another member's counts too. These don't
+// count: one that definitely can't take `typeargs`, a private one of a package
+// other than that of `from`, and one of a type in a union, if that union is in
+// an arrow or in the constraint of a type parameter.
+//
+// `all_args` is as in call_may_use_method. `own_typeargs` has the type
+// arguments of the call, or is NULL. They only matter for `member->has_other`.
+bool lookup_undecided_member(pass_opt_t* opt, ast_t* call, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, ast_t* own_typeargs,
+  bool all_args, undecided_member_t* member);
+
+void undecided_member_free(undecided_member_t* member);
 
 // Like lookup_call, but doesn't check the default arguments of the method. Use
 // it only when the call uses none, or when another lookup checks those that it

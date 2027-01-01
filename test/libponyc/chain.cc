@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include <algorithm>
+
 #include "util.h"
 
 
@@ -1998,4 +2000,169 @@ TEST_F(ChainTest, Chain_IntersectionSameCapEphStaysUnique)
     "    let d: (T1 iso & T2 iso) = consume c";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(ChainTest, Chain_NamesTheArgumentThatDecidesTheType)
+{
+  // A V trn^ is safe to store in a trn. Whether it's safe to store in an iso
+  // doesn't matter here, although ponyc can't tell.
+  const struct { const char* cap; const char* body; } cases[] =
+  {
+    {"tag", "f.>m(make(), x)"},
+    {"tag", "f.>m(x, make())"},
+    {"ref", "(consume r).>m(make(), x)"},
+    {"ref", "(consume r).>m(x, make())"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "interface tag NT[T: Any #any]\n"
+      "  fun tag go(y: U8): NT[NT[T]]\n"
+      "class V\n"
+      "  fun tag go(y: U8): V tag => this\n"
+      "class C\n"
+      "  fun ") + c.cap + " m(x: Any tag, y: Any tag) => None\n"
+      "class P\n"
+      "  var f: C trn\n"
+      "  new create(f': C trn) => f = consume f'\n"
+      "  fun make(): (NT[None] tag | V trn^) => V\n"
+      "  fun ref g(r: C trn, x: (NT[None] tag | V ref)) =>\n"
+      "    " + c.body + "\n"
+      "    None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"ponyc can't tell which type this chain has", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    DO(check_frame_contains(0, "a value of type (NT[None val] tag | V ref)"));
+  }
+}
+
+// The chain is a this->C iso or an alias of one.
+TEST_F(ChainTest, Chain_ArgumentThatPonycCantTellAboutForAViewpoint)
+{
+  const char* src =
+    "interface tag NT[T: Any #any]\n"
+    "  fun tag go(y: U8): NT[NT[T]]\n"
+    "class V\n"
+    "  fun tag go(y: U8): V tag => this\n"
+    "class C\n"
+    "  fun tag m(x: Any tag) => None\n"
+    "class P\n"
+    "  var f: C iso\n"
+    "  new create(f': C iso) => f = consume f'\n"
+    "  fun box g(x: (NT[None] tag | V ref)) =>\n"
+    "    f.>m(x)\n"
+    "    None\n";
+  const char* errs[] = {"ponyc can't tell which type this chain has", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  DO(check_frame_contains(0, "Pony has no syntax for `!`"));
+}
+
+// Whether `x` is safe to write into the receiver decides the type of the chain.
+// It is if V ref fits an Any tag, and isn't if it has to fit a String tag.
+// Ponyc can't tell for an NT[None] tag.
+TEST_F(ChainTest, Chain_ArgumentThatPonycCantTellAbout)
+{
+  struct
+  {
+    std::string receiver;
+    bool is_field;
+    const char* method;
+    std::string safe;
+    std::string unsafe;
+  } cases[] =
+  {
+    {"C iso", false, "ref", "C iso", "C ref"},
+    {"C trn", false, "ref", "C trn", "C ref"},
+    {"C iso", false, "box", "C iso", "C box"},
+    {"(C iso | D iso)", false, "ref", "(C iso | D iso)", "(C ref | D ref)"},
+    {"(C iso | E iso)", false, "ref", "(C iso | E iso)", "(C ref | E iso)"},
+    {"(F iso & G iso)", false, "ref", "(F iso & G iso)", "(F ref & G ref)"},
+
+    // A consumed trn stays a trn after a box method, and a consumed receiver
+    // keeps its type after a tag method.
+    {"C trn", false, "box", "C trn", "C trn"},
+    {"C iso", false, "tag", "C iso", "C iso"},
+
+    // The value of a field keeps its type only if the method can't store it in
+    // `x`.
+    {"C iso", true, "tag", "C iso", "C iso!"},
+    {"C trn", true, "tag", "C trn", "C trn!"},
+    {"C trn", true, "box", "C trn", "C trn!"}
+  };
+  const char* types[] = {"Any tag", "String tag", "NT[None] tag"};
+
+  for(const auto& c : cases)
+  {
+    for(size_t i = 0; i < 3; i++)
+    {
+      for(bool used : {true, false})
+      {
+        bool decided = (i < 2) || (c.safe == c.unsafe);
+        std::string type = c.is_field ? "Any tag" :
+          ((i == 0) ? c.safe : c.unsafe);
+        std::string src = std::string(
+          "interface tag NT[T: Any #any]\n"
+          "  fun tag go(y: U8): NT[NT[T]]\n"
+          "class V\n"
+          "  fun tag go(y: U8): V tag => this\n"
+          "class C\n"
+          "  fun ") + c.method + " m(x: Any tag) => None\n"
+          "class D\n"
+          "  fun " + c.method + " m(x: Any tag) => None\n"
+          "class E\n"
+          "  fun tag m(x: Any tag) => None\n"
+          "trait F\n"
+          "  fun " + c.method + " m(x: Any tag)\n"
+          "trait G\n"
+          "  fun " + c.method + " m(x: Any tag)\n"
+          "  fun o()\n"
+          "class P\n"
+          "  var f: " + c.receiver + "\n"
+          "  new create(f': " + c.receiver + ") => f = consume f'\n"
+          "  fun ref g(r: " + c.receiver + ", x: (" + types[i] +
+          " | V ref)) =>\n"
+          "    " + (used ? "let z: " + type + " = " : "") +
+          (c.is_field ? "f" : "(consume r)") + ".>m(x)\n" +
+          (used ? "" : "    None\n");
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(decided)
+        {
+          TEST_COMPILE(src.c_str());
+        } else {
+          const char* errs[] =
+            {"ponyc can't tell which type this chain has", NULL};
+          DO(test_expected_errors(src.c_str(), "expr", errs));
+          DO(check_frame_contains(0, "is safe to store in a receiver of type"));
+
+          // The error shows a ^ after the type if `r` is consumed, so this only
+          // compares the start.
+          std::string safe = "the type of the chain is " +
+            c.safe.substr(0, std::min(c.safe.find(" |"), c.safe.find(" &")));
+          std::string unsafe = "if each argument is safe to store in the "
+            "receiver, and " + c.unsafe.substr(0,
+              std::min(c.unsafe.find(" |"), c.unsafe.find(" &")));
+          DO(check_frame_contains(0, safe.c_str()));
+          DO(check_frame_contains(0, unsafe.c_str()));
+        }
+
+        // If the argument isn't safe, the chain doesn't have the better type.
+        if((i == 1) && used && !c.is_field && (c.safe != c.unsafe))
+        {
+          std::string weak = "let z: " + c.unsafe;
+          std::string strong = src;
+          strong.replace(strong.find(weak), weak.size(), "let z: " + c.safe);
+          TearDown();
+          SetUp();
+          TEST_ERRORS_1(strong.c_str(),
+            "right side must be a subtype of left side");
+        }
+      }
+    }
+  }
 }

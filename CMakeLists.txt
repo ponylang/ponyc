@@ -1494,12 +1494,16 @@ else()
             main.pony:17:)
         _add_front_end_leaks_test(tuple-condition-errors
             main.pony:6: main.pony:7: main.pony:10:)
+        _add_front_end_leaks_test(undecided-receiver
+            main.pony:39: main.pony:42: main.pony:45: main.pony:48:
+            main.pony:53: main.pony:57: main.pony:85:)
         set_tests_properties(
             front-end-leaks
             front-end-leaks-syntax-error
             front-end-leaks-undefined-type
             front-end-leaks-type-errors
             front-end-leaks-tuple-condition-errors
+            front-end-leaks-undecided-receiver
             PROPERTIES
             LABELS ci-core
             ENVIRONMENT_MODIFICATION

@@ -2285,10 +2285,20 @@ typedef struct branch_pass_ctx_t
   ast_t* outer;
   value_type_check_t check;
   ast_t* context;
+  // The result for the branches so far.
+  guard_rel_t result;
 } branch_pass_ctx_t;
 
-static bool branch_types_pass(pass_opt_t* opt, ast_t* control, ast_t* target,
-  ast_t* outer, value_type_check_t check, ast_t* context);
+// Adds the result for one more branch. Returns false if the other branches
+// can't change the result.
+static bool add_branch_result(branch_pass_ctx_t* ctx, guard_rel_t result)
+{
+  ctx->result = guard_rel_and(ctx->result, result);
+  return ctx->result != GUARD_REL_NO;
+}
+
+static guard_rel_t branch_types_pass(pass_opt_t* opt, ast_t* control,
+  ast_t* target, ast_t* outer, value_type_check_t check, ast_t* context);
 
 // The type that a constructor call in a value for `target` can recover to.
 // Returns NULL if `target` is NULL. The caller frees the result if it isn't
@@ -2301,21 +2311,22 @@ static ast_t* recovery_target(ast_t* target, pass_opt_t* opt)
 // Whether `value`, which isn't a control-flow expression, passes `check`. Its
 // type is `type`, unless it's a constructor call that recovers for `target`.
 // In that case, only the recovered type counts.
-static bool plain_value_passes(pass_opt_t* opt, ast_t* value, ast_t* type,
-  ast_t* target, ast_t* outer, value_type_check_t check, ast_t* context)
+static guard_rel_t plain_value_passes(pass_opt_t* opt, ast_t* value,
+  ast_t* type, ast_t* target, ast_t* outer, value_type_check_t check,
+  ast_t* context)
 {
   ast_t* consumed = recovery_target(target, opt);
   ast_t* target_pos = (outer != NULL) ? outer : value;
   ast_t* recovered = (consumed != NULL) ?
     recovered_newref_type_try_at(consumed, target_pos, value, opt) : NULL;
-  bool ok = check(context, target, (recovered != NULL) ? recovered : type,
-    opt);
+  guard_rel_t result = check(context, target,
+    (recovered != NULL) ? recovered : type, opt);
   ast_free_unattached(recovered);
 
   if(consumed != target)
     ast_free_unattached(consumed);
 
-  return ok;
+  return result;
 }
 
 static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch,
@@ -2330,29 +2341,30 @@ static bool pass_branch_cb(pass_opt_t* opt, ast_t* branch,
   ast_t* inner = control_of_value(branch, opt);
 
   if(inner != NULL)
-    return branch_types_pass(opt, inner, ctx->target, ctx->outer, ctx->check,
-      ctx->context);
+    return add_branch_result(ctx, branch_types_pass(opt, inner, ctx->target,
+      ctx->outer, ctx->check, ctx->context));
 
   ast_t* value = branch_value(branch);
   ast_t* type = (value != NULL) ? ast_type(value) : NULL;
 
   if(is_typecheck_error(type))
-    return false;
+    return add_branch_result(ctx, GUARD_REL_NO);
 
-  return plain_value_passes(opt, value, type, ctx->target, ctx->outer,
-    ctx->check, ctx->context);
+  return add_branch_result(ctx, plain_value_passes(opt, value, type,
+    ctx->target, ctx->outer, ctx->check, ctx->context));
 }
 
 // Whether the type of each non-jumping value-producing branch (and loop break
 // value) of `control` passes `check`. Ignores a branch with an error. `target`
 // is as for value_type_safe. The narrowings of an iftype in `control` don't
 // count for it: the value of `control` fits it without them.
-static bool branch_types_pass(pass_opt_t* opt, ast_t* control, ast_t* target,
-  ast_t* outer, value_type_check_t check, ast_t* context)
+static guard_rel_t branch_types_pass(pass_opt_t* opt, ast_t* control,
+  ast_t* target, ast_t* outer, value_type_check_t check, ast_t* context)
 {
   branch_pass_ctx_t ctx = { target, value_outer(control, outer), check,
-    context };
-  return for_each_control_branch(opt, control, pass_branch_cb, &ctx);
+    context, GUARD_REL_YES };
+  for_each_control_branch(opt, control, pass_branch_cb, &ctx);
+  return ctx.result;
 }
 
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
@@ -2362,21 +2374,21 @@ static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
 // Whether the branches of `control` form a valid type, and it passes `check`.
 // The type that `control` has can be the declared type instead, if only the
 // separate branches fit it.
-static bool own_type_passes(pass_opt_t* opt, ast_t* control, ast_t* target,
-  value_type_check_t check, ast_t* context)
+static guard_rel_t own_type_passes(pass_opt_t* opt, ast_t* control,
+  ast_t* target, value_type_check_t check, ast_t* context)
 {
   ast_t* consumed = recovery_target(target, opt);
   bool recovered_any;
   ast_t* own = post_recovery_type(opt, control, control, consumed, false, true,
     &recovered_any, NULL, NULL);
-  bool ok = (own != NULL) && control_type_members_ok(opt, control, own,
-    false) && check(context, target, own, opt);
+  guard_rel_t result = ((own != NULL) && control_type_members_ok(opt, control,
+    own, false)) ? check(context, target, own, opt) : GUARD_REL_NO;
   ast_free_unattached(own);
 
   if(consumed != target)
     ast_free_unattached(consumed);
 
-  return ok;
+  return result;
 }
 
 static bool iftype_branch_safe_cb(pass_opt_t* opt, ast_t* branch,
@@ -2396,19 +2408,19 @@ static bool iftype_branch_safe_cb(pass_opt_t* opt, ast_t* branch,
   ast_t* type = (value != NULL) ? ast_type(value) : NULL;
 
   if(is_typecheck_error(type))
-    return false;
+    return add_branch_result(ctx, GUARD_REL_NO);
 
   ast_t* target = branch_target(ctx->target, narrowing_store, NULL);
-  bool ok = value_type_safe(opt, branch, type, target, ctx->check,
+  guard_rel_t result = value_type_safe(opt, branch, type, target, ctx->check,
     ctx->context);
 
   if(target != ctx->target)
     ast_free_unattached(target);
 
-  return ok;
+  return add_branch_result(ctx, result);
 }
 
-bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
+guard_rel_t value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   ast_t* target, value_type_check_t check, ast_t* context)
 {
   ast_t* control = control_of_value(value, opt);
@@ -2420,8 +2432,11 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   // ref, or a field with a sendable type. Checking the branches would reject a
   // branch that never runs because its condition contradicts the constraint of
   // the type parameter.
-  if((target != NULL) && check(context, target, NULL, opt))
-    return true;
+  guard_rel_t all_safe = (target != NULL) ? check(context, target, NULL, opt) :
+    GUARD_REL_NO;
+
+  if(all_safe == GUARD_REL_YES)
+    return all_safe;
 
   // The union of the branches can pass when a branch doesn't, because a B ref
   // and a B tag make a B tag. That's fine for an if, but an iftype can fit with
@@ -2429,22 +2444,34 @@ bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   // field can get the B ref as one.
   if(ast_id(control) == TK_IFTYPE_SET)
   {
-    branch_pass_ctx_t ctx = { target, NULL, check, context };
-    return for_each_control_branch(opt, control, iftype_branch_safe_cb, &ctx);
+    branch_pass_ctx_t ctx = { target, NULL, check, context, GUARD_REL_YES };
+    for_each_control_branch(opt, control, iftype_branch_safe_cb, &ctx);
+    return guard_rel_or(all_safe, ctx.result);
   }
 
-  return own_type_passes(opt, control, target, check, context) ||
-    branch_types_pass(opt, control, target, NULL, check, context);
+  guard_rel_t result = guard_rel_or(all_safe,
+    own_type_passes(opt, control, target, check, context));
+
+  if(result == GUARD_REL_YES)
+    return result;
+
+  return guard_rel_or(result,
+    branch_types_pass(opt, control, target, NULL, check, context));
 }
 
-bool tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
+guard_rel_t tuple_elem_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
   value_type_check_t check, ast_t* context)
 {
   ast_t* control = control_of_value(value, opt);
 
-  return ((control != NULL) &&
-    own_type_passes(opt, control, NULL, check, context)) ||
-    value_type_safe(opt, value, type, NULL, check, context);
+  guard_rel_t result = (control != NULL) ?
+    own_type_passes(opt, control, NULL, check, context) : GUARD_REL_NO;
+
+  if(result == GUARD_REL_YES)
+    return result;
+
+  return guard_rel_or(result,
+    value_type_safe(opt, value, type, NULL, check, context));
 }
 
 void control_narrow_by_enclosing_iftypes(ast_t* type, ast_t* from, ast_t* stop)

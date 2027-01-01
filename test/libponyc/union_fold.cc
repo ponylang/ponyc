@@ -627,7 +627,7 @@ TEST_F(UnionFoldTest, WriteOfAValueWithoutAnAnswer)
     "  fun ref take(x: Any tag) => None\n"
     "primitive P\n"
     "  fun f(h: H iso, x: (GrowBare[U8] ref | LoopI tag)) => h.take(x)\n";
-  TEST_ERROR(src.c_str(), "receiver type is not a subtype of target type");
+  TEST_ERROR(src.c_str(), "ponyc can't tell whether this receiver can call");
 }
 
 

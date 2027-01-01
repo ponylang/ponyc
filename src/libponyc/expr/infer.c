@@ -1730,15 +1730,11 @@ static void explain_question(question_t* question, ast_t* error_at, ast_t* call,
       break;
 
     case QUESTION_RESULT:
-      ast_error_frame(frame, call,
-        "ponyc can't tell whether a receiver of type %s can return %s",
-        ast_print_type(question->other, opt->strtab), type);
+      undecided_result_frame(frame, call, question->other, question->type, opt);
       break;
 
     case QUESTION_SENDABLE:
-      ast_error_frame(frame, call, "ponyc can't tell whether %s is sendable. "
-        "The receiver isn't sendable and is from outside this recover "
-        "expression, so it can only return something sendable", type);
+      undecided_sendable_result_frame(frame, call, question->type, opt);
       break;
 
     case QUESTION_LITERAL:

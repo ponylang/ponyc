@@ -391,10 +391,11 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
     opt) == GUARD_REL_YES;
 }
 
-bool safe_to_write_cap(token_id cap, ast_t* type, pass_opt_t* opt)
+guard_rel_t safe_to_write_cap(token_id cap, ast_t* type, pass_opt_t* opt)
 {
   ast_t* moved = alias_held(type, opt);
-  bool ok = (moved != NULL) && safe_field_move(cap, moved, WRITE, opt);
+  guard_rel_t ok = (moved != NULL) ?
+    safe_field_move_3val(cap, moved, WRITE, opt) : GUARD_REL_NO;
 
   if(moved != type)
     ast_free_unattached(moved);

@@ -14517,11 +14517,7 @@ void viewpoint_siblings_note(errorframe_t* errorf, ast_t* pos, ast_t* arrow,
   ast_free_unattached(element);
 }
 
-// When `type` is an arrow whose whole-type steps end in an alias, adds the
-// frame that says so, and returns the type of the value that was aliased, which
-// the caller frees. Otherwise, or if the error already has a frame of this
-// kind, returns NULL.
-static ast_t* alias_value_note(errorframe_t* errorf, ast_t* type,
+ast_t* viewpoint_alias_value_note(errorframe_t* errorf, ast_t* type,
   pass_opt_t* opt)
 {
   if((errorf == NULL) || (ast_id(type) != TK_ARROW) || arrow_mods_empty(type))
@@ -14554,7 +14550,7 @@ static ast_t* alias_value_note(errorframe_t* errorf, ast_t* type,
 void viewpoint_alias_target_note(errorframe_t* errorf, ast_t* sub,
   ast_t* super, pass_opt_t* opt)
 {
-  ast_t* written = alias_value_note(errorf, super, opt);
+  ast_t* written = viewpoint_alias_value_note(errorf, super, opt);
 
   if(written == NULL)
     return;
@@ -14583,7 +14579,7 @@ void viewpoint_alias_target_note(errorframe_t* errorf, ast_t* sub,
 void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
   pass_opt_t* opt)
 {
-  ast_t* bare = alias_value_note(errorf, sub, opt);
+  ast_t* bare = viewpoint_alias_value_note(errorf, sub, opt);
 
   if(bare == NULL)
     return;

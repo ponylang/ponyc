@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include <pkg/package.h>
+#include <type/subtype.h>
 
 #include <algorithm>
 #include <cstring>
@@ -2609,4 +2610,1026 @@ TEST_F(IsectCallTest, LiteralArgumentWhereTuplesHaveNothingInCommon)
     SetUp();
     DO(test_compile(src.c_str(), "ir"));
   }
+}
+
+// Whether a value of type V ref fits a `$M` decides whether an iso receiver can
+// call the method of Need. It does for an Any tag and doesn't for a String tag.
+// Ponyc can't tell for an NT[None] tag.
+static const char* const undecided_types[] =
+  {"Any tag", "String tag", "NT[None] tag"};
+
+static const char* const undecided_decls =
+  "use @sink[None](...)\n"
+  "interface tag NT[T: Any #any]\n"
+  "  fun tag go(y: U8): NT[NT[T]]\n"
+  "class V\n"
+  "  fun tag go(y: U8): V tag => this\n"
+  "trait Other\n"
+  "  fun tag m(): (U8 | None)\n"
+  "  fun p()\n";
+
+static const char* const wrong_right =
+  "right side must be a subtype of left side";
+
+// `need` and `take` are the methods of two traits. In `fun`, which is the rest
+// of a method of P, `$R` stands for the intersection of these, and `$C` for
+// `cap`. `errors` has what each of undecided_types gives, or NULL if it
+// compiles. The type of Need's method is the more precise one. So a program
+// that needs it doesn't compile if the call leaves it out.
+struct undecided_case_t
+{
+  const char* title;
+  const char* cap;
+  const char* need;
+  const char* take;
+  const char* fun;
+  const char* errors[3];
+  const char* note;
+};
+
+static const char* const undecided_m =
+  "ponyc can't tell whether this receiver can call 'm'";
+static const char* const undecided_result = "can return";
+static const char* const undecided_arg = "whether a value of type";
+
+static std::string replace_all(std::string text, const std::string& from,
+  const std::string& to)
+{
+  for(size_t i = text.find(from); i != std::string::npos;
+    i = text.find(from, i + to.size()))
+    text.replace(i, from.size(), to);
+
+  return text;
+}
+
+class UndecidedMemberTest : public PassTest
+{
+protected:
+  void check(const undecided_case_t& c)
+  {
+    for(size_t i = 0; i < 3; i++)
+    {
+      for(const char* members : {"(Need $C & Take $C)", "(Take $C & Need $C)"})
+      {
+        std::string src = std::string(undecided_decls) +
+          "trait Need\n  " + c.need + "\n  fun q()\n"
+          "trait Take\n  " + c.take + "\n  fun o()\n"
+          "primitive P\n  fun " + c.fun + "\n";
+        src = replace_all(src, "$R", members);
+        src = replace_all(src, "$C", c.cap);
+        src = replace_all(src, "$M", undecided_types[i]);
+        SCOPED_TRACE(std::string(c.title) + "\n" + src);
+        TearDown();
+        SetUp();
+
+        if(c.errors[i] == NULL)
+        {
+          TEST_COMPILE(src.c_str());
+        } else {
+          TEST_ERRORS_1(src.c_str(), c.errors[i]);
+        }
+
+        if((i == 2) && (c.note != NULL))
+          DO(check_frame_contains(0, c.note));
+      }
+    }
+  }
+};
+
+TEST_F(UndecidedMemberTest, Result)
+{
+  const undecided_case_t cases[] =
+  {
+    {"iso", "iso", "fun ref m(): (U8, ($M | V ref))",
+      "fun box m(): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r.m()",
+      {NULL, wrong_right, undecided_m}, undecided_result},
+    {"trn", "trn", "fun ref m(): (U8, ($M | V ref))",
+      "fun box m(): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r.m()",
+      {NULL, wrong_right, undecided_m}, undecided_result},
+    {"the other method takes a tag", "iso", "fun ref m(): (U8, ($M | V ref))",
+      "fun tag m(): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r.m()",
+      {NULL, wrong_right, undecided_m}, undecided_result},
+    {"both answers give the same type", "iso",
+      "fun ref m(): (U8 | $M | V ref)", "fun box m(): U8",
+      "g(r: $R) => let z: U8 = r.m()",
+      {NULL, NULL, undecided_m}, undecided_result},
+    {"the result isn't used", "iso", "fun ref m(): (U8 | $M | V ref)",
+      "fun box m(): U8", "g(r: $R) => r.m(); None",
+      {NULL, NULL, NULL}, NULL},
+    {"type parameter", "iso", "fun ref m(): (U8, ($M | V ref))",
+      "fun box m(): ((U8 | None), Any tag)",
+      "g[T: $R](r: T) => let z: (U8, Any tag) = r.m()",
+      {NULL, wrong_right, undecided_m}, undecided_result},
+    {"in a union", "iso", "fun ref m(): (U8 | $M | V ref)", "fun box m(): U8",
+      "g(r: ($R | Other iso)) => let z: (U8 | None) = r.m()",
+      {NULL, NULL, undecided_m}, undecided_result},
+    {"from outside a recover", "ref", "fun ref m(): (U8, ($M | V ref))",
+      "fun tag m(): ((U8 | None), Any tag)",
+      "g(r: $R) =>\n"
+      "    let z: U8 = recover val let x: (U8, Any tag) = r.m(); 1 end",
+      {NULL, wrong_right, undecided_m}, "is sendable"},
+    {"a sendable receiver from outside a recover", "val",
+      "fun val m(): (U8, ($M | V ref))", "fun tag m(): ((U8 | None), Any tag)",
+      "g(r: $R) =>\n"
+      "    let z: U8 = recover val let x: (U8, Any tag) = r.m(); 1 end",
+      {NULL, NULL, NULL}, NULL}
+  };
+
+  for(const undecided_case_t& c : cases)
+    DO(check(c));
+}
+
+TEST_F(UndecidedMemberTest, TypeArguments)
+{
+  const undecided_case_t cases[] =
+  {
+    {"written", "iso", "fun ref m[A: Any #any](): (U8, ($M | V ref | A))",
+      "fun box m[A: Any #any](): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r.m[U8]()",
+      {NULL, wrong_right, undecided_m}, undecided_result},
+    {"inferred", "iso", "fun ref m[A: Any #any](x: A): (U8, ($M | V ref | A))",
+      "fun box m[A: Any #any](x: A): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r.m(U8(1))",
+      {NULL, wrong_right, undecided_m}, undecided_result},
+    {"default", "iso", "fun ref m[A: Any #any = U8](): (U8, ($M | V ref | A))",
+      "fun box m[A: Any #any = U8](): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r.m()",
+      {NULL, wrong_right, undecided_m}, undecided_result},
+    {"Need can't take the type argument", "iso",
+      "fun ref m[A: String val](): (U8, ($M | V ref))",
+      "fun box m[A: Any val](): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r.m[U8]()",
+      {wrong_right, wrong_right, undecided_m}, undecided_result},
+    {"Need's result depends on a type argument that it can't take", "iso",
+      "fun ref m[A: String val](): (U8, ($M | V ref | A))",
+      "fun box m[A: Any val](): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r.m[U8]()",
+      {wrong_right, wrong_right, wrong_right}, NULL}
+  };
+
+  for(const undecided_case_t& c : cases)
+    DO(check(c));
+}
+
+TEST_F(UndecidedMemberTest, Arguments)
+{
+  const char* need = "fun ref m(x: Any tag): U8";
+  const char* take = "fun tag m(x: Any tag): (U8 | None)";
+  const char* need2 = "fun ref m(x: Any tag, y: Any tag): U8";
+  const char* take2 = "fun tag m(x: Any tag, y: Any tag): (U8 | None)";
+  const undecided_case_t cases[] =
+  {
+    {"one", "iso", need, take,
+      "g(r: $R, a: ($M | V ref)) => let z: U8 = r.m(a)",
+      {NULL, wrong_right, undecided_m}, undecided_arg},
+    {"with a name", "iso", need, take,
+      "g(r: $R, a: ($M | V ref)) => let z: U8 = r.m(where x = a)",
+      {NULL, wrong_right, undecided_m}, undecided_arg},
+    {"with the second name", "iso", need2, take2,
+      "g(r: $R, a: ($M | V ref)) => let z: U8 = r.m(where x = U8(1), y = a)",
+      {NULL, wrong_right, undecided_m}, undecided_arg},
+    {"with a name after one without", "iso", need2, take2,
+      "g(r: $R, a: ($M | V ref)) => let z: U8 = r.m(U8(1) where y = a)",
+      {NULL, wrong_right, undecided_m}, undecided_arg},
+    {"from outside a recover", "ref", need, take,
+      "g(r: $R) =>\n"
+      "    let z: U8 = recover val let a: ($M | V ref) = V; r.m(a) end",
+      {NULL, wrong_right, undecided_m}, "is sendable"},
+
+    // V ref is never safe to write into the receiver.
+    {"then one that isn't safe", "iso", need2, take2,
+      "g(r: $R, a: ($M | V ref), b: V ref) => let z: U8 = r.m(a, b)",
+      {wrong_right, wrong_right, wrong_right}, NULL},
+    {"after one that isn't safe", "iso", need2, take2,
+      "g(r: $R, a: ($M | V ref), b: V ref) => let z: U8 = r.m(b, a)",
+      {wrong_right, wrong_right, wrong_right}, NULL},
+    {"then a tuple element that isn't safe", "iso", need, take,
+      "g(r: $R, a: (($M | V ref), V ref)) => let z: U8 = r.m(a)",
+      {wrong_right, wrong_right, wrong_right}, NULL},
+    {"after a tuple element that isn't safe", "iso", need, take,
+      "g(r: $R, a: (V ref, ($M | V ref))) => let z: U8 = r.m(a)",
+      {wrong_right, wrong_right, wrong_right}, NULL},
+
+    // Ponyc can't tell about the result, but V ref rules out Need's method.
+    {"that isn't safe and a result", "iso",
+      "fun ref m(x: Any tag): (U8, ($M | V ref))",
+      "fun tag m(x: Any tag): ((U8 | None), Any tag)",
+      "g(r: $R, b: V ref) => let z: ((U8 | None), Any tag) = r.m(b)",
+      {NULL, NULL, NULL}, NULL},
+
+    // Inside the recover, Need's result isn't sendable.
+    {"and a result that isn't sendable", "ref",
+      "fun ref m(x: Any tag): V ref", "fun tag m(x: Any tag): V tag",
+      "g(r: $R) =>\n"
+      "    let z: U8 = recover val\n"
+      "      let a: ($M | V ref) = V\n"
+      "      let y: V tag = r.m(a)\n"
+      "      1\n"
+      "    end",
+      {NULL, NULL, NULL}, NULL},
+
+    // A V trn^ is safe to store in a trn, but it isn't sendable.
+    {"and one that isn't sendable", "trn", need2, take2,
+      "mk(): V trn^ => V\n"
+      "  fun g(r: $R) =>\n"
+      "    let z: (U8 | None) = recover val\n"
+      "      let a: ($M | V ref) = V\n"
+      "      r.m(a, mk())\n"
+      "    end",
+      {NULL, NULL, NULL}, NULL},
+
+    // Need's result is never safe to take out of the receiver.
+    {"and a result that isn't safe", "iso", "fun ref m(x: Any tag): V ref",
+      take, "g(r: $R, a: ($M | V ref)) => let z: V tag = r.m(a)",
+      {wrong_right, wrong_right, wrong_right}, NULL},
+
+    // A control structure is safe if its type is or if each branch is.
+    {"branches", "iso", need, take,
+      "g(r: $R, a: ($M | V ref), b: ($M | V ref), c: Bool) =>\n"
+      "    let z: U8 = r.m(if c then a else b end)",
+      {NULL, wrong_right, undecided_m}, undecided_arg},
+    {"branches of an iftype", "iso", need, take,
+      "g[A: Any #any](r: $R, a: ($M | V ref), b: ($M | V ref)) =>\n"
+      "    let z: U8 = r.m(iftype A <: U8 then a else b end)",
+      {NULL, wrong_right, undecided_m}, undecided_arg},
+    {"only the type is safe", "iso", need, take,
+      "g(r: $R, a: Any tag, b: V ref, c: Bool) =>\n"
+      "    let z: U8 = r.m(if c then a else b end)",
+      {NULL, NULL, NULL}, NULL}
+  };
+
+  for(const undecided_case_t& c : cases)
+    DO(check(c));
+}
+
+TEST_F(UndecidedMemberTest, NamesTheFirstUndecidedArgument)
+{
+  for(const char* members : {"(Need iso & Take iso)", "(Take iso & Need iso)"})
+  {
+    std::string src = std::string(
+      "trait Need\n"
+      "  fun ref m(x: U8, y: Any tag, z: Any tag): U8\n"
+      "trait Take\n"
+      "  fun tag m(x: U8, y: Any tag, z: Any tag): U8\n"
+      "  fun o()\n"
+      "class W\n"
+      "  fun tag go(y: U8): W tag => this\n"
+      "primitive P\n"
+      "  fun g(r: ") + members + ",\n"
+      "    b: (NT[None] tag | W ref),\n"
+      "    c: (NT[None] tag | V ref))\n"
+      "  =>\n"
+      "    r.m(U8(1),\n"
+      "      b,\n"
+      "      c)\n" + undecided_decls;
+
+    // A `use` has to come first.
+    std::string use = "use @sink[None](...)\n";
+    src.erase(src.find(use), use.size());
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), undecided_m);
+    DO(check_error_at(0, 13, 8));
+    std::string arg = std::string("ponyc can't tell whether a value of type "
+      "(NT[None val] tag | W ref) is safe to store in a receiver of type ") +
+      members;
+    DO(check_frame_at_line(0, 14, arg.c_str()));
+    DO(check_frame_at_line(0, 2, "the method is here"));
+  }
+}
+
+TEST_F(UndecidedMemberTest, ArgumentWithoutATypeOfItsOwn)
+{
+  // The literal gets its type from the parameter, so the tuple has no type of
+  // its own.
+  const char* need = "fun ref m(x: (U8, Any tag)): U8";
+  const char* take = "fun tag m(x: (U8, Any tag)): (U8 | None)";
+
+  for(const char* use : {"let z: U8 = r.m((1, a))",
+    "let z: U8 = r.m(where x = (1, a))", "r.>m((1, a))"})
+  {
+    for(const char* members : {"(Need iso & Take iso)",
+      "(Take iso & Need iso)"})
+    {
+      // TODO(#9558): with a String tag, the receiver can't call Need's method,
+      // so the call has to get only Take's result.
+      for(size_t i = 0; i < 3; i++)
+      {
+        std::string src = std::string(undecided_decls) +
+          "trait Need\n  " + need + "\n  fun q()\n"
+          "trait Take\n  " + take + "\n  fun o()\n"
+          "primitive P\n  fun g(r: " + members +
+          ", a: (" + undecided_types[i] + " | V ref)) => " + use + "\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(i < 2)
+        {
+          TEST_COMPILE(src.c_str());
+        } else {
+          TEST_ERRORS_1(src.c_str(), undecided_m);
+          DO(check_frame_contains(0, undecided_arg));
+        }
+      }
+    }
+  }
+
+  // The receiver is from outside the recover, so the tuple has to be sendable.
+  for(const char* members : {"(Need ref & Take ref)", "(Take ref & Need ref)"})
+  {
+    std::string src = std::string(undecided_decls) +
+      "trait Need\n  " + need + "\n  fun q()\n"
+      "trait Take\n  " + take + "\n  fun o()\n"
+      "primitive P\n  fun g(r: " + members + ") =>\n"
+      "    let z: U8 = recover val\n"
+      "      let a: (NT[None] tag | V ref) = V\n"
+      "      r.m((1, a))\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), undecided_m);
+    DO(check_frame_contains(0, "whether this argument, of type"));
+  }
+}
+
+TEST_F(UndecidedMemberTest, PartialApplication)
+{
+  // If the receiver can't use Need's method, the lambda still gets Need's
+  // result.
+  // TODO(#9558): it should get Take's, as a call does.
+  const undecided_case_t cases[] =
+  {
+    {"result", "iso", "fun ref m(): (U8, ($M | V ref))",
+      "fun tag m(): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: {ref(): (U8, Any tag)} ref = (consume r)~m()",
+      {NULL, other_result, undecided_m}, undecided_result},
+    {"bound argument", "iso", "fun ref m(x: Any tag): U8",
+      "fun tag m(x: Any tag): (U8 | None)",
+      "g(r: $R, a: ($M | V ref)) =>\n"
+      "    let z: {ref(): U8} ref = (consume r)~m(a)",
+      {NULL, other_result, undecided_m}, undecided_arg},
+    {"bound tuple with a literal", "iso", "fun ref m(x: (U8, Any tag)): U8",
+      "fun tag m(x: (U8, Any tag)): U8",
+      "g(r: $R, a: ($M | V ref)) =>\n"
+      "    let z: Any ref = (consume r)~m((1, a))",
+      {NULL, NULL, undecided_m}, undecided_arg},
+
+    // In the iftype, `a` is stored as an Any tag.
+    {"result in an iftype", "iso", "fun ref m(x: Any tag): (U8 | $M | V ref)",
+      "fun tag m(x: Any tag): Any tag",
+      "g[A: Any val](r: $R, a: (A | NT[None] tag | V ref)) =>\n"
+      "    iftype A <: U8 then let z: Any ref = (consume r)~m(a) end",
+      {NULL, other_result, undecided_m}, undecided_result},
+
+    // TODO(#9558): this has to be an error if ponyc can't tell whether `x` is
+    // safe to store in the receiver.
+    {"parameter without an argument", "iso", "fun ref m(x: ($M | V ref)): U8",
+      "fun tag m(x: ($M | V ref)): U8",
+      "g(r: $R) => let z: Any ref = (consume r)~m()", {NULL, NULL, NULL}, NULL}
+  };
+
+  for(const undecided_case_t& c : cases)
+    DO(check(c));
+}
+
+TEST_F(UndecidedMemberTest, Addressof)
+{
+  // Only Need's method has two parameters.
+  static const char* const count =
+    "can't take the address of 'm': it has more parameters in some members of "
+    "the receiver's type than in others";
+  const undecided_case_t cases[] =
+  {
+    {"result", "iso", "fun ref m(x: U8, y: U8): (U8 | $M | V ref)",
+      "fun tag m(x: U8): Any tag", "g(r: $R) => @sink(addressof r.m)",
+      {count, NULL, undecided_m}, undecided_result},
+    {"parameter", "iso", "fun ref m(x: ($M | V ref), y: U8)",
+      "fun tag m(x: Any tag)", "g(r: $R) => @sink(addressof r.m)",
+      {count, NULL, undecided_m}, undecided_arg},
+    {"parameter that isn't safe after it", "iso",
+      "fun ref m(x: ($M | V ref), y: V ref)", "fun tag m(x: Any tag)",
+      "g(r: $R) => @sink(addressof r.m)", {NULL, NULL, NULL}, NULL},
+    {"written type argument", "iso",
+      "fun ref m[A: Any #any](x: U8, y: U8): ($M | V ref | A)",
+      "fun tag m[A: Any #any](x: U8): Any tag",
+      "g(r: $R) => @sink(addressof r.m[U8])",
+      {count, NULL, undecided_m}, undecided_result},
+    {"default type argument", "iso",
+      "fun ref m[A: Any #any = U8](x: U8, y: U8): ($M | V ref | A)",
+      "fun tag m[A: Any #any = U8](x: U8): Any tag",
+      "g(r: $R) => @sink(addressof r.m)",
+      {count, NULL, undecided_m}, undecided_result},
+    {"parameter with the written type argument", "iso",
+      "fun ref m[A: Any #any](x: A, y: U8)",
+      "fun tag m[A: Any #any](x: Any tag)",
+      "g(r: $R) => @sink(addressof r.m[($M | V ref)])",
+      {count, NULL, undecided_m},
+      "whether a value of type (NT[None val] tag | V ref)"}
+  };
+
+  for(const undecided_case_t& c : cases)
+    DO(check(c));
+}
+
+TEST_F(UndecidedMemberTest, ConsumedReceiver)
+{
+  const char* hint = "Perhaps you meant to consume this variable";
+
+  for(const char* members : {"(Need iso & Take iso)", "(Take iso & Need iso)"})
+  {
+    std::string src = std::string(undecided_decls) +
+      "trait Need\n  fun ref m(x: Any tag): U8\n"
+      "trait Take\n  fun tag m(x: Any tag): (U8 | None)\n  fun o()\n"
+      "class P\n"
+      "  let f: " + members + "\n"
+      "  new create(f': " + members + ") => f = consume f'\n"
+      "  fun ref g(r: " + members + ", a: (NT[None] tag | V ref)) =>\n"
+      "    let z: U8 = ";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    std::string alias = src + "r.m(a)\n";
+    TEST_ERRORS_1(alias.c_str(), undecided_m);
+    DO(check_frame_contains(0, hint));
+    TearDown();
+    SetUp();
+    std::string consumed = src + "(consume r).m(a)\n";
+    TEST_COMPILE(consumed.c_str());
+
+    // A field can't be consumed.
+    TearDown();
+    SetUp();
+    std::string field = src + "f.m(a)\n";
+    TEST_ERRORS_1(field.c_str(), undecided_m);
+
+    for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+      f = f->frame)
+      EXPECT_EQ((const char*)NULL, strstr(f->msg, hint)) << f->msg;
+  }
+}
+
+TEST_F(UndecidedMemberTest, TypeArgumentThatPonycCantTellAbout)
+{
+  // Ponyc can't tell whether an NT2[None] is an NT[None], so it can't tell
+  // whether Need's method takes it either.
+  const char* other_type = "interface tag NT2[T: Any #any]\n"
+    "  fun tag go(y: U8): NT2[NT2[T]]\n";
+  const char* need =
+    "fun ref m[A: NT[None] tag](x: Any tag): (U8, (A | V ref))";
+  const char* take =
+    "fun tag m[A: Any tag](x: Any tag): ((U8 | None), Any tag)";
+
+  for(const char* members : {"(Need iso & Take iso)", "(Take iso & Need iso)"})
+  {
+    for(const char* use : {
+      "let z: ((U8 | None), Any tag) = r.m[NT2[None] tag](a)",
+      "let z: ((U8 | None), Any tag) = r.m[NT2[None] tag](1)",
+      "let z: Any ref = (consume r)~m[NT2[None] tag](a)"})
+    {
+      std::string src = std::string(undecided_decls) + other_type +
+        "trait Need\n  " + need + "\ntrait Take\n  " + take + "\n  fun o()\n"
+        "primitive P\n  fun g(r: " + members + ", a: String tag) =>\n    " +
+        use + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), undecided_m);
+    }
+  }
+}
+
+TEST_F(UndecidedMemberTest, MembersThatDoNotHaveToRecover)
+{
+  // No receiver has to recover here, so it doesn't matter whether `a` is safe
+  // to store in it. 30 checks of `a` would take a lot of work.
+  const struct { const char* method; const char* receiver; const char* use; }
+    cases[] =
+  {
+    {"tag", "iso", "r.m(a)"},
+    {"box", "trn", "r.m(a)"},
+    {"ref", "iso", "(consume r).m(a)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    size_t work[2];
+
+    for(size_t i = 0; i < 2; i++)
+    {
+      std::string src = undecided_decls;
+      std::string members;
+
+      for(int j = 0; j < 30; j++)
+      {
+        std::string n = std::to_string(j);
+        src += "trait T" + n + "\n  fun " + c.method + " m(x: Any tag): U8\n"
+          "  fun t" + n + "()\n";
+        members += ((j == 0) ? "T" : " & T") + n + " " + c.receiver;
+      }
+
+      src += "primitive P\n  fun g(r: (" + members + "), a: (" +
+        undecided_types[i * 2] + " | V ref)) => " + c.use + "\n";
+      TearDown();
+      SetUp();
+      size_t before = subtype_work_count();
+      subtype_count_work(true);
+      TEST_COMPILE(src.c_str());
+      subtype_count_work(false);
+      work[i] = subtype_work_count() - before;
+    }
+
+    EXPECT_LT(work[1], work[0] * 2) << c.method;
+  }
+}
+
+TEST_F(UndecidedMemberTest, NestedConstraintsInBoundedTime)
+{
+  // An iso can't call Need's method without recovering. Finding that out takes
+  // a lot of work here, and `r.m(1)` doesn't need it. For `tag`, no receiver
+  // has to recover.
+  size_t work[2];
+  const char* caps[] = {"tag", "ref"};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = std::string("trait Need\n  fun ") + caps[i] +
+      " m(x: Any tag): U8\n  fun q()\n"
+      "trait Take\n  fun tag m(x: Any tag): (U8 | None)\n  fun o()\n"
+      "trait E\n  fun tag m(x: Any tag): Any tag\n  fun e()\n"
+      "trait F\n  fun tag m(x: Any tag): Any tag\n  fun f()\n"
+      "primitive P\n  fun g[B0: (Need iso & Take iso)";
+
+    for(int j = 1; j <= 10; j++)
+    {
+      std::string b = "B" + std::to_string(j - 1);
+      src += ", B" + std::to_string(j) + ": ((" + b + " & E iso) | (" + b +
+        " & F iso))";
+    }
+
+    src += "](r: B10) =>\n";
+
+    for(int j = 0; j < 10; j++)
+      src += "    r.m(U8(1))\n";
+
+    TearDown();
+    SetUp();
+    size_t before = subtype_work_count();
+    subtype_count_work(true);
+    TEST_COMPILE(src.c_str());
+    subtype_count_work(false);
+    work[i] = subtype_work_count() - before;
+  }
+
+  EXPECT_LT(work[1], work[0] * 3);
+}
+
+TEST_F(UndecidedMemberTest, NoConsumeHintForAnIterator)
+{
+  // The receiver of `next` is a variable that the user can't name.
+  const struct { const char* item; const char* type; const char* error; }
+    cases[] =
+  {
+    {"(NT[None] tag | V ref)", "(Need iso & Take iso)",
+      "ponyc can't tell whether this receiver can call 'next'"},
+    {"V ref", "Need iso", "receiver type is not a subtype of target type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(undecided_decls) +
+      "trait Need\n  fun ref has_next(): Bool\n"
+      "  fun ref next(): " + c.item + "\n"
+      "trait Take\n  fun tag has_next(): Bool\n"
+      "  fun tag next(): Any tag\n  fun o()\n"
+      "primitive P\n  fun g(r: " + c.type + ") =>\n"
+      "    for x in consume r do None end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.error);
+
+    for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+      f = f->frame)
+      EXPECT_EQ((const char*)NULL, strstr(f->msg, "meant to consume")) <<
+        f->msg;
+  }
+}
+
+TEST_F(UndecidedMemberTest, PrivateMethodOfAnotherPackage)
+{
+  // P can't call the `_m` of a trait in `lib`, so that one doesn't count.
+  const char* arg = "trait Mine\n  fun ref _m(x: Any tag): U8\n  fun o()\n";
+  const char* tag = "trait Mine\n  fun tag _m(x: Any tag): U8\n  fun o()\n";
+
+  for(const char* use : {"r._m(a)", "@sink(addressof r._m)"})
+  {
+    std::string src = std::string("use \"lib\"\n") + undecided_decls + tag +
+      "primitive P\n"
+      "  fun g(r: (Theirs iso & Mine iso), a: (NT[None] tag | V ref)) =>\n"
+      "    " + use + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    module_add_magic_src("lib", "interface tag _NT[T: Any #any]\n"
+      "  fun tag go(y: U8): _NT[_NT[T]]\n"
+      "class _V\n  fun tag go(y: U8): _V tag => this\n"
+      "trait Theirs\n  fun ref _m(x: (_NT[None] tag | _V ref)): U8\n"
+      "  fun q()\n", &opt);
+    TEST_COMPILE(src.c_str());
+  }
+
+  // And the error about Mine's method doesn't suggest to use it.
+  std::string src = std::string("use \"lib\"\n") + undecided_decls + arg +
+    "primitive P\n"
+    "  fun g(r: (Theirs iso & Mine iso), a: (NT[None] tag | V ref)) =>\n"
+    "    r._m(a)\n";
+  TearDown();
+  SetUp();
+  module_add_magic_src("lib",
+    "trait Theirs\n  fun tag _m(x: Any tag): U8\n  fun q()\n", &opt);
+  TEST_ERRORS_1(src.c_str(),
+    "ponyc can't tell whether this receiver can call '_m'");
+
+  for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+    f = f->frame)
+    EXPECT_EQ((const char*)NULL, strstr(f->msg, "another member")) << f->msg;
+}
+
+TEST_F(UndecidedMemberTest, ReceiverThatMayBeSendable)
+{
+  // The receiver is a (tag | val) if V is a Known, and then it's sendable. `a`
+  // isn't, so a receiver from outside the recover can't take it otherwise.
+  const struct { const char* go; const char* error; } cases[] =
+  {
+    {"fun tag go(y: U8): Any tag", NULL},
+    {"fun tag go(y: U8): String tag", "can't call method on non-sendable "
+      "object inside of a recover expression"},
+    {"fun tag go(y: U8): Known[Known[T]]", undecided_m}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("interface tag Known[T: Any #any]\n  ") +
+      c.go + "\n  fun tag m(x: Any tag): None\n"
+      "class V\n  fun tag go(y: U8): V tag => this\n"
+      "  fun tag m(x: Any tag): None => None\n"
+      "class W\n  fun val m(x: Any tag): None => None\n"
+      "primitive P\n  fun g(r: (Known[None] tag | V ref | W val)) =>\n"
+      "    recover val\n      let a: V ref = V\n      r.m(a)\n    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), c.error);
+    }
+
+    if(c.error == undecided_m)
+      DO(check_frame_contains(0, "ponyc can't tell whether this receiver, of"));
+
+    // Any receiver can take a sendable argument.
+    std::string sendable = replace_all(src, "r.m(a)", "r.m(U8(1))");
+    TearDown();
+    SetUp();
+    TEST_COMPILE(sendable.c_str());
+  }
+}
+
+TEST_F(UndecidedMemberTest, NoConsumeHintInsideARecover)
+{
+  // Inside the recover, a consumed `r` is a tag, so it can't call Need's `m`.
+  const struct { const char* type; const char* arg; const char* error; }
+    cases[] =
+  {
+    {"Need trn", "NT[None] tag", undecided_m},
+    {"(Need trn & Take trn)", "NT[None] tag", undecided_m},
+    {"Need trn", "String tag", "receiver type is not a subtype of target type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(undecided_decls) +
+      "trait Need\n  fun ref m(x: Any tag): None\n"
+      "trait Take\n  fun tag m(x: Any tag): None\n  fun o()\n"
+      "primitive P\n  fun g(r: " + c.type + ") =>\n"
+      "    recover val\n"
+      "      let a: (" + c.arg + " | V ref) = V\n"
+      "      r.m(a)\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), c.error);
+
+    for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+      f = f->frame)
+      EXPECT_EQ((const char*)NULL, strstr(f->msg, "meant to consume")) <<
+        f->msg;
+  }
+}
+
+TEST_F(UndecidedMemberTest, CallWithoutAMethodName)
+{
+  const undecided_case_t cases[] =
+  {
+    {"apply", "iso", "fun ref apply(): (U8, ($M | V ref))",
+      "fun tag apply(): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r()",
+      {NULL, wrong_right,
+        "ponyc can't tell whether this receiver can call 'apply'"},
+      undecided_result},
+    {"operator", "iso", "fun ref add(x: U8): (U8, ($M | V ref))",
+      "fun tag add(x: U8): ((U8 | None), Any tag)",
+      "g(r: $R) => let z: (U8, Any tag) = r + 1",
+      {NULL, wrong_right,
+        "ponyc can't tell whether this receiver can call 'add'"},
+      undecided_result}
+  };
+
+  for(const undecided_case_t& c : cases)
+    DO(check(c));
+}
+
+TEST_F(UndecidedMemberTest, MemberThatDoesNotNeedToRecover)
+{
+  // A receiver that is a ref can call the method of Need. One that is an iso is
+  // an Other.
+  const undecided_case_t c =
+    {"member of a union", "ref", "fun ref m(): (U8 | $M | V ref)",
+      "fun tag m(): (U8 | None)",
+      "g[T: ($R | Other iso)](r: T) => let z: (U8 | None) = r.m()",
+      {NULL, NULL, NULL}, NULL};
+
+  DO(check(c));
+}
+
+TEST_F(UndecidedMemberTest, UnionInAConstraint)
+{
+  // TODO(#9558): with an iso Need, this has to be an error if ponyc can't tell
+  // about its result. A receiver that is a Need ref can call the method.
+  const char* decls =
+    "trait Take\n  fun tag m(): Any tag\n  fun o()\n"
+    "trait E\n  fun tag m(): Any tag\n  fun e()\n"
+    "trait Lacks\n  fun l()\n"
+    "type Both is (Need iso & Take iso)\n";
+  const char* funs[] =
+  {
+    "g[T: (E iso & (Need iso | Take iso))](r: T)",
+    "g[T: (E iso & (Lacks iso | Need iso))](r: T)",
+    "g[T: ((Need iso & Take iso) | E iso)](r: T)",
+    "g[T: (E iso | Both)](r: T)",
+    "g[S: (Need iso & Take iso), T: (S | E iso)](r: T)",
+    "g[T: ((Need ref & Take ref) | E iso)](r: T)",
+    "g[T: (Any #any & ((Need ref & Take ref) | E iso))](r: T)",
+    "g[T: (Take #any & (Need ref | E iso))](r: T)",
+    "g[T: ((Need ref & Take ref) | E iso), S: (Any #any & T)](r: S)"
+  };
+
+  for(const char* fun : funs)
+  {
+    for(const char* type : undecided_types)
+    {
+      std::string src = std::string(undecided_decls) + decls +
+        "trait Need\n  fun ref m(): (U8 | " + type + " | V ref)\n"
+        "  fun q()\n"
+        "primitive P\n  fun " + fun + " => let z: Any tag = r.m()\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(UndecidedMemberTest, MethodThatTheCallDoesNotUse)
+{
+  // Ponyc can't tell which of its methods G[N[None]] uses, so the call takes
+  // the default one of each member. An iso can call B's default method. Ponyc
+  // can't tell about the one that B[U8] uses, but the call doesn't use it.
+  for(const char* members : {"(B[U8] iso & E iso)", "(E iso & B[U8] iso)"})
+  {
+    std::string src = std::string(undecided_decls) +
+      "interface val N[T: Any #any]\n  fun add(y: U8): N[N[T]]\n"
+      "interface val L[T: Any #any]\n  fun add(y: U8): L[L[T]]\n"
+      "trait B[D: Any #any]\n"
+      "  fun ref m(): (NT[None] tag | V ref) iftype D <: U8\n"
+      "  fun ref m(): (V tag | NT[None] tag | String tag)\n"
+      "trait E\n  fun tag m(): Any tag\n  fun o()\n"
+      "trait G[D: Any #any]\n"
+      "  fun tag m(): U8 iftype D <: L[None]\n"
+      "  fun tag m(): (U8 | U16)\n"
+      "primitive P\n  fun g(r: (" + members +
+      " | G[N[None]] iso)) => let z: Any tag = r.m()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(UndecidedMemberTest, MethodThatOnlyOneMemberUses)
+{
+  // In the union, the call takes the default method of B. But it takes the one
+  // that B[U8] uses for S as a member of the intersection.
+  const char* types[] = {"(S | G[N[None]] iso) & S", "S & (S | G[N[None]] iso)",
+    "((S & H iso) | (S & Other iso) | G[N[None]] iso) & S"};
+
+  for(const char* members : types)
+  {
+    std::string src = std::string(undecided_decls) +
+      "interface val N[T: Any #any]\n  fun add(y: U8): N[N[T]]\n"
+      "interface val L[T: Any #any]\n  fun add(y: U8): L[L[T]]\n"
+      "trait B[D: Any #any]\n"
+      "  fun ref m(): (NT[None] tag | V ref) iftype D <: U8\n"
+      "  fun ref m(): Any tag\n"
+      "trait E\n  fun tag m(): Any tag\n  fun o()\n"
+      "trait F\n  fun tag m(): Any tag\n  fun p()\n"
+      "trait H\n  fun tag m(): Any tag\n  fun h()\n"
+      "trait G[D: Any #any]\n"
+      "  fun tag m(): U8 iftype D <: L[None]\n"
+      "  fun tag m(): Any tag\n"
+      "primitive P\n  fun g[S: (B[U8] iso & E iso), T: (" + members +
+      " & F iso)](r: T) => let z: Any tag = r.m()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), undecided_m);
+  }
+}
+
+TEST_F(UndecidedMemberTest, MethodOfAnotherMember)
+{
+  const char* hint = "to use the 'm' method of another member";
+  const struct { const char* name; const char* type; const char* typearg;
+    bool other; } cases[] =
+  {
+    {"m", "(Need iso & Take iso)", "", true},
+    {"n", "(Need iso & Take iso)", "", false},
+
+    // A `let t: Take tag = r` doesn't compile, because `r` can be a Third.
+    {"m", "((Need iso & Take iso) | Third iso)", "", false},
+
+    // Only Need's method takes a U8.
+    {"m", "(Need iso & Take iso)", "[String]", true},
+    {"m", "(Need iso & Take iso)", "[U8]", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    bool generic = c.typearg[0] != '\0';
+    std::string src = std::string(undecided_decls) +
+      "trait Need\n  fun ref m" + (generic ? "[A: Any val]" : "") +
+      "(x: Any tag)\n"
+      "trait Take\n  fun tag " + c.name + (generic ? "[A: String val]" : "") +
+      "(x: Any tag)\n  fun o()\n"
+      "trait Third\n  fun tag m(x: Any tag)\n  fun t()\n"
+      "primitive P\n"
+      "  fun g(r: " + c.type + ", x: (NT[None] tag | V ref)) =>\n"
+      "    r.m" + c.typearg + "(x)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), undecided_m);
+    DO(check_frame_contains(0, "the method is here"));
+    bool found = false;
+
+    for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+      f = f->frame)
+      found = found || (strstr(f->msg, hint) != NULL);
+
+    EXPECT_EQ(c.other, found);
+
+    if(c.other)
+    {
+      std::string call = "    r.m";
+      std::string fixed = src;
+      fixed.replace(fixed.rfind(call), call.size(),
+        "    let t: Take tag = r\n    t.m");
+      SCOPED_TRACE(fixed);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(fixed.c_str());
+    }
+  }
+}
+
+TEST_F(UndecidedMemberTest, ReceiverThatCanRecoverButNotSendable)
+{
+  // A V trn^ is safe to store in a trn. But if it isn't an NT[None], it isn't
+  // sendable, and the receiver is from outside the recover.
+  for(const char* type : {"C trn", "(Need trn & Take trn)",
+    "(Take trn & Need trn)"})
+  {
+    std::string src = std::string(undecided_decls) +
+      "class C\n  fun ref m(x: Any tag): None => None\n"
+      "trait Need\n  fun ref m(x: Any tag): None\n"
+      "trait Take\n  fun tag m(x: Any tag): None\n  fun o()\n"
+      "primitive P\n"
+      "  fun make(): (NT[None] tag | V trn^) => V\n"
+      "  fun g(r: " + type + ") => recover val r.m(make()) end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), undecided_m);
+    DO(check_frame_contains(0, "whether this argument, of type"));
+  }
+
+  // A trn doesn't have to recover to call a box method, so it doesn't matter
+  // whether `a` is safe to store in it.
+  for(const char* type : {"Need trn", "(Need trn & Take trn)",
+    "(Take trn & Need trn)"})
+  {
+    std::string src = std::string(undecided_decls) +
+      "trait Need\n  fun box m(x: Any tag): None\n"
+      "trait Take\n  fun tag m(x: Any tag): None\n  fun o()\n"
+      "primitive P\n  fun g(r: " + type + ") =>\n"
+      "    recover val\n"
+      "      let a: (NT[None] tag | V ref) = V\n"
+      "      r.m(a)\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), undecided_m);
+    DO(check_frame_contains(0, "whether this argument, of type"));
+
+    // Inside the recover, `r` is a tag. So the variable has to be outside it.
+    if(type[0] == '(')
+      DO(check_frame_contains(0,
+        "of that member. Do that before the recover expression"));
+  }
+}
+
+TEST_F(UndecidedMemberTest, ReceiverOfOneType)
+{
+  const char* no = "receiver type is not a subtype of target type";
+  const char* not_sendable =
+    "can't call method on non-sendable object inside of a recover expression";
+  const struct { const char* need; const char* fun; const char* error;
+    const char* note; } cases[] =
+  {
+    {"fun ref m(): (U8 | $M | V ref)",
+      "g(r: Need iso) => let z: Any tag = r.m()", no, undecided_result},
+    {"fun ref m(x: Any tag): U8",
+      "g(r: Need iso, a: ($M | V ref)) => let z: U8 = r.m(a)", no,
+      undecided_arg},
+    {"fun ref m(): (U8 | $M | V ref)",
+      "g(r: Need ref) => let z: U8 = recover val r.m(); 1 end", not_sendable,
+      "is sendable"},
+    {"fun ref m(x: Any tag): U8",
+      "g(r: Need ref) =>\n"
+      "    let z: U8 = recover val let a: ($M | V ref) = V; r.m(a) end",
+      not_sendable, "whether this argument, of type"},
+    {"fun ref m(): (U8 | $M | V ref)",
+      "g(r: Need iso) => let z: Any ref = (consume r)~m()", no,
+      undecided_result},
+    {"fun ref m(x: ($M | V ref)): U8",
+      "g(r: Need iso) => let z: Any ref = (consume r)~m()", no,
+      undecided_arg},
+    {"fun ref m(x: ($M | V ref)): U8",
+      "g(r: Need iso) => @sink(addressof r.m)", no, undecided_arg}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(size_t i = 0; i < 3; i++)
+    {
+      std::string src = std::string(undecided_decls) + "trait Need\n  " +
+        c.need + "\nprimitive P\n  fun " + c.fun + "\n";
+      src = replace_all(src, "$M", undecided_types[i]);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(i == 0)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), (i == 1) ? c.error : undecided_m);
+      }
+
+      if(i == 2)
+        DO(check_frame_contains(0, c.note));
+    }
+  }
+
+  // If `r` is consumed, it can be used as a ref and doesn't have to recover.
+  std::string src = std::string(undecided_decls) +
+    "trait Need\n  fun ref m(x: Any tag)\n"
+    "primitive P\n"
+    "  fun g(r: Need iso, x: (NT[None] tag | V ref)) => r.m(x)\n";
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(src.c_str(), undecided_m);
+  DO(check_frame_contains(0, undecided_arg));
+  DO(check_frame_contains(0, "Perhaps you meant to consume this variable"));
 }

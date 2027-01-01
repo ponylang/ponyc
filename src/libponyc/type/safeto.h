@@ -42,8 +42,8 @@ bool safe_to_autorecover(ast_t* receiver, ast_t* type, direction direction,
   bool alias_type, pass_opt_t* opt);
 
 // Whether an alias of a `type` can be written into a receiver with capability
-// `cap`, an iso or a trn.
-bool safe_to_write_cap(token_id cap, ast_t* type, pass_opt_t* opt);
+// `cap`, an iso or a trn. Returns GUARD_REL_INDETERMINATE if ponyc can't tell.
+guard_rel_t safe_to_write_cap(token_id cap, ast_t* type, pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 
