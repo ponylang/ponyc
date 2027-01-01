@@ -15310,51 +15310,44 @@ void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt)
     why_not_constructable);
 }
 
-// The type parameters that a walk through their constraints has passed.
-typedef struct seen_typeparam_t
-{
-  ast_t* root;
-  struct seen_typeparam_t* prev;
-} seen_typeparam_t;
-
-static bool typeparam_seen(seen_typeparam_t* seen, ast_t* root)
-{
-  for(; seen != NULL; seen = seen->prev)
-  {
-    if(seen->root == root)
-      return true;
-  }
-
-  return false;
-}
-
 #define CONCRETE_REJECTED_DEF ((uintptr_t)1u)
 #define CONCRETE_REJECTED_STOPPED ((uintptr_t)2u)
 
-// One search of guarantees_concrete.
+// One search of guarantees_concrete. It runs in rounds. A round follows each
+// distinct reference to an alias or a type parameter at most once, because the
+// time can double at each one that it follows again. References to one alias
+// with different type arguments are distinct. A reference that the round is
+// still inside counts as false, so a false answer can be wrong, but a true
+// answer never is. The next round starts with the true answers. The search ends
+// when the answer for the whole type is true, or when a round finds no new true
+// answer.
 typedef struct concrete_search_t
 {
   // The type parameters that the type can refer to, or NULL.
   ast_t* siblings;
 
-  // References to aliases and type parameters that returned false without
-  // depending on the active `seen` path. Values are CONCRETE_REJECTED_DEF or
-  // CONCRETE_REJECTED_STOPPED.
+  // The references found to guarantee a concrete type. These stay for the
+  // whole search.
+  alias_memo_t* concrete;
+
+  // Every reference that this round has followed. Look in `concrete` first: a
+  // reference that is there can be here too. CONCRETE_REJECTED_DEF is a
+  // definite false. CONCRETE_REJECTED_STOPPED is a reference that the round is
+  // still inside, or a false that was inconclusive when the round left it, even
+  // if what it stopped at turned out to be a definite false later.
   alias_memo_t* rejected;
+
+  // Whether this round added a reference to `concrete`.
+  bool found_concrete;
 
   // Whether a failure in the current subtree was inconclusive (a cycle,
   // unfold cutoff, or a compound, adapted, or modified type that can still
   // collapse to one concrete type).
   bool stopped;
-
-  // Whether a type parameter wasn't followed because the search is already
-  // inside its constraint. A reference that gave false because of that can give
-  // true somewhere else, so it isn't added to `rejected`.
-  bool cycle_stopped;
 } concrete_search_t;
 
 static bool reference_guarantees_concrete(ast_t* type,
-  concrete_search_t* search, seen_typeparam_t* seen, pass_opt_t* opt);
+  concrete_search_t* search, pass_opt_t* opt);
 
 // Whether no type argument can fit union member `m` as a constraint.
 static bool union_member_fits_none(ast_t* m, pass_opt_t* opt)
@@ -15384,7 +15377,7 @@ static bool union_member_fits_none(ast_t* m, pass_opt_t* opt)
 // concrete. For a reference to a type parameter in `search->siblings`, its
 // constraint there is checked too. False when it can't tell.
 static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
-  seen_typeparam_t* seen, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
   if(type == NULL)
     return false;
@@ -15410,7 +15403,7 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
     {
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(guarantees_concrete(m, search, seen, opt))
+        if(guarantees_concrete(m, search, opt))
           return true;
       }
 
@@ -15469,14 +15462,10 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
           all_plain_nominal = false;
 
         bool saved_stopped = search->stopped;
-        bool saved_cycle = search->cycle_stopped;
         search->stopped = false;
-        search->cycle_stopped = false;
-        bool m_ok = guarantees_concrete(m, search, seen, opt);
+        bool m_ok = guarantees_concrete(m, search, opt);
         bool m_stopped = search->stopped;
-        bool m_cycle = search->cycle_stopped;
         search->stopped = saved_stopped;
-        search->cycle_stopped = saved_cycle;
 
         if(!m_ok)
         {
@@ -15485,7 +15474,6 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
 
           all_concrete = false;
           any_stopped = true;
-          search->cycle_stopped = search->cycle_stopped || m_cycle;
         }
       }
 
@@ -15549,11 +15537,11 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
           break;
 
         default:
-          left_ok = guarantees_concrete(left, search, seen, opt);
+          left_ok = guarantees_concrete(left, search, opt);
           break;
       }
 
-      if(left_ok && guarantees_concrete(right, search, seen, opt))
+      if(left_ok && guarantees_concrete(right, search, opt))
         return true;
 
       // Viewpoint adaptation can collapse capabilities on `right` (e.g.
@@ -15570,6 +15558,9 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
     {
       const void* known;
 
+      if(alias_memo_get(search->concrete, type, &known))
+        return true;
+
       if(alias_memo_get(search->rejected, type, &known))
       {
         if((uintptr_t)known == CONCRETE_REJECTED_STOPPED)
@@ -15578,22 +15569,24 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
         return false;
       }
 
-      bool saved_stopped = search->stopped;
-      bool saved_cycle = search->cycle_stopped;
-      search->stopped = false;
-      search->cycle_stopped = false;
-      bool ok = reference_guarantees_concrete(type, search, seen, opt);
+      alias_memo_add(&search->rejected, type,
+        (const void*)CONCRETE_REJECTED_STOPPED);
 
-      if(!ok && !search->cycle_stopped &&
-        ((seen != NULL) || (ast_id(type) == TK_TYPEALIASREF)))
+      bool saved_stopped = search->stopped;
+      search->stopped = false;
+      bool ok = reference_guarantees_concrete(type, search, opt);
+
+      if(ok)
       {
-        uintptr_t tag = search->stopped ? CONCRETE_REJECTED_STOPPED :
-          CONCRETE_REJECTED_DEF;
-        alias_memo_add(&search->rejected, type, (const void*)tag);
+        alias_memo_add(&search->concrete, type, NULL);
+        search->found_concrete = true;
+        search->stopped = false;
+      } else if(!search->stopped) {
+        alias_memo_add(&search->rejected, type,
+          (const void*)CONCRETE_REJECTED_DEF);
       }
 
       search->stopped = search->stopped || saved_stopped;
-      search->cycle_stopped = search->cycle_stopped || saved_cycle;
       return ok;
     }
 
@@ -15604,18 +15597,18 @@ static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
 }
 
 static bool constraint_gives_concrete(ast_t* def, concrete_search_t* search,
-  seen_typeparam_t* seen, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
   ast_t* constraint = ast_childidx(def, 1);
 
   // A type parameter without a constraint has itself as its constraint. Any
   // type fits it, wherever the search is, so this doesn't set `stopped`.
   return !is_own_constraint(constraint, def) &&
-    guarantees_concrete(constraint, search, seen, opt);
+    guarantees_concrete(constraint, search, opt);
 }
 
 static bool reference_guarantees_concrete(ast_t* type,
-  concrete_search_t* search, seen_typeparam_t* seen, pass_opt_t* opt)
+  concrete_search_t* search, pass_opt_t* opt)
 {
   if(ast_id(type) == TK_TYPEALIASREF)
   {
@@ -15627,7 +15620,7 @@ static bool reference_guarantees_concrete(ast_t* type,
       return false;
     }
 
-    bool ok = guarantees_concrete(unfolded, search, seen, opt);
+    bool ok = guarantees_concrete(unfolded, search, opt);
     ast_free_unattached(unfolded);
     return ok;
   }
@@ -15642,14 +15635,6 @@ static bool reference_guarantees_concrete(ast_t* type,
   if(root == NULL)
     return false;
 
-  if(typeparam_seen(seen, root))
-  {
-    search->stopped = true;
-    search->cycle_stopped = true;
-    return false;
-  }
-
-  seen_typeparam_t here = {root, seen};
   ast_t* siblings = search->siblings;
   int index = (siblings != NULL) ?
     typeparam_root_index(siblings, root) : -1;
@@ -15661,12 +15646,11 @@ static bool reference_guarantees_concrete(ast_t* type,
   // The constraint in `siblings` is the declared one with more filled in, so
   // the declared one doesn't have to be checked too.
   if(((index < 0) || (def != root)) &&
-    constraint_gives_concrete(declared, search, &here, opt))
+    constraint_gives_concrete(declared, search, opt))
     return true;
 
   bool ok = (index >= 0) &&
-    constraint_gives_concrete(ast_childidx(siblings, index), search, &here,
-      opt);
+    constraint_gives_concrete(ast_childidx(siblings, index), search, opt);
 
   if(!ok && (!cap_series_empty(type) || (type_eph(type) != TK_NONE) ||
     ((type_start_cap(type) != TK_NONE) &&
@@ -15679,17 +15663,28 @@ static bool reference_guarantees_concrete(ast_t* type,
 static bool constraint_guarantees_concrete(ast_t* type, ast_t* siblings,
   bool* stopped, pass_opt_t* opt)
 {
-  concrete_search_t search = {siblings, NULL, false, false};
+  concrete_search_t search = {siblings, NULL, NULL, false, false};
   stops_t before = stops_now();
   bool saved = set_ignore_eph(false);
-  bool ok = guarantees_concrete(type, &search, NULL, opt);
+  bool ok;
+
+  do
+  {
+    stops_restore(before);
+    search.stopped = false;
+    search.found_concrete = false;
+    ok = guarantees_concrete(type, &search, opt);
+    alias_memo_free(search.rejected);
+    search.rejected = NULL;
+  } while(!ok && search.found_concrete);
+
   set_ignore_eph(saved);
 
   if(stopped != NULL)
     *stopped = search.stopped || stopped_since(before);
 
   stops_restore(before);
-  alias_memo_free(search.rejected);
+  alias_memo_free(search.concrete);
   return ok;
 }
 
