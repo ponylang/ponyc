@@ -905,6 +905,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid `\noalloc\` methods rejected when they match an object against a number ([PR #9790](https://github.com/ponylang/ponyc/pull/9790))
 - Give a number literal its type from each of the other branches ([PR #9794](https://github.com/ponylang/ponyc/pull/9794))
 - Fix compile time doubling with each level of tuple nesting ([PR #9803](https://github.com/ponylang/ponyc/pull/9803))
+- Fix valid `\noalloc\` methods rejected when each branch of an `if` makes the matched object ([PR #9799](https://github.com/ponylang/ponyc/pull/9799))
 
 ### Added
 
