@@ -10270,12 +10270,9 @@ static bool narrows_result(deferred_reification_t* deferred, ast_t* signature,
 }
 
 // Whether `type` is one type, without parts that can have conflicts of their
-// own.
+// own. Below a viewpoint, each capability is such a part.
 static bool has_no_parts(ast_t* type)
 {
-  while(ast_id(type) == TK_ARROW)
-    type = ast_childidx(type, 1);
-
   return (ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEPARAMREF);
 }
 

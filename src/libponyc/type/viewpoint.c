@@ -6211,7 +6211,7 @@ static void collect_varying(ast_t* type, viewpoint_case_t* vcase,
 }
 
 static bool every_case_impl(ast_t* a, ast_t* b, viewpoint_case_fn* fn,
-  void* env, bool require_split, pass_opt_t* opt)
+  void* env, bool require_split, bool only_possible, pass_opt_t* opt)
 {
   viewpoint_case_t vcase;
   memset(&vcase, 0, sizeof(viewpoint_case_t));
@@ -6229,6 +6229,9 @@ static bool every_case_impl(ast_t* a, ast_t* b, viewpoint_case_fn* fn,
       vcase.downgrade[i] = ((bits & (1 << i)) != 0) ?
         VIEWPOINT_DOWNGRADE_ALWAYS : VIEWPOINT_DOWNGRADE_NEVER;
 
+    if(only_possible && (vcase.count > 0) && !case_is_possible(&vcase, opt))
+      continue;
+
     // Few cases fail, so check whether the case can happen only then.
     if(!fn(a, b, &vcase, env) && case_is_possible(&vcase, opt))
       return false;
@@ -6240,13 +6243,19 @@ static bool every_case_impl(ast_t* a, ast_t* b, viewpoint_case_fn* fn,
 bool viewpoint_every_case(ast_t* a, ast_t* b, viewpoint_case_fn* fn, void* env,
   pass_opt_t* opt)
 {
-  return every_case_impl(a, b, fn, env, false, opt);
+  return every_case_impl(a, b, fn, env, false, false, opt);
+}
+
+bool viewpoint_each_possible_case(ast_t* type, viewpoint_case_fn* fn,
+  void* env, pass_opt_t* opt)
+{
+  return every_case_impl(type, NULL, fn, env, false, true, opt);
 }
 
 bool viewpoint_split_cases_hold(ast_t* a, ast_t* b, viewpoint_case_fn* fn,
   void* env, pass_opt_t* opt)
 {
-  return every_case_impl(a, b, fn, env, true, opt);
+  return every_case_impl(a, b, fn, env, true, false, opt);
 }
 
 static ast_t* join_target(ast_t* arrow, const token_id* caps,
@@ -6398,10 +6407,8 @@ static ast_t* nested_view_bound(ast_t* arrow, ast_t* bound, bool upper,
 
 // Remove from `members`, the capabilities in the set that `typeparamref` starts
 // from, those that its constraint (and, unless `declared_only` is true, each
-// enclosing iftype) rules out, and return how many are left. If none are, keep
-// them all: nothing can have such a type, and an error about it is clearer with
-// every capability in it.
-static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
+// enclosing iftype) rules out, and return how many are left.
+static int only_allowed_caps(ast_t* typeparamref, cap_member_t* members,
   int count, bool declared_only)
 {
   ast_t* def = (ast_t*)ast_data(typeparamref);
@@ -6438,11 +6445,41 @@ static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
     kept_count = typeparam_keep_permitted_caps(typeparamref, kept, kept_count,
       is_cap_star(type_start_cap(typeparamref)));
 
-  if(kept_count == 0)
-    return count;
-
   memcpy(members, kept, (size_t)kept_count * sizeof(cap_member_t));
   return kept_count;
+}
+
+// Like only_allowed_caps, except that if none are left, this keeps them all:
+// nothing can have such a type, and an error about it is clearer with every
+// capability in it.
+static int keep_allowed_caps(ast_t* typeparamref, cap_member_t* members,
+  int count, bool declared_only)
+{
+  cap_member_t allowed[CAP_MEMBERS_MAX];
+  pony_assert(count <= CAP_MEMBERS_MAX);
+  memcpy(allowed, members, (size_t)count * sizeof(cap_member_t));
+  int allowed_count = only_allowed_caps(typeparamref, allowed, count,
+    declared_only);
+
+  if(allowed_count == 0)
+    return count;
+
+  memcpy(members, allowed, (size_t)allowed_count * sizeof(cap_member_t));
+  return allowed_count;
+}
+
+bool viewpoint_no_typearg_fits(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    cap_member_t members[CAP_MEMBERS_MAX];
+    int count = cap_members(type_start_cap(type), TK_NONE, members);
+    return (count > 0) && (only_allowed_caps(type, members, count, false) == 0);
+  }
+
+  return (ast_id(type) == TK_ARROW) &&
+    (viewpoint_no_typearg_fits(ast_child(type)) ||
+    viewpoint_no_typearg_fits(ast_childidx(type, 1)));
 }
 
 // Whether the bounds of `arrow` in `vcase` must come from the capabilities of

@@ -431,6 +431,20 @@ bool viewpoint_every_case(ast_t* a, ast_t* b, viewpoint_case_fn* fn, void* env,
   pass_opt_t* opt);
 
 /**
+ * Like viewpoint_every_case for one type, except that `fn` isn't called for a
+ * case known to have no instantiation. So `fn` can count the cases.
+ */
+bool viewpoint_each_possible_case(ast_t* type, viewpoint_case_fn* fn,
+  void* env, pass_opt_t* opt);
+
+/**
+ * Whether `type` is, ends in or is read through a type parameter that has no
+ * type argument, because its constraint and the iftypes around it leave no
+ * capability. Other functions here act as if it could have each one then.
+ */
+bool viewpoint_no_typearg_fits(ast_t* type);
+
+/**
  * Like viewpoint_every_case, except returns true only when `a` and `b` have at
  * least one VIEWPOINT_DOWNGRADE_VARIES arrow to split and `fn` holds in every
  * possible case. Returns false when nothing splits or a case fails.
