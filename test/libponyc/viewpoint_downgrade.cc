@@ -5713,6 +5713,314 @@ TEST_F(ViewpointDowngradeTest, TupleMatchWithoutCaseForNonSendableMember)
     7, "match marked \\exhaustive\\ is not exhaustive");
 }
 
+// C1's touch needs a ref, and C2's needs a box. Beside an element that isn't
+// sendable, a C1 iso read through a consumed iso or trn is an iso^, and a C2
+// ref is a val.
+static const char* const receivers_src =
+  "interface Touch\n"
+  "  fun ref touch()\n"
+  "interface Named\n"
+  "  fun box name()\n"
+  "class C1\n"
+  "  fun ref touch() => None\n"
+  "  fun box name() => None\n"
+  "  fun ref me(): C1 ref => this\n"
+  "  fun ref take(s: C2 box) => None\n"
+  "class C2\n"
+  "  fun box touch() => None\n"
+  "  fun box name() => None\n"
+  "  fun box me(): C2 box => this\n"
+  "  fun box take(s: C2 box) => None\n"
+  "type IsoOrRef is (C1 iso | C2 ref)\n"
+  "type ValOrTag is (C1 val | C1 tag)\n"
+  "type NotRef is (ValOrTag | C1 iso | C2 box)\n"
+  "primitive P\n";
+
+// The line of `receivers_src` that comes before a test's own first line.
+static const size_t receivers_lines = 18;
+
+static const char* const receiver_error =
+  "receiver type is not a subtype of target type";
+
+static std::string with_receivers(const char* src)
+{
+  return std::string(receivers_src) + src;
+}
+
+// A method with `call` on its second line. `call` reads an element of type `A`
+// from a consumed `origin`.
+static std::string call_on_element(const char* constraint,
+  const char* neighbor, const char* origin, const char* call)
+{
+  return with_receivers("  fun f[A: ") + constraint + ", B: " + neighbor +
+    "](h: Two[A, B] " + origin + ", s: C2 box) =>\n    " + call + "\n";
+}
+
+// With `Any #any`, the neighbor can be sendable. A C2 ref is then an iso^ or a
+// trn^ instead of a val.
+static const char* const neighbors[] = {"Any box", "Any #any"};
+
+static const char* const calls[] =
+{
+  "(consume h).pair._1.touch()",
+  "let x = (consume h).pair._1; x.touch()",
+  "let x = (consume h).pair._1; (consume x).touch()",
+  "(consume h).pair._1.>touch()",
+  "(consume h).pair._1~touch()"
+};
+
+// A source for each neighbor, each origin, and each of the first `call_count`
+// calls.
+static std::vector<std::string> calls_on_element(const char* constraint,
+  size_t call_count)
+{
+  std::vector<std::string> sources;
+
+  for(const char* neighbor : neighbors)
+  {
+    for(const char* origin : {"trn", "iso"})
+    {
+      for(size_t i = 0; i < call_count; i++)
+        sources.push_back(
+          call_on_element(constraint, neighbor, origin, calls[i]));
+    }
+  }
+
+  return sources;
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverInEachFormOfCall)
+{
+  size_t call_count = sizeof(calls) / sizeof(calls[0]);
+
+  for(const std::string& src : calls_on_element("(C1 iso | C2 ref)",
+    call_count))
+  {
+    SCOPED_TRACE(src.substr(strlen(receivers_src)));
+    COMPILE_AT("verify", src.c_str());
+  }
+
+  for(const std::string& src : calls_on_element("(C1 iso | C1 ref)",
+    call_count))
+  {
+    SCOPED_TRACE(src.substr(strlen(receivers_src)));
+    REJECT_AT("expr", src.c_str(), receivers_lines + 2, receiver_error);
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverFitsEachMemberOfItsConstraint)
+{
+  const char* constraints[] =
+  {
+    "(C1 iso | C2 ref)",
+    "(C2 ref | C1 iso)",
+    "(C1 iso | (C2 ref | C2 val))",
+    "IsoOrRef",
+    "(IsoOrRef | C2 val)",
+    "((Touch iso & Named iso) | C2 ref)",
+    "((C1 iso | C2 ref) & Named #any)",
+    "(Named #any & (C1 iso | C2 ref))",
+    "((C1 iso | C2 ref) & (C2 ref | C1 iso | C1 val))",
+    "(IsoOrRef & Named #any)",
+    "((C1 #send | C2 ref) & (Named iso | Named ref))",
+    "((C2 #share | C1 iso) & (Named val | Named iso))",
+    // No type argument can be a C1 val or a C1 tag.
+    "((C1 #share | C2 ref | C1 iso) & (Named iso | Named ref))"
+  };
+
+  for(const char* constraint : constraints)
+  {
+    for(const std::string& src : calls_on_element(constraint, 2))
+    {
+      SCOPED_TRACE(src.substr(strlen(receivers_src)));
+      COMPILE_AT("expr", src.c_str());
+    }
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverThatOneMemberMakesAVal)
+{
+  // Each of these allows a C1 that is a val through the viewpoint, and its
+  // touch needs a ref.
+  const char* constraints[] =
+  {
+    "C1 ref",
+    "C1 #any",
+    "(C1 ref | C2 ref)",
+    "(C2 ref | C1 ref)",
+    "(C1 iso | C1 ref)",
+    "(C1 iso | (C2 ref | C1 ref))",
+    "(IsoOrRef | C1 ref)",
+    "((Touch ref & Named ref) | C2 ref)",
+    "((C1 iso | C1 ref) & Named #any)",
+    "(Named #any & (C1 ref | C2 ref))",
+    "((C1 #share | C2 ref | C1 ref) & (Named iso | Named ref))",
+    // The C1 can be a val before the viewpoint.
+    "(C1 #send | C2 ref)",
+    "((C1 #send | C2 ref) & (Named val | Named ref))"
+  };
+
+  for(const char* constraint : constraints)
+  {
+    for(const std::string& src : calls_on_element(constraint, 2))
+    {
+      SCOPED_TRACE(src.substr(strlen(receivers_src)));
+      REJECT_AT("expr", src.c_str(), receivers_lines + 2, receiver_error);
+    }
+  }
+}
+
+// An alias of the C1 iso can only call a method with a ref receiver if nothing
+// that isn't sendable goes in or comes out.
+TEST_F(ViewpointDowngradeTest, ReceiverOfAMemberThatHasToBeRecovered)
+{
+  const char* accepted[] =
+  {
+    "let x = (consume h).pair._1; let y = (consume x).me()",
+    "let x = (consume h).pair._1; (consume x).take(s)",
+    "let x = (consume h).pair._1; x.take(recover C2 end)"
+  };
+
+  for(const char* call : accepted)
+  {
+    SCOPED_TRACE(call);
+    COMPILE_AT("verify",
+      call_on_element("(C1 iso | C2 ref)", "Any box", "trn", call).c_str());
+  }
+
+  const char* rejected[] =
+  {
+    "let x = (consume h).pair._1; let y: (C1 box | C2 box) = x.me()",
+    "let x = (consume h).pair._1; x.take(s)"
+  };
+
+  for(const char* call : rejected)
+  {
+    SCOPED_TRACE(call);
+    REJECT_AT("expr",
+      call_on_element("(C1 iso | C2 ref)", "Any box", "trn", call).c_str(),
+      receivers_lines + 2, receiver_error);
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverInOtherPlacesOfATuple)
+{
+  // `@` is the capability of the C1 in the constraint.
+  const char* programs[] =
+  {
+    // Beside an element of the same type.
+    "  fun f[A: (C1 @ | C2 ref)](h: Two[A, A] trn) =>\n"
+    "    (consume h).pair._1.touch()\n",
+    "  fun f[A: (C1 @ | C2 ref), B: Any box](h: Two[B, A] trn) =>\n"
+    "    (consume h).pair._2.touch()\n"
+  };
+
+  for(const char* program : programs)
+  {
+    SCOPED_TRACE(program);
+    std::string src = with_receivers(program);
+    COMPILE_AT("verify", with_cap(src, "iso").c_str());
+    REJECT_AT("expr", with_cap(src, "ref").c_str(), receivers_lines + 2,
+      receiver_error);
+  }
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverWhoseConstraintHasATypeParameter)
+{
+  // `@` is the capability of the C1 in the constraint.
+  const char* programs[] =
+  {
+    "  fun f[X: (C1 @ | C2 ref), A: X, B: Any box](h: Two[A, B] trn) =>\n"
+    "    (consume h).pair._1.touch()\n",
+    "  fun f[X: C1 @, A: (X | C2 ref), B: Any box](h: Two[A, B] trn) =>\n"
+    "    (consume h).pair._1.touch()\n"
+  };
+
+  for(const char* program : programs)
+  {
+    SCOPED_TRACE(program);
+    std::string src = with_receivers(program);
+    COMPILE_AT("verify", with_cap(src, "iso").c_str());
+    REJECT_AT("expr", with_cap(src, "ref").c_str(), receivers_lines + 2,
+      receiver_error);
+  }
+}
+
+// In each constraint, the left side of the intersection has a member that no
+// type argument can be. That member must not make ponyc reject the call.
+TEST_F(ViewpointDowngradeTest, ReceiverWhoseConstraintHasAnImpossibleMember)
+{
+  const char* constraints[] =
+  {
+    "((ValOrTag | C1 box | C2 #read) & (C1 iso | C2 ref | C2 box))",
+    "(((IsoOrRef | ValOrTag) | C1 box) & (C2 box | IsoOrRef))",
+    "((NotRef | C1 box) & (C1 iso | C2 box))",
+    "(((NotRef & Named #any) | C1 box) & (C1 iso | C2 box))",
+    "((Named #share | C1 iso | C2 box | C1 box) & (C1 iso | C2 box))",
+    "((((C3 #share | C4 #share) & Named #any) | C1 iso | C2 box) &"
+      " (Named iso | Named box))"
+  };
+
+  for(const char* constraint : constraints)
+  {
+    SCOPED_TRACE(constraint);
+    std::string src = with_receivers("  fun f[A: ") + constraint +
+      "](x: A) => x.touch()\n"
+      "  fun g[A: " + constraint + "](h: Two[A, C2 ref] ref) =>\n"
+      "    h.pair._1.touch()\n"
+      "  fun k[A: " + constraint + "](h: Two[A, C2 val] trn) =>\n"
+      "    (consume h).pair._1.touch()\n"
+      "class C3\n"
+      "  fun tag touch() => None\n"
+      "  fun box name() => None\n"
+      "class C4\n"
+      "  fun tag touch() => None\n"
+      "  fun box name() => None\n";
+    COMPILE_AT("expr", src.c_str());
+  }
+}
+
+// The receiver is a T^->(trn->A) or a T^->(box->A).
+TEST_F(ViewpointDowngradeTest, ReceiverThroughTwoViewpoints)
+{
+  auto src = [](const char* inner, const char* c1)
+  {
+    std::string bounds = std::string("[T: Origin trn, A: (C1 ") + c1 +
+      " | C2 ref), B: Any box]";
+    return with_receivers("") + "interface Maker" + bounds + "\n"
+      "  fun make(): T^->(" + inner + "->A, B)\n"
+      "primitive Q\n"
+      "  fun f" + bounds + "(m: Maker[T, A, B]) =>\n"
+      "    m.make()._1.touch()\n";
+  };
+
+  COMPILE_AT("verify", src("trn", "iso").c_str());
+  REJECT_AT("expr", src("trn", "ref").c_str(), receivers_lines + 5,
+    receiver_error);
+
+  // A C1 iso is a tag through the box->.
+  REJECT_AT("expr", src("box", "iso").c_str(), receivers_lines + 5,
+    receiver_error);
+}
+
+TEST_F(ViewpointDowngradeTest, ReceiverOfEachMemberReachesCodegen)
+{
+  for(const char* call : calls)
+  {
+    SCOPED_TRACE(call);
+    std::string src = call_on_element("(C1 iso | C2 ref)", "Any box", "trn",
+      call) +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[C1 iso, C2 box](recover Two[C1 iso, C2 box](C1, C2) end, C2)\n"
+      "    P.f[C2 ref, C2 box](recover Two[C2 ref, C2 box](C2, C2) end, C2)\n"
+      "    P.f[(C1 iso | C2 ref), C2 box](\n"
+      "      recover Two[(C1 iso | C2 ref), C2 box](C2, C2) end, C2)\n";
+
+    COMPILE_AT("ir", src.c_str());
+  }
+}
+
 TEST_F(ViewpointDowngradeTest, BoundMemberInPlaceOfTypeParameter)
 {
   COMPILE_AT("expr",

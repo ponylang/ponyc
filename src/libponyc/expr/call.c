@@ -5383,8 +5383,8 @@ typedef enum member_call_t
 } member_call_t;
 
 static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* param,
-  ast_t* positional);
+  ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* view, ast_t* within,
+  ast_t* param, ast_t* positional);
 
 void undecided_result_frame(errorframe_t* frame, ast_t* pos, ast_t* r_type,
   ast_t* result, pass_opt_t* opt)
@@ -5560,8 +5560,8 @@ static bool receiver_accepted(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     receiver_can_recover(opt, lhs, r_type, positional, NULL) ==
       GUARD_REL_YES) ||
     ((ast_id(ast) != TK_ADDRESS) &&
-    members_accept_receiver(opt, ast, lhs, r_type, r_type, NULL,
-      positional) == MEMBER_CALL_ACCEPTED);
+    members_accept_receiver(opt, ast, lhs, r_type, r_type, NULL, r_type,
+      NULL, positional) == MEMBER_CALL_ACCEPTED);
 }
 
 // Marks the call in a partial application's lambda if the partial application
@@ -5758,39 +5758,52 @@ static bool member_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     true, NULL) == GUARD_REL_YES;
 }
 
+// A union with `type` at each capability of its capability set. The caller
+// frees it with ast_free_unattached.
+static ast_t* each_capability(ast_t* type)
+{
+  cap_member_t caps[CAP_MEMBERS_MAX];
+  int count = cap_members(type_cap(type), type_eph(type), caps);
+  ast_t* result = ast_from(type, TK_UNIONTYPE);
+
+  for(int i = 0; i < count; i++)
+  {
+    ast_t* one = ast_dup(type);
+    type_replace_cap_eph(one, caps[i].cap, caps[i].eph);
+    ast_append(result, one);
+  }
+
+  return result;
+}
+
 // Whether member_may_call holds for `type` with every one of its capabilities
 // that a type argument for `param` can have. False if it can't have any of
 // them.
 static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   ast_t* type, ast_t* param, ast_t* fun, ast_t* positional)
 {
-  cap_member_t caps[CAP_MEMBERS_MAX];
-  int count = cap_members(type_cap(type), type_eph(type), caps);
+  ast_t* members = each_capability(type);
   bool any = false;
   bool ok = true;
 
-  for(int i = 0; ok && (i < count); i++)
+  for(ast_t* one = ast_child(members); ok && (one != NULL);
+    one = ast_sibling(one))
   {
-    ast_t* one = ast_dup(type);
-    type_set_start_cap(one, caps[i].cap);
-    type_set_eph(one, caps[i].eph);
-
     if(typeparam_can_be(param, one, opt))
     {
       any = true;
       ok = member_may_call(opt, ast, lhs, one, fun, positional);
     }
-
-    ast_free_unattached(one);
   }
 
+  ast_free_unattached(members);
   return any && ok;
 }
 
-// Whether the method of `type` accepts a receiver of that type. `type` isn't a
-// union, an intersection or a type that leads to one. `receiver` is the type of
-// the whole receiver, which decides what `this` is in the method (see
-// lookup_call_member). `param` is as in members_accept_receiver.
+// Whether the method of `type` accepts a receiver of that type. `type` is as
+// `member` in lookup_call_member. `receiver` is the type of the whole receiver,
+// which decides what `this` is in the method. `param` is as in
+// members_accept_receiver.
 static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs, ast_t* type, ast_t* receiver, ast_t* param, ast_t* positional)
 {
@@ -5818,19 +5831,59 @@ static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
   return ok ? MEMBER_CALL_ACCEPTED : MEMBER_CALL_REJECTED;
 }
 
+// As members_accept_receiver, for a nominal type with a capability set. Each
+// capability gets its own view. One that rejects the call doesn't matter if no
+// type argument for `param` can have it. If that leaves none, the result is
+// MEMBER_CALL_REJECTED.
+static member_call_t capabilities_accept_receiver(pass_opt_t* opt, ast_t* ast,
+  ast_t* lhs, ast_t* type, ast_t* receiver, ast_t* view, ast_t* param,
+  ast_t* positional)
+{
+  ast_t* members = each_capability(type);
+  member_call_t result = MEMBER_CALL_REJECTED;
+
+  for(ast_t* one = ast_child(members); one != NULL; one = ast_sibling(one))
+  {
+    member_call_t r = members_accept_receiver(opt, ast, lhs, one, receiver,
+      view, one, param, positional);
+
+    if((r == MEMBER_CALL_REJECTED) && (param != NULL) &&
+      !typeparam_can_be(param, one, opt))
+      continue;
+
+    result = r;
+
+    if(r != MEMBER_CALL_ACCEPTED)
+      break;
+  }
+
+  ast_free_unattached(members);
+  return result;
+}
+
 // Whether the method of each member of `r_type` accepts a receiver of that
 // member's type. A type parameter has the members of its constraint. Its own
 // type isn't enough for this check, because the lower bound of an `A iso^` that
 // a method needs can be an `iso!`, which a `tag` fits.
-// `receiver` is the type of the receiver, which `r_type` is a part of. It can
-// rule out a member of a union, like the U8 in ((U8 | C ref) & (C ref | D val)).
-// Every other member of a union needs the method. A member of an intersection
-// doesn't, because the call only has the types of the members that have it.
-// `param` is the definition of the outermost type parameter around `r_type` that
-// has no view, `!` or `^`, or NULL. The receiver has the capability of the type
-// argument there, so a capability that no type argument can have doesn't matter.
+// `receiver` is as in type_accepts_receiver.
+// `within` is the type that `r_type` is a part of. It can rule out a member of
+// a union, like the U8 in ((U8 | C ref) & (C ref | D val)). Every other member
+// of a union needs the method. A member of an intersection doesn't, because the
+// call only has the types of the members that have it.
+// `param` is the definition of the outermost type parameter around `r_type`
+// that has no `!` or `^`, or NULL. `r_type` has the capability of the type
+// argument for `param`, so a capability that no type argument can have doesn't
+// matter.
+// `view` is NULL, or an arrow with a type parameter at its right end, which
+// `receiver` is or has as a member. `r_type` and `within` are then types
+// without the viewpoint. Each member, and each capability of a set like #send
+// without `!` or `^`, gets its own view: in a trn^->A with A: (C1 iso | C2
+// ref), a C1 iso can stay an iso^ where a C2 ref becomes a val. With the view
+// applied, `within` is the view of that member, and `param` is NULL because the
+// view can change the capability.
 static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* param, ast_t* positional)
+  ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* view, ast_t* within,
+  ast_t* param, ast_t* positional)
 {
   ast_t* members;
 
@@ -5846,10 +5899,10 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
         child = ast_sibling(child))
       {
         member_call_t r = members_accept_receiver(opt, ast, lhs, child,
-          receiver, param, positional);
+          receiver, view, within, param, positional);
 
         if(is_union && (r != MEMBER_CALL_ACCEPTED) &&
-          (could_overlap(child, receiver, opt) == OVERLAP_NO))
+          (could_overlap(child, within, opt) == OVERLAP_NO))
           continue;
 
         // This doesn't leave out a member without the method. The union has no
@@ -5884,18 +5937,40 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
         param = (ast_t*)ast_data(r_type);
       break;
 
-    case TK_ARROW:
+    default:
+      if(view != NULL)
+      {
+        if((ast_id(r_type) == TK_NOMINAL) && cap_series_empty(r_type) &&
+          is_cap_set(type_cap(r_type)))
+          return capabilities_accept_receiver(opt, ast, lhs, r_type, receiver,
+            view, param, positional);
+
+        members = viewpoint_view_as(view, r_type, opt);
+        within = members;
+        view = NULL;
+        param = NULL;
+        break;
+      }
+
+      ast_t* end = viewpoint_right_end(r_type);
+
+      // An arrow can be an iso^ or a val, depending on a type argument. Its
+      // upper bound joins them, and an alias of that is only a tag.
+      if((ast_id(r_type) != TK_ARROW) || (ast_id(end) == TK_NOMINAL))
+        return type_accepts_receiver(opt, ast, lhs, r_type, receiver, param,
+          positional);
+
+      if(ast_id(end) == TK_TYPEPARAMREF)
+        return members_accept_receiver(opt, ast, lhs, end, receiver, r_type,
+          end, NULL, positional);
+
       members = viewpoint_full_upper(r_type, opt);
       break;
-
-    default:
-      return type_accepts_receiver(opt, ast, lhs, r_type, receiver, param,
-        positional);
   }
 
   member_call_t result = (members == NULL) ? MEMBER_CALL_REJECTED :
-    members_accept_receiver(opt, ast, lhs, members, receiver, param,
-      positional);
+    members_accept_receiver(opt, ast, lhs, members, receiver, view, within,
+      param, positional);
   ast_free_unattached(members);
   return result;
 }
