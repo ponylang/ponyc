@@ -47,6 +47,42 @@ class Twenties
   fun one() => None
   fun two() => None
 
+interface Sized
+  fun size(): USize
+
+interface Named
+  fun string(): String iso^
+
+// `measure` of a (Long | Short) takes an I32, or a value that is both a Sized
+// and a Named, such as a String.
+class Long
+  fun measure(x: (I32 | Sized box)): I32 =>
+    match x
+    | let n: I32 => n + 30
+    | let s: Sized box => s.size().i32() + 30
+    end
+
+  fun generic[T: Any val](x: (I32 | Sized box | T)): I32 =>
+    match x
+    | let n: I32 => n + 50
+    | let s: Sized box => s.size().i32() + 50
+    else -5
+    end
+
+class Short
+  fun measure(x: (I32 | Named val)): I32 =>
+    match x
+    | let n: I32 => n + 40
+    | let s: Named val => s.string().size().i32() + 40
+    end
+
+  fun generic[U: Any val](x: (I32 | Named val | U)): I32 =>
+    match x
+    | let n: I32 => n + 60
+    | let s: Named val => s.string().size().i32() + 60
+    else -6
+    end
+
 primitive Take
   fun isect(x: (A box & B box)): I32 =>
     @addressof_intersection_call(x, I32(100), addressof x.add)
@@ -57,6 +93,12 @@ primitive Take
   fun isolated(x: (Count iso & CountFrom iso)): I32 =>
     @addressof_intersection_call(x, "abc", addressof x.count)
     @addressof_intersection_call(x, "abcd", addressof x.count)
+
+  fun each(x: (Long | Short), value: (I32 | String)): I32 =>
+    @addressof_intersection_call(x, value, addressof x.measure)
+
+  fun generic(x: (Long | Short), value: (I32 | String)): I32 =>
+    @addressof_intersection_call(x, value, addressof x.generic[None])
 
   fun called(x: (A box & B box)): I32 =>
     x.add(200)
@@ -70,3 +112,9 @@ actor Main
     env.out.print(Take.called(Tens).string())
     env.out.print(Take.called(Twenties).string())
     env.out.print(Take.isolated(recover Counter end).string())
+    env.out.print(Take.each(Long, 100).string())
+    env.out.print(Take.each(Long, "abc").string())
+    env.out.print(Take.each(Short, 100).string())
+    env.out.print(Take.each(Short, "abcd").string())
+    env.out.print(Take.generic(Long, "abc").string())
+    env.out.print(Take.generic(Short, 100).string())

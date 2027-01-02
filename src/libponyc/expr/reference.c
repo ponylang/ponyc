@@ -2199,6 +2199,12 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         ast_name(method), method_ref_typeargs(expr), true, false);
       pony_assert((ast_id(def->ast) == TK_FUN) || (ast_id(def->ast) == TK_BE));
 
+      if(!settle_address(opt, expr, ast_type(receiver), def))
+      {
+        deferred_reify_free(def);
+        return false;
+      }
+
       AST_GET_CHILDREN(def->ast, cap, id, typeparams, def_params, def_result);
       ast_t* can_error = deferred_reify_can_error(def);
 

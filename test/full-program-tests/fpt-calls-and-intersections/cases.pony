@@ -1458,6 +1458,46 @@ primitive CI36Run
     let g = x~f(U16(302))
     out.push("argument-for-one-group-of-methods", g())
 
+interface CI37I0
+  fun i0(): String
+interface CI37I1
+  fun i1(): String
+
+class CI37C
+  new create() => None
+  fun i0(): String => "i0"
+  fun i1(): String => "i1"
+
+class CI37A
+  new create() => None
+  fun f(x: CI37I0 ref, n: U8 = 1): String => "A " + x.i0() + " " + n.string()
+  fun g(x: (CI37I0 ref, U8)): String => "A " + x._1.i0() + " " + x._2.string()
+  fun h[T: Stringable val](x: (CI37I0 ref, T)): String =>
+    "A " + x._1.i0() + " " + x._2.string()
+class CI37B
+  new create() => None
+  fun f(x: CI37I1 box, n: U8 = 2): String => "B " + x.i1() + " " + n.string()
+  fun g(x: (CI37I1 box, U8)): String => "B " + x._1.i1() + " " + x._2.string()
+  fun h[U: Stringable val](x: (CI37I1 box, U)): String =>
+    "B " + x._1.i1() + " " + x._2.string()
+
+// The lambda takes the intersection of the types that the methods take.
+primitive CI37Run
+  fun apply(out: _SyncOut) =>
+    go(CI37A, out)
+    go(CI37B, out)
+
+  fun go(x: (CI37A | CI37B), out: _SyncOut) =>
+    let f = x~f()
+    out.push("partial-application-of-a-union", f(CI37C))
+    out.push("partial-application-of-a-union", f(CI37C, 3))
+    let f4 = x~f(where n = 4)
+    out.push("partial-application-of-a-union", f4(CI37C))
+    let g = x~g()
+    out.push("partial-application-of-a-union", g((CI37C, 5)))
+    let h = x~h[U16]()
+    out.push("partial-application-of-a-union", h((CI37C, 600)))
+
 interface tag CI35M0
   be f(p: (U16 | String), out: OutStream)
   fun tag m0()

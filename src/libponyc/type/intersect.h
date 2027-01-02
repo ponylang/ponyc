@@ -18,7 +18,8 @@ typedef enum isect_use_t
 {
   // The types that methods return.
   ISECT_OF_RESULTS,
-  // The types that methods take, for an argument that gets its type from them.
+  // The types that methods take, for an argument or a new function's parameter
+  // that gets its type from them.
   ISECT_OF_PARAMS,
   // The types that eq methods take, for the operand of a match. A match only
   // checks a value against the intersection, so one of several equivalent types

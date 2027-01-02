@@ -5758,3 +5758,193 @@ TEST_F(JoinedSignatureTest, MembersWrittenAsAliases)
     }
   }
 }
+
+// Without an argument for a parameter, a partial application's lambda and the
+// function of an addressof take what every member of a union takes.
+TEST_F(JoinedSignatureTest, NewSignatureTakesWhatEveryMemberTakes)
+{
+  // `needed` is the type of the parameter, and `more` is a type that not every
+  // member takes. Without `needed`, the types can't be combined.
+  static const struct
+  {
+    const char* a;
+    const char* b;
+    const char* needed;
+    const char* more;
+  } cases[] =
+  {
+    {"I1 ref", "I2 box", "(I1 ref & I2 ref)", "I1 ref"},
+    {"I1 val", "I2 box", "(I1 val & I2 val)", "I2 box"},
+    {"I1 tag", "I2 val", "(I1 val & I2 val)", "I2 val"},
+    {"(U8 | I1 val)", "(U8 | I2 box)", "(U8 | (I1 val & I2 val))",
+      "(U8 | I1 val)"},
+    {"(I1 ref | None)", "(I1 val | None)", "None", "(None | I1 ref)"},
+    {"(I1 ref, U8)", "(I2 box, U8)", "((I1 ref & I2 ref), U8)",
+      "(I1 ref, U8)"},
+    {"I1 ref", "I2 ref", "(I1 ref & I2 ref)", "I1 ref"},
+    {"I1 ref", "I1 val", NULL, NULL},
+    {"I1 iso", "I2 ref", NULL, NULL},
+    {"U8", "String", NULL, NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(
+      "interface I1\n  fun i1()\n"
+      "interface I2\n  fun i2()\n"
+      "interface A\n  fun f(p: ") + c.a + ", n: U8 = 1)\n  fun a()\n"
+      "interface B\n  fun f(p: " + c.b + ", n: U8 = 2)\n  fun b()\n";
+
+    for(const char* body : {"let g = x~f()", "let g = x~f(where n = 3)"})
+      DO(check_types(decls, {"(A | B)", "(B | A)"}, body, (c.needed != NULL) ?
+        NULL : "can't partially apply 'f' of"));
+
+    DO(check_types(decls, {"(A | B)", "(B | A)"}, "@g(addressof x.f)",
+      (c.needed != NULL) ? NULL : "can't take the address of 'f' of"));
+
+    if(c.needed == NULL)
+      continue;
+
+    std::string rest = ")} = x~f(where n = 3)";
+    DO(check_types(decls, {"(A | B)", "(B | A)"},
+      (std::string("let g: {(") + c.needed + rest).c_str(), NULL));
+    DO(check_types(decls, {"(A | B)", "(B | A)"},
+      (std::string("let g: {(") + c.more + rest).c_str(),
+      "right side must be a subtype of left side"));
+  }
+}
+
+// The lambda of a partial application is outside the iftype that makes the two
+// types fit.
+TEST_F(JoinedSignatureTest, PartialApplicationThatOnlyFitsInsideAnIftype)
+{
+  static const struct { const char* other; const char* error; } cases[] =
+  {
+    {"I1 ref", "can't partially apply 'f': outside the iftype, the 'f' methods "
+      "take types for parameter 2 that can't be combined into one type"},
+    {"X", NULL}
+  };
+
+  for(const auto& c : cases)
+    DO(check(std::string(prelude) +
+      "interface I1\n  fun i1()\n"
+      "class A[X: Any #any]\n  fun f(n: U8, p: X, m: U8 = 1) => None\n"
+      "class B[X: Any #any]\n  fun f(n: U8, p: " + c.other +
+      ", m: U8 = 2) => None\n"
+      "primitive Q[X: Any #any]\n"
+      "  fun q(x: (A[X] | B[X])) =>\n"
+      "    iftype X <: I1 ref then let g = x~f(1) end\n", c.error));
+}
+
+// $N is (I1 ref & I2 ref), which fits both an I1 ref and an I2 box. Each
+// method has its own type parameter.
+TEST_F(JoinedSignatureTest, NewSignatureHasTheTypeArguments)
+{
+  const char* partial = "can't partially apply 'f' of";
+  const char* address = "can't take the address of 'f' of";
+
+  static const struct
+  {
+    const char* a;
+    const char* b;
+    const char* body;
+    bool ok;
+  } cases[] =
+  {
+    // The members' types join for these type arguments, and not for others.
+    {"f[T: Any val](p: T)", "f[U: Any val](p: U8)",
+      "let g: {(U8)} = x~f[U8]()", true},
+    {"f[T: Any val](p: T)", "f[U: Any val](p: U8)", "@h(addressof x.f[U8])",
+      true},
+    {"f[T: Any val](p: T)", "f[U: Any val](p: U8)", "let g = x~f[U16]()",
+      false},
+    {"f[T: Any val](p: T)", "f[U: Any val](p: U8)", "@h(addressof x.f[U16])",
+      false},
+    {"f[T: Any val = U8](p: T)", "f[U: Any val = U8](p: U8)",
+      "let g: {(U8)} = x~f()", true},
+
+    // They combine for all type arguments.
+    {"f[T: Any val](p: (I1 ref, T))", "f[U: Any val](p: (I2 box, U))",
+      "let g: {(($N, U8))} = x~f[U8]()", true},
+    {"f[T: Any val](p: (I1 ref, T))", "f[U: Any val](p: (I2 box, U))",
+      "@k(addressof x.f[U8])", true},
+    {"f[T: Any val](p: (I1 ref | T))", "f[U: Any val](p: (I2 box | U))",
+      "let g: {(($N | U8))} = x~f[U8]()", true},
+    {"f[T: Any val](n: T, p: I1 ref)", "f[U: Any val](n: U, p: I2 box)",
+      "let g: {($N)} = x~f(U8(1))", true},
+
+    // The function pointer has the type without type parameters too.
+    {"f(p: (I1 ref, U8))", "f(p: (I2 box, U8))", "@k(addressof x.f)", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string decls = std::string(
+      "use @h[None](p: @{((A | B), U8)})\n"
+      "use @k[None](p: @{((A | B), ((I1 ref & I2 ref), U8))})\n"
+      "interface I1\n  fun i1()\n"
+      "interface I2\n  fun i2()\n"
+      "class A\n  fun ") + c.a + " => None\n"
+      "class B\n  fun " + c.b + " => None\n";
+    const char* error = (c.body[0] == '@') ? address : partial;
+    SCOPED_TRACE(c.body);
+
+    for(const char* type : {"(A | B)", "(B | A)"})
+      DO(check(decls + "primitive Q\n  fun q(x: " + type + ") =>\n    " +
+        with(c.body, "$N", "(I1 ref & I2 ref)") + "\n",
+        c.ok ? NULL : error));
+  }
+}
+
+// The type parameter X has no method outside the iftype.
+TEST_F(JoinedSignatureTest, NewSignatureOfANarrowedReceiver)
+{
+  DO(check(std::string(prelude) +
+    "interface I1\n  fun i1()\n"
+    "interface I2\n  fun i2()\n"
+    "class A\n  fun f(p: I1 ref, r: I2 box) => None\n"
+    "class B\n  fun f(p: I2 box, r: I1 ref) => None\n"
+    "primitive Q\n"
+    "  fun q[X: Any #any](x: X) =>\n"
+    "    iftype X <: (A | B) then\n"
+    "      let g: {((I1 ref & I2 ref), (I1 ref & I2 ref))} = x~f()\n"
+    "    end\n", NULL));
+  DO(check(std::string(prelude) +
+    "interface I1\n  fun i1()\n"
+    "interface I2\n  fun i2()\n"
+    "class A\n  fun f[T: Any val](p: (I1 ref, T)) => None\n"
+    "class B\n  fun f[U: Any val](p: (I2 box, U)) => None\n"
+    "primitive Q\n"
+    "  fun q[X: Any #any](x: X) =>\n"
+    "    iftype X <: (A | B) then\n"
+    "      let g: {(((I1 ref & I2 ref), U8))} = x~f[U8]()\n"
+    "    end\n", NULL));
+}
+
+// The error says why there is no type for the new signature: here, ponyc can't
+// tell whether a value can be both an Ex1 and an Ex2.
+TEST_F(JoinedSignatureTest, NewSignatureWithUndecidedTypes)
+{
+  for(const char* body : {"let g = x~f()", "@g(addressof x.f)"})
+    DO(check_types(
+      "interface Ex1[Z: Any val]\n  fun nx(): Ex1[Array[Z] val]\n"
+      "interface Ex2[Z: Any val]\n  fun nx(): Ex2[Array[Z] val]\n"
+      "class A\n  fun f(p: (U8 | Ex1[U8] val)) => None\n"
+      "class B\n  fun f(p: (U8 | Ex2[U8] val)) => None\n",
+      {"(A | B)", "(B | A)"}, body,
+      "take types for parameter 1, but ponyc can't tell"));
+}
+
+// The results of an intersection's methods can combine for the type arguments
+// of an addressof, and not for others.
+TEST_F(JoinedSignatureTest, AddressOfHasTheResultForItsTypeArguments)
+{
+  const char* decls =
+    "interface A\n  fun f[T: Any val](): T\n  fun a()\n"
+    "interface B\n  fun f[U: Any val](): U8\n  fun b()\n";
+
+  DO(check_types(decls, {"(A & B)", "(B & A)"}, "@g(addressof x.f[U8])",
+    NULL));
+  DO(check_types(decls, {"(A & B)", "(B & A)"}, "@g(addressof x.f[U16])",
+    no_type));
+}
