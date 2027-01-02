@@ -1036,6 +1036,10 @@ primitive IM28P
       end
     x.string() + " " + y.string()
 
+  fun literal[A](a: A): String =>
+    (let x, _) = iftype A <: (U16, #read) then a else (300, "") end
+    x.string()
+
 primitive IM28Run
   fun apply(out: _SyncOut) =>
     let u8 = IM28P.untyped[(U8, String)]((1, "s"))
@@ -1058,3 +1062,7 @@ primitive IM28Run
     let neither = IM28P.nested[None, None](None, None)
     out.push("iftype-with-a-discarded-element",
       inner + ", " + outer + ", " + neither)
+
+    let typed = IM28P.literal[(U16, String)]((1, "s"))
+    let literal = IM28P.literal[None](None)
+    out.push("iftype-with-a-discarded-element", typed + ", " + literal)

@@ -1951,7 +1951,7 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
 
   ast_settype(ast, type);
 
-  if(!literal_unify_control(ast, opt))
+  if(!literal_unify_control(ast, NULL, opt))
     return false;
 
   // After an error in a case, the match has the type of its other values. If
