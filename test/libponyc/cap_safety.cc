@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstring>
 #include <map>
+#include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
 #include <pkg/package.h>
 #include <type/cap.h>
@@ -1439,9 +1442,351 @@ TEST_F(CapSafetyTest, EachMemberOfAUnionReceiverRecovers)
   DO(test_expected_errors(src("me", "Any box").c_str(), "expr", errs));
 }
 
-// Each `body` has one call with a receiver that can't call the method. `hint`
-// is the note that names a change that makes the call valid, or NULL if there
-// is no such note. `fixed` is the body after that change.
+namespace
+{
+  const char* const captured_change =
+    "you are trying to change state that was captured in a box function; this "
+    "would be possible if that function were ref";
+  const char* const both_change =
+    "you are trying to change state that was captured in a box function; this "
+    "would be possible if that function and the one that changes the state were "
+    "both ref";
+  const char* const own_change =
+    "you are trying to change state in a box function; this would be possible "
+    "in a ref function";
+  const char* const captured_value =
+    "the value was captured in a box function; it would fit if that function "
+    "were ref";
+  const char* const both_value =
+    "the value was captured in a box function; it would fit if that function "
+    "and the one that reads the value were both ref";
+  const char* const own_value =
+    "the value is read in a box function; it would fit if the function were "
+    "ref";
+  const char* const captured_write =
+    "the object was captured in a box function; this would be possible if that "
+    "function were ref";
+  const char* const both_write =
+    "the object was captured in a box function; this would be possible if that "
+    "function and the one that writes the field were both ref";
+  const char* const also_ref =
+    "this receiver capability would also have to be ref";
+
+  struct RefChangeNote
+  {
+    const char* msg;
+    // The note is at the first `at` in the program.
+    const char* at;
+  };
+
+  struct RefChangeCase
+  {
+    const char* name;
+    // Members to add to the class Foo in ref_change_program.
+    const char* members;
+    const char* error;
+    std::vector<RefChangeNote> notes;
+    // Replacements that make every box method that matters ref.
+    std::vector<std::pair<const char*, const char*>> change;
+  };
+
+  void PrintTo(const RefChangeCase& c, std::ostream* out)
+  {
+    *out << c.name;
+  }
+
+  const char* const not_receiver = "receiver type is not a subtype";
+  const char* const not_left = "right side must be a subtype";
+  const char* const not_argument = "argument not assignable";
+
+  // `fun foo()` is the method around the literal, and `fun apply() /*box*/` is
+  // the one that a lambda for `take_box` gets its receiver capability from.
+  std::string ref_change_program(const std::string& members)
+  {
+    return
+      "interface RefFun\n"
+      "  fun ref apply()\n"
+      "interface BoxFun\n"
+      "  fun apply()\n"
+      "class Inner\n"
+      "  var x: U8 = 0\n"
+      "  fun ref change() => None\n"
+      "class Holder[A]\n"
+      "  fun ref clear() => None\n"
+      "class Sub\n"
+      "  var d: Inner = Inner\n"
+      "class Outer\n"
+      "  let sub: Sub trn = recover Sub end\n"
+      "class TakesRef\n"
+      "  fun take(i: Inner ref) => None\n"
+      "class TakesVal\n"
+      "  fun take(i: Inner val) => None\n"
+      "class Foo\n"
+      "  let bar: Inner = Inner\n"
+      "  let outer: Outer = Outer\n"
+      "  let gone: Inner iso = recover Inner end\n"
+      "  fun take_ref(f: RefFun) => None\n"
+      "  fun take_box(f: BoxFun) => None\n"
+      "  fun take_inner(i: Inner ref) => None\n" + members +
+      "primitive P\n"
+      "  fun foo(b: this->Inner ref, f: Foo box) =>\n"
+      "    f.take_ref({() => b.change()})\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+  }
+
+  std::string without_primitive(std::string src)
+  {
+    size_t at = src.find("primitive P\n");
+    size_t end = src.find("actor Main\n");
+    return src.erase(at, end - at);
+  }
+
+  void line_and_pos(const std::string& src, const char* at, size_t* line,
+    size_t* pos)
+  {
+    size_t found = src.find(at);
+    ASSERT_NE(std::string::npos, found) << at;
+    *line = 1 + std::count(src.begin(), src.begin() + found, '\n');
+    size_t start = src.rfind('\n', found);
+    *pos = found - start;
+  }
+}
+
+class RefChangeTest : public PassTest,
+  public testing::WithParamInterface<RefChangeCase>
+{};
+
+// The error has the notes of the case, where they belong, and no other note
+// that names a change.
+TEST_P(RefChangeTest, NamesTheChange)
+{
+  std::string src = without_primitive(ref_change_program(GetParam().members));
+  DO(test_error(src.c_str(), "expr"));
+  ASSERT_EQ(1u, errors_get_count(opt.check.errors));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  EXPECT_NE(nullptr, strstr(e->msg, GetParam().error)) << e->msg;
+
+  size_t count = 0;
+
+  for(errormsg_t* f = e->frame; f != nullptr; f = f->frame)
+  {
+    if((strstr(f->msg, "would be possible") == nullptr) &&
+      (strstr(f->msg, "would fit") == nullptr) &&
+      (strstr(f->msg, "have to be ref") == nullptr))
+      continue;
+
+    ASSERT_LT(count, GetParam().notes.size()) << f->msg;
+    const RefChangeNote& note = GetParam().notes[count++];
+    size_t line = 0;
+    size_t pos = 0;
+    DO(line_and_pos(src, note.at, &line, &pos));
+    EXPECT_STREQ(note.msg, f->msg);
+    EXPECT_EQ(line, f->line) << f->msg;
+    EXPECT_EQ(pos, f->pos) << f->msg;
+  }
+
+  EXPECT_EQ(GetParam().notes.size(), count);
+}
+
+// The program compiles with the change exactly if the error names one.
+TEST_P(RefChangeTest, TheChangeWorksIfItIsNamed)
+{
+  std::string members(GetParam().members);
+
+  for(const auto& change : GetParam().change)
+  {
+    size_t at = members.find(change.first);
+    ASSERT_NE(std::string::npos, at) << change.first;
+    members.replace(at, strlen(change.first), change.second);
+  }
+
+  std::string src = without_primitive(ref_change_program(members));
+
+  if(GetParam().notes.empty())
+    DO(test_error(src.c_str(), "expr"));
+  else
+    DO(test_compile(src.c_str(), "expr"));
+}
+
+#define FOO_REF {"fun foo()", "fun ref foo()"}
+#define LAMBDA_REF {"take_box(", "take_ref("}
+
+INSTANTIATE_TEST_SUITE_P(Literals, RefChangeTest, testing::Values(
+  RefChangeCase{"RefLambda",
+    "  fun foo() => take_ref({() => bar.change()})\n", not_receiver,
+    {{captured_change, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"BoxLambda",
+    "  fun foo() => take_box({() => bar.change()})\n", not_receiver,
+    {{both_change, "fun foo()"}, {also_ref, "fun apply()"}},
+    {FOO_REF, LAMBDA_REF}},
+  RefChangeCase{"ObjectLiteral",
+    "  fun foo() =>\n"
+    "    object ref\n"
+    "      fun ref go() => bar.change()\n"
+    "    end\n", not_receiver,
+    {{captured_change, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"NestedLambda",
+    "  fun foo() => take_ref({() => let f = {ref () => bar.change()}})\n",
+    not_receiver, {{captured_change, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"CaptureList",
+    "  fun foo() => take_ref({()(x = bar) => x.change()})\n", not_receiver,
+    {{captured_change, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"PartialApplicationInALambda",
+    "  fun foo() => take_ref({() => let f = bar~change()})\n", not_receiver,
+    {{captured_change, "fun foo()"}}, {FOO_REF}},
+  // The captured value is ref already, and only its type argument depends on
+  // the method around the lambda.
+  RefChangeCase{"OnlyTheLambdaHasToBeRef",
+    "  fun foo(h: Holder[this->Inner ref] ref) =>\n"
+    "    take_box({() => h.clear()})\n", not_receiver,
+    {{own_change, "fun apply()"}}, {LAMBDA_REF}},
+  RefChangeCase{"TypedCapture",
+    "  fun foo() => take_ref({()(x: Inner ref = bar) => x.change()})\n",
+    not_left, {{own_value, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"Assignment",
+    "  fun foo() => let x: Inner ref = bar\n", not_left,
+    {{own_value, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"AssignmentInARefLambda",
+    "  fun foo() => take_ref({() => let x: Inner ref = bar})\n", not_left,
+    {{captured_value, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"AssignmentInABoxLambda",
+    "  fun foo() => take_box({() => let x: Inner ref = bar})\n", not_left,
+    {{both_value, "fun foo()"}, {also_ref, "fun apply()"}},
+    {FOO_REF, LAMBDA_REF}},
+  RefChangeCase{"Argument",
+    "  fun foo() => take_inner(bar)\n", not_argument,
+    {{own_value, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"ArgumentInALambda",
+    "  fun foo() => take_ref({()(f = this) => f.take_inner(bar)})\n",
+    not_argument, {{captured_value, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"Result",
+    "  fun foo(): Inner ref => bar\n", "function body isn't the result type",
+    {{own_value, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"Return",
+    "  fun foo(): Inner ref => if true then return bar end; Inner\n",
+    "returned value isn't the return type",
+    {{own_value, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"FieldWriteInARefLambda",
+    "  fun foo() => take_ref({() => bar.x = 1})\n", "left side is immutable",
+    {{captured_write, "fun foo()"}}, {FOO_REF}},
+  RefChangeCase{"FieldWriteInABoxLambda",
+    "  fun foo() => take_box({() => bar.x = 1})\n", "left side is immutable",
+    {{both_write, "fun foo()"}, {also_ref, "fun apply()"}},
+    {FOO_REF, LAMBDA_REF}}),
+  [](const testing::TestParamInfo<RefChangeCase>& info)
+  {
+    return std::string(info.param.name);
+  });
+
+// A ref method wouldn't help, or the method can't be ref.
+INSTANTIATE_TEST_SUITE_P(NoChange, RefChangeTest, testing::Values(
+  RefChangeCase{"IsoReceiver",
+    "  fun foo() => take_ref({() => gone.change()})\n", not_receiver, {},
+    {FOO_REF}},
+  RefChangeCase{"AssignmentToIso",
+    "  fun foo() => let x: Inner iso = bar\n", not_left, {}, {FOO_REF}},
+  RefChangeCase{"AssignmentOfIso",
+    "  fun foo() => take_ref({() => let x: Inner ref = gone})\n", not_left, {},
+    {FOO_REF}},
+  // Only a box method can have `this->` in its signature.
+  RefChangeCase{"ThisInTheSignature",
+    "  fun foo(i: this->Inner ref) => let x: Inner ref = i\n", not_left, {},
+    {{"fun foo(", "fun ref foo("}}},
+  RefChangeCase{"ThisInTheBody",
+    "  fun foo() => let i: this->Inner = bar; let x: Inner ref = i\n", not_left,
+    {}, {FOO_REF}},
+  RefChangeCase{"CapturedThisInTheBody",
+    "  fun foo() => let i: this->Inner = bar; take_ref({() => i.change()})\n",
+    not_receiver, {}, {FOO_REF}},
+  RefChangeCase{"ReceiverWithThisInTheSignature",
+    "  fun foo(i: this->Inner ref) => i.change()\n", not_receiver, {},
+    {{"fun foo(", "fun ref foo("}}},
+  // A trn object can't hold a ref value.
+  RefChangeCase{"FieldWriteOfAValueThatDoesNotFit",
+    "  fun foo(d: Inner) => take_ref({() => outer.sub.d = d})\n",
+    "left side is immutable", {}, {{"fun foo(", "fun ref foo("}}},
+  // The argument has to fit both members.
+  RefChangeCase{"ArgumentOfAUnionThatTakesTwoTypes",
+    "  fun foo(u: (TakesRef | TakesVal)) => u.take(bar)\n", not_argument, {},
+    {{"fun foo(", "fun ref foo("}}},
+  RefChangeCase{"CapturedThisInTheSignature",
+    "  fun foo(i: this->Inner ref) => take_ref({() => i.change()})\n",
+    not_receiver, {}, {{"fun foo(", "fun ref foo("}}},
+  RefChangeCase{"LambdaInARecover",
+    "  fun foo() => let f = recover {ref () => bar.change()} end\n",
+    not_receiver, {}, {FOO_REF}}),
+  [](const testing::TestParamInfo<RefChangeCase>& info)
+  {
+    return std::string(info.param.name);
+  });
+
+#undef FOO_REF
+#undef LAMBDA_REF
+
+TEST_F(CapSafetyTest, FFIArgumentErrorInABoxFunctionSuggestsRef)
+{
+  const char* src =
+    "use @take[None](i: Inner ref)\n"
+    "class Inner\n"
+    "class Foo\n"
+    "  let bar: Inner = Inner\n"
+    "  fun foo() => @take(bar)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+  DO(test_error(src, "expr"));
+
+  size_t count = 0;
+  for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != nullptr;
+    f = f->frame)
+  {
+    if(strcmp(f->msg, own_value) == 0)
+    {
+      count++;
+      EXPECT_EQ(5u, f->line);
+    }
+  }
+  EXPECT_EQ(1u, count);
+}
+
+// A primitive's method is never ref.
+TEST_F(CapSafetyTest, CapturedStateErrorInAPrimitiveDoesNotSuggestRef)
+{
+  std::string src = ref_change_program("");
+  DO(test_error(src.c_str(), "expr"));
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  EXPECT_NE(nullptr, strstr(e->msg, not_receiver));
+
+  for(errormsg_t* f = e->frame; f != nullptr; f = f->frame)
+    EXPECT_EQ(nullptr, strstr(f->msg, "would be possible")) << f->msg;
+}
+
+// A _final method must be box.
+TEST_F(CapSafetyTest, CapturedStateErrorInFinalDoesNotSuggestRef)
+{
+  for(const char* body : {"let f = {ref () => bar.change()}",
+    "let f = {ref () => let x: Inner ref = bar}", "let x: Inner ref = bar"})
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string(
+      "class Inner\n"
+      "  fun ref change() => None\n"
+      "actor Main\n"
+      "  let bar: Inner = Inner\n"
+      "  new create(env: Env) => None\n"
+      "  fun _final() => ") + body + "\n";
+    DO(test_error(src.c_str(), "expr"));
+
+    for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != nullptr;
+      f = f->frame)
+    {
+      EXPECT_EQ(nullptr, strstr(f->msg, "would be possible")) << f->msg;
+      EXPECT_EQ(nullptr, strstr(f->msg, "would fit")) << f->msg;
+    }
+  }
+}
+
 TEST_F(CapSafetyTest, ReceiverErrorHintNamesAChangeThatWorks)
 {
   const char* sendable =

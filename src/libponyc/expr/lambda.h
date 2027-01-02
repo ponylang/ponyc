@@ -100,6 +100,39 @@ void name_enclosing_this(pass_opt_t* opt, ast_t* ast, ast_t* param);
 /** Undo name_enclosing_this. */
 void unname_enclosing_this(ast_t* ast, ast_t* param);
 
+/** Whether `fn` is a box function that could be a ref function instead. A
+ * _final method must be box, and so must a function with `this->` in its text.
+ */
+bool can_be_ref_method(ast_t* fn);
+
+/** The receiver capabilities that would have to be ref to make something valid:
+ * of the method that an expression is in, and of the method around the literal
+ * that captured the value. NULL if it doesn't have to change. Use only the
+ * positions.
+ */
+typedef struct ref_change_t
+{
+  ast_t* own;
+  ast_t* captured;
+} ref_change_t;
+
+typedef bool (*ref_change_test_fn)(pass_opt_t* opt, ast_t* type, void* data);
+
+/** Find the smallest change from box to ref that makes `expr`, of type `type`,
+ * valid. `works` returns whether it is valid with the type that it gets.
+ * Returns false if no such change helps. A value that a literal captured from a
+ * box method of another literal doesn't show where it came from
+ * (captured_through_this), so this returns false for it.
+ */
+bool find_ref_change(pass_opt_t* opt, ast_t* expr, ast_t* type,
+  ref_change_test_fn works, void* data, ref_change_t* change);
+
+/** Add notes that name the change from find_ref_change that makes the value of
+ * `expr`, which has type `type`, a subtype of `target`.
+ */
+void value_ref_change_note(pass_opt_t* opt, errorframe_t* frame, ast_t* expr,
+  ast_t* type, ast_t* target);
+
 /** The type of the field that a literal at `scope` gets for a captured value of
  * type `type`, when the capture has no written type. NULL if the literal's
  * class, which is outside the iftypes around `scope`, can't name the type, or

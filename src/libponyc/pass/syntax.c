@@ -559,6 +559,8 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
           "can't use 'this' for a viewpoint in %s", place);
         r = AST_ERROR;
       }
+
+      ast_setflag(owner, AST_FLAG_WRITES_THIS_VIEW);
     }
   }
 

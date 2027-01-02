@@ -194,7 +194,12 @@ enum
   // On a TK_PROVIDES, it's AST_FLAG_PROVIDES_REPORTED.
   // On a type's ephemerality child, the bit is AST_FLAG_WRITTEN_EPHEMERAL.
   // On the capability of a TK_TYPEPARAMREF, it's AST_FLAG_CAP_INSTANCE.
+  // On a TK_FUN or a TK_LAMBDA, it's AST_FLAG_WRITES_THIS_VIEW.
   AST_FLAG_ARROW_BUILT = 0x1000000,
+  // On a TK_FUN or a TK_LAMBDA only: a type in its text has `this->` for its
+  // own `this`, which only a box function can have. It can't be
+  // AST_FLAG_IMPORT: on a function, that's AST_FLAG_OVERRIDDEN_DEFAULT.
+  AST_FLAG_WRITES_THIS_VIEW = AST_FLAG_ARROW_BUILT,
   // On a TK_TYPEALIASREF only: the program didn't write the `!` or `^` after
   // it. The names pass put it there (typealias_defer_modifier).
   AST_FLAG_DEFERRED_MODIFIER = AST_FLAG_ARROW_BUILT,
@@ -543,6 +548,18 @@ bool ast_is_enclosing_this(ast_t* ast);
 
 /// Whether `ast` is that type parameter.
 bool ast_is_enclosing_this_param(ast_t* ast);
+
+/** Record in `param`, a type parameter for the `this` of a method, where the
+ * receiver capability of the method is. `cap` is a node at that position, or
+ * NULL to record nothing. A type parameter for a `this` has no default type
+ * argument, so the empty node for it has the position.
+ */
+void ast_set_enclosing_cap(ast_t* param, ast_t* cap);
+
+/** A node at the position that ast_set_enclosing_cap recorded in `param`. Only
+ * its position means something. NULL if there is none.
+ */
+ast_t* ast_enclosing_cap(ast_t* param);
 void ast_set_nice_name(ast_t* ast, const char* nice, strtable_t* strtab);
 size_t ast_name_len(ast_t* ast);
 void ast_set_name(ast_t* ast, const char* name, strtable_t* strtab);

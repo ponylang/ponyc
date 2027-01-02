@@ -55,6 +55,12 @@ static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pa
     if(ast_checkflag(orig_param, AST_FLAG_ALIAS_TYPEPARAM))
       ast_setflag(new_param, AST_FLAG_ALIAS_TYPEPARAM);
 
+    // A literal in a recover can't read a ref field of the method around it, so
+    // a ref method doesn't help there.
+    if(ast_is_enclosing_this_param(orig_param))
+      ast_set_enclosing_cap(new_param, (opt->check.frame->recover == NULL) ?
+        ast_enclosing_cap(orig_param) : NULL);
+
     // The declared constraint decides whether the new type parameter is
     // constructable, so record it if the one above is or can become different.
     // The original can be a narrowing, or a type parameter of an inherited

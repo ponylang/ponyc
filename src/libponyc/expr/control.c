@@ -4932,6 +4932,7 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
           ast_print_type(body_type, opt->strtab));
         suggest_consume(opt, body, narrowed, &info);
         errorframe_append(&frame, &info);
+        value_ref_change_note(opt, &frame, last, body_type, narrowed);
         errorframe_report(&frame, opt->check.errors);
         ok = false;
       }

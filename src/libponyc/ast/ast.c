@@ -1286,6 +1286,24 @@ bool ast_is_enclosing_this_param(ast_t* ast)
     is_enclosing_this_name(ast_child(ast));
 }
 
+void ast_set_enclosing_cap(ast_t* param, ast_t* cap)
+{
+  ast_t* from = (cap != NULL) ? cap : param;
+  ast_setpos(ast_childidx(param, 2), ast_source(from), ast_line(from),
+    ast_pos(from));
+}
+
+ast_t* ast_enclosing_cap(ast_t* param)
+{
+  ast_t* cap = ast_childidx(param, 2);
+
+  if((ast_id(cap) != TK_NONE) || ((ast_source(cap) == ast_source(param)) &&
+    (ast_line(cap) == ast_line(param)) && (ast_pos(cap) == ast_pos(param))))
+    return NULL;
+
+  return cap;
+}
+
 const char* ast_nice_name(ast_t* ast)
 {
   pony_assert(ast != NULL);

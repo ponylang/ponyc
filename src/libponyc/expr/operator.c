@@ -1403,6 +1403,45 @@ static guard_rel_t safe_to_write_through_ref_this(ast_t* ast, ast_t* target,
   return ok ? GUARD_REL_YES : GUARD_REL_NO;
 }
 
+typedef struct captured_write_t
+{
+  ast_t* field_type;
+  ast_t* value_type;
+} captured_write_t;
+
+static bool captured_write_works(pass_opt_t* opt, ast_t* type, void* data)
+{
+  captured_write_t* write = (captured_write_t*)data;
+  return receiver_type_mutable(type) && safe_to_move_field(type,
+    write->field_type, write->value_type, WRITE, opt);
+}
+
+// Adds notes if a value of type `value_type` could be written to the field that
+// the TK_FVARREF `ast` names, which has type `field_type`, if a literal had
+// captured the field's object in a ref function.
+static void captured_write_note(pass_opt_t* opt, errorframe_t* frame,
+  ast_t* ast, ast_t* field_type, ast_t* value_type)
+{
+  ast_t* object = ast_child(ast);
+  captured_write_t write = {field_type, value_type};
+  ref_change_t change;
+
+  if(!find_ref_change(opt, object, ast_type(object), captured_write_works,
+    &write, &change) || (change.captured == NULL))
+    return;
+
+  ast_error_frame(frame, change.captured,
+    (change.own == NULL) ?
+      "the object was captured in a box function; this would be possible if "
+      "that function were ref" :
+      "the object was captured in a box function; this would be possible if "
+      "that function and the one that writes the field were both ref");
+
+  if(change.own != NULL)
+    ast_error_frame(frame, change.own,
+      "this receiver capability would also have to be ref");
+}
+
 ast_result_t expr_pre_assign(pass_opt_t* opt, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, left, right);
@@ -1677,6 +1716,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
       viewpoint_adaptation_info(&frame, right, r_type, wl_type, opt);
       errorframe_append(&frame, &info);
+      value_ref_change_note(opt, &frame, right, r_type, wl_type);
       errorframe_report(&frame, opt->check.errors);
       free_assign_types(fl_type, wl_type, recovered_left_type);
       return false;
@@ -1723,8 +1763,13 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
       }
     }
 
-    ast_error(opt->check.errors, ast,
-      "left side is immutable");
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, ast, "left side is immutable");
+
+    if(ast_id(unwrapped_left) == TK_FVARREF)
+      captured_write_note(opt, &frame, unwrapped_left, fl_type, r_type);
+
+    errorframe_report(&frame, opt->check.errors);
     free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }
