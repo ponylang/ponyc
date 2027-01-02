@@ -214,6 +214,8 @@ class DocumentState
     elseif run_id > _compiler_run_id then
       // new run, discard old diagnostics
       _diagnostics.update(run_id, [diagnostic])
+      // update compiler run id
+      _compiler_run_id = run_id
     end
 
   fun box needs_compilation(): Bool =>
