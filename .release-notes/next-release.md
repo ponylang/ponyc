@@ -23537,9 +23537,37 @@ primitive Q
     s.mark()
 ```
 
+The type after the `iftype` also doesn't name a type parameter that the same condition narrows. With `iftype (A, B) <: ((B | String val), C val)`, the `B` is a `C val`, so a value of `A` leaves as a `(C val | String val)`. If you need it as a `(B | String val)`, give the result that type. `R` compiled before, and now it's an error:
+
+Before:
+
+```pony
+class C
+  fun box m() => None
+
+primitive R
+  fun f[A: Any val, B: Any val](a: A): (B | String val | None) =>
+    let r =
+      iftype (A, B) <: ((B | String val), C val) then a else None end
+    r
+```
+
+After:
+
+```pony
+class C
+  fun box m() => None
+
+primitive R
+  fun f[A: Any val, B: Any val](a: A): (B | String val | None) =>
+    let r: (B | String val | None) =
+      iftype (A, B) <: ((B | String val), C val) then a else None end
+    r
+```
+
 Each type in a union keeps its own capability. With `A: C trn` and `B: (A | K val)`, the result of `iftype A <: C trn then consume b else None end` is a `(C trn | K val | None)`.
 
-You need to give the result a type too if the value of a `B: A` would have more than 32 types in it after the `iftype`, counting each type in each `&`, or if there are more than 128 combinations of the unions in the constraints and the condition. The same goes for a long chain of constraints, like `B1: (B0 | B0!)`, `B2: (B1 | B1!)` and so on.
+You need to give the result a type too if the value of a `B: A` would have more than 32 types in it after the `iftype`, counting each type in each `&`, or if there are more than 128 combinations of the unions in the constraints and the condition. The same goes for a long chain of constraints, like `B1: (B0 | B0!)`, `B2: (B1 | B1!)` and so on. It's the same for a long chain in one condition, like `(A, B, C) <: ((B, B), (C, C), U8)` with more type parameters.
 
 The type has to be on the `iftype` itself. If the `iftype` is in an `if`, a `recover` or a tuple, put it in a `let` with a type first. That's also what to do with a tuple that has the value in it, like `iftype A <: Bar box then (b, U8(1)) else (b, U8(2)) end`. If a lambda in the branch uses `b` and needs a `B`, write the type of the capture, like `{()(x: B = b) => x.mark()}`. In an object literal, use a field with a type, like `let x: B = b`. `b~mark()` in the branch is an error now too, and a lambda like that one takes its place.
 

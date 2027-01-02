@@ -2170,6 +2170,402 @@ TEST_F(IftypeTest, TypeOutsideATupleConditionWithALargeElement)
 }
 
 
+// A condition can narrow a type parameter that is also on its right side.
+// Outside, that type parameter isn't narrowed. What the condition and its own
+// constraint say about it takes its place.
+TEST_F(IftypeTest, TypeOutsideAConditionThatNarrowsATypeParameterInIt)
+{
+  const char* types =
+    "class K\n  fun m() => None\n"
+    "class L\n"
+    "class Foo[X]\n"
+    "interface J\n  fun m()\n"
+    "trait T\n"
+    "type Id[X: Any #any] is X\n"
+    "type And[X: Any #any, Y: Any #any] is (X & Y)\n";
+  const char* any = "A: Any val, P: Any val";
+  const char* caps = "A: Any #any, P: Any #any";
+  const char* three = "A: Any val, P: Any val, Q: Any val";
+
+  const struct
+  {
+    const char* typeparams;
+    const char* condition;
+    const char* outside;
+    bool fits;
+  } cases[] =
+  {
+    {any, "(A, P) <: (P, K val)", "K val", true},
+    {any, "(P, A) <: (K val, P)", "K val", true},
+    {any, "(A, P) <: (P, K val)", "P", false},
+    {any, "(A, P) <: (P, K val)", "L val", false},
+    {any, "(A, P) <: ((P | L val), K val)", "(K val | L val)", true},
+    {any, "(A, P) <: ((P | L val), K val)", "K val", false},
+    {any, "(A, P) <: ((P & J val), K val)", "K val", true},
+    {any, "(A, P) <: ((P, U8), K val)", "(K val, U8)", true},
+    {any, "(A, P) <: ((P, U8), K val)", "(P, U8)", false},
+    {any, "(A, P) <: (P, (K val, L val))", "(K val, L val)", true},
+    {any, "(A, P) <: (Id[P], K val)", "K val", true},
+    {three, "(A, P, Q) <: (P, Q, K val)", "K val", true},
+
+    // A type parameter in a type argument stays.
+    {any, "(A, P) <: (Foo[P] val, K val)", "Foo[P] val", true},
+
+    // The condition doesn't narrow the type parameter that the value leaves
+    // as.
+    {any, "A <: P", "P", true},
+    {"U: K val, A: Any val, P: Any val", "(A, P) <: (P, U)", "U", true},
+
+    // The constraint of the type parameter that is replaced still counts.
+    {"A: Any val, P: K val", "(A, P) <: (P, J val)", "K val", true},
+    {"A: Any val, P: T val", "(A, P) <: (P, J val)", "(T val & J val)", true},
+    {"A: Any val, P: T val", "(A, P) <: ((P, U8), J val)", "(T val, U8)",
+      true},
+    {"A: Any val, P: K val, Q: P", "(A, Q) <: (Q, J val)", "K val", true},
+
+    // In a cycle, P is an A again. What else the condition and the constraint
+    // say still counts.
+    {any, "(A, P) <: (P, A)", "A", true},
+    {any, "(A, P) <: (P, A)", "P", false},
+    {any, "(A, P) <: ((P & J val), A)", "J val", true},
+    {any, "(A, P) <: ((P | J val), A)", "(A | J val)", true},
+    {any, "(A, P) <: ((P | J val), A)", "(P | J val)", false},
+    {three, "(A, P, Q) <: (P, Q, P)", "P", true},
+    {three, "(A, P, Q) <: (P, (Q & J val), P)", "J val", true},
+    {"A: K #read, P: K val", "(A, P) <: ((P | K ref), A)", "(K val | K ref)",
+      true},
+    {"A: K #read, P: (K val | K ref)", "(A, P) <: (P, A)", "(K val | K ref)",
+      true},
+    {"A: J #read, P: J val", "(A, P) <: ((P | L ref), A)", "(J val | L ref)",
+      true},
+    {"A: K #share, P: A", "(A, P) <: ((P & Any #any), Any #share)", "K tag",
+      true},
+    {"A: K #send, P: Any #any, Q: A", "(A, P, Q^) <: (Q iso!, A, Any #share)",
+      "K tag", true},
+
+    // A can also be in a union or behind an alias there. The order of the types
+    // in an `&` makes no difference.
+    {"A: K #read, P: K val", "(A, P) <: ((P | K ref), (A | L val))",
+      "(K val | K ref)", true},
+    {"A: K #read, P: K val", "(A, P) <: ((P | K ref), Id[A])",
+      "(K val | K ref)", true},
+    {"A: K #read, P: K val", "(A, P) <: ((P | K ref), (Id[A] & J val))",
+      "(K val | K ref)", true},
+    {"A: J val, P: Any val, Q: Any val, W: T val",
+      "(A, P, Q, W) <: ((W | L val), A, A, And[P, Q])", "T val", true},
+    {three, "(A, P, Q) <: (P, (A & Q), (A & P))", "A", true},
+    {three, "(A, P, Q) <: (P, (Q & A), (P & A))", "A", true},
+    {"A: Q, P: J val, Q: Any val", "(A, P, Q) <: (P, A, K val)", "K val",
+      true},
+
+    // P doesn't have to have a constraint.
+    {"A, P", "(A, P) <: (P, K val)", "K val", true},
+    {"A, P", "(A, P) <: (P, K val)", "P", false},
+
+    // With nothing that meets the condition, the value leaves as it is.
+    {"A: Any val, P: T val", "(A, P) <: (P, L val)", "A", true},
+
+    // The value has the capability that the condition gives it.
+    {caps, "(A, P) <: (P val, K #any)", "K val", true},
+    {caps, "(A, P) <: (P!, K iso)", "K tag", true},
+    {caps, "(A, P) <: (P!, K iso)", "K iso", false},
+    {caps, "(A, P) <: (P!, (K iso, L val))", "(K tag, L val)", true},
+    {caps, "(A, P) <: (P!, (K iso, L val))", "(K iso, L val)", false},
+    {"A: Any val, P: Any val, Q: J val", "(A, P!) <: (P, Q)", "J val", true},
+    {"A: Any val, P: Any val, Q: J val", "(A, P!) <: (P, Q)", "Q", false},
+    {caps, "(A, P!) <: (P, K box)", "K box", true},
+    {caps, "(A, P!) <: (P, K box)", "K ref", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(types) +
+      "primitive F\n"
+      "  fun f[" + c.typeparams + "](a: A) =>\n"
+      "    let r = iftype " + c.condition + " then consume a else None end\n"
+      "    let s: (" + c.outside + " | None) = consume r\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.fits)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {"right side must be a subtype of left side", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+
+// With a declared type, the value only has to fit in the branch, where an A is
+// a P.
+TEST_F(IftypeTest, DeclaredTypeForAConditionThatNarrowsATypeParameterInIt)
+{
+  const char* src =
+    "class K\n"
+    "primitive F\n"
+    "  fun f[A: Any val, P: Any val](a: A): (P | None) =>\n"
+    "    iftype (A, P) <: (P, K val) then a else None end\n";
+  DO(test_compile(src, "expr"));
+}
+
+
+// A value of a type parameter B leaves with what the condition says about the
+// ones in its constraint. That can name another type parameter that the
+// condition narrows.
+TEST_F(IftypeTest, TypeOutsideOfADependentWithATypeParameterInTheCondition)
+{
+  const struct
+  {
+    const char* typeparams;
+    const char* condition;
+    const char* outside;
+    bool fits;
+  } cases[] =
+  {
+    {"A: Any val, P: Any val, B: A", "(A, P) <: (P, K val)", "K val", true},
+    {"A: Any val, P: Any val, B: A", "(A, P) <: (P, K val)", "P", false},
+    {"A: Any val, P: Any val, B: (A | L val)", "(A, P) <: ((P, U8), K val)",
+      "((K val, U8) | L val)", true},
+    {"A: Any val, P: T val, B: A", "(A, P) <: (P, J val)", "T val", true},
+    {"A: Any val, P: K val, B: A", "(A, P) <: (P, Any val)", "K val", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class K\n  fun m() => None\n"
+      "class L\n"
+      "interface J\n  fun m()\n"
+      "trait T\n"
+      "primitive F\n"
+      "  fun f[") + c.typeparams + "](b: B) =>\n"
+      "    let r = iftype " + c.condition + " then b else None end\n"
+      "    let s: (" + c.outside + " | None) = r\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.fits)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {"right side must be a subtype of left side", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+
+// A lambda captures the value with the type that it has outside.
+TEST_F(IftypeTest, CaptureInAConditionThatNarrowsATypeParameterInIt)
+{
+  for(bool fits : {true, false})
+  {
+    std::string src = std::string("class K\n"
+      "primitive F\n"
+      "  fun f[A: Any val, P: Any val](a: A) =>\n"
+      "    iftype (A, P) <: (P, K val) then\n"
+      "      let g = {()(a): ") + (fits ? "K val" : "P") + " => a }\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(fits)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {"function body isn't the result type", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+
+// There is a limit of 128 on the combinations of two unions. These two don't
+// need any, because each type in the one of the condition is in the constraint
+// too.
+TEST_F(IftypeTest, ConditionWithAPartOfALargeUnionInAConstraint)
+{
+  std::string classes;
+  std::string some;
+  std::string all;
+
+  for(int i = 0; i < 20; i++)
+  {
+    std::string n = "C" + std::to_string(i);
+    classes += "class " + n + "\n";
+    all += ((i > 0) ? " | " : "") + n + " val";
+
+    if(i < 15)
+      some += ((i > 0) ? " | " : "") + n + " val";
+  }
+
+  std::string src = classes +
+    "type Some is (" + some + ")\n"
+    "type All is (" + all + ")\n"
+    "primitive F\n"
+    "  fun f[A: Any val, P: All](a: A) =>\n"
+    "    let r = iftype (A, P) <: (P, Some) then a else None end\n"
+    "    let s: (Some | None) = r\n";
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+
+// Each element doubles the work for the one before it. Past a limit, the
+// iftype needs a declared type.
+TEST_F(IftypeTest, ConditionThatNarrowsManyTypeParametersInItHasALimit)
+{
+  const struct
+  {
+    int count;
+    bool declared;
+    bool fits;
+  } cases[] = {{4, false, true}, {16, false, false}, {16, true, true}};
+
+  for(const auto& c : cases)
+  {
+    std::string typeparams = "A: Any val";
+    std::string subjects = "A";
+    std::string supers;
+
+    for(int i = 0; i < c.count; i++)
+    {
+      std::string p = "P" + std::to_string(i);
+      typeparams += ", " + p + ": Any val";
+      subjects += ", " + p;
+      supers += "(" + p + ", " + p + "), ";
+    }
+
+    std::string src = "class K\n"
+      "primitive F\n"
+      "  fun f[" + typeparams + "](a: A) =>\n"
+      "    let r" + (c.declared ? ": (A | None)" : "") + " =\n"
+      "      iftype (" + subjects + ") <: (" + supers + "K val) then a\n"
+      "      else None end\n"
+      "    let s: Any val = r\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.fits)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {"is too large to work out: the condition and the "
+        "constraints of the type parameters in it", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+
+// An inner condition can narrow a type parameter that is an element of a tuple
+// in an outer condition. What the inner one says takes the place of that
+// element.
+TEST_F(IftypeTest, TypeOutsideAConditionThatNarrowsAnElementOfAnOuterOne)
+{
+  const struct
+  {
+    const char* inner;
+    const char* outside;
+    bool fits;
+  } cases[] =
+  {
+    {"A <: K val", "(K val, U8)", true},
+    {"A <: K val", "(L val, U8)", false},
+    {"A <: J val", "(J val, U8)", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class K\n  fun m() => None\n"
+      "class L\n"
+      "interface J\n  fun m()\n"
+      "primitive F\n"
+      "  fun f[A: Any val, B: Any val](b: B) =>\n"
+      "    iftype B <: (A, U8) then\n"
+      "      let r = iftype ") + c.inner + " then b else None end\n"
+      "      let s: (" + c.outside + " | None) = r\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.fits)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {"right side must be a subtype of left side", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+
+// The conditions of two iftypes can lead back to the same type parameter. What
+// its constraint says counts once.
+TEST_F(IftypeTest, TypeOutsideANestedIftypeWithConditionsInACycle)
+{
+  const struct
+  {
+    const char* typeparams;
+    const char* outer;
+    const char* inner;
+    const char* outside;
+  } cases[] =
+  {
+    {"A: Any #any, P: Any #any*", "(P, A) <: ((A & (K box | L val)), P^)",
+      "(P^, A) <: (A, P box)", "(K box | L tag)"},
+    {"A: (K val | L ref), P: Any #any", "(P, A) <: (A, (P & P))",
+      "(P, A) <: (J #send, P)", "(K val | L tag)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class K\n  fun m() => None\n"
+      "class L\n"
+      "interface J\n  fun m()\n"
+      "primitive F\n"
+      "  fun f[") + c.typeparams + "](a: A) =>\n"
+      "    iftype " + c.outer + " then\n"
+      "      let r = iftype " + c.inner + " then a else None end\n"
+      "      let s: (" + c.outside + " | None) = r\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+// There is a limit on the work of unfolding aliases. An alias that doesn't name
+// a narrowed type parameter isn't unfolded, so a large one is fine.
+TEST_F(IftypeTest, LargeAliasNextToATypeParameterThatTheConditionNarrows)
+{
+  std::string src = "class K\n  fun m() => None\n"
+    "class L\n"
+    "interface J\n  fun m()\n"
+    "type B0 is (K val, L val)\n";
+
+  for(int i = 1; i <= 12; i++)
+  {
+    std::string inner = "B" + std::to_string(i - 1);
+    src += "type B" + std::to_string(i) + " is (" + inner + ", " + inner +
+      ")\n";
+  }
+
+  src += "primitive F\n"
+    "  fun f[A: Any val, P: Any val](a: A) =>\n"
+    "    let r = iftype (A, P) <: ((P, B12), J val) then a else None end\n"
+    "    let s: Any val = r\n";
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+
 // A tuple is an A if each element fits each type that the same element of a
 // type argument can have.
 TEST_F(IftypeTest, TupleForATypeParameterWithATupleCondition)
