@@ -845,3 +845,61 @@ primitive MC28Run
     out.push(name, MC28P.f[String](""))
     out.push(name, MC28P.f[U8](0))
     out.push(name, MC28P.f[Bool](true))
+
+class MC29V
+  let n: U8
+  new create(n': U8) => n = n'
+
+class MC29Ref
+  var calls: U8 = 0
+  fun ref eq(that: MC29V box): Bool =>
+    calls = calls + 1
+    that.n == 1
+
+class MC29Box
+  fun box eq(that: MC29V box): Bool => that.n == 2
+
+class MC29Val
+  new val create() => None
+  fun val eq(that: MC29V box): Bool => that.n == 3
+
+class MC29Two[A]
+  let pair: (A, U8)
+  new create(a: A) => pair = (consume a, 0)
+
+primitive MC29P
+  fun u(x: (MC29Ref ref | MC29Box val), n: U8): String =>
+    match MC29V(n) | x => "t" else "f" end
+
+  fun g[A: (MC29Ref ref | MC29Val val)](x: A, n: U8): String =>
+    match MC29V(n) | x => "t" else "f" end
+
+  fun h[A: (MC29Ref ref | MC29Val val)](x: MC29Two[A] ref, n: U8): String =>
+    match MC29V(n) | x.pair._1 => "t" else "f" end
+
+  fun w(x: (MC29Ref ref | MC29Box val), z: (MC29Ref ref | MC29Val val), n: U8)
+    : String
+  =>
+    match (MC29V(n), MC29V(n + 1)) | (x, z) => "t" else "f" end
+
+  fun c(x: (MC29Ref iso | MC29Box val), n: U8): String =>
+    match MC29V(n) | (consume x) => "t" else "f" end
+
+primitive MC29Run
+  fun apply(out: _SyncOut) =>
+    let name = "pattern-eq-of-each-member"
+    let r: MC29Ref ref = MC29Ref
+    let b: MC29Box val = recover MC29Box end
+    let v = MC29Val
+    out.push(name, MC29P.u(r, 1) + MC29P.u(r, 2) + MC29P.u(b, 1) +
+      MC29P.u(b, 2))
+    out.push(name, MC29P.g[MC29Ref ref](r, 1) + MC29P.g[MC29Ref ref](r, 3) +
+      MC29P.g[MC29Val val](v, 1) + MC29P.g[MC29Val val](v, 3))
+    out.push(name, MC29P.h[MC29Ref ref](MC29Two[MC29Ref ref](r), 1) +
+      MC29P.h[MC29Ref ref](MC29Two[MC29Ref ref](r), 3) +
+      MC29P.h[MC29Val val](MC29Two[MC29Val val](v), 1) +
+      MC29P.h[MC29Val val](MC29Two[MC29Val val](v), 3))
+    out.push(name, MC29P.w(b, v, 2) + MC29P.w(b, r, 2) + MC29P.w(r, v, 2))
+    out.push(name, MC29P.c(recover MC29Ref end, 1) +
+      MC29P.c(recover MC29Ref end, 2) + MC29P.c(b, 1) + MC29P.c(b, 2))
+    out.push(name, r.calls.string() + " calls of the ref eq")

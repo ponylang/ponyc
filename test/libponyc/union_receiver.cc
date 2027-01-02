@@ -77,6 +77,15 @@ protected:
     SetUp();
     TEST_ERRORS_1(src.c_str(), error);
   }
+
+  void fails_twice(const std::string& src, const char* error)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {error, error, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
 };
 
 
@@ -5396,5 +5405,207 @@ TEST_F(UnionReceiverTest, NoHintsThatOnlyWorkForACall)
       found = found || (strstr(f->msg, "possible in a ref function") != NULL);
 
     ASSERT_EQ(call, found);
+  }
+}
+
+
+// A program whose last line matches on `y` with the value pattern `pattern`.
+// `params` has the type parameters and the parameters of the method. The name
+// of an E class gives the receiver of its eq, except that ETwo has a ref one,
+// EThis and EDefault have a box one, and the one of EFor depends on X.
+static std::string match_on(const char* params, const char* pattern)
+{
+  return std::string(
+    "class V\n"
+    "class ERef\n"
+    "  fun ref eq(that: V val): Bool => true\n"
+    "class ERef2\n"
+    "  fun ref eq(that: V val): Bool => true\n"
+    "class EBox\n"
+    "  fun box eq(that: V val): Bool => true\n"
+    "class EVal\n"
+    "  fun val eq(that: V val): Bool => true\n"
+    "class ETag\n"
+    "  fun tag eq(that: V val): Bool => true\n"
+    "class EThis\n"
+    "  fun box eq(that: Two[this->V ref, U8]): Bool => true\n"
+    "class ETwo\n"
+    "  fun ref eq(that: Two[V box, U8]): Bool => true\n"
+    "class EDefault\n"
+    "  fun box eq(that: V val, n: U8 = 0): Bool => true\n"
+    "class EFor[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun box eq(that: V val): Bool iftype X <: U8 => true\n"
+    "  fun ref eq(that: V val): Bool => true\n"
+    "type Alias is (ERef ref | EBox val)\n"
+    "interface Empty\n"
+    "interface IRef\n"
+    "  fun ref eq(that: V val): Bool\n"
+    "interface IBox\n"
+    "  fun box eq(that: V val): Bool\n"
+    "class Two[A, B]\n"
+    "  let pair: (A, B)\n"
+    "  new create(a: A, b: B) => pair = (consume a, consume b)\n"
+    "primitive P\n"
+    "  fun f") + params + ": Bool =>\n"
+    "    match y | " + pattern + " => true else false end\n";
+}
+
+static const size_t match_on_line = 33;
+
+
+TEST_F(UnionReceiverTest, PatternEqOfEachMemberHasItsOwnReceiver)
+{
+  const char* params[] =
+  {
+    "(x: (ERef ref | EBox val), y: V val)",
+    "(x: (ERef ref | EVal val), y: V val)",
+    "(x: (EBox box | EVal val), y: V val)",
+    "(x: (ERef ref | ETag iso), y: V val)",
+    "(x: (ERef ref | EDefault val), y: V val)",
+    "(x: Alias, y: V val)",
+    "(x: (EFor[U8] val | ERef ref), y: V val)",
+    "[X: Any val](x: (EFor[X] ref | EBox val), y: V val)",
+    "[A: (ERef ref | EBox val)](x: A, y: V val)",
+    "[A: (ERef ref | EBox #read)](x: A, y: V val)",
+    "[A: ((ERef ref | EBox val) & (Empty ref | Empty val))](x: A, y: V val)",
+
+    // No type argument can be an ERef2 val.
+    "[A: ((ERef ref | ERef2 val) & (ERef ref | EBox val))](x: A, y: V val)"
+  };
+
+  for(const char* p : params)
+    DO(compiles(match_on(p, "x")));
+
+  DO(compiles(match_on("[A: (ERef ref | EBox val)]"
+    "(x: Two[A, U8] ref, y: V val)", "x.pair._1")));
+  DO(compiles(match_on("(x: (ERef ref | EBox val), y: (V val, V val))",
+    "(x, x)")));
+
+  // `this` is a box for the whole union.
+  DO(compiles(match_on("(x: (ETwo ref | EThis val), y: Two[V box, U8])", "x")));
+
+  for(const char* p : {"(x: (ETwo ref | EThis val), y: Two[V ref, U8])",
+    "(x: (ETwo ref | EThis val), y: Two[V val, U8])"})
+    DO(fails(match_on(p, "x"), "this pattern can never match"));
+
+  // One member of an intersection that can call its eq is enough.
+  DO(compiles(match_on("(x: (IRef val & IBox val), y: V val)", "x")));
+
+  // A consumed iso or trn can be a ref.
+  const char* consumed[] =
+  {
+    "(x: (ERef iso | EBox val), y: V val)",
+    "(x: (ERef trn | EBox val), y: V val)",
+    "[A: (ERef iso | EBox val)](x: A, y: V val)"
+  };
+
+  for(const char* p : consumed)
+    DO(compiles(match_on(p, "(consume x)")));
+}
+
+
+TEST_F(UnionReceiverTest, PatternWithAMemberThatCantCallItsEq)
+{
+  struct { const char* params; const char* pattern; size_t pos; } patterns[] =
+  {
+    {"(x: ERef val, y: V val)", "x", 15},
+    {"(x: (ERef val | EBox val), y: V val)", "x", 15},
+    {"(x: (ERef ref | ERef val), y: V val)", "x", 15},
+    {"(x: (EVal val | ERef box), y: V val)", "x", 15},
+    {"[A: (ERef ref | ERef val)](x: A, y: V val)", "x", 15},
+    {"[A: (ERef ref | EBox val)](x: Two[A, U8] box, y: V val)", "x.pair._1",
+      21},
+    {"(x: (ERef val | EBox val), y: (V val, V val))", "(_, x)", 19},
+
+    {"(x: (EFor[String] val | ERef ref), y: V val)", "x", 15},
+    {"[X: Any val](x: (EFor[X] val | ERef ref), y: V val)", "x", 15},
+
+    // A call could recover the iso or the trn, but a match doesn't.
+    {"(x: (ERef iso | EBox val), y: V val)", "x", 15},
+    {"(x: (ERef trn | EBox val), y: V val)", "x", 15},
+    {"[A: (ERef iso | EBox val)](x: A, y: V val)", "x", 15}
+  };
+
+  for(const auto& p : patterns)
+  {
+    DO(fails(match_on(p.params, p.pattern),
+      "eq cannot be called on this pattern"));
+    DO(check_error_at(0, match_on_line, p.pos));
+  }
+}
+
+
+// A program in which the eq of EBox has the parameters `params`, and the eq of
+// ERef has the capability and the parameters `eref_eq`. P.u() can give an EBox.
+static std::string eq_with_params(const char* eref_eq, const char* params,
+  const char* u = "(ERef ref | EBox val)")
+{
+  return std::string("class V\n"
+    "class ERef\n"
+    "  fun ") + eref_eq + ": Bool => true\n"
+    "class EBox\n"
+    "  fun box eq(" + params + "): Bool => true\n"
+    "primitive P\n"
+    "  fun u(): " + u + " => recover EBox end\n"
+    "  fun pick(b: Bool): V val => V\n";
+}
+
+
+TEST_F(UnionReceiverTest, PatternDoesntUseDefaultOfFirstParameterOfEq)
+{
+  const char* params[] =
+  {
+    "that: V val = P.pick(match V | P.u() => true else false end)",
+    "that: V val = P.pick(match V | P.u() => true else false end), n: U8 = 0"
+  };
+
+  for(const char* p : params)
+  {
+    DO(compiles(eq_with_params("ref eq(that: V val)", p)));
+    DO(compiles(eq_with_params("box eq(that: V val)", p)));
+    DO(compiles(eq_with_params("ref eq(that: V val, n: U8 = 0)", p)));
+    DO(compiles(eq_with_params("ref eq(that: V val)", p, "EBox val")));
+  }
+}
+
+
+TEST_F(UnionReceiverTest, PatternUsesDefaultsOfLaterParametersOfEq)
+{
+  // Only one member has the second parameter, so the signature that the members
+  // have in common doesn't have it.
+  const char* params = "that: V val, "
+    "b: Bool = match V | P.u() => true else false end";
+  const char* error = "default argument of parameter 'b' of 'EBox.eq' uses "
+    "itself through default arguments";
+
+  DO(fails(eq_with_params("ref eq(that: V val)", params, "EBox val"), error));
+
+  // The lookup on a union goes over its members again if it finds no method for
+  // the whole union, and reports the error both times.
+  DO(fails_twice(eq_with_params("ref eq(that: V val)", params), error));
+  DO(fails_twice(eq_with_params("box eq(that: V val)", params), error));
+}
+
+
+TEST_F(UnionReceiverTest, PatternHintsToConsumeIfThatHelpsEachMember)
+{
+  const char* hint = "this would be possible if the subcap were more "
+    "ephemeral. Perhaps you meant to consume this variable";
+
+  // A consumed ERef iso can be a ref, but a consumed ERef val can't.
+  struct { const char* params; bool hint; } patterns[] =
+  {
+    {"(x: ERef iso, y: V val)", true},
+    {"(x: ERef val, y: V val)", false},
+    {"(x: (ERef iso | EBox val), y: V val)", true},
+    {"(x: (ERef iso | ERef val), y: V val)", false},
+    {"[A: (ERef iso | EBox val)](x: A, y: V val)", true}
+  };
+
+  for(const auto& p : patterns)
+  {
+    DO(fails(match_on(p.params, "x"), "eq cannot be called on this pattern"));
+    ASSERT_EQ(p.hint, has_info(hint));
   }
 }

@@ -156,23 +156,12 @@ static bool is_identity_primitive(pass_opt_t* opt, ast_t* type)
 }
 
 // The `eq` of `pattern` for structural equality, or NULL if the lookup finds
-// none that it can use. With `errors`, it reports why. A match supplies the
-// first argument of `eq`, so it doesn't use a default for that one.
-// check_eq_later_params looks at the other ones, and a bad default of theirs is
-// reported first.
+// none that it can use. With `errors`, it reports why.
 static deferred_reification_t* lookup_eq(pass_opt_t* opt, ast_t* pattern,
   ast_t* pattern_type, bool errors)
 {
-  const char* name = stringtab(opt->strtab, "eq");
-  deferred_reification_t* fun = lookup_call_skip_defaults(opt, pattern,
-    pattern_type, name, NULL, errors, false);
-
-  if((fun == NULL) || (ast_id(fun->ast) != TK_FUN) ||
-    (ast_childcount(ast_childidx(fun->ast, 3)) < 2))
-    return fun;
-
-  deferred_reify_free(fun);
-  return lookup_call(opt, pattern, pattern_type, name, NULL, errors, false);
+  return lookup_call_first_arg(opt, pattern, pattern_type,
+    stringtab(opt->strtab, "eq"), errors);
 }
 
 // Whether the match calls the eq of `pattern` for each value of the pattern's
@@ -2261,28 +2250,27 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern, bool element)
   }
 
   // A bare eq has no receiver.
-  if(ast_id(cap) != TK_AT)
+  if((ast_id(cap) != TK_AT) &&
+    !pattern_receiver_accepted(opt, pattern, pattern_type, ast_id(cap)))
   {
     ast_t* r_type = convert_cap_and_ephemeral(pattern_type, ast_id(cap),
       TK_EPHEMERAL, CAPENTRY_NEED, pattern);
     errorframe_t info = NULL;
+    is_subtype(pattern_type, r_type, &info, opt);
 
-    if(!is_subtype(pattern_type, r_type, &info, opt))
-    {
-      errorframe_t frame = NULL;
-      ast_error_frame(&frame, pattern, "eq cannot be called on this pattern");
-      ast_t* consumed = consumed_value_type(opt, pattern, NULL);
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, pattern, "eq cannot be called on this pattern");
+    ast_t* consumed = consumed_value_type(opt, pattern, NULL);
 
-      if((consumed != NULL) && is_subtype(consumed, r_type, NULL, opt))
-        ast_error_frame(&info, pattern, EPHEMERAL_CAP_HINT);
+    if((consumed != NULL) &&
+      pattern_receiver_accepted(opt, pattern, consumed, ast_id(cap)))
+      ast_error_frame(&info, pattern, EPHEMERAL_CAP_HINT);
 
-      ast_free_unattached(consumed);
-      errorframe_append(&frame, &info);
-      errorframe_report(&frame, opt->check.errors);
-      ok = false;
-    }
-
+    ast_free_unattached(consumed);
+    errorframe_append(&frame, &info);
+    errorframe_report(&frame, opt->check.errors);
     ast_free_unattached(r_type);
+    ok = false;
   }
 
   ast_t* param = ast_child(params);

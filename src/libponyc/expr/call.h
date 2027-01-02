@@ -328,6 +328,14 @@ void call_arg_order_free(call_arg_order_t* order);
 // point. Also stores what `this` is in the method, for code generation.
 bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref);
 
+// Whether the value pattern `pattern` could call `eq` if its type was `type`,
+// which is its own type or the one that it has if it's consumed. `cap` is the
+// receiver capability of the `eq` that the lookup on its own type gave. Each
+// member of a union only needs the capability of its own `eq`. Unlike a call, a
+// match doesn't recover the receiver.
+bool pattern_receiver_accepted(pass_opt_t* opt, ast_t* pattern, ast_t* type,
+  token_id cap);
+
 // Check that `type` is concrete, so that a bare method can be found from it
 // with no value. `type` is the type of `receiver`, or what that type is outside
 // an enclosing iftype. If it isn't concrete, report `msg` at `ast`, and why.
