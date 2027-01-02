@@ -80,8 +80,12 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
 // True when an argument for a parameter of this type can give one of
 // `typeparams` a type argument: the type is one of them, a named type with one
-// anywhere in its type arguments, or a tuple with such an element. A union, an
-// intersection or an arrow outside of type arguments doesn't count.
+// anywhere in its type arguments, or a tuple with such an element. An alias
+// doesn't count, and neither does a union, an intersection or an arrow outside
+// of type arguments. But a written union of equivalent tuples counts as the
+// tuple that they join to, and the aliases in it count as what they name. A
+// type parameter that is only in a type argument that an alias drops doesn't
+// count.
 bool infer_bindable_position(ast_t* type, ast_t* typeparams);
 
 // Whether an argument for a parameter of this type can change what

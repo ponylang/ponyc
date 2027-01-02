@@ -150,42 +150,99 @@ bool type_mentions_typeparams(ast_t* type, ast_t* typeparams)
   return false;
 }
 
-static bool bindable_position_one(ast_t* type, ast_t* tp_node)
+// type_mentions_typeparams, or type_mentions_one_typeparam for one of them.
+typedef bool (*mentions_fn)(ast_t* type, ast_t* typeparams);
+
+// As `mentions`, but not if the type parameters are only in type arguments that
+// an alias drops: with `type Drop[X] is U8`, `Drop[A]` is a U8.
+static bool depends_on(ast_t* type, ast_t* typeparams, mentions_fn mentions)
 {
-  if(type == NULL)
+  if(!mentions(type, typeparams))
+    return false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return true;
+
+  bool alias = ast_id(type) == TK_TYPEALIASREF;
+  ast_t* parts = alias ? ast_childidx(type, 1) : type;
+  size_t i = 0;
+
+  for(ast_t* c = ast_child(parts); c != NULL; c = ast_sibling(c), i++)
+  {
+    if((!alias || (typealias_param_paths((ast_t*)ast_data(type), i) != 0)) &&
+      depends_on(c, typeparams, mentions))
+      return true;
+  }
+
+  return false;
+}
+
+// The tuple that `type`, a written union, is if all its members are equivalent
+// tuples, or NULL. The expr pass joins those, but not in the traits pass, or in
+// a type that comes from an alias or from type arguments. If ponyc can't tell
+// whether they are equivalent, the union itself is an error. The caller frees
+// the result.
+static ast_t* tuple_of_union(ast_t* type, pass_opt_t* opt)
+{
+  bool undecided = false;
+  ast_t* joined = type_join_own_tuples(opt, JOIN_EXACT, type, &undecided);
+
+  if((joined == NULL) || (ast_id(joined) == TK_TUPLETYPE))
+    return joined;
+
+  ast_free_unattached(joined);
+  return NULL;
+}
+
+// infer_bindable_position for the type parameters that `mentions` takes. With
+// `in_union`, `type` is in a union of equivalent tuples. An alias there is only
+// a part of how the one tuple is written, so it doesn't keep a call from
+// inferring. `opened` has the aliases that were opened and gave nothing.
+// Aliases can name the same one in a number of ways that doubles at each level.
+static bool is_bindable(ast_t* type, ast_t* typeparams, mentions_fn mentions,
+  bool in_union, alias_memo_t** opened)
+{
+  if((type == NULL) || !depends_on(type, typeparams, mentions))
     return false;
 
   switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-      return typeparam_root(def) == typeparam_root(tp_node);
-    }
-
     case TK_NOMINAL:
+      return true;
+
+    case TK_TYPEALIASREF:
     {
-      ast_t* typeargs = ast_childidx(type, 2);
-      ast_t* ta = ast_child(typeargs);
-      while(ta != NULL)
-      {
-        if(type_mentions_one_typeparam(ta, tp_node))
-          return true;
-        ta = ast_sibling(ta);
-      }
-      return false;
+      const void* ignored;
+
+      if(!in_union || typealias_is_recursive((ast_t*)ast_data(type)) ||
+        alias_memo_get(*opened, type, &ignored))
+        return false;
+
+      alias_memo_add(opened, type, NULL);
+      ast_t* body = typealias_unfold_nested_keep_recursive(type);
+      bool bindable = is_bindable(body, typeparams, mentions, true, opened);
+      ast_free_unattached(body);
+      return bindable;
     }
 
     case TK_TUPLETYPE:
-    {
-      ast_t* elem = ast_child(type);
-      while(elem != NULL)
+      in_union = in_union || ast_checkflag(type, AST_FLAG_WRITTEN_AS_UNION);
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
       {
-        if(bindable_position_one(elem, tp_node))
+        if(is_bindable(c, typeparams, mentions, in_union, opened))
           return true;
-        elem = ast_sibling(elem);
       }
+
       return false;
+
+    case TK_UNIONTYPE:
+    {
+      ast_t* tuple = tuple_of_union(type, pass_active_opt());
+      bool bindable = is_bindable(tuple, typeparams, mentions, true, opened);
+      ast_free_unattached(tuple);
+      return bindable;
     }
 
     default:
@@ -193,47 +250,23 @@ static bool bindable_position_one(ast_t* type, ast_t* tp_node)
   }
 }
 
+static bool is_bindable_for(ast_t* type, ast_t* typeparams,
+  mentions_fn mentions)
+{
+  alias_memo_t* opened = NULL;
+  bool bindable = is_bindable(type, typeparams, mentions, false, &opened);
+  alias_memo_free(opened);
+  return bindable;
+}
+
+static bool bindable_position_one(ast_t* type, ast_t* tp_node)
+{
+  return is_bindable_for(type, tp_node, type_mentions_one_typeparam);
+}
+
 bool infer_bindable_position(ast_t* type, ast_t* typeparams)
 {
-  if(type == NULL)
-    return false;
-
-  switch(ast_id(type))
-  {
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-      return is_typeparam_of(def, typeparams);
-    }
-
-    case TK_NOMINAL:
-    {
-      ast_t* typeargs = ast_childidx(type, 2);
-      ast_t* ta = ast_child(typeargs);
-      while(ta != NULL)
-      {
-        if(type_mentions_typeparams(ta, typeparams))
-          return true;
-        ta = ast_sibling(ta);
-      }
-      return false;
-    }
-
-    case TK_TUPLETYPE:
-    {
-      ast_t* elem = ast_child(type);
-      while(elem != NULL)
-      {
-        if(infer_bindable_position(elem, typeparams))
-          return true;
-        elem = ast_sibling(elem);
-      }
-      return false;
-    }
-
-    default:
-      return false;
-  }
+  return is_bindable_for(type, typeparams, type_mentions_typeparams);
 }
 
 static bool has_default_typearg(ast_t* typeparams)
@@ -2003,13 +2036,13 @@ static void settle_records(infer_record_t* records, size_t count,
 
 static void extract_nested(infer_record_t* records, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* param_type, ast_t* arg_type, ast_t* arg,
-  pass_opt_t* opt);
+  bool* undecided, pass_opt_t* opt);
 
 // Adds the evidence from each entry with param_type's def in the provides list
 // of arg_type's def, transitively.
 static void provides_walk(infer_record_t* records, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* param_type, ast_t* arg_type, ast_t* arg,
-  pass_opt_t* opt)
+  bool* undecided, pass_opt_t* opt)
 {
   ast_t* param_def = (ast_t*)ast_data(param_type);
   ast_t* arg_def = (ast_t*)ast_data(arg_type);
@@ -2037,7 +2070,7 @@ static void provides_walk(infer_record_t* records, ast_t* typeparams,
     if(ast_id(reified_entry) == TK_NOMINAL)
     {
       extract_nested(records, typeparams, other_typeparams, param_type,
-        reified_entry, arg, opt);
+        reified_entry, arg, undecided, opt);
     }
 
     ast_free_unattached(reified_entry);
@@ -2047,17 +2080,31 @@ static void provides_walk(infer_record_t* records, ast_t* typeparams,
 
 static void extract_nested(infer_record_t* records, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* param_type, ast_t* arg_type, ast_t* arg,
-  pass_opt_t* opt)
+  bool* undecided, pass_opt_t* opt)
 {
   if(param_type == NULL || arg_type == NULL)
     return;
 
+  // If there's nothing to infer here, it doesn't matter what the argument is.
+  if(!type_mentions_typeparams(param_type, typeparams))
+    return;
+
+  ast_t* p_tuple = NULL;
   ast_t* a_folded = NULL;
   ast_t* a_unfolded = NULL;
   ast_t* p_unfolded = viewpoint_or_alias_open(param_type, opt);
 
   if(p_unfolded != NULL)
     param_type = p_unfolded;
+
+  // is_bindable takes it as a tuple too.
+  if(ast_id(param_type) == TK_UNIONTYPE)
+  {
+    p_tuple = tuple_of_union(param_type, opt);
+
+    if(p_tuple != NULL)
+      param_type = p_tuple;
+  }
 
   // A part of a tuple or a type argument can be a union of aliases for
   // equivalent tuples. In a copy that isn't a part, the fold joins them.
@@ -2108,7 +2155,7 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     if((ast_id(right) != TK_TYPEPARAMREF) && viewpoint_varies(arg_type, opt))
     {
       extract_nested(records, typeparams, other_typeparams, param_type, right,
-        arg, opt);
+        arg, undecided, opt);
     }
 
     goto cleanup;
@@ -2131,7 +2178,7 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
       while(p_arg != NULL && a_arg != NULL)
       {
         extract_nested(records, typeparams, other_typeparams,
-          p_arg, a_arg, arg, opt);
+          p_arg, a_arg, arg, undecided, opt);
         p_arg = ast_sibling(p_arg);
         a_arg = ast_sibling(a_arg);
       }
@@ -2139,7 +2186,7 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     else
     {
       provides_walk(records, typeparams, other_typeparams,
-        param_type, arg_type, arg, opt);
+        param_type, arg_type, arg, undecided, opt);
     }
 
     goto cleanup;
@@ -2152,7 +2199,7 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     while(member != NULL)
     {
       extract_nested(records, typeparams, other_typeparams,
-        param_type, member, arg, opt);
+        param_type, member, arg, undecided, opt);
       member = ast_sibling(member);
     }
     goto cleanup;
@@ -2169,39 +2216,31 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     if(constraint != NULL && ast_id(constraint) != TK_NONE)
     {
       extract_nested(records, typeparams, other_typeparams,
-        param_type, constraint, arg, opt);
+        param_type, constraint, arg, undecided, opt);
     }
     goto cleanup;
   }
 
-  // The argument is the tuple that its members join to. Where the type stands
-  // by itself, a recursive alias for one of them stays.
+  // An argument can be one of several tuples if they are equivalent. They join
+  // to one, or they can't be joined, such as `((U8, S[W]) | (U8, S[H]))` for a
+  // struct S.
   if((ast_id(param_type) == TK_TUPLETYPE) && (ast_id(arg_type) == TK_UNIONTYPE))
   {
-    ast_t* joined;
-    type_join_equivalent_tuples(opt, JOIN_ARGUMENT, false, arg_type, &joined);
+    ast_t* tuples;
 
-    if(joined != NULL)
+    if(type_tuples_for_param(opt, arg_type, ast_childcount(param_type),
+      &tuples) == GUARD_REL_INDETERMINATE)
     {
-      extract_nested(records, typeparams, other_typeparams, param_type,
-        (ast_childcount(joined) == 1) ? ast_child(joined) : joined, arg, opt);
-      ast_free_unattached(joined);
-      goto cleanup;
+      report_undecided_tuples_once(opt, arg, arg_type);
+      *undecided = true;
     }
 
-    // Equivalent tuples that can't be joined, such as
-    // `((U8, S[W]) | (U8, S[H]))` for a struct S: try each one.
-    ast_t* first = ast_child(arg_type);
-    bool equivalent = true;
+    for(ast_t* t = (tuples != NULL) ? ast_child(tuples) : NULL; t != NULL;
+      t = ast_sibling(t))
+      extract_nested(records, typeparams, other_typeparams, param_type, t, arg,
+        undecided, opt);
 
-    for(ast_t* m = first; equivalent && (m != NULL); m = ast_sibling(m))
-      equivalent = (ast_id(m) == TK_TUPLETYPE) &&
-        ((m == first) || types_are_equivalent(first, m, opt));
-
-    for(ast_t* m = first; equivalent && (m != NULL); m = ast_sibling(m))
-      extract_nested(records, typeparams, other_typeparams, param_type, m, arg,
-        opt);
-
+    ast_free_unattached(tuples);
     goto cleanup;
   }
 
@@ -2214,7 +2253,7 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     while(p_elem != NULL && a_elem != NULL)
     {
       extract_nested(records, typeparams, other_typeparams,
-        p_elem, a_elem, arg, opt);
+        p_elem, a_elem, arg, undecided, opt);
       p_elem = ast_sibling(p_elem);
       a_elem = ast_sibling(a_elem);
     }
@@ -2222,6 +2261,7 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
   }
 
 cleanup:
+  ast_free_unattached(p_tuple);
   if(p_unfolded != NULL)
     ast_free_unattached(p_unfolded);
   if(a_unfolded != NULL)
@@ -2231,7 +2271,7 @@ cleanup:
 
 static void collect_evidence(infer_record_t* records, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* param_type, ast_t* arg,
-  pass_opt_t* opt)
+  bool* undecided, pass_opt_t* opt)
 {
   bool direct = ast_id(param_type) == TK_TYPEPARAMREF;
 
@@ -2270,7 +2310,7 @@ static void collect_evidence(infer_record_t* records, ast_t* typeparams,
         arg, false);
     else
       extract_nested(records, typeparams, other_typeparams, param_type,
-        evidence, arg, opt);
+        evidence, arg, undecided, opt);
   }
 
   if(evidence != arg_type)
@@ -5010,11 +5050,12 @@ static ast_t* resolve_call(pass_opt_t* opt, infer_call_t* call,
 // Collects the evidence that the arguments give for the type parameters: a
 // record for each of `typeparams`, then for each of `other_typeparams`, `count`
 // in total. Sets `has_untyped` if an argument that could give evidence has no
-// type, because of an error or because it jumps away. The caller frees the
-// result with free_records.
+// type, because of an error or because it jumps away. Sets `undecided` if ponyc
+// can't tell which tuple an argument is. That's an error, and the evidence
+// isn't complete. The caller frees the result with free_records.
 static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional, size_t count,
-  bool* has_untyped, question_t** questions)
+  bool* has_untyped, question_t** questions, bool* undecided)
 {
   size_t tp_count = ast_childcount(typeparams);
   size_t alloc_size = count * sizeof(infer_record_t);
@@ -5152,11 +5193,12 @@ static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
       continue;
     }
 
-    collect_evidence(records, typeparams, other_typeparams, p_type, arg, opt);
+    collect_evidence(records, typeparams, other_typeparams, p_type, arg,
+      undecided, opt);
 
     if(other_typeparams != NULL)
       collect_evidence(&records[tp_count], other_typeparams, typeparams, p_type,
-        arg, opt);
+        arg, undecided, opt);
 
     // If no argument gives evidence for a type parameter at a bindable position
     // of this argument's parameter type, this argument is the reason that it's
@@ -5189,8 +5231,11 @@ static ast_t* resolve_with_answers(pass_opt_t* opt, infer_call_t* call,
 {
   free_questions_after(&call->agreed_pairs, NULL);
   free_records(call->records, call->count);
+  // infer_typeargs stops before this if an argument is undecided.
+  bool ignored;
   call->records = record_args(opt, call->typeparams, call->other_typeparams,
-    call->params, call->positional, call->count, &has_untyped, call->questions);
+    call->params, call->positional, call->count, &has_untyped, call->questions,
+    &ignored);
   return resolve_call(opt, call, has_untyped, error_at, names);
 }
 
@@ -5461,9 +5506,9 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   bool has_untyped = false;
   question_t* questions = NULL;
   infer_record_t* records = record_args(opt, typeparams, other_typeparams,
-    params, positional, count, &has_untyped, &questions);
+    params, positional, count, &has_untyped, &questions, undecided);
 
-  if(visit_args)
+  if(visit_args && !*undecided)
   {
     bool visited = false;
 
@@ -5481,8 +5526,17 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
       free_questions_after(&questions, NULL);
       free_records(records, count);
       records = record_args(opt, typeparams, other_typeparams, params,
-        positional, count, &has_untyped, &questions);
+        positional, count, &has_untyped, &questions, undecided);
     }
+  }
+
+  // There is an error for the argument already.
+  if(*undecided)
+  {
+    free_questions_after(&questions, NULL);
+    free_records(records, count);
+    ast_free_unattached(all_typeparams);
+    return NULL;
   }
 
   // Cache is_antecedent_dependent per argument for the default-first loop.

@@ -15103,3 +15103,197 @@ TEST_F(TypeArgInferenceTest, SameViewpointWrittenAsAnAlias)
     }
   }
 }
+
+// Types for the tests of unions of equivalent tuples. W and H are equivalent.
+static const char* const tuple_union_decls =
+  "interface val W\n"
+  "  fun w(): U8\n"
+  "interface val H\n"
+  "  fun w(): U8\n"
+  "interface val Grow1[X]\n"
+  "  fun f(x: Grow1[Array[X] val] val)\n"
+  "interface val Grow2[X]\n"
+  "  fun f(x: Grow2[Array[X] val] val)\n"
+  "primitive P\n"
+  "  fun w(): U8 => 0\n"
+  "class C\n"
+  "class Cell[X]\n"
+  "struct S[X]\n"
+  "type Id1[X] is X\n"
+  "type Id2[X] is X\n"
+  "type Drop[X] is U8\n"
+  "type In[X] is (X, U8)\n"
+  "type PairW[X] is (W, X)\n"
+  "type PairH[X] is (H, X)\n"
+  "type Joined[X] is ((W, X) | (H, X))\n"
+  "type TupW is (U8, S[W] val)\n"
+  "type TupH is (U8, S[H] val)\n"
+  "type R1 is (W, (None | Array[R1]))\n"
+  "type R2 is (H, (None | Array[R2]))\n"
+  "type G1 is (Grow1[U8], (None | Array[G1] val))\n"
+  "type G2 is (Grow2[U8], (None | Array[G2] val))\n"
+  "type Rec[X] is (X | Array[Rec[X]] val)\n"
+  "type RecDrop[X] is (U8 | Array[RecDrop[X]] val)\n";
+
+// A written union of equivalent tuples is one tuple, and a call can infer a
+// type argument from its elements. The aliases in the union are only a part of
+// how the tuple is written. An alias for the whole type, or for an element of a
+// tuple that isn't in a union, still keeps a call from inferring it.
+TEST_F(TypeArgInferenceTest, ParameterThatIsAUnionOfEquivalentTuples)
+{
+  static const char* const no_args = "not enough type arguments";
+
+  static const struct { const char* type; const char* arg; const char* error; }
+    cases[] =
+  {
+    {"((W, A) | (H, A))", "(P, U8(1))", NULL},
+    {"(PairW[A] | PairH[A])", "(P, U8(1))", NULL},
+    {"((W, Id1[A]) | (H, Id1[A]))", "(P, U8(1))", NULL},
+    {"((W, Id1[A]) | (H, Id2[A]))", "(P, U8(1))", NULL},
+    {"((W, Id1[Id2[A]]) | PairH[A])", "(P, U8(1))", NULL},
+    {"((W, In[A]) | (H, In[A]))", "(P, (U8(1), U8(2)))", NULL},
+    {"(((W, Id1[A]) | (H, Id1[A])), U8)", "((P, U8(1)), U8(2))", NULL},
+    {"((PairW[A] | PairH[A]), U8)", "((P, U8(1)), U8(2))", NULL},
+    {"((Joined[A] | (W, A)), U8)", "((P, U8(1)), U8(2))", NULL},
+    {"((W, Joined[A]) | (H, Joined[A]))", "(P, (P, U8(1)))", NULL},
+    {"((W, (PairW[A] | PairH[A])) | (H, (PairH[A] | PairW[A])))",
+      "(P, (P, U8(1)))", NULL},
+    {"Joined[A]", "(P, U8(1))", no_args},
+    {"(Joined[A], U8)", "((P, U8(1)), U8(2))", no_args},
+    {"Id1[A]", "U8(1)", no_args},
+    {"(Id1[A], U8)", "(U8(1), U8(2))", no_args},
+    {"((W, A) | (U8, A))", "(P, U8(1))", no_args},
+    {"((W, Drop[A]) | (H, Drop[A]))", "(P, U8(1))", no_args},
+    {"Cell[Drop[A]]", "Cell[U8]", no_args},
+    {"Cell[RecDrop[A]]", "Cell[RecDrop[U8]]", no_args},
+    {"((W, Rec[A]) | (H, Rec[A]))", "(P, U8(1))", no_args},
+    {"(A | None)", "U8(1)", no_args}
+  };
+
+  for(const auto& c : cases)
+  {
+    DO(check_default_row(std::string(tuple_union_decls) +
+      "primitive T\n"
+      "  fun f[A: Any val](x: " + c.type + ") => None\n"
+      "  fun run() => f(" + c.arg + ")\n", c.error));
+  }
+}
+
+// The values of an if have one type. Its order makes no difference if one value
+// has a type that is the same tuple twice.
+TEST_F(TypeArgInferenceTest, ArgumentWithOneTupleTwiceInABranch)
+{
+  // `g` and `t` give the same tuple twice. So does `n`, as an element.
+  for(const char* arg : {"f(if b then g.get() else s end)",
+    "f(if b then t else s end)", "f(if b then s else t end)",
+    "f(if b then s else g.get() end)",
+    "f(match b | true => g.get() else s end)", "f(try g.get() else s end)",
+    "f(if b then t elseif c then g.get() else s end)",
+    "n(if b then g.nested() else e end)",
+    "n(if b then e else g.nested() end)"})
+  {
+    DO(check_default_row(std::string(
+      "type Twice is ((U8, Bool) | (U8, Bool))\n"
+      "class Gen[X: Any val]\n"
+      "  fun get(): ((X, Bool) | (U8, Bool)) => (U8(1), true)\n"
+      "  fun nested(): (Bool, ((X, Bool) | (U8, Bool))) =>\n"
+      "    (true, (U8(1), true))\n"
+      "primitive T\n"
+      "  fun f[A: Any val](x: (A, Bool)): A => x._1\n"
+      "  fun n[A: Any val](x: (Bool, (A, Bool))): A => x._2._1\n"
+      "  fun run(g: Gen[U8], b: Bool, c: Bool, s: (U8, Bool), t: Twice,\n"
+      "    e: (Bool, (U8, Bool))): U8 =>\n"
+      "    ") + arg + "\n", NULL));
+  }
+}
+
+// Each alias names the one below it twice. None of them has something to infer
+// from.
+TEST_F(TypeArgInferenceTest, NestedAliasesInAUnionOfTuplesInBoundedTime)
+{
+  std::string src = tuple_union_decls;
+  src += "type E0[X] is (X | None)\n";
+
+  for(int i = 1; i <= 24; i++)
+  {
+    std::string below = "E" + std::to_string(i - 1) + "[X]";
+    src += "type E" + std::to_string(i) + "[X] is (" + below + ", " + below +
+      ")\n";
+  }
+
+  DO(check_default_row(src +
+    "primitive T\n"
+    "  fun f[A: Any val](x: ((W, E24[A]) | (H, E24[A])), y: A) => None\n"
+    "  fun run() => f(None, U8(1))\n", "argument not assignable to parameter"));
+}
+
+// The type argument of the class makes the tuples equivalent.
+TEST_F(TypeArgInferenceTest, TypeArgumentMakesTuplesOfAParameterEquivalent)
+{
+  for(const char* c : {"W", "U8"})
+  {
+    DO(check_default_row(std::string(tuple_union_decls) +
+      "class val K[Q: Any val]\n"
+      "  fun f[A: Any val](x: ((Q, A) | (H, A))) => None\n"
+      "primitive T\n"
+      "  fun run(k: K[" + c + "]) => k.f((P, U8(1)))\n",
+      (*c == 'W') ? NULL : "not enough type arguments"));
+  }
+}
+
+// A parameter that is a tuple takes an argument that can be one of several
+// tuples, if those are equivalent and not only one tuple that is written twice.
+TEST_F(TypeArgInferenceTest, ArgumentThatIsAUnionOfEquivalentTuples)
+{
+  static const char* const not_inferred =
+    "could not infer the type arguments of 'f' from this call's arguments";
+  static const char* const conflict =
+    "the arguments give conflicting types for type parameter 'A'";
+
+  static const struct { const char* param; const char* arg; const char* error; }
+    cases[] =
+  {
+    {"(A, Any)", "(R1 | R2)", NULL},
+    {"(A, S[W] val)", "((U8, S[W] val) | (U8, S[H] val))", NULL},
+    {"(A, S[W] val)", "(TupW | TupH)", NULL},
+    {"Cell[(A, S[W] val)]", "Cell[(TupW | TupH)]", NULL},
+    // The tuples can't be joined, and they give two types for A.
+    {"(U8, A)", "(TupW | TupH)", conflict},
+    {"(A, Any)", "((U8, U16) | (U8, U16))", not_inferred},
+    {"(A, Any)", "((U8, U16) | (U16, U8))", not_inferred},
+    {"(A, Any)", "((U8, W) | (U8, H) | None)", not_inferred},
+    {"(A, Any)", "((U8, W) | (U8, H) | (U8, U8, U8))", not_inferred},
+    // As constraints, the two don't admit the same types.
+    {"(A, Any)", "((U8, (C ref | C box)) | (U8, C box))", not_inferred},
+    {"(A, Any)", "(G1 | G2)",
+      "can't tell whether the tuples in (G1 | G2) are equivalent"},
+    // Nothing to infer comes from the undecided one.
+    {"(A, (Any, Any))", "(U8, (G1 | G2))", NULL},
+    // One tuple that isn't equivalent to another one settles it.
+    {"(A, Any)", "(G1 | G2 | (String, U8))", not_inferred}
+  };
+
+  for(const auto& c : cases)
+  {
+    DO(check_default_row(std::string(tuple_union_decls) +
+      "primitive T\n"
+      "  fun f[A](x: " + c.param + ") => None\n"
+      "  fun run(a: " + c.arg + ") => f(a)\n", c.error));
+  }
+
+  // A default type argument isn't used if ponyc can't tell what the argument
+  // is.
+  DO(check_default_row(std::string(tuple_union_decls) +
+    "primitive T\n"
+    "  fun f[A = Any val](x: (A, Any)) => None\n"
+    "  fun run(a: (G1 | G2)) => f(a)\n",
+    "can't tell whether the tuples in (G1 | G2) are equivalent"));
+
+  // The constraint of B counts here, and not what the iftype makes of it. No B
+  // is both.
+  DO(check_default_row(std::string(tuple_union_decls) +
+    "primitive T\n"
+    "  fun f[A](x: (A, Any)) => None\n"
+    "  fun run[B: U8](a: ((U8, B) | (U8, U16))) =>\n"
+    "    iftype B <: U16 then f(a) end\n", not_inferred));
+}

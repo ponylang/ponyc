@@ -1027,6 +1027,37 @@ static void add_tuple(joined_tuple_t* tuples, size_t* count, ast_t* type,
   (*count)++;
 }
 
+// Give each tuple the constraints that count for its type parameters. Returns
+// whether that needed copies of the tuples, which it adds to `*owned`. The
+// caller frees `*domains`.
+static bool use_tuple_domains(pass_opt_t* opt, joined_tuple_t* tuples,
+  size_t count, domain_t** domains, astlist_t** owned)
+{
+  *domains = NULL;
+
+  for(size_t i = 0; (count > 1) && (i < count); i++)
+    add_domains(opt, domains, tuples[i].type);
+
+  bool copies = false;
+
+  for(domain_t* d = *domains; d != NULL; d = d->next)
+    copies = copies || (d->declared != NULL);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    tuples[i].domain = type_domain(*domains, tuples[i].type);
+
+    if(!copies)
+      continue;
+
+    tuples[i].type = ast_dup(tuples[i].type);
+    *owned = astlist_push(*owned, tuples[i].type);
+    bind_domains(*domains, tuples[i].type, true);
+  }
+
+  return copies;
+}
+
 // Whether two tuples of the class with `first` come from one child of the
 // union.
 static bool class_shares_child(joined_tuple_t* tuples, size_t count,
@@ -1211,27 +1242,8 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, join_use_t use,
 
   astlist_free(held);
 
-  domain_t* domains = NULL;
-
-  for(size_t i = 0; (count > 1) && (i < count); i++)
-    add_domains(opt, &domains, tuples[i].type);
-
-  bool copies = false;
-
-  for(domain_t* d = domains; d != NULL; d = d->next)
-    copies = copies || (d->declared != NULL);
-
-  for(size_t i = 0; i < count; i++)
-  {
-    tuples[i].domain = type_domain(domains, tuples[i].type);
-
-    if(!copies)
-      continue;
-
-    tuples[i].type = ast_dup(tuples[i].type);
-    owned = astlist_push(owned, tuples[i].type);
-    bind_domains(domains, tuples[i].type, true);
-  }
+  domain_t* domains;
+  bool copies = use_tuple_domains(opt, tuples, count, &domains, &owned);
 
   // With other constraints than the active ones, the check of a whole child
   // would say nothing.
@@ -1351,6 +1363,100 @@ ast_t* type_join_own_tuples(pass_opt_t* opt, join_use_t use, ast_t* type,
   }
 
   return joined;
+}
+
+// Whether all `count` tuples are equivalent to each other, and some of them
+// aren't the same type. One pair of tuples that aren't equivalent settles it,
+// also if ponyc can't tell for others.
+static guard_rel_t is_one_class(pass_opt_t* opt, joined_tuple_t* tuples,
+  size_t count)
+{
+  guard_rel_t result = GUARD_REL_YES;
+
+  for(size_t i = 0; (i < count) && (result != GUARD_REL_NO); i++)
+  {
+    for(size_t j = 0; (j < i) && (result != GUARD_REL_NO); j++)
+      result = guard_rel_and(result, tuples_equivalent(opt, JOIN_ARGUMENT,
+        &tuples[j], &tuples[i]));
+  }
+
+  if(result == GUARD_REL_NO)
+    return GUARD_REL_NO;
+
+  for(size_t i = 0; i < count; i++)
+    tuples[i].first = 0;
+
+  guard_rel_t same = tuples_agree(opt, tuples, count, 0,
+    ast_childcount(tuples[0].type));
+
+  if(same == GUARD_REL_YES)
+    return GUARD_REL_NO;
+
+  return guard_rel_and(result, (same == GUARD_REL_NO) ?
+    GUARD_REL_YES : GUARD_REL_INDETERMINATE);
+}
+
+guard_rel_t type_tuples_for_param(pass_opt_t* opt, ast_t* type, size_t elements,
+  ast_t** result)
+{
+  pony_assert(ast_id(type) == TK_UNIONTYPE);
+  *result = NULL;
+  astlist_t* members = NULL;
+  astlist_t* owned = NULL;
+  split_tuple_members(type, JOIN_ARGUMENT, &members, &owned, opt);
+  size_t count = 0;
+  bool all = true;
+
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m), count++)
+  {
+    all = all && (ast_id(astlist_data(m)) == TK_TUPLETYPE) &&
+      (ast_childcount(astlist_data(m)) == elements);
+  }
+
+  guard_rel_t rel = GUARD_REL_NO;
+
+  if(all && (count > 1))
+  {
+    size_t size = count * sizeof(joined_tuple_t);
+    joined_tuple_t* tuples = (joined_tuple_t*)ponyint_pool_alloc_size(size);
+    ast_t* flat = ast_from(type, TK_UNIONTYPE);
+    count = 0;
+
+    for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+    {
+      ast_append(flat, ast_dup(astlist_data(m)));
+      add_tuple(tuples, &count, astlist_data(m), count, false);
+    }
+
+    domain_t* domains;
+    use_tuple_domains(opt, tuples, count, &domains, &owned);
+    rel = is_one_class(opt, tuples, count);
+    free_domains(domains);
+    ponyint_pool_free_size(size, tuples);
+
+    if(rel == GUARD_REL_YES)
+    {
+      // If an element can't have one type for all of them, the tuples stay.
+      if(type_join_equivalent_tuples(opt, JOIN_ARGUMENT, false, flat, result) ==
+        GUARD_REL_INDETERMINATE)
+      {
+        rel = GUARD_REL_INDETERMINATE;
+      } else if(*result == NULL) {
+        *result = flat;
+        flat = NULL;
+      }
+    }
+
+    ast_free_unattached(flat);
+  }
+
+  astlist_free(members);
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  return rel;
 }
 
 guard_rel_t type_join_added_tuples(pass_opt_t* opt, ast_t* ast, join_t* join)

@@ -122,7 +122,9 @@ enum
   // the type can be used for something else, so read it only in a type
   // parameter's written constraint, in type alias bodies and in the type
   // arguments of an alias or a lambda type, as is_constructable,
-  // is_constructable_constraint and receiver_written_union do.
+  // is_constructable_constraint and receiver_written_union do. On a tuple,
+  // is_bindable also reads it in the type of a parameter. A copy is for the same
+  // parameter there, with other type arguments for its class or trait.
   AST_FLAG_WRITTEN_AS_UNION = AST_FLAG_IMPORT,
   // The sequence around a field initialiser of a class, actor or struct that
   // the sugar pass copied into a constructor. The initialiser isn't nested in

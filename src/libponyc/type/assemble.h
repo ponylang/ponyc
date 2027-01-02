@@ -175,6 +175,21 @@ ast_t* type_join_own_tuples(pass_opt_t* opt, join_use_t use, ast_t* type,
   bool* undecided);
 
 /**
+ * The tuples that an argument of type `type`, a union, gives to a parameter
+ * that is a tuple with `elements` elements. `*result` is a union of them, which
+ * the caller frees: the one that they join to, or all of them if they can't be
+ * joined.
+ *
+ * Returns GUARD_REL_NO, without a result, unless each member is a tuple with
+ * that many elements and all of them are equivalent (see
+ * type_join_equivalent_tuples). If all of them are the same type, the union is
+ * only another way to write a tuple twice, and that gives nothing either.
+ * Returns GUARD_REL_INDETERMINATE if ponyc can't tell.
+ */
+guard_rel_t type_tuples_for_param(pass_opt_t* opt, ast_t* type, size_t elements,
+  ast_t** result);
+
+/**
  * Whether `type`, a union, is in an element of a tuple or in a type argument,
  * so that `keep_aliases` for type_join_equivalent_tuples has to be true.
  */
