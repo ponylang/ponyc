@@ -174,22 +174,30 @@ bool is_cap_alias_compat_cap(token_id a, token_id b);
  * How a capability change on a type came about. Each change to the
  * capability of a nominal type or a type parameter reference is recorded as
  * an entry of one of these kinds. A CAPENTRY_START entry records where the
- * type starts, not a change.
+ * type starts, not a change. CAPENTRY_RECOVER_VIEW, CAPENTRY_ALIAS and
+ * CAPENTRY_NEED replace the changes and the ephemerality before them.
  */
 typedef enum capentry_kind_t
 {
   CAPENTRY_CONSUME,         // consume with a capability
-  CAPENTRY_RECOVER,         // recover, with or without a capability
+  // recover of any other type, with or without a capability
+  CAPENTRY_RECOVER,
+  // recover of a viewpoint, or of an intersection with one, recorded on each
+  // target or member with the whole result
+  CAPENTRY_RECOVER_VIEW,
   CAPENTRY_CHAIN,           // the receiver of a .> chain
   CAPENTRY_RECOVER_OUTER,   // a non-sendable outer binding inside recover
   CAPENTRY_CONSTRUCTOR,     // a constructor call on a type parameter
   CAPENTRY_UNISOLATED,      // automatic receiver recovery
-  // a capability written on a type alias or type parameter
+  // a capability written on a type alias or type parameter, or one that the
+  // compiler gives a type as if it was written there
   CAPENTRY_ALIAS,
   CAPENTRY_LOOKUP_RECEIVER, // a receiver for a deferred reification
-  CAPENTRY_NEED,            // a capability that a check requires
-  CAPENTRY_VIEW_UPPER,      // the upper bound of a viewpoint
-  CAPENTRY_VIEW_LOWER,      // the lower bound of a viewpoint
+  // a capability that a check requires, or the computed bound of a whole
+  // viewpoint, recorded on its target
+  CAPENTRY_NEED,
+  CAPENTRY_VIEW_UPPER,      // a view through a left side, as its upper bound
+  CAPENTRY_VIEW_LOWER,      // a view through a left side, as its lower bound
   CAPENTRY_EPH,             // a change of the ephemerality only
   CAPENTRY_START            // where the type starts, before its changes
 } capentry_kind_t;
@@ -388,8 +396,8 @@ bool cap_series_has_conversion(ast_t* type);
 
 /**
  * Whether a type has a recorded conversion to a capability that keeps the `^`
- * or the `!` before it, such as iso. A capability that was written on an alias
- * or type parameter (CAPENTRY_ALIAS) replaces them.
+ * or the `!` before it, such as iso. False if the first change is of a kind
+ * that replaces what is before it, see capentry_kind_t.
  */
 bool cap_series_conversion_keeps_eph(ast_t* type);
 
@@ -480,9 +488,10 @@ bool cap_series_has_view(ast_t* type);
 /**
  * Append copies of the recorded changes of `src` to `dst`, which the caller
  * owns, carrying over `src`'s starting ephemerality before any leading views
- * or ephemerality steps. The changes of `src` replace those of `dst` if they
- * start with a CAPENTRY_ALIAS. Returns true when `src` has no changes or
- * replaying `dst` after appending succeeds, and false otherwise.
+ * or ephemerality steps. The changes of `src` replace those of `dst` if the
+ * first is of a kind that replaces, see capentry_kind_t. Returns true when
+ * `src` has no changes or replaying `dst` after appending succeeds, and false
+ * otherwise.
  */
 bool cap_series_append(ast_t* dst, ast_t* src);
 
@@ -835,15 +844,15 @@ void type_set_eph(ast_t* type, token_id eph);
  * Change the capability of a type that the caller owns, and record the
  * change. `result` is the capability that the change gives. `op1` and `op2`
  * are the operands of the rule that made the change, or TK_NONE: for
- * CAPENTRY_RECOVER, the written capability and TK_TUPLETYPE for a tuple
- * element; for CAPENTRY_CHAIN, TK_NONE for both, because the result can come
- * from several methods; for the other kinds, the capability the rule names.
- * `in_eph` is the type's ephemerality before the change. `pos` is the
- * expression that makes the change. Nothing is recorded when the type already
- * has the capability `result`, has no trailing view and isn't a type parameter
- * of an alias, if the type is concrete or `result` is a capability set.
- * CAPENTRY_ALIAS also removes the earlier changes and the ephemerality, because
- * a capability written on an alias or type parameter replaces them.
+ * CAPENTRY_RECOVER and CAPENTRY_RECOVER_VIEW, the written capability and
+ * TK_TUPLETYPE for a tuple element; for CAPENTRY_CHAIN, TK_NONE for both,
+ * because the result can come from several methods; for the other kinds, the
+ * capability the rule names. `in_eph` is the type's ephemerality before the
+ * change. `pos` is the expression that makes the change. A kind that replaces,
+ * see capentry_kind_t, first removes the earlier changes and the ephemerality,
+ * and doesn't record `in_eph`. Nothing is recorded when the type then has the
+ * capability `result`, has no trailing view and isn't a type parameter of an
+ * alias, if the type is concrete or `result` is a capability set.
  */
 void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   token_id op1, token_id op2, token_id in_eph, ast_t* pos);

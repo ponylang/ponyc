@@ -1785,6 +1785,125 @@ TEST_F(CapSetTest, PermittedCapsetCycleMemoAndUnsatView)
   }
 }
 
+struct ChangeKind
+{
+  capentry_kind_t kind;
+  const char* label;
+};
+
+// The kinds that replace what is before them, and one that doesn't.
+static const ChangeKind change_kinds[] = {
+  {CAPENTRY_RECOVER_VIEW, "recover-view"},
+  {CAPENTRY_ALIAS, "alias"},
+  {CAPENTRY_NEED, "need"},
+  {CAPENTRY_CONSUME, "consume"},
+};
+
+// A change of a kind that replaces drops the `^` of a type parameter. A consume
+// with the same capability keeps it.
+TEST_F(CapSetTest, ReplacingChangeDropsEarlierEphemeral)
+{
+  const char* src =
+    "class Obj\n"
+    "class Holder\n"
+    "  fun hold(argument: Obj box) => None\n"
+    "class P[A: Any #any*]\n"
+    "  fun f(p_plain: A, p_eph: A^) => None\n";
+  TEST_COMPILE(src);
+
+  auto split_eph = [](ast_t* type, token_id cap) {
+    token_id caps[CAP_SPLIT_MAX] = {TK_NONE};
+    token_id ephs[CAP_SPLIT_MAX] = {TK_NONE};
+    int count = 0;
+    EXPECT_TRUE(cap_param_replay_split(type, {cap, TK_EPHEMERAL}, caps, ephs,
+      &count));
+    EXPECT_EQ(1, count);
+    EXPECT_EQ(cap, caps[0]);
+    return ephs[0];
+  };
+
+  for(const auto& k : change_kinds)
+  {
+    capentry_kind_t kind = k.kind;
+
+    for(token_id cap : {TK_ISO, TK_TRN})
+    {
+      std::string to = name(cap, TK_NONE);
+      SCOPED_TRACE(std::string(k.label) + " to " + to);
+      bool keeps = (kind == CAPENTRY_CONSUME);
+      token_id expected = keeps ? TK_EPHEMERAL : TK_NONE;
+
+      ast_t* changed = ast_dup(type_of("p_eph"));
+      type_convert(changed, kind, cap, cap, TK_NONE, TK_EPHEMERAL, changed);
+      EXPECT_EQ(cap, type_cap(changed));
+      EXPECT_EQ(expected, type_eph(changed));
+      EXPECT_EQ(keeps, cap_series_conversion_keeps_eph(changed));
+      EXPECT_EQ(expected, split_eph(changed, cap));
+
+      // A change that replaces doesn't record the `^` that it drops.
+      char buf[128];
+      cap_entry_snprint(buf, sizeof(buf), ast_childlast(ast_childidx(changed,
+        1)));
+      EXPECT_EQ(std::string("(capentry ") + k.label + " " + to + " " +
+        (keeps ? "^" : "") + "->" + to + ")", buf);
+
+      // Substituting a type argument gives the same.
+      ast_t* arg = argument({cap, TK_EPHEMERAL});
+      ast_t* reified = reify_typeparamref_typearg(changed, arg, &opt);
+      EXPECT_EQ(cap, type_cap(reified));
+      EXPECT_EQ(expected, type_eph(reified));
+
+      // Appending the change from another type gives the same.
+      ast_t* from = ast_dup(type_of("p_plain"));
+      type_convert(from, kind, cap, cap, TK_NONE, TK_NONE, from);
+      ast_t* appended = ast_dup(type_of("p_eph"));
+      ASSERT_TRUE(cap_series_append(appended, from));
+      EXPECT_EQ(cap, type_cap(appended));
+      EXPECT_EQ(expected, split_eph(appended, cap));
+
+      if(reified != arg)
+        ast_free_unattached(reified);
+
+      ast_free_unattached(arg);
+      ast_free_unattached(appended);
+      ast_free_unattached(from);
+      ast_free_unattached(changed);
+    }
+  }
+}
+
+// A type parameter that stands for an iso^ still does after a change, unless a
+// capability is written on it.
+TEST_F(CapSetTest, InstanceMarkStaysUnlessCapIsWritten)
+{
+  const char* src =
+    "class P[A: Any #any*]\n"
+    "  fun f(p_plain: A) => None\n";
+  TEST_COMPILE(src);
+
+  for(const auto& k : change_kinds)
+  {
+    capentry_kind_t kind = k.kind;
+    SCOPED_TRACE(k.label);
+    ast_t* type = ast_dup(type_of("p_plain"));
+    type_set_instance(type, TK_ISO, TK_EPHEMERAL);
+    ASSERT_TRUE(type_is_instance(type));
+    type_convert(type, kind, TK_ISO, TK_ISO, TK_NONE, TK_EPHEMERAL, type);
+    EXPECT_EQ(kind != CAPENTRY_ALIAS, type_is_instance(type));
+
+    ast_t* from = ast_dup(type_of("p_plain"));
+    type_convert(from, kind, TK_ISO, TK_ISO, TK_NONE, TK_NONE, from);
+    ast_t* appended = ast_dup(type_of("p_plain"));
+    type_set_instance(appended, TK_ISO, TK_EPHEMERAL);
+    ASSERT_TRUE(cap_series_append(appended, from));
+    EXPECT_EQ(kind != CAPENTRY_ALIAS, type_is_instance(appended));
+
+    ast_free_unattached(appended);
+    ast_free_unattached(from);
+    ast_free_unattached(type);
+  }
+}
+
 TEST_F(CapSetTest, CapParamReplaySplitAndParity)
 {
   const char* src =
