@@ -138,5 +138,16 @@ partial-application-of-a-union: B d1 6
 partial-application-of-a-union: B d1 7
 partial-application-of-a-union: B e1 6
 partial-application-of-a-union: B e1 7
+call-converts-result-of-each-type: parse 2 named
+call-converts-result-of-each-type: parse 3 none
+call-converts-result-of-each-type: read 2 a, 2 a
+call-converts-result-of-each-type: omitted 4 4
+call-converts-result-of-each-type: read 3 bb, 3 bb
+call-converts-result-of-each-type: omitted 5 5
+call-converts-result-of-each-type: lone 18446744073709551616 only, error
+call-converts-result-of-each-type: pair x:y:z
+call-converts-result-of-each-type: pair x/y/z
+call-converts-result-of-each-type: shows shown 1
+call-converts-result-of-each-type: makes 488890 977785
 behavior-of-a-common-member: 300
 behavior-of-a-common-member: 7

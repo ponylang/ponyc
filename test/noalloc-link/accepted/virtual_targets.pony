@@ -76,6 +76,26 @@ class RecoveredClass is NoAllocRecovered
 
   fun \noalloc\ tag recovered(a: (U128 | Nothing)): (U128 | Nothing) => a
 
+class RecoveredClass2 is NoAllocRecovered
+  new ref create() => None
+
+  fun \noalloc\ tag recovered(a: (U128 | Nothing)): (U128 | Nothing) => Nothing
+
+class RecoveredClass3 is NoAllocRecovered
+  new ref create() => None
+
+  fun \noalloc\ tag recovered(a: (U128 | Nothing)): (U128 | Nothing) => a
+
+class RecoveredClass4 is NoAllocRecovered
+  new ref create() => None
+
+  fun \noalloc\ tag recovered(a: (U128 | Nothing)): (U128 | Nothing) => Nothing
+
+class RecoveredClass5 is NoAllocRecovered
+  new ref create() => None
+
+  fun \noalloc\ tag recovered(a: (U128 | Nothing)): (U128 | Nothing) => a
+
 primitive VirtualTargets
   fun \noalloc\ converted(c: Converted, n: U128): U64 =>
     Convert(c, n)
@@ -119,6 +139,17 @@ primitive VirtualTargets
     end
     out.print(line)
 
-    match recovered(RecoveredClass)
-    | let r: U128 => out.print("recovered " + r.string())
+    line = "recovered"
+    for x in
+      [ as (Recovered ref & NoAllocRecovered ref):
+        RecoveredClass
+        RecoveredClass2
+        RecoveredClass3
+        RecoveredClass4
+        RecoveredClass5
+      ].values()
+    do
+      line = line + " " +
+        match recovered(x) | let r: U128 => r.string() else "nothing" end
     end
+    out.print(line)

@@ -1517,6 +1517,174 @@ primitive CI37Run
     out.push("partial-application-of-a-union", k(6))
     out.push("partial-application-of-a-union", k(7))
 
+// Calls through a trait, an interface, or a union where a concrete type's
+// method declares different parameter or result types from the called method.
+trait val CI38Parser
+  fun parse(a: U8): (U32, (String | None))
+
+class val CI38Named is CI38Parser
+  new val create() => None
+  fun parse(a: U8): (U32, String) => (1 + a.u32(), "named")
+
+class val CI38Unnamed is CI38Parser
+  new val create() => None
+  fun parse(a: U8): (U32, None) => (2 + a.u32(), None)
+
+// Two traits whose methods return different tuple types with the same
+// representation.
+trait val CI38Texts
+  fun read(a: U8): (U32, (String | None)) ?
+  fun omitted(a: U8, b: U8 = 1): (U32, (String | None))
+
+trait val CI38Flags
+  fun read(a: U8): (U32, (String | Bool)) ?
+  fun omitted(a: U8, b: U8 = 2): (U32, (String | Bool))
+
+class val CI38Short is (CI38Texts & CI38Flags)
+  new val create() => None
+  fun read(a: U8): (U32, String) => (1 + a.u32(), "a")
+  fun omitted(a: U8, b: U8 = 3): (U32, String) => ((a + b).u32(), "a")
+
+class val CI38Long is (CI38Texts & CI38Flags)
+  new val create() => None
+  fun read(a: U8): (U32, String) => (2 + a.u32(), "bb")
+  fun omitted(a: U8, b: U8 = 4): (U32, String) => ((a + b).u32(), "bb")
+
+// Only one class has this trait.
+trait val CI38Lone
+  fun wide(a: U128): (U128, (String | None)) ?
+
+class val CI38Only is CI38Lone
+  new val create() => None
+  fun wide(a: (U128 | None)): (U128, String) ? =>
+    match a
+    | 0 => error
+    | let n: U128 => (n << 64, "only")
+    | None => (7, "none")
+    end
+
+// Tuple parameter widened in concrete subtypes (distinct LLVM struct types).
+trait val CI38PairTake
+  fun take(p: (String, (String, String))): String
+
+class val CI38PairA is CI38PairTake
+  new val create() => None
+  fun take(p: (String, (String, (String | None)))): String =>
+    p._1 + ":" + p._2._1 + ":" +
+      match p._2._2 | let s: String => s | None => "none" end
+
+class val CI38PairB is CI38PairTake
+  new val create() => None
+  fun take(p: (String, (String, (String | Bool)))): String =>
+    p._1 + "/" + p._2._1 + "/" +
+      match p._2._2 | let s: String => s | let b: Bool => b.string() end
+
+class val CI38Shown
+  new val create() => None
+  fun string(): String iso^ => "shown".clone()
+
+// Each call makes garbage, so a collection can run between two calls.
+trait val CI38Makes
+  fun make(a: U32): (String, (String | None))
+
+class val CI38MakesOne is CI38Makes
+  new val create() => None
+  fun make(a: U32): (String, None) => (a.string(), None)
+
+class val CI38MakesTwo is CI38Makes
+  new val create() => None
+  fun make(a: U32): (String, String) => (a.string(), (a + 1).string())
+
+primitive CI38Calls
+  fun \noinline\ number[P: CI38Parser](p: P, a: U8): U32 => p.parse(a)._1
+
+  fun \noinline\ name(p: (CI38Named | CI38Unnamed), a: U8): String =>
+    match p.parse(a)
+    | (_, let s: String) => s
+    | (_, None) => "none"
+    end
+
+  fun \noinline\ texts(t: CI38Texts, a: U8): String =>
+    try
+      (let n, let s) = t.read(a)?
+      n.string() + " " + match s | let s': String => s' | None => "none" end
+    else
+      "error"
+    end
+
+  fun \noinline\ flags(t: CI38Flags, a: U8): String =>
+    try
+      (let n, let s) = t.read(a)?
+      n.string() + " " +
+        match s | let s': String => s' | let b: Bool => b.string() end
+    else
+      "error"
+    end
+
+  fun \noinline\ omitted(t: CI38Texts, f: CI38Flags, a: U8): String =>
+    t.omitted(a)._1.string() + " " + f.omitted(a)._1.string()
+
+  fun \noinline\ lone(t: CI38Lone, a: U128): String =>
+    try
+      (let n, let s) = t.wide(a)?
+      n.string() + " " + match s | let s': String => s' | None => "none" end
+    else
+      "error"
+    end
+
+  fun \noinline\ pair_take(t: CI38PairTake,
+    p: (String, (String, String))): String
+  =>
+    t.take(p)
+
+  // The receiver can be a number, so this call goes through the vtable.
+  fun \noinline\ shows(s: (CI38Shown | U8)): String => s.string()
+
+  fun \noinline\ makes(m: (CI38MakesOne | CI38MakesTwo), count: U32): USize =>
+    var size: USize = 0
+    var i: U32 = 0
+
+    while i < count do
+      size = size +
+        match m.make(i)
+        | (let a: String, let b: String) => a.size() + b.size()
+        | (let a: String, None) => a.size()
+        end
+      i = i + 1
+    end
+
+    size
+
+primitive CI38Run
+  fun apply(env: Env, out: _SyncOut) =>
+    let a = env.args.size().u8()
+
+    for p in [as (CI38Named | CI38Unnamed): CI38Named; CI38Unnamed].values() do
+      out.push("call-converts-result-of-each-type", "parse " +
+        CI38Calls.number[(CI38Named | CI38Unnamed)](p, a).string() +
+        " " + CI38Calls.name(p, a))
+    end
+
+    for s in [as (CI38Short | CI38Long): CI38Short; CI38Long].values() do
+      out.push("call-converts-result-of-each-type",
+        "read " + CI38Calls.texts(s, a) + ", " + CI38Calls.flags(s, a))
+      out.push("call-converts-result-of-each-type",
+        "omitted " + CI38Calls.omitted(s, s, a))
+    end
+
+    out.push("call-converts-result-of-each-type",
+      "lone " + CI38Calls.lone(CI38Only, a.u128()) + ", " +
+      CI38Calls.lone(CI38Only, 0))
+    for t in [as CI38PairTake: CI38PairA; CI38PairB].values() do
+      out.push("call-converts-result-of-each-type",
+        "pair " + CI38Calls.pair_take(t, ("x", ("y", "z"))))
+    end
+    out.push("call-converts-result-of-each-type",
+      "shows " + CI38Calls.shows(CI38Shown) + " " + CI38Calls.shows(a))
+    out.push("call-converts-result-of-each-type",
+      "makes " + CI38Calls.makes(CI38MakesOne, 100_000).string() + " " +
+      CI38Calls.makes(CI38MakesTwo, 100_000).string())
+
 interface tag CI35M0
   be f(p: (U16 | String), out: OutStream)
   fun tag m0()

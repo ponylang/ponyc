@@ -6672,6 +6672,577 @@ TEST_F(CodegenOptimisationTest, DispatchToABoxedValueUsesTheVtable)
   EXPECT_EQ(1u, indirect);
 }
 
+// A call that runs a forwarding method directly tests for each type and traps
+// if there's no match. If no type needs a forwarding method, there's no test
+// for the last type.
+TEST_F(CodegenOptimisationTest, DirectCallToForwardingMethodTestsEachType)
+{
+  const std::string own = "  fun box m(a: U8): (U8 | None) => a\n";
+  const std::string converts = "  fun box m(a: U8): U8 => a\n";
+  struct
+  {
+    const char* description;
+    std::string classes;
+    size_t tests;
+    size_t direct;
+    size_t indirect;
+    size_t traps;
+  } const programs[] = {
+    {"one class, own method", "class A\n" + own, 0, 1, 0, 0},
+    {"one class that converts", "class A\n" + converts, 1, 1, 0, 1},
+    {"two classes that convert", "class A\n" + converts + "class B\n" +
+      converts, 2, 2, 0, 1},
+    {"first class converts", "class A\n" + converts + "class B\n" + own, 2, 2,
+      0, 1},
+    {"last class converts", "class A\n" + own + "class B\n" + converts,
+      2, 2, 0, 1},
+    {"no class converts", "class A\n" + own + "class B\n" + own, 1, 2, 0, 0},
+    {"four classes that convert", "class A\n" + converts + "class B\n" +
+      converts + "class C\n" + converts + "class D\n" + converts, 4,
+      4, 0, 1},
+    {"five classes that convert", "class A\n" + converts + "class B\n" +
+      converts + "class C\n" + converts + "class D\n" + converts + "class E\n" +
+      converts, 0, 0, 1, 0}};
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.description);
+    std::string src =
+      "interface T\n"
+      "  fun box m(a: U8): (U8 | None)\n" + program.classes +
+      "actor Main\n"
+      "  new create(env: Env) =>\n";
+    for(size_t i = 0; i < program.direct + (program.indirect * 5); i++)
+      src += std::string("    call(") + static_cast<char>('A' + i) + ")\n";
+    src +=
+      "  fun call(x: T box) => x.m(1)\n";
+    TEST_COMPILE(src.c_str());
+    auto callers = functions_named("Main$box_call_", "");
+    ASSERT_EQ(1u, callers.size());
+    size_t tests = 0;
+    size_t indirect = 0;
+    size_t traps = 0;
+    std::set<llvm::Function*> direct;
+    for(auto& inst : llvm::instructions(*callers[0]))
+    {
+      if(auto* compare = llvm::dyn_cast<llvm::ICmpInst>(&inst))
+      {
+        if(compare->getOperand(1)->getName().ends_with("$Desc"))
+          tests++;
+      }
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr)
+        continue;
+      if(call->isIndirectCall())
+        indirect++;
+      else if(call->getIntrinsicID() == llvm::Intrinsic::trap)
+        traps++;
+      else if(call->getCalledFunction()->getName().contains("$box_m"))
+        direct.insert(call->getCalledFunction());
+    }
+    EXPECT_EQ(program.tests, tests);
+    EXPECT_EQ(program.direct, direct.size());
+    EXPECT_EQ(program.indirect, indirect);
+    EXPECT_EQ(program.traps, traps);
+  }
+
+  // A union that can hold a boxed primitive stays virtual.
+  {
+    const char* src =
+      "class A\n"
+      "  fun box add(n: U64): U64 => n\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    call(A)\n"
+      "    call(U64(1))\n"
+      "  fun call(x: (A box | U64)) => x.add(1)\n";
+    TEST_COMPILE(src);
+    auto callers = functions_named("Main$box_call_", "");
+    ASSERT_EQ(1u, callers.size());
+    size_t tests = 0;
+    size_t direct = 0;
+    size_t indirect = 0;
+    size_t traps = 0;
+    for(auto& inst : llvm::instructions(*callers[0]))
+    {
+      if(auto* compare = llvm::dyn_cast<llvm::ICmpInst>(&inst))
+      {
+        if(compare->getOperand(1)->getName().ends_with("$Desc"))
+          tests++;
+      }
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr)
+        continue;
+      if(call->isIndirectCall())
+        indirect++;
+      else if(call->getIntrinsicID() == llvm::Intrinsic::trap)
+        traps++;
+      else if(call->getCalledFunction()->getName().contains("_add_"))
+        direct++;
+    }
+    EXPECT_EQ(0u, tests);
+    EXPECT_EQ(0u, direct);
+    EXPECT_EQ(1u, indirect);
+    EXPECT_EQ(0u, traps);
+  }
+}
+
+// Omitted-argument direct calls keep their unguarded last branch and never
+// emit a trap.
+TEST_F(CodegenOptimisationTest, DirectCallWithOmittedDefaultDoesNotTrap)
+{
+  for(const bool two : {false, true})
+  {
+    SCOPED_TRACE(two);
+    std::string src =
+      "interface T\n"
+      "  fun box m(a: U8, b: U8 = 1): (U8 | None)\n"
+      "class A\n"
+      "  fun box m(a: U8, b: U8 = 2): U8 => a + b\n" +
+      std::string(two ?
+        "class B\n"
+        "  fun box m(a: U8, b: U8 = 3): U8 => a + b\n" : "") +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    call(A)\n" +
+      std::string(two ? "    call(B)\n" : "") +
+      "  fun call(x: T box) => x.m(1)\n";
+    TEST_COMPILE(src.c_str());
+    auto callers = functions_named("Main$box_call_", "");
+    ASSERT_EQ(1u, callers.size());
+    size_t tests = 0;
+    size_t indirect = 0;
+    size_t traps = 0;
+    std::set<llvm::Function*> direct;
+    for(auto& inst : llvm::instructions(*callers[0]))
+    {
+      if(auto* compare = llvm::dyn_cast<llvm::ICmpInst>(&inst))
+      {
+        if(compare->getOperand(1)->getName().ends_with("$Desc"))
+          tests++;
+      }
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr)
+        continue;
+      if(call->isIndirectCall())
+        indirect++;
+      else if(call->getIntrinsicID() == llvm::Intrinsic::trap)
+        traps++;
+      else if(call->getCalledFunction()->getName().contains("$box_m"))
+        direct.insert(call->getCalledFunction());
+    }
+    EXPECT_EQ(two ? 1u : 0u, tests);
+    EXPECT_EQ(two ? 2u : 1u, direct.size());
+    EXPECT_EQ(0u, indirect);
+    EXPECT_EQ(0u, traps);
+  }
+}
+
+// A method's address comes from the vtable when the subtype needs a forwarding
+// method, because nothing tests the type of the receiver.
+TEST_F(CodegenOptimisationTest, AddressOfForwardingMethodUsesTheVtable)
+{
+  for(const bool converts : {true, false})
+  {
+    SCOPED_TRACE(converts);
+    std::string src =
+      "use @printf[I32](format: Pointer[None] tag, ...)\n"
+      "interface T\n"
+      "  fun box m(a: U8): (U8 | None)\n"
+      "class A\n"
+      "  fun box m(a: U8): " +
+      std::string(converts ? "U8" : "(U8 | None)") + " => a\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    A.m(1)\n"
+      "    call(A)\n"
+      "  fun call(x: T box) =>\n"
+      "    @printf(Pointer[None], addressof x.m)\n";
+    TEST_COMPILE(src.c_str());
+    auto callers = functions_named("Main$box_call_", "");
+    ASSERT_EQ(1u, callers.size());
+    bool found_direct = false;
+    for(auto& inst : llvm::instructions(*callers[0]))
+    {
+      for(llvm::Value* operand : inst.operands())
+      {
+        auto* fn = llvm::dyn_cast<llvm::Function>(operand);
+        if((fn != nullptr) && fn->getName().contains("_m_"))
+          found_direct = true;
+      }
+    }
+    if(converts)
+      EXPECT_FALSE(found_direct);
+    else if(!target_is_riscv(opt.triple))
+      EXPECT_TRUE(found_direct);
+  }
+}
+
+// Each tuple type has an LLVM struct type of its own. So a direct call can need
+// another function type than the call's method has.
+TEST_F(CodegenOptimisationTest, DirectCallHasTheTypeOfItsFunction)
+{
+  struct
+  {
+    const char* description;
+    // The result types of T.m, U.m, A.m and B.m, and the values of A.m and B.m.
+    const char* call;
+    const char* other;
+    const char* a;
+    const char* a_value;
+    const char* b;
+    const char* b_value;
+  } const programs[] = {
+    {"own methods", "(U8, (String | None))", "(U8, (String | Bool))",
+      "(U8, String)", "(a, \"\")",
+      "(U8, None)", "(a, None)"},
+    {"forwarding method and own method", "(String, (U8 | None))",
+      "(String, (U8 | Bool))", "(String, U8)", "(\"\", a)", "(String, None)",
+      "(\"\", None)"},
+    {"nested tuples", "(U8, (String, (U8 | None)))",
+      "(U8, (String, (U8 | Bool)))", "(U8, (String, U8))",
+      "(a, (\"\", a))", "(U8, (String, None))", "(a, (\"\", None))"}};
+  // If the methods of T and U can raise an error, A has one forwarding method
+  // for both. Its type is the type of one of them.
+  for(const auto& program : programs)
+  {
+    for(const bool partial : {false, true})
+    {
+      SCOPED_TRACE(program.description);
+      SCOPED_TRACE(partial);
+      const std::string raises = partial ? " ?" : "";
+      std::string src =
+        "trait T\n"
+        "  fun box m(a: U8): " + std::string(program.call) + raises + "\n"
+        "trait U\n"
+        "  fun box m(a: U8): " + program.other + raises + "\n"
+        "class A is (T & U)\n"
+        "  fun box m(a: U8): " + program.a + " => " + program.a_value + "\n"
+        "class B is T\n"
+        "  fun box m(a: U8): " + program.b + " => " + program.b_value + "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    call(A)\n"
+        "    call(B)\n"
+        "    other(A)\n"
+        "  fun call(x: T box) => " + (partial ? "try x.m(1)? end\n" :
+          "x.m(1)\n") +
+        "  fun other(x: U box) => " + (partial ? "try x.m(1)? end\n" :
+          "x.m(1)\n");
+      TEST_COMPILE(src.c_str());
+      size_t direct = 0;
+      for(const char* name : {"Main$box_call_", "Main$box_other_"})
+      {
+        auto callers = functions_named(name, "");
+        ASSERT_EQ(1u, callers.size());
+        for(auto& inst : llvm::instructions(*callers[0]))
+        {
+          auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+          if(call == nullptr)
+            continue;
+          EXPECT_FALSE(call->isIndirectCall());
+          auto* fn = llvm::dyn_cast<llvm::Function>(call->getCalledOperand());
+          if((fn == nullptr) || !fn->getName().contains("_m_"))
+            continue;
+          direct++;
+          EXPECT_EQ(fn->getFunctionType(), call->getFunctionType());
+        }
+      }
+      EXPECT_EQ(3u, direct);
+    }
+  }
+}
+
+// Tuple parameters widened in concrete subtypes have distinct LLVM struct types
+// of the same shape, so direct calls convert the argument to the callee's type.
+TEST_F(CodegenOptimisationTest, DirectCallWithTupleParamHasTheTypeOfItsFunction)
+{
+  struct
+  {
+    const char* description;
+    const char* call_param;
+    const char* a_param;
+    const char* b_param;
+    const char* arg;
+  } const programs[] = {
+    {"flat tuple parameter", "(String, String)", "(String, (String | None))",
+      "(String, (String | Bool))", "(\"a\", \"b\")"},
+    {"nested tuple parameter", "(String, (String, String))",
+      "(String, (String, (String | None)))",
+      "(String, (String, (String | Bool)))", "(\"a\", (\"b\", \"c\"))"}};
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.description);
+    std::string src =
+      "trait T\n"
+      "  fun box m(a: " + std::string(program.call_param) + "): U8\n"
+      "trait U\n"
+      "  fun box m(a: " + std::string(program.call_param) + "): U8\n"
+      "class A is (T & U)\n"
+      "  fun box m(a: " + std::string(program.a_param) + "): U8 => 1\n"
+      "class B is T\n"
+      "  fun box m(a: " + std::string(program.b_param) + "): U8 => 2\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    call(A)\n"
+      "    call(B)\n"
+      "    other(A)\n"
+      "  fun call(x: T box) => x.m(" + std::string(program.arg) + ")\n"
+      "  fun other(x: U box) => x.m(" + std::string(program.arg) + ")\n";
+    TEST_COMPILE(src.c_str());
+    size_t direct = 0;
+    for(const char* name : {"Main$box_call_", "Main$box_other_"})
+    {
+      auto callers = functions_named(name, "");
+      ASSERT_EQ(1u, callers.size());
+      for(auto& inst : llvm::instructions(*callers[0]))
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if(call == nullptr)
+          continue;
+        EXPECT_FALSE(call->isIndirectCall());
+        auto* fn = llvm::dyn_cast<llvm::Function>(call->getCalledOperand());
+        if((fn == nullptr) || !fn->getName().contains("_m_"))
+          continue;
+        direct++;
+        EXPECT_EQ(fn->getFunctionType(), call->getFunctionType());
+      }
+    }
+    EXPECT_EQ(3u, direct);
+  }
+}
+
+// With a tuple parameter, the function in the vtable is the type's own method,
+// but the call still tests for each type.
+TEST_F(CodegenOptimisationTest, DirectCallWithTupleArgumentTestsEachType)
+{
+  const char* src =
+    "trait T\n"
+    "  fun box m(a: (U8, U8)): U8\n"
+    "class A is T\n"
+    "  fun box m(a: (U8, U8)): U8 => 1\n"
+    "class B is T\n"
+    "  fun box m(a: (U8, U8)): U8 => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    call(A)\n"
+    "    call(B)\n"
+    "  fun call(x: T box) => x.m((1, 2))\n";
+  TEST_COMPILE(src);
+  auto callers = functions_named("Main$box_call_", "");
+  ASSERT_EQ(1u, callers.size());
+  size_t direct = 0;
+  size_t traps = 0;
+  for(auto& inst : llvm::instructions(*callers[0]))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call == nullptr)
+      continue;
+    EXPECT_FALSE(call->isIndirectCall());
+    if(call->getIntrinsicID() == llvm::Intrinsic::trap)
+      traps++;
+    else if(call->getCalledFunction()->getName().contains("_m_"))
+      direct++;
+  }
+  EXPECT_EQ(2u, direct);
+  EXPECT_EQ(1u, traps);
+}
+
+TEST_F(CodegenOptimisationTest, DispatchToForwardingMethodTraps)
+{
+  // Each type has its own case. The default traps only if the dispatch calls a
+  // forwarding method.
+  for(const bool converts : {true, false})
+  {
+    SCOPED_TRACE(converts);
+    std::string src =
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    let s: Stepper box = if n > 1 then Looper else Plain end\n"
+      "    s.step(n)\n"
+      "interface Stepper\n"
+      "  fun box step(n: U64): (U64 | None)\n"
+      "class Plain\n"
+      "  fun box step(n: U64): " + std::string(converts ? "U64" :
+        "(U64 | None)") + " => n\n"
+      "class Looper\n"
+      "  fun box step(n: U64): (U64 | None) =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i";
+    TEST_COMPILE(src.c_str());
+    auto dispatches = functions_named("_step_", ".gc.dispatch");
+    ASSERT_EQ(1u, dispatches.size());
+    size_t indirect = 0;
+    size_t traps = 0;
+    for(auto& inst : llvm::instructions(*dispatches[0]))
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr)
+        continue;
+      if(call->isIndirectCall())
+        indirect++;
+      else if(call->getIntrinsicID() == llvm::Intrinsic::trap)
+        traps++;
+    }
+    EXPECT_EQ(0u, indirect);
+    EXPECT_EQ(converts ? 1u : 0u, traps);
+  }
+
+  // When a dispatch has both a forwarding subtype (needs_test) and a boxed
+  // subtype (needs_vtable), the default falls back to the vtable instead of
+  // trapping.
+  {
+    const char* src =
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    let s: Adder box =\n"
+      "      if n == 1 then Looper elseif n == 2 then Plain else n end\n"
+      "    s.add(n)\n"
+      "interface Adder\n"
+      "  fun box add(n: U64): (U64 | None)\n"
+      "class Plain\n"
+      "  fun box add(n: U64): U64 => n\n"
+      "class Looper\n"
+      "  fun box add(n: U64): (U64 | None) =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i";
+    TEST_COMPILE(src);
+    auto dispatches = functions_named("_add_", ".gc.dispatch");
+    ASSERT_EQ(1u, dispatches.size());
+    size_t indirect = 0;
+    size_t traps = 0;
+    for(auto& inst : llvm::instructions(*dispatches[0]))
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr)
+        continue;
+      if(call->isIndirectCall())
+        indirect++;
+      else if(call->getIntrinsicID() == llvm::Intrinsic::trap)
+        traps++;
+    }
+    EXPECT_EQ(1u, indirect);
+    EXPECT_EQ(0u, traps);
+  }
+}
+
+TEST_F(CodegenOptimisationTest, DispatchCallHasTheTypeOfItsFunction)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let s: Stepper box = if n > 1 then Looper else Plain end\n"
+    "    s.step(n)\n"
+    "interface Stepper\n"
+    "  fun box step(n: U64): (U64, (String | None))\n"
+    "class Plain\n"
+    "  fun box step(n: U64): (U64, None) => (n, None)\n"
+    "class Looper\n"
+    "  fun box step(n: U64): (U64, (String | None)) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    (i, None)";
+  TEST_COMPILE(src);
+  auto dispatches = functions_named("_step_", ".gc.dispatch");
+  ASSERT_EQ(1u, dispatches.size());
+  size_t direct = 0;
+  for(auto& inst : llvm::instructions(*dispatches[0]))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call == nullptr)
+      continue;
+    EXPECT_FALSE(call->isIndirectCall());
+    auto* fn = llvm::dyn_cast<llvm::Function>(call->getCalledOperand());
+    if((fn == nullptr) || !fn->getName().contains("_step_"))
+      continue;
+    direct++;
+    EXPECT_EQ(fn->getFunctionType(), call->getFunctionType());
+  }
+  EXPECT_EQ(2u, direct);
+}
+
+// Non-bare forwarding methods are alwaysinline in release builds (and not in
+// debug builds), including when they fill default arguments. Default-argument
+// helper methods and bare forwarding methods aren't alwaysinline.
+TEST_F(CodegenOptimisationTest, ForwardingMethodInlinePolicy)
+{
+  for(const bool release : {false, true})
+  {
+    for(const int mode : {0, 1, 2})
+    {
+      SCOPED_TRACE(release);
+      SCOPED_TRACE(mode);
+      const char* iface_params = (mode == 2) ? "(a: U8, b: U8 = 1)" : "(a: U8)";
+      const char* class_params = (mode == 0) ? "(a: U8)" : "(a: U8, b: U8 = 2)";
+      std::string src =
+        "interface T\n"
+        "  fun box m" + std::string(iface_params) + ": (U8 | None)\n"
+        "class A\n"
+        "  fun box m" + std::string(class_params) + ": U8 => a\n"
+        "actor Main\n"
+        "  new create(env: Env) => call(A)\n"
+        "  fun call(x: T box) => x.m(1)\n";
+      opt.release = release;
+      TEST_COMPILE(src.c_str());
+      size_t fwds = 0;
+      size_t default_helpers = 0;
+      for(llvm::Function* fn : functions_named("A$box_m", ""))
+      {
+        if(fn->getName().contains("$$d"))
+        {
+          default_helpers++;
+          EXPECT_FALSE(fn->hasFnAttribute(llvm::Attribute::AlwaysInline));
+          continue;
+        }
+        if(!fn->getReturnType()->isPointerTy())
+          continue;
+        fwds++;
+        EXPECT_EQ(release,
+          fn->hasFnAttribute(llvm::Attribute::AlwaysInline));
+      }
+      EXPECT_EQ((mode == 2) ? 2u : 1u, fwds);
+      EXPECT_EQ((mode == 0) ? 0u : 1u, default_helpers);
+    }
+  }
+
+  // Bare forwarding methods don't get alwaysinline, even when omitting a
+  // default argument.
+  {
+    const char* src =
+      "interface T\n"
+      "  fun @m(a: U8, b: U8 = 1): (U8 | None)\n"
+      "class A\n"
+      "  fun @m(a: U8, b: U8 = 2): U8 => a + b\n"
+      "actor Main\n"
+      "  new create(env: Env) => call(A)\n"
+      "  fun call(x: T box) => x.m(1)\n";
+    opt.release = true;
+    TEST_COMPILE(src);
+    size_t fwds = 0;
+    for(llvm::Function* fn : functions_named("A$m_", ""))
+    {
+      if(!fn->getReturnType()->isPointerTy())
+        continue;
+      fwds++;
+      EXPECT_FALSE(fn->hasFnAttribute(llvm::Attribute::AlwaysInline));
+    }
+    EXPECT_EQ(1u, fwds);
+  }
+}
+
 TEST_F(CodegenOptimisationTest, InterfaceWithoutLoopsHasNoCollectingDispatch)
 {
   const char* src =
