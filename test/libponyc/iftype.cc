@@ -2069,6 +2069,108 @@ TEST_F(IftypeTest, ElementOfAnAliasedViewpointOnSeveralTuples)
 }
 
 
+TEST_F(IftypeTest, OldValueOfAFieldUsesTheCondition)
+{
+  // The old value of a trn field is a val if the object is a trn or an iso. The
+  // condition says what the field can hold.
+  const char* one = "(C trn, U8)";
+  const char* val = "(C val, C trn)";
+  const char* ref = "(C ref, U8)";
+  const char* iso = "(C iso, U8)";
+  const char* either = "(C trn | D val)";
+  const char* mixed = "(C trn | D box)";
+  const char* send = "(C iso | D val)";
+  const char* unique = "(C iso | D trn)";
+
+  const struct
+  {
+    const char* cap;
+    const char* condition;
+    const char* type;
+    const char* index;
+    bool valid;
+  } cases[] =
+  {
+    {"trn", one, "C val", "._1", true},
+    {"trn", one, "C trn", "._1", false},
+    {"trn", one, "(C val, U8)", "", true},
+    {"trn", val, "(C val, C val)", "", true},
+    {"trn", val, "(C val, C trn)", "", false},
+    {"trn", ref, "C box", "._1", true},
+    {"trn", ref, "C val", "._1", false},
+    {"trn", ref, "C ref", "._1", false},
+    {"trn", either, "Any val", "", true},
+    {"trn", either, "Any trn", "", false},
+    {"trn", mixed, "Any box", "", true},
+    {"trn", mixed, "Any val", "", false},
+    {"trn", iso, "C iso", "._1", true},
+    {"trn", send, "(C iso | D val)", "", true},
+    {"trn", unique, "Any tag", "", true},
+    {"trn", unique, "Any iso", "", false},
+    {"iso", either, "Any val", "", true},
+    {"iso", iso, "C iso", "._1", true},
+    {"iso", send, "(C iso | D val)", "", true},
+    {"iso", unique, "Any tag", "", true},
+    {"iso", unique, "Any iso", "", false},
+    {"iso", one, "C val", "._1", true},
+    {"iso", one, "C trn", "._1", false},
+    {"iso", val, "(C val, C val)", "", true},
+    {"iso", ref, "C tag", "._1", true},
+    {"iso", ref, "C box", "._1", false},
+    {"ref", one, "C trn", "._1", true},
+    {"ref", ref, "C ref", "._1", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class D\n"
+      "class Cell[A]\n"
+      "  var f: A\n"
+      "  new create(a: A) => f = consume a\n"
+      "primitive Use\n"
+      "  fun apply[T, N](old: T, next: Cell[N] iso): Cell[N] iso^ =>\n"
+      "    consume next\n"
+      "primitive P\n"
+      "  fun f[A: Any #any](h: Cell[A] ") + c.cap + ", next: Cell[A] iso) =>\n"
+      "    iftype A <: " + c.condition + " then\n"
+      "      h.f = Use[" + c.type + ", A]((consume h.f)" + c.index + ",\n"
+      "        consume next).f\n"
+      "    end\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.valid)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors,
+        "argument not assignable to parameter"));
+    }
+  }
+}
+
+
+TEST_F(IftypeTest, OldValueOfAFieldUsesTheConstraint)
+{
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "class Cell[A]\n"
+    "  var f: A\n"
+    "  new create(a: A) => f = consume a\n"
+    "primitive P\n"
+    "  fun f[A: (C trn | D val)](h: Cell[A] trn, next: A): Any val =>\n"
+    "    h.f = consume next\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+
 // A whole tuple behind a viewpoint has the same types as its elements.
 TEST_F(IftypeTest, TupleBehindAViewpointFitsATuple)
 {
