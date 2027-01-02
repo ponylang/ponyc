@@ -3,7 +3,9 @@
 
 #include <ast/error.h>
 #include <codegen/genopt.h>
+#include <pass/traits.h>
 #include <pkg/package.h>
+#include <pkg/program.h>
 
 #include <string.h>
 
@@ -1388,4 +1390,373 @@ TEST_F(ProvidedMethodTest, PrivateTypeArgumentFromOtherPackageTraitOrAlias)
 
     DO(test_compile(src, "reach"));
   }
+}
+
+TEST_F(ProvidedMethodTest, ProvidedMethodsOmitBodiesUntilAttach)
+{
+  const char* src =
+    "trait Base\n"
+    "  fun f(): U8 =>\n"
+    "    let local_val: U8 = 1\n"
+    "    local_val\n"
+    "  fun abs(): U8\n"
+    "  fun mk(): Base val =>\n"
+    "    object is Base\n"
+    "      fun abs(): U8 => 0\n"
+    "    end\n"
+    "trait Sub is Base\n"
+    "interface Iface is Base\n"
+    "class Concrete is Sub\n"
+    "  fun abs(): U8 => 0\n"
+    "trait TagBase\n"
+    "  be notify() =>\n"
+    "    let be_local: U8 = 5\n"
+    "trait TagSub is TagBase\n"
+    "actor Receiver is TagSub\n"
+    "trait Other\n"
+    "  fun f(): U8 =>\n"
+    "    let other_val: U8 = 2\n"
+    "    other_val\n"
+    "trait Ambig is (Base & Other)\n"
+    "trait Gen[A]\n"
+    "  fun g(): U8 =>\n"
+    "    let gen_val: U8 = 3\n"
+    "    gen_val\n"
+    "trait TwoSets is (Gen[U8] & Gen[U16])\n";
+
+  auto find_anon_trait_entity = [this]() -> ast_t*
+  {
+    for(ast_t* mod = ast_child(program); mod != NULL; mod = ast_sibling(mod))
+    {
+      for(ast_t* file = ast_child(mod); file != NULL; file = ast_sibling(file))
+      {
+        for(ast_t* entity = ast_child(file); entity != NULL;
+          entity = ast_sibling(entity))
+        {
+          if(((ast_id(entity) == TK_CLASS) ||
+              (ast_id(entity) == TK_PRIMITIVE)) &&
+            ast_has_annotation(entity, ANON_TRAIT_ANNOTATION, opt.strtab))
+            return entity;
+        }
+      }
+    }
+
+    return NULL;
+  };
+
+  for(const char* pass : {"traits", "refer", "expr"})
+  {
+    SCOPED_TRACE(pass);
+    TearDown();
+    SetUp();
+    opt.check_tree = true;
+    DO(test_compile(src, pass));
+
+    const char* local_val = stringtab(opt.strtab, "local_val");
+    const char* other_val = stringtab(opt.strtab, "other_val");
+    const char* be_local = stringtab(opt.strtab, "be_local");
+    const char* gen_val = stringtab(opt.strtab, "gen_val");
+
+    ast_t* base_f = lookup_member("Base", "f");
+    ASSERT_NE((void*)NULL, base_f);
+    EXPECT_EQ(TK_SEQ, ast_id(ast_childidx(base_f, 7)));
+    EXPECT_FALSE(ast_checkflag(base_f, AST_FLAG_PROVIDED_BODY));
+    EXPECT_NE((void*)NULL, symtab_find(ast_get_symtab(base_f), local_val, NULL));
+
+    for(const char* type : {"Sub", "Iface", "Concrete"})
+    {
+      SCOPED_TRACE(type);
+      ast_t* f = lookup_member(type, "f");
+      ASSERT_NE((void*)NULL, f);
+      EXPECT_EQ(TK_NONE, ast_id(ast_childidx(f, 7)));
+      EXPECT_TRUE(ast_checkflag(f, AST_FLAG_PROVIDED_BODY));
+      EXPECT_EQ(NULL, symtab_find(ast_get_symtab(f), local_val, NULL));
+    }
+
+    for(const char* type : {"TagSub", "Receiver"})
+    {
+      SCOPED_TRACE(type);
+      ast_t* notify = lookup_member(type, "notify");
+      ASSERT_NE((void*)NULL, notify);
+      EXPECT_EQ(TK_BE, ast_id(notify));
+      EXPECT_EQ(TK_NONE, ast_id(ast_childidx(notify, 7)));
+      EXPECT_TRUE(ast_checkflag(notify, AST_FLAG_PROVIDED_BODY));
+      EXPECT_EQ(NULL, symtab_find(ast_get_symtab(notify), be_local, NULL));
+    }
+
+    for(const char* type : {"Sub", "Iface"})
+    {
+      ast_t* abs = lookup_member(type, "abs");
+      ASSERT_NE((void*)NULL, abs);
+      EXPECT_EQ(TK_NONE, ast_id(ast_childidx(abs, 7)));
+      EXPECT_FALSE(ast_checkflag(abs, AST_FLAG_PROVIDED_BODY));
+    }
+
+    ast_t* ambig_f = lookup_member("Ambig", "f");
+    ASSERT_NE((void*)NULL, ambig_f);
+    EXPECT_EQ(TK_NONE, ast_id(ast_childidx(ambig_f, 7)));
+    EXPECT_FALSE(ast_checkflag(ambig_f, AST_FLAG_PROVIDED_BODY));
+    EXPECT_EQ(NULL, symtab_find(ast_get_symtab(ambig_f), local_val, NULL));
+    EXPECT_EQ(NULL, symtab_find(ast_get_symtab(ambig_f), other_val, NULL));
+
+    ast_t* two_g = lookup_member("TwoSets", "g");
+    ASSERT_NE((void*)NULL, two_g);
+    EXPECT_EQ(TK_NONE, ast_id(ast_childidx(two_g, 7)));
+    EXPECT_TRUE(ast_checkflag(two_g, AST_FLAG_PROVIDED_BODY));
+    EXPECT_EQ(NULL, symtab_find(ast_get_symtab(two_g), gen_val, NULL));
+
+    // Base.mk's object literal creates an anonymous type during expr.
+    if(strcmp(pass, "expr") == 0)
+    {
+      ast_t* anon_cls = find_anon_trait_entity();
+      ASSERT_NE((void*)NULL, anon_cls);
+      ast_t* anon_f = ast_get(anon_cls, stringtab(opt.strtab, "f"));
+      ASSERT_NE((void*)NULL, anon_f);
+      EXPECT_EQ(TK_NONE, ast_id(ast_childidx(anon_f, 7)));
+      EXPECT_TRUE(ast_checkflag(anon_f, AST_FLAG_PROVIDED_BODY));
+      EXPECT_EQ(NULL, symtab_find(ast_get_symtab(anon_f), local_val, NULL));
+    }
+  }
+
+  TearDown();
+  SetUp();
+  opt.check_tree = true;
+  DO(test_compile(src, "flow"));
+
+  const char* local_val = stringtab(opt.strtab, "local_val");
+  const char* other_val = stringtab(opt.strtab, "other_val");
+  const char* be_local = stringtab(opt.strtab, "be_local");
+  const char* gen_val = stringtab(opt.strtab, "gen_val");
+
+  for(const char* type : {"Sub", "Iface", "Concrete"})
+  {
+    SCOPED_TRACE(type);
+    ast_t* f = lookup_member(type, "f");
+    ASSERT_NE((void*)NULL, f);
+    EXPECT_EQ(TK_SEQ, ast_id(ast_childidx(f, 7)));
+    EXPECT_FALSE(ast_checkflag(f, AST_FLAG_PROVIDED_BODY));
+    EXPECT_NE((void*)NULL, symtab_find(ast_get_symtab(f), local_val, NULL));
+  }
+
+  for(const char* type : {"TagSub", "Receiver"})
+  {
+    SCOPED_TRACE(type);
+    ast_t* notify = lookup_member(type, "notify");
+    ASSERT_NE((void*)NULL, notify);
+    EXPECT_EQ(TK_SEQ, ast_id(ast_childidx(notify, 7)));
+    EXPECT_FALSE(ast_checkflag(notify, AST_FLAG_PROVIDED_BODY));
+    EXPECT_NE((void*)NULL, symtab_find(ast_get_symtab(notify), be_local, NULL));
+  }
+
+  ast_t* anon_cls = find_anon_trait_entity();
+  ASSERT_NE((void*)NULL, anon_cls);
+  ast_t* anon_f = ast_get(anon_cls, stringtab(opt.strtab, "f"));
+  ASSERT_NE((void*)NULL, anon_f);
+  EXPECT_EQ(TK_SEQ, ast_id(ast_childidx(anon_f, 7)));
+  EXPECT_FALSE(ast_checkflag(anon_f, AST_FLAG_PROVIDED_BODY));
+  EXPECT_NE((void*)NULL, symtab_find(ast_get_symtab(anon_f), local_val, NULL));
+
+  for(const char* type : {"Sub", "Iface"})
+  {
+    ast_t* abs = lookup_member(type, "abs");
+    ASSERT_NE((void*)NULL, abs);
+    EXPECT_EQ(TK_NONE, ast_id(ast_childidx(abs, 7)));
+    EXPECT_FALSE(ast_checkflag(abs, AST_FLAG_PROVIDED_BODY));
+  }
+
+  ast_t* ambig_f = lookup_member("Ambig", "f");
+  ASSERT_NE((void*)NULL, ambig_f);
+  EXPECT_EQ(TK_NONE, ast_id(ast_childidx(ambig_f, 7)));
+  EXPECT_FALSE(ast_checkflag(ambig_f, AST_FLAG_PROVIDED_BODY));
+  EXPECT_EQ(NULL, symtab_find(ast_get_symtab(ambig_f), local_val, NULL));
+  EXPECT_EQ(NULL, symtab_find(ast_get_symtab(ambig_f), other_val, NULL));
+
+  ast_t* two_g = lookup_member("TwoSets", "g");
+  ASSERT_NE((void*)NULL, two_g);
+  EXPECT_EQ(TK_NONE, ast_id(ast_childidx(two_g, 7)));
+  EXPECT_FALSE(ast_checkflag(two_g, AST_FLAG_PROVIDED_BODY));
+  EXPECT_EQ(NULL, symtab_find(ast_get_symtab(two_g), gen_val, NULL));
+}
+
+TEST_F(ProvidedMethodTest, DeferredNoneReturnInheritedThroughSubtrait)
+{
+  const char* src =
+    "trait TB\n"
+    "class A is TB\n"
+    "type ViewNone[X: A #read] is X->None\n"
+    "trait TDirect[X: (A val & TB val)]\n"
+    "  fun direct(): X->None =>\n"
+    "    let y: U32 = 1\n"
+    "  fun aliased(): ViewNone[X] =>\n"
+    "    let z: U32 = 2\n"
+    "trait Sub[X: (A val & TB val)] is TDirect[X]\n"
+    "class Concrete is Sub[A val]\n";
+
+  for(const char* pass : {"traits", "expr"})
+  {
+    SCOPED_TRACE(pass);
+    TearDown();
+    SetUp();
+    opt.check_tree = true;
+    DO(test_compile(src, pass));
+
+    for(const char* type : {"Sub", "Concrete"})
+    {
+      for(const char* name : {"direct", "aliased"})
+      {
+        ast_t* m = lookup_member(type, name);
+        ASSERT_NE((void*)NULL, m);
+        EXPECT_EQ(TK_NONE, ast_id(ast_childidx(m, 7)));
+      }
+    }
+  }
+
+  TearDown();
+  SetUp();
+  opt.check_tree = true;
+  DO(test_compile(src, "verify"));
+
+  for(const char* type : {"Sub", "Concrete"})
+  {
+    for(const char* name : {"direct", "aliased"})
+    {
+      ast_t* m = lookup_member(type, name);
+      ASSERT_NE((void*)NULL, m);
+      ast_t* body = ast_childidx(m, 7);
+      ASSERT_EQ(TK_SEQ, ast_id(body));
+      ASSERT_EQ(2u, ast_childcount(body));
+      ast_t* last = ast_childlast(body);
+      ASSERT_NE((void*)NULL, last);
+      ASSERT_NE((void*)NULL, ast_type(last));
+      EXPECT_TRUE(is_none(ast_type(last)));
+      EXPECT_FALSE(ast_checkflag(m, AST_FLAG_PROVIDED_BODY));
+    }
+  }
+}
+
+TEST_F(ProvidedMethodTest,
+  OverriddenDefaultAndCanonicalizedTemplatePreserveProvidedBody)
+{
+  // Mid's f gets AST_FLAG_OVERRIDDEN_DEFAULT while keeping
+  // AST_FLAG_PROVIDED_BODY so K restores Base's default body.
+  const char* overridden_src =
+    "class C\n"
+    "trait Base[P: Any #any, Q: Any #any, A: Any #any]\n"
+    "  fun box f(): (U8 | String) =>\n"
+    "    let base_local: U8 = 0\n"
+    "    base_local\n"
+    "  fun box f(): String iftype A <: U16 => \"\"\n"
+    "  fun box f(): U8 iftype Q <: P => 1\n"
+    "  fun box f(): U8 iftype P <: Q\n"
+    "trait Mid[Z: Any #any, Y: Z, A: Any #any] is Base[Y, Z, A]\n"
+    "class K[Z: C #read, Y: Z, A: Any #any] is Mid[Z, Y, A]\n";
+
+  opt.check_tree = true;
+  DO(test_compile(overridden_src, "expr"));
+
+  const char* base_local = stringtab(opt.strtab, "base_local");
+  ast_t* mid_group = lookup_member("Mid", "f");
+  ASSERT_NE((void*)NULL, mid_group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(mid_group));
+  ast_t* mid_default = ast_child(mid_group);
+  EXPECT_TRUE(ast_checkflag(mid_default, AST_FLAG_OVERRIDDEN_DEFAULT));
+  EXPECT_EQ(TK_NONE, ast_id(ast_childidx(mid_default, 7)));
+  EXPECT_TRUE(ast_checkflag(mid_default, AST_FLAG_PROVIDED_BODY));
+  EXPECT_EQ(NULL, symtab_find(ast_get_symtab(mid_default), base_local, NULL));
+
+  for(size_t i = 1; i <= 2; i++)
+  {
+    ast_t* spec = ast_childidx(mid_group, i);
+    ASSERT_NE((void*)NULL, spec);
+    EXPECT_EQ(TK_NONE, ast_id(ast_childidx(spec, 7)));
+    EXPECT_TRUE(ast_checkflag(spec, AST_FLAG_PROVIDED_BODY));
+  }
+
+  TearDown();
+  SetUp();
+  opt.check_tree = true;
+  DO(test_compile(overridden_src, "verify"));
+
+  base_local = stringtab(opt.strtab, "base_local");
+  mid_group = lookup_member("Mid", "f");
+  ASSERT_NE((void*)NULL, mid_group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(mid_group));
+  mid_default = ast_child(mid_group);
+  EXPECT_EQ(TK_NONE, ast_id(ast_childidx(mid_default, 7)));
+  EXPECT_FALSE(ast_checkflag(mid_default, AST_FLAG_PROVIDED_BODY));
+  EXPECT_EQ(NULL, symtab_find(ast_get_symtab(mid_default), base_local, NULL));
+
+  ast_t* k_group = lookup_member("K", "f");
+  ASSERT_NE((void*)NULL, k_group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(k_group));
+  ast_t* k_default = ast_child(k_group);
+  EXPECT_EQ(TK_SEQ, ast_id(ast_childidx(k_default, 7)));
+  EXPECT_FALSE(ast_checkflag(k_default, AST_FLAG_PROVIDED_BODY));
+  EXPECT_NE((void*)NULL,
+    symtab_find(ast_get_symtab(k_default), base_local, NULL));
+
+  // Canonicalizing Base.f (A box -> A! under A: Any trn) refreshes Base's
+  // template, triggers update_provided_method_in_place on Mid.f, and refreshes
+  // Mid's template without copying a body; attach_provided_bodies still
+  // attaches Base.f to Leaf.
+  const char* canon_src =
+    "class Boxed\n"
+    "trait Base[A: Any trn]\n"
+    "  fun f(x: A box): U8 =>\n"
+    "    let canon_local: U8 = 4\n"
+    "    canon_local\n"
+    "trait Mid[B: Any trn] is Base[B]\n"
+    "class Leaf is Mid[Boxed trn]\n";
+
+  TearDown();
+  SetUp();
+  opt.check_tree = true;
+  DO(test_compile(canon_src, "traits"));
+
+  const char* canon_local = stringtab(opt.strtab, "canon_local");
+  ast_t* base_f = lookup_member("Base", "f");
+  ASSERT_NE((void*)NULL, base_f);
+  ast_t* base_param_type = ast_childidx(ast_child(ast_childidx(base_f, 3)), 1);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(base_param_type));
+  EXPECT_EQ(TK_TRN, ast_id(ast_childidx(base_param_type, 1)));
+  EXPECT_EQ(TK_ALIASED, ast_id(ast_childidx(base_param_type, 2)));
+
+  ast_t* mid_f = lookup_member("Mid", "f");
+  ASSERT_NE((void*)NULL, mid_f);
+  ast_t* mid_param_type = ast_childidx(ast_child(ast_childidx(mid_f, 3)), 1);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(mid_param_type));
+  EXPECT_EQ(TK_TRN, ast_id(ast_childidx(mid_param_type, 1)));
+  EXPECT_EQ(TK_ALIASED, ast_id(ast_childidx(mid_param_type, 2)));
+
+  ast_t* mid_tpl = program_template(mid_f, mid_f);
+  ASSERT_NE((void*)NULL, mid_tpl);
+  ast_t* mid_tpl_param_type =
+    ast_childidx(ast_child(ast_childidx(mid_tpl, 3)), 1);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(mid_tpl_param_type));
+  EXPECT_EQ(TK_TRN, ast_id(ast_childidx(mid_tpl_param_type, 1)));
+  EXPECT_EQ(TK_ALIASED, ast_id(ast_childidx(mid_tpl_param_type, 2)));
+  EXPECT_EQ(TK_NONE, ast_id(ast_childidx(mid_tpl, 7)));
+  EXPECT_TRUE(ast_checkflag(mid_tpl, AST_FLAG_PROVIDED_BODY));
+  EXPECT_EQ(NULL, symtab_find(ast_get_symtab(mid_tpl), canon_local, NULL));
+
+  for(const char* type : {"Mid", "Leaf"})
+  {
+    ast_t* f = lookup_member(type, "f");
+    ASSERT_NE((void*)NULL, f);
+    EXPECT_EQ(TK_NONE, ast_id(ast_childidx(f, 7)));
+    EXPECT_TRUE(ast_checkflag(f, AST_FLAG_PROVIDED_BODY));
+    EXPECT_EQ(NULL, symtab_find(ast_get_symtab(f), canon_local, NULL));
+  }
+
+  TearDown();
+  SetUp();
+  opt.check_tree = true;
+  DO(test_compile(canon_src, "verify"));
+
+  canon_local = stringtab(opt.strtab, "canon_local");
+  ast_t* leaf_f = lookup_member("Leaf", "f");
+  ASSERT_NE((void*)NULL, leaf_f);
+  EXPECT_EQ(TK_SEQ, ast_id(ast_childidx(leaf_f, 7)));
+  EXPECT_FALSE(ast_checkflag(leaf_f, AST_FLAG_PROVIDED_BODY));
+  EXPECT_NE((void*)NULL, symtab_find(ast_get_symtab(leaf_f), canon_local, NULL));
 }

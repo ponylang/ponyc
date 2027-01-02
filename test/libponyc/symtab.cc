@@ -356,3 +356,131 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   ast_free_unattached(outside);
   symtab_free(symtab);
 }
+
+TEST_F(SymtabTest, DupClosedWithoutChildDropsSkippedSymbolsAndClosesRemaining)
+{
+  const char* param_mixed = stringtab(tab, "paramName");
+  const char* param_lower = stringtab(tab, "paramname");
+  const char* body_mixed = stringtab(tab, "bodyLocal");
+  const char* body_lower = stringtab(tab, "bodylocal");
+
+  ASSERT_EQ(NULL, ast_dup_closed_without_child(NULL, 0));
+
+  ast_t* outer = ast_blank(TK_MEMBERS);
+  ast_t* orig = ast_blank(TK_FUN);
+  ast_scope(orig);
+  ast_setflag(orig, AST_FLAG_SYNTHESIZED);
+  ast_append(outer, orig);
+
+  ast_t* orig_param = ast_blank(TK_PARAM);
+  ast_append(orig, orig_param);
+
+  ast_t* orig_ref = ast_blank(TK_REFERENCE);
+  ast_setdata(orig_ref, orig_param);
+  ast_append(orig, orig_ref);
+
+  ast_t* orig_body = ast_blank(TK_SEQ);
+  ast_t* orig_local = ast_blank(TK_LET);
+  ast_append(orig_body, orig_local);
+  ast_append(orig, orig_body);
+
+  ast_t* orig_after = ast_blank(TK_REFERENCE);
+  ast_setdata(orig_after, orig);
+  ast_append(orig, orig_after);
+
+  ast_t* orig_type = ast_blank(TK_FUNTYPE);
+  ast_setdata(orig_type, orig_param);
+  ast_settype(orig, orig_type);
+
+  ast_t* orig_ann = ast_blank(TK_ANNOTATION);
+  ast_t* orig_ann_id = ast_blank(TK_ID);
+  ast_setdata(orig_ann_id, orig_param);
+  ast_append(orig_ann, orig_ann_id);
+  ast_setannotation(orig, orig_ann);
+
+  ASSERT_TRUE(symtab_add(ast_get_symtab(orig), param_mixed, orig_param,
+    SYM_DEFINED, tab));
+  ASSERT_TRUE(symtab_add(ast_get_symtab(orig), body_mixed, orig_local,
+    SYM_DEFINED, tab));
+
+  ast_t* copy = ast_dup_closed_without_child(orig, 2);
+  ASSERT_NE((void*)NULL, copy);
+  ASSERT_EQ(NULL, ast_parent(copy));
+  ASSERT_EQ(outer, ast_scope_parent(copy));
+  ASSERT_TRUE(ast_checkflag(copy, AST_FLAG_SYNTHESIZED));
+
+  ast_t* copy_param = ast_childidx(copy, 0);
+  ast_t* copy_ref = ast_childidx(copy, 1);
+  ast_t* copy_body = ast_childidx(copy, 2);
+  ast_t* copy_after = ast_childidx(copy, 3);
+  ASSERT_NE(orig_param, copy_param);
+  ASSERT_EQ(copy, ast_parent(copy_param));
+  ASSERT_EQ(copy, ast_parent(copy_ref));
+  ASSERT_EQ(copy, ast_parent(copy_body));
+  ASSERT_EQ(copy, ast_parent(copy_after));
+  ASSERT_EQ(TK_NONE, ast_id(copy_body));
+  ASSERT_EQ(NULL, ast_child(copy_body));
+
+  // Free the original tree first so any unclosed or dangling pointer fails.
+  ast_remove(orig);
+
+  ASSERT_EQ(copy_param, (ast_t*)ast_data(copy_ref));
+  ASSERT_EQ(copy, (ast_t*)ast_data(copy_after));
+  ASSERT_NE((void*)NULL, ast_type(copy));
+  ASSERT_EQ(copy_param, (ast_t*)ast_data(ast_type(copy)));
+  ASSERT_NE((void*)NULL, ast_annotation(copy));
+  ASSERT_EQ(copy_param, (ast_t*)ast_data(ast_child(ast_annotation(copy))));
+
+  sym_status_t status = SYM_ERROR;
+  ASSERT_EQ(copy_param,
+    symtab_find(ast_get_symtab(copy), param_mixed, &status));
+  ASSERT_EQ(SYM_DEFINED, status);
+
+  status = SYM_ERROR;
+  ASSERT_EQ(copy_param,
+    symtab_find_case(ast_get_symtab(copy), param_lower, &status, tab));
+  ASSERT_EQ(SYM_NOCASE, status);
+
+  ASSERT_EQ(NULL, symtab_find(ast_get_symtab(copy), body_mixed, NULL));
+  ASSERT_EQ(NULL,
+    symtab_find_case(ast_get_symtab(copy), body_lower, NULL, tab));
+
+  ast_t* copy2 = ast_dup_closed_without_child(copy, 2);
+  ASSERT_NE((void*)NULL, copy2);
+  ast_t* copy2_param = ast_childidx(copy2, 0);
+  ast_t* copy2_ref = ast_childidx(copy2, 1);
+  ast_t* copy2_body = ast_childidx(copy2, 2);
+  ast_t* copy2_after = ast_childidx(copy2, 3);
+  ast_free_unattached(copy);
+
+  ASSERT_EQ(TK_NONE, ast_id(copy2_body));
+  ASSERT_EQ(copy2, ast_parent(copy2_body));
+  ASSERT_EQ(copy2_param, (ast_t*)ast_data(copy2_ref));
+  ASSERT_EQ(copy2, (ast_t*)ast_data(copy2_after));
+  ASSERT_EQ(copy2_param,
+    symtab_find_case(ast_get_symtab(copy2), param_lower, NULL, tab));
+  ast_free_unattached(copy2);
+
+  // Skip index 0 on an unscoped node (symtab == NULL).
+  ast_t* unscoped = ast_blank(TK_TUPLE);
+  ast_t* first = ast_blank(TK_INT);
+  ast_t* second = ast_blank(TK_REFERENCE);
+  ast_setdata(second, unscoped);
+  ast_append(unscoped, first);
+  ast_append(unscoped, second);
+
+  ast_t* unscoped_copy = ast_dup_closed_without_child(unscoped, 0);
+  ASSERT_NE((void*)NULL, unscoped_copy);
+  ASSERT_EQ(NULL, ast_get_symtab(unscoped_copy));
+  ast_free_unattached(unscoped);
+
+  ast_t* uc_first = ast_childidx(unscoped_copy, 0);
+  ast_t* uc_second = ast_childidx(unscoped_copy, 1);
+  ASSERT_EQ(TK_NONE, ast_id(uc_first));
+  ASSERT_EQ(unscoped_copy, ast_parent(uc_first));
+  ASSERT_EQ(unscoped_copy, ast_parent(uc_second));
+  ASSERT_EQ(unscoped_copy, (ast_t*)ast_data(uc_second));
+
+  ast_free_unattached(unscoped_copy);
+  ast_free_unattached(outer);
+}

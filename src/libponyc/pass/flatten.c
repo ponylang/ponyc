@@ -3670,7 +3670,7 @@ static bool type_may_have_arrow_arg(ast_t* type)
   }
 }
 
-bool flatten_type_may_have_deferred_arrow(ast_t* type)
+static bool flatten_type_may_have_deferred_arrow(ast_t* type)
 {
   if(type == NULL)
     return false;

@@ -102,8 +102,8 @@ enum
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
   // trailing IFTYPE_TRUE specialization could not replace it. PASS_TRAITS
-  // keeps child 0's template body so narrower subtypes can restore it, and
-  // body attachment omits it.
+  // keeps AST_FLAG_PROVIDED_BODY on child 0 so narrower subtypes can restore
+  // child 0's default body, and body attachment omits child 0's body.
   AST_FLAG_OVERRIDDEN_DEFAULT = AST_FLAG_IMPORT,
   // On TK_VAR and TK_LET only (disjoint from TK_USE and TK_METHODGROUP
   // children): the source gives no type for the local, and the type child
@@ -228,7 +228,13 @@ enum
   // On a TK_UNIONTYPE or a TK_TUPLETYPE, the bit is AST_FLAG_UNDECIDED_UNION.
   // On a TK_TYPEARGS or the typeargs TK_NONE child of TK_NOMINAL /
   // TK_TYPEALIASREF, the bit is AST_FLAG_DEFAULT_DEFERRED.
+  // On a TK_FUN, TK_BE, or TK_NEW, the bit is AST_FLAG_PROVIDED_BODY.
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
+  // On a TK_FUN, TK_BE, or TK_NEW only (disjoint from the nodes above): the
+  // method is a trait/interface template or an unchecked provided method whose
+  // body exists on its donor even though child 7 is TK_NONE. Cleared when
+  // attach_provided_bodies attaches or omits the checked body.
+  AST_FLAG_PROVIDED_BODY = AST_FLAG_ONLY_DEFAULT,
   // On a TK_TYPEARGS or the typeargs TK_NONE child of TK_NOMINAL or
   // TK_TYPEALIASREF: one or more trailing default type arguments were deferred
   // during PASS_NAME_RESOLUTION. While set, the node holds only the resolved
@@ -467,6 +473,15 @@ ast_t* ast_dup(ast_t* ast);
  * original, except inside TK_PARAM default-argument expressions.
  */
 ast_t* ast_dup_closed(ast_t* ast);
+
+/** Copy a subtree like `ast_dup_closed`, replacing child `skip_index` with a
+ * `TK_NONE` placeholder instead of copying it. `ast` is not modified. Entries
+ * in the copy's root symbol table whose definitions lie within the skipped
+ * child are removed, and nodes inside the skipped child are not remapped into
+ * the copy. Callers must pass `skip_index < ast_childcount(ast)` and skip only
+ * a child that neither `ast->data` nor any non-skipped subtree points into.
+ */
+ast_t* ast_dup_closed_without_child(ast_t* ast, size_t skip_index);
 
 /** Partially copy a node and selected children/metadata (`dup_child[i]` selects
  * each child). Follows `ast_dup` pointer retention, closing `TK_PARAM` child 2

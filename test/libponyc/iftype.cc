@@ -63,8 +63,7 @@ protected:
     DO(test_compile(in_default("interface", decls, method).c_str(), "ir"));
   }
 
-  void check_merged_trait_copy(const char* nested_param,
-    const char* nested_value);
+  void check_merged_trait_copy(const char* nested_param);
 };
 
 
@@ -6036,21 +6035,20 @@ TEST_F(IftypeTest, AndGuardSecondClauseParentIsFirstClauseNarrowing)
   ASSERT_EQ(first, typeparam_parent(second));
 }
 
-// U passes B for both of T's parameters, so its copy of f keeps one
-// narrowing of B for the tuple condition. A trait keeps its copy of T's
-// method after the traits pass, so that copy can be inspected.
-void IftypeTest::check_merged_trait_copy(const char* nested_param,
-  const char* nested_value)
+// U passes B for both of T's parameters, so its copy of f's default argument
+// keeps one narrowing of B for the tuple condition. A trait keeps its
+// unchecked copy of T's signature (including default arguments) after the
+// traits pass, so that copy can be inspected.
+void IftypeTest::check_merged_trait_copy(const char* nested_param)
 {
   std::string src = std::string(nested_narrowing_src) +
     "trait T[A1: Any val, A2: Any val]\n"
-    "  fun f(a: A1, b: A2): U8 =>\n"
+    "  fun f(x: U8 =\n"
     "    iftype (A1, A2) <: (Bar, Bar) then\n"
-    "      iftype " + nested_param + " <: Qux then " + nested_value +
-      ".qux() else 0 end\n"
+    "      iftype " + nested_param + " <: Qux then 1 else 0 end\n"
     "    else\n"
     "      0\n"
-    "    end\n"
+    "    end): U8 => x\n"
 
     "trait U[B: Any val] is T[B, B]\n"
 
@@ -6075,12 +6073,12 @@ void IftypeTest::check_merged_trait_copy(const char* nested_param,
 
 TEST_F(IftypeTest, NestedNarrowingOfFirstMergedParamParentIsMergedNarrowing)
 {
-  DO(check_merged_trait_copy("A1", "a"));
+  DO(check_merged_trait_copy("A1"));
 }
 
 TEST_F(IftypeTest, NestedNarrowingOfSecondMergedParamParentIsMergedNarrowing)
 {
-  DO(check_merged_trait_copy("A2", "b"));
+  DO(check_merged_trait_copy("A2"));
 }
 
 TEST_F(IftypeTest, NestedNarrowingParentInTraitDefaultCopyWithSharedArg)
