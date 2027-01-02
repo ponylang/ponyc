@@ -10940,8 +10940,12 @@ static ast_t* disallowed_ephemeral_walk(ast_t* type, capset_t allowed,
       alias_memo_add(seen, type, NULL);
       ast_t* unfolded = typealias_unfold_nested(type);
 
+      // Without an answer, it can be anything.
       if(unfolded == NULL)
-        return NULL;
+      {
+        *which = (CAPSET_ISO_EPH | CAPSET_TRN_EPH) & ~allowed;
+        return type;
+      }
 
       ast_t* found = disallowed_ephemeral_walk(unfolded, allowed, which,
         seen, opt);
@@ -10963,7 +10967,7 @@ static ast_t* disallowed_ephemeral_walk(ast_t* type, capset_t allowed,
       ast_t* opened = viewpoint_open(type, opt);
 
       if(opened == NULL)
-        return NULL;
+        break;
 
       ast_t* found = disallowed_ephemeral_walk(opened, allowed, which, seen,
         opt);
@@ -10997,6 +11001,12 @@ static ast_t* disallowed_ephemeral(ast_t* type, capset_t allowed,
   return found;
 }
 
+static const char* ephemeral_caps_name(capset_t which)
+{
+  return (which == CAPSET_ISO_EPH) ? "iso^" :
+    (which == CAPSET_TRN_EPH) ? "trn^" : "iso^ or trn^";
+}
+
 // `may_allow` is whether the type parameter can have another constraint, which
 // that of a builtin type can't.
 static void disallowed_ephemeral_frame(ast_t* part, capset_t which,
@@ -11005,8 +11015,7 @@ static void disallowed_ephemeral_frame(ast_t* part, capset_t which,
   if(errorf == NULL)
     return;
 
-  const char* caps = (which == CAPSET_ISO_EPH) ? "iso^" :
-    (which == CAPSET_TRN_EPH) ? "trn^" : "iso^ or trn^";
+  const char* caps = ephemeral_caps_name(which);
   const char* type = ast_print_type(part, opt->strtab);
 
   if(ast_id(part) == TK_NOMINAL)
@@ -11766,6 +11775,25 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
     opt);
 }
 
+// The first part of `typearg` that can be an iso^ or a trn^, or NULL if there
+// is none or if `pos` is in code that never runs. Sets `which` to the ones that
+// it can be. For `origin`, see pointer_disallowed_caps.
+static ast_t* ephemeral_part(ast_t* typearg, ast_t* origin, ast_t* pos,
+  capset_t* which, pass_opt_t* opt)
+{
+  ast_t* part = disallowed_ephemeral(typearg, CAPSET_ANY, which, opt);
+  return ((part != NULL) && !guard_never_runs(pos, typearg, origin, opt)) ?
+    part : NULL;
+}
+
+const char* pointer_disallowed_caps(ast_t* typearg, ast_t* origin, ast_t* pos,
+  pass_opt_t* opt)
+{
+  capset_t which = 0;
+  return (ephemeral_part(typearg, origin, pos, &which, opt) != NULL) ?
+    ephemeral_caps_name(which) : NULL;
+}
+
 // Reports an error if the type argument of `ast`, a type with one plain type
 // parameter, can be an iso^ or a trn^ and `pos` isn't in code that never runs.
 static bool check_no_ephemeral_typearg(ast_t* ast, ast_t* pos, pass_opt_t* opt)
@@ -11773,9 +11801,9 @@ static bool check_no_ephemeral_typearg(ast_t* ast, ast_t* pos, pass_opt_t* opt)
   ast_t* typearg = ast_child(ast_childidx(ast, 2));
   capset_t which = 0;
   ast_t* ephemeral = (typearg != NULL) ?
-    disallowed_ephemeral(typearg, CAPSET_ANY, &which, opt) : NULL;
+    ephemeral_part(typearg, NULL, pos, &which, opt) : NULL;
 
-  if((ephemeral == NULL) || guard_never_runs(pos, typearg, NULL, opt))
+  if(ephemeral == NULL)
     return true;
 
   errorframe_t frame = NULL;

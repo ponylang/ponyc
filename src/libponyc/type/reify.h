@@ -772,6 +772,20 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);
 
 /**
+ * Returns NULL if `typearg` can be the type argument of Pointer at `pos`. If it
+ * can't, because a part of it can be an iso^ or a trn^, returns the ones that
+ * the part can be, as text for an error. Code that never runs accepts any type
+ * (see guard_never_runs).
+ *
+ * If `typearg` is the type of a field, `origin` is the type of the object that
+ * the program starts from to read it. Otherwise, it's NULL. A type parameter in
+ * `origin` can be the reason that the code never runs, even if `typearg`
+ * doesn't name it.
+ */
+const char* pointer_disallowed_caps(ast_t* typearg, ast_t* origin, ast_t* pos,
+  pass_opt_t* opt);
+
+/**
  * Check a nominal type's type arguments against its definition's
  * constraints, after filling in default type arguments. Reports errors.
  * Pointer and Array accept any type argument that can't be an iso^ or a trn^.
