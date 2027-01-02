@@ -1493,7 +1493,8 @@ else()
             main.pony:13: main.pony:14: main.pony:15: main.pony:16:
             main.pony:17:)
         _add_front_end_leaks_test(tuple-condition-errors
-            main.pony:6: main.pony:7: main.pony:10:)
+            main.pony:6: main.pony:7: main.pony:10: main.pony:16:
+            main.pony:17: main.pony:21: main.pony:22: main.pony:24:)
         _add_front_end_leaks_test(undecided-receiver
             main.pony:39: main.pony:42: main.pony:45: main.pony:48:
             main.pony:53: main.pony:57: main.pony:85:)

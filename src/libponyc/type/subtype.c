@@ -11507,10 +11507,21 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
 }
 
 // The viewpoint `arrow` with the upper bound of the type parameter at its right
-// end in place of the type parameter: (this->A | None) for this->T with
-// T: (A ref | None). NULL if no type parameter is there or it has no bound.
+// end in place of the type parameter: (this->A | None) for this->T with T: (A
+// ref | None). NULL if no type parameter is there or it has no bound. Each
+// element of a tuple is seen on its own (type_view_tuples).
 static ast_t* arrow_of_upper(ast_t* arrow, pass_opt_t* opt)
 {
+  ast_t* end = viewpoint_right_end(arrow);
+
+  if((ast_id(end) == TK_TYPEPARAMREF) && type_may_have_tuple(end))
+  {
+    ast_t* bound = count_built(typeparam_upper(end, opt));
+    ast_t* view = (bound != NULL) ? type_view_tuples(opt, arrow, bound) : NULL;
+    ast_free_unattached(bound);
+    return view;
+  }
+
   ast_t* right = ast_childidx(arrow, 1);
   ast_t* upper = NULL;
 

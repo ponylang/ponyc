@@ -246,8 +246,74 @@ static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
   return result;
 }
 
+// The type of the element that `path` leads to in `value`. For an iftype, each
+// branch gives its own element, so another element can be without a type
+// outside of the iftype. NULL if a branch has no such element, or if this one
+// has no type outside. If a branch has only a capability set for it, or for a
+// part of it, that's the result. The caller frees the result.
+static ast_t* find_branches_elem(pass_opt_t* opt, ast_t* value,
+  infer_path_t* path)
+{
+  ast_t* iftype = iftype_of_value(value);
+
+  if(iftype == NULL)
+  {
+    ast_t* type = ast_type(value);
+
+    if(is_typecheck_error(type) || is_type_literal(type))
+      return NULL;
+
+    ast_t* elem = find_infer_type(opt, type, path);
+    return ((elem != NULL) && (ast_parent(elem) != NULL)) ?
+      ast_dup(elem) : elem;
+  }
+
+  AST_GET_CHILDREN(iftype, control, right);
+  ast_t* branches[] = {ast_childidx(control, 2), right};
+  ast_t* result = NULL;
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    ast_t* branch = branches[i];
+
+    if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
+      continue;
+
+    ast_t* elem = find_branches_elem(opt, branch, path);
+
+    // The caller reports an element without a type.
+    if((elem == NULL) || has_bare_cap_set(elem))
+    {
+      ast_free_unattached(result);
+      return elem;
+    }
+
+    ast_t* outside = type_at_outer(opt, elem, ast_childlast(branch), iftype);
+
+    if(outside != elem)
+      ast_free_unattached(elem);
+
+    if(outside == NULL)
+    {
+      ast_free_unattached(result);
+      return NULL;
+    }
+
+    ast_t* prev = result;
+    result = type_union_gather(opt, prev, outside);
+
+    if(result != prev)
+      ast_free_unattached(prev);
+
+    if(result != outside)
+      ast_free_unattached(outside);
+  }
+
+  return type_union_complete(opt, result);
+}
+
 static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
-  ast_t* r_type, infer_path_t* path)
+  ast_t* r_type, ast_t* value, infer_path_t* path)
 {
   pony_assert(left != NULL);
   pony_assert(r_type != NULL);
@@ -261,7 +327,8 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
     case TK_SEQ:
     {
       pony_assert(ast_childcount(left) == 1);
-      infer_ret_t r = infer_local_inner(opt, ast_child(left), r_type, path);
+      infer_ret_t r = infer_local_inner(opt, ast_child(left), r_type, value,
+        path);
 
       if(r == INFER_OK) // Update seq type
         ast_settype(left, ast_type(ast_child(left)));
@@ -277,7 +344,7 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
 
       for(ast_t* p = ast_child(left); p != NULL; p = ast_sibling(p))
       {
-        infer_ret_t r = infer_local_inner(opt, p, r_type, &path_node);
+        infer_ret_t r = infer_local_inner(opt, p, r_type, value, &path_node);
 
         if(r == INFER_ERROR)
           return INFER_ERROR;
@@ -308,6 +375,10 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
         return INFER_NOP;
 
       ast_t* infer_type = find_infer_type(opt, r_type, path->root->next);
+
+      if((infer_type == NULL) && (path->root->next != NULL) &&
+        (iftype_of_value(value) != NULL))
+        infer_type = find_branches_elem(opt, value, path->root->next);
 
       if(infer_type == NULL)
       {
@@ -378,12 +449,13 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
   }
 }
 
-static bool infer_locals(pass_opt_t* opt, ast_t* left, ast_t* r_type)
+static bool infer_locals(pass_opt_t* opt, ast_t* left, ast_t* r_type,
+  ast_t* value)
 {
   infer_path_t path_root = { 0, NULL, NULL };
   path_root.root = &path_root;
 
-  if(infer_local_inner(opt, left, r_type, &path_root) == INFER_ERROR)
+  if(infer_local_inner(opt, left, r_type, value, &path_root) == INFER_ERROR)
     return false;
 
   pony_assert(path_root.next == NULL);
@@ -1170,6 +1242,126 @@ static ast_t* unwrap_pattern(ast_t* pattern)
   return pattern;
 }
 
+// Whether `target`, which isn't a tuple, is a `_` without a type. Nothing reads
+// the element that goes to it.
+static bool is_discard(ast_t* target)
+{
+  // A `let _` or `var _` is a TK_DONTCARE, which keeps a type that is written.
+  return (ast_id(target) == TK_DONTCAREREF) ||
+    ((ast_id(target) == TK_DONTCARE) &&
+      (ast_id(ast_childidx(target, 1)) == TK_NONE));
+}
+
+// Whether a tuple pattern in `left` has a target that is_discard is true for.
+static bool has_discard(ast_t* left)
+{
+  left = unwrap_pattern(left);
+
+  if(ast_id(left) != TK_TUPLE)
+    return is_discard(left);
+
+  for(ast_t* child = ast_child(left); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(has_discard(child))
+      return true;
+  }
+
+  return false;
+}
+
+// How many tuple patterns are inside each other in `left`.
+static size_t pattern_depth(ast_t* left)
+{
+  left = unwrap_pattern(left);
+
+  if(ast_id(left) != TK_TUPLE)
+    return 0;
+
+  size_t deepest = 0;
+
+  for(ast_t* child = ast_child(left); child != NULL;
+    child = ast_sibling(child))
+  {
+    size_t depth = pattern_depth(child);
+
+    if(depth > deepest)
+      deepest = depth;
+  }
+
+  return deepest + 1;
+}
+
+// Reports an error for each target in `left`, a tuple pattern, that reads an
+// element for which type_elem_needs_match is true. `path` has the `depth`
+// indexes that lead to `left` in `type`.
+static bool check_elements_known_at(pass_opt_t* opt, ast_t* left,
+  ast_t* type, size_t* path, size_t depth)
+{
+  bool ok = true;
+  size_t i = 0;
+
+  for(ast_t* child = ast_child(left); child != NULL;
+    child = ast_sibling(child), i++)
+  {
+    ast_t* target = unwrap_pattern(child);
+    path[depth] = i;
+
+    if(ast_id(target) == TK_TUPLE)
+    {
+      ok = check_elements_known_at(opt, target, type, path, depth + 1) && ok;
+      continue;
+    }
+
+    if(is_discard(target) ||
+      !type_elem_needs_match(opt, type, path, depth + 1))
+      continue;
+
+    ast_error(opt->check.errors, target,
+      "can't read this element, because the value comes from an iso^ or a trn^ "
+      "viewpoint and can be one of several tuples");
+    explain_elem_needs_match(opt, target, type);
+    ok = false;
+  }
+
+  return ok;
+}
+
+// check_elements_known_at for each value that `value` can be: the one in each
+// branch if it's an iftype. Outside of the iftype, a branch's value can have a
+// type that doesn't show its viewpoint.
+static bool check_elements_known(pass_opt_t* opt, ast_t* left, ast_t* value)
+{
+  size_t depth = pattern_depth(left);
+
+  if(depth == 0)
+    return true;
+
+  ast_t* iftype = iftype_of_value(value);
+
+  if(iftype != NULL)
+  {
+    AST_GET_CHILDREN(iftype, control, right);
+    ast_t* branches[] = {ast_childidx(control, 2), right};
+
+    for(size_t i = 0; i < 2; i++)
+    {
+      if(!ast_checkflag(branches[i], AST_FLAG_JUMPS_AWAY) &&
+        !check_elements_known(opt, left, branches[i]))
+        return false;
+    }
+
+    return true;
+  }
+
+  ast_t* type = ast_type(value);
+  size_t size = depth * sizeof(size_t);
+  size_t* path = (size_t*)ponyint_pool_alloc_size(size);
+  bool ok = check_elements_known_at(opt, unwrap_pattern(left), type, path, 0);
+  ponyint_pool_free_size(size, path);
+  return ok;
+}
+
 // Check every tuple pattern in `left`, at any depth, with
 // type_destructure_check.
 static bool check_destructure(pass_opt_t* opt, ast_t* ast, ast_t* left,
@@ -1601,7 +1793,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
   expr_assign_literal_field_type(opt, ast);
 
-  if(!infer_locals(opt, left, r_type))
+  if(!infer_locals(opt, left, r_type, right))
   {
     set_uninferred_locals_error(left);
     return false;
@@ -1729,7 +1921,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   if(retyped)
     r_type = ast_type(right);
 
-  if(!check_destructure(opt, ast, left, r_type))
+  if(!check_destructure(opt, ast, left, r_type) ||
+    !check_elements_known(opt, left, right))
   {
     free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
@@ -1809,6 +2002,12 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   // write-safety checks pass, so union widening does not replace element
   // capabilities before safe_to_move runs.
   coerce_tuple_to_target(opt, right, fl_type);
+
+  // An element that goes to a `_` can be without a type outside of an iftype.
+  // Then no type describes the whole value, so the targets get the value of the
+  // branch that is taken.
+  if(has_discard(left))
+    iftype_mark_taken_branch(right);
 
   free_assign_types(fl_type, wl_type, recovered_left_type);
 

@@ -358,6 +358,15 @@ ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 ast_t* type_tuple_bound(pass_opt_t* opt, ast_t* type);
 
 /**
+ * `bound`, an upper bound of the type parameter at the right end of the
+ * viewpoint `view`, seen through `view`. Each element of a tuple in it is seen
+ * on its own, so it can have a more exact type than from
+ * viewpoint_rebuild_with_bound. NULL if it can't be seen through `view`. The
+ * caller frees it.
+ */
+ast_t* type_view_tuples(pass_opt_t* opt, ast_t* view, ast_t* bound);
+
+/**
  * The tuples that a value of `type` can be, for the same kinds of `type` as
  * type_tuple_bound: a TK_UNIONTYPE that can have only one member. This is what
  * the type of a value has to fit, and not what can be read from `type`. So an
@@ -447,10 +456,44 @@ ast_t* type_condition_alts(pass_opt_t* opt, ast_t* type, cond_params_t params,
 bool type_condition_has_cap(pass_opt_t* opt, ast_t* type);
 
 /**
- * Adds to the error that was reported last why type_tuple_bound gives no single
- * tuple for `type`, if a condition or a constraint with a tuple is the reason.
+ * Whether an element of a value of `type` can't be read without a match.
+ * That's so if `type` is or has an iso^ or a trn^ viewpoint on a type
+ * parameter whose condition has more than one tuple, and one of these holds:
+ * the downgrade to a val depends on the type argument, or the element has a
+ * capability set in one of the tuples. It's never so if the viewpoint always
+ * downgrades (viewpoint_always_downgrades). Equivalent tuples count as one if
+ * they can be joined, and so do tuples that are the same type. A type
+ * parameter that is an element stays as it is, whatever its constraint is.
+ *
+ * `path` has `depth` indexes: the element, the element in that one, and so on.
+ */
+bool type_elem_needs_match(pass_opt_t* opt, ast_t* type, const size_t* path,
+  size_t depth);
+
+/**
+ * Whether type_elem_needs_match is true for one of the elements of `type`. This
+ * doesn't look at the tuples in an element.
+ */
+bool type_any_elem_needs_match(pass_opt_t* opt, ast_t* type);
+
+/**
+ * Adds to the error that was reported last why an element of a value of `type`
+ * needs a match, and what to write instead.
+ */
+void explain_elem_needs_match(pass_opt_t* opt, ast_t* pos, ast_t* type);
+
+/**
+ * Adds to the error that was reported last why `v._1` has no single tuple to
+ * read from for a `v` of type `type`, if a condition or a constraint with a
+ * tuple is the reason.
  */
 void explain_no_tuple(pass_opt_t* opt, ast_t* pos, ast_t* type);
+
+/**
+ * Whether `type` has a capability set without a type in it, outside of type
+ * arguments.
+ */
+bool has_bare_cap_set(ast_t* type);
 
 /**
  * Whether `elem`, an element from type_tuple_bound, is a type that a value can

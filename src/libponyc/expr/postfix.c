@@ -1160,14 +1160,16 @@ bool expr_qualify(pass_opt_t* opt, ast_t** astp)
 }
 
 // The tuple that `type` stands for if it's an alias, a type parameter or a
-// viewpoint that can only be one tuple, or NULL. The caller frees it.
+// viewpoint that can only be one tuple, or NULL. Also NULL if an element of it
+// needs a match (type_any_elem_needs_match). The caller frees it.
 static ast_t* only_tuple(pass_opt_t* opt, ast_t* type)
 {
   if((ast_id(type) != TK_TYPEALIASREF) && (ast_id(type) != TK_TYPEPARAMREF) &&
     (ast_id(type) != TK_ARROW))
     return NULL;
 
-  ast_t* tuple = type_tuple_bound(opt, type);
+  ast_t* tuple = type_any_elem_needs_match(opt, type) ? NULL :
+    type_tuple_bound(opt, type);
 
   if((tuple != NULL) && (ast_id(tuple) == TK_TUPLETYPE))
     return tuple;

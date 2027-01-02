@@ -1004,3 +1004,57 @@ primitive IM27Run
       IM27P.f[U16](5, U8(9)))
     out.push("iftype-argument-without-type-argument",
       IM27P.f[None](None, U8(9)))
+
+class IM28Cell
+  var f: String = ""
+
+// The elements that go to a `_` have no type outside of their branch.
+primitive IM28P
+  fun untyped[A](a: A): String =>
+    (let x, _) = iftype A <: (U8, #read) then a else (U8(7), "") end
+    x.string()
+
+  fun typed[A](a: A): String =>
+    (_, let x: (String | None)) =
+      iftype A <: (#read, String) then a else (U8(0), None) end
+    match x
+    | let s: String => s
+    | None => "none"
+    end
+
+  fun field[A](a: A): String =>
+    let c = IM28Cell
+    (c.f, _) = iftype A <: (String, #read) then a else ("else", U8(0)) end
+    c.f
+
+  fun nested[A, B](a: A, b: B): String =>
+    ((let x, _), let y) =
+      iftype A <: ((U8, #read), U16) then
+        iftype B <: ((U8, #read), U16) then b else a end
+      else
+        ((U8(9), ""), U16(10))
+      end
+    x.string() + " " + y.string()
+
+primitive IM28Run
+  fun apply(out: _SyncOut) =>
+    let u8 = IM28P.untyped[(U8, String)]((1, "s"))
+    let tuple = IM28P.untyped[(U8, (U64, None))]((2, (3, None)))
+    let other = IM28P.untyped[String]("s")
+    out.push("iftype-with-a-discarded-element",
+      u8 + ", " + tuple + ", " + other)
+
+    let five = IM28P.typed[(U64, String)]((5, "five"))
+    let none = IM28P.typed[String]("s")
+    out.push("iftype-with-a-discarded-element", five + ", " + none)
+
+    let written = IM28P.field[(String, Array[U8])](("then", [1]))
+    let fallback = IM28P.field[None](None)
+    out.push("iftype-with-a-discarded-element", written + ", " + fallback)
+
+    let inner = IM28P.nested[((U8, String), U16), ((U8, U32), U16)](
+      ((1, "s"), 2), ((3, 4), 5))
+    let outer = IM28P.nested[((U8, String), U16), None](((1, "s"), 2), None)
+    let neither = IM28P.nested[None, None](None, None)
+    out.push("iftype-with-a-discarded-element",
+      inner + ", " + outer + ", " + neither)
