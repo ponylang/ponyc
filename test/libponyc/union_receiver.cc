@@ -86,6 +86,43 @@ protected:
     const char* errs[] = {error, error, NULL};
     DO(test_expected_errors(src.c_str(), "expr", errs));
   }
+
+  // The number of details of the first error that start with `start`.
+  size_t details(const std::string& start)
+  {
+    size_t count = 0;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+      e = e->frame)
+    {
+      if(strncmp(e->msg, start.c_str(), start.size()) == 0)
+        count++;
+    }
+
+    return count;
+  }
+
+  // The details have to contain `needs`, and name no other member.
+  void names_member(const std::string& src, const char* error,
+    const std::string& needs, const std::string& why)
+  {
+    DO(fails(src, error));
+    SCOPED_TRACE(src);
+    EXPECT_TRUE(has_info(needs.c_str()));
+    EXPECT_EQ((size_t)1, details("this method needs "));
+    EXPECT_EQ((size_t)1, details(why));
+    EXPECT_EQ((size_t)0, details("target type: "));
+    EXPECT_EQ((size_t)0, details("not every element of "));
+  }
+
+  void names_no_member(const std::string& src, const char* error,
+    const char* why)
+  {
+    DO(fails(src, error));
+    SCOPED_TRACE(src);
+    EXPECT_EQ((size_t)0, details("this method needs "));
+    EXPECT_EQ((size_t)1, details(why)) << why;
+  }
 };
 
 
@@ -1273,12 +1310,12 @@ TEST_F(UnionReceiverTest, TypeParameterThatCanBeIsolated)
       NULL},
 
     // A capability that can't call the method.
-    {"(C trn | C val)", "x.inc()", "when the type argument is val"},
-    {"(C trn | C box)", "x.inc()", "when the type argument is box"},
-    {"(C iso | C tag)", "x.inc()", "when the type argument is tag"},
+    {"(C trn | C val)", "x.inc()", "the receiver can be C val"},
+    {"(C trn | C box)", "x.inc()", "the receiver can be C box"},
+    {"(C iso | C tag)", "x.inc()", "the receiver can be C tag"},
     {"C #send", "x.inc()", "when the type argument is val"},
     {"C #any", "x.inc()", "when the type argument is val"},
-    {"(C iso | C tag)", "x.size()", "when the type argument is tag"},
+    {"(C iso | C tag)", "x.size()", "the receiver can be C tag"},
     {"C #send", "x.size()", "when the type argument is tag"},
 
     // A ref can't go into an iso or trn or come out of one, and a box can't
@@ -5409,11 +5446,11 @@ TEST_F(UnionReceiverTest, NoHintsThatOnlyWorkForACall)
 }
 
 
-// A program whose last line matches on `y` with the value pattern `pattern`.
+// A program whose last line is `body`, in a method that returns a Bool.
 // `params` has the type parameters and the parameters of the method. The name
 // of an E class gives the receiver of its eq, except that ETwo has a ref one,
 // EThis and EDefault have a box one, and the one of EFor depends on X.
-static std::string match_on(const char* params, const char* pattern)
+static std::string with_eq_classes(const char* params, const std::string& body)
 {
   return std::string(
     "class V\n"
@@ -5443,15 +5480,33 @@ static std::string match_on(const char* params, const char* pattern)
     "  fun ref eq(that: V val): Bool\n"
     "interface IBox\n"
     "  fun box eq(that: V val): Bool\n"
+    "interface IVal\n"
+    "  fun val eq(that: V val): Bool\n"
+    "type IRefAndIVal is (IRef ref & IVal ref)\n"
+    "type RefOrBoxVal is (EBox val | ERef val)\n"
+    "type RefVal is ERef val\n"
+    "class EIso\n"
+    "  fun iso eq(that: V val): Bool => true\n"
+    "class ETrn\n"
+    "  fun trn eq(that: V val): Bool => true\n"
+    "interface INoEq\n"
+    "  fun box other(): Bool\n"
     "class Two[A, B]\n"
     "  let pair: (A, B)\n"
     "  new create(a: A, b: B) => pair = (consume a, consume b)\n"
     "primitive P\n"
     "  fun f") + params + ": Bool =>\n"
-    "    match y | " + pattern + " => true else false end\n";
+    "    " + body + "\n";
 }
 
-static const size_t match_on_line = 33;
+// A program whose last line matches on `y` with the value pattern `pattern`.
+static std::string match_on(const char* params, const char* pattern)
+{
+  return with_eq_classes(params, std::string("match y | ") + pattern +
+    " => true else false end");
+}
+
+static const size_t match_on_line = 44;
 
 
 TEST_F(UnionReceiverTest, PatternEqOfEachMemberHasItsOwnReceiver)
@@ -5533,6 +5588,285 @@ TEST_F(UnionReceiverTest, PatternWithAMemberThatCantCallItsEq)
       "eq cannot be called on this pattern"));
     DO(check_error_at(0, match_on_line, p.pos));
   }
+}
+
+
+// If a receiver has several members, the error names one that can't call its
+// own method, for a call and for a match.
+TEST_F(UnionReceiverTest, ErrorNamesTheMemberThatCantCallItsMethod)
+{
+  const struct { const char* params; const char* receiver; const char* member;
+    const char* needs; } programs[] =
+  {
+    {"(x: (ERef val | EBox val), y: V val)", "x", "ERef val", "a ref"},
+    {"(x: (EBox val | ERef val), y: V val)", "x", "ERef val", "a ref"},
+    {"(x: (ERef ref | EBox val | EVal box), y: V val)", "x", "EVal box",
+      "a val"},
+    {"[A: (EBox val | ERef val)](x: A, y: V val)", "x", "ERef val", "a ref"},
+
+    {"(x: RefOrBoxVal, y: V val)", "x", "ERef val", "a ref"},
+    {"(x: (EIso iso | EBox val), y: V val)", "x", "EIso iso", "an iso^"},
+    {"(x: (EBox val | ETrn trn), y: V val)", "x", "ETrn trn", "a trn^"},
+
+    // The error names the first capability in the set that can't call eq.
+    {"[A: (EBox val | ERef #read)](x: A, y: V val)", "x", "ERef val", "a ref"},
+
+    // Through a box, an ERef ref is an ERef box.
+    {"[A: (ERef ref | EBox val)](x: Two[A, U8] box, y: V val)", "x.pair._1",
+      "ERef box", "a ref"},
+
+    {"[A: (EBox val | ERef #read)](x: Two[A, U8] box, y: V val)", "x.pair._1",
+      "ERef box", "a ref"},
+
+    // No type argument can be an ERef2 val.
+    {"[A: ((ERef2 val | EVal box) & (EBox val | EVal box))](x: A, y: V val)",
+      "x", "EVal box", "a val"},
+
+    // Through a box, no type argument can be an ERef box here.
+    {"[A: ((ERef ref | EVal #any) & (EVal #send | IRef trn))]"
+      "(x: Two[A, U8] box, y: V val)", "x.pair._1", "EVal tag", "a val"},
+
+    // No type argument can be an IRef trn or an IRef ref, which are an IRef box
+    // through a box.
+    {"[A: (IRef #any & (IRef box | EVal val))](x: Two[A, U8] box, y: V val)",
+      "x.pair._1", "IRef val", "a ref"},
+
+    // IBox accepts the call, so the error doesn't name a member of the
+    // intersection.
+    {"(x: ((IRef val & IBox val) | EVal box), y: V val)", "x", "EVal box",
+      "a val"},
+    {"(x: (EVal box | (IRef val & IBox val)), y: V val)", "x", "EVal box",
+      "a val"},
+
+    // No member of the intersection accepts the call.
+    {"(x: (IRef box & IVal box), y: V val)", "x", "IRef box", "a ref"},
+    {"(x: (IVal box & IRef box), y: V val)", "x", "IVal box", "a val"},
+    {"[A: (IRef box & IVal box)](x: A, y: V val)", "x", "IRef box", "a ref"},
+
+    // INoEq has no eq, so the union has none, and only the one of IRef counts.
+    {"[A: ((IVal box | INoEq box) & IRef box)](x: A, y: V val)", "x",
+      "IRef box", "a ref"},
+    {"[A: ((INoEq box | IVal box) & IRef box)](x: A, y: V val)", "x",
+      "IRef box", "a ref"}
+  };
+
+  for(const auto& p : programs)
+  {
+    std::string needs = std::string("this method needs ") + p.needs +
+      " receiver, but the receiver can be " + p.member;
+    std::string why = std::string(p.member) + " is not a subtype of ";
+    std::string call = with_eq_classes(p.params, std::string(p.receiver) +
+      ".eq(y)");
+    std::string match = match_on(p.params, p.receiver);
+
+    DO(names_member(call, "receiver type is not a subtype of target type",
+      needs, why));
+    DO(names_member(match, "eq cannot be called on this pattern", needs, why));
+  }
+}
+
+
+TEST_F(UnionReceiverTest, ErrorSuggestsOnlyWhatWorksForEachMember)
+{
+  const char* consuming = "consuming the value gives iso^->A";
+  const char* binding = "binding the value with the written type ";
+  const char* fits = "binding the value with the written type val->A gives a "
+    "type that fits here";
+
+  // `q` is an alias of an iso^->A, which can be a tag.
+  const struct { const char* constraint; bool works; } programs[] =
+  {
+    // As a val->A, each member can be a box.
+    {"(EBox ref | EBox2 ref)", true},
+
+    // A tag method accepts a tag, so only the other member needs more.
+    {"(EBox ref | ETag tag)", true},
+    {"(ETag tag | EBox ref)", true},
+
+    // An EBox could be a val->EBox, but that doesn't help EIso.
+    {"(EBox ref | EIso ref)", false}
+  };
+
+  const struct { const char* use; const char* error; bool consume; } uses[] =
+  {
+    {"q.eq(y)", "receiver type is not a subtype of target type", true},
+    {"match y | q => true else false end",
+      "eq cannot be called on this pattern", true},
+
+    // A lambda can't consume its capture.
+    {"{()(q): Bool => q.eq(V)}()",
+      "receiver type is not a subtype of target type", false}
+  };
+
+  for(const auto& p : programs)
+  {
+    for(const auto& u : uses)
+    {
+      std::string params = std::string("[A: ") + p.constraint +
+        ", B: Any #any](h: Two[A, B] iso, y: V ref)";
+      std::string src = with_eq_classes(params.c_str(), std::string(
+        "let q = (consume h).pair._1; ") + u.use);
+
+      for(size_t at = src.find("eq(that: V val)"); at != std::string::npos;
+        at = src.find("eq(that: V val)", at + 1))
+        src.replace(at, 15, "eq(that: V ref)");
+
+      src += "class EBox2\n"
+        "  fun box eq(that: V ref): Bool => true\n";
+      DO(fails(src, u.error));
+      SCOPED_TRACE(src);
+      EXPECT_EQ((size_t)(p.works && u.consume), details(consuming));
+      EXPECT_EQ((size_t)p.works, details(binding));
+      EXPECT_EQ(p.works, has_info(fits));
+    }
+  }
+}
+
+
+TEST_F(UnionReceiverTest, ErrorPointsToTheMethodOfTheMember)
+{
+  const char* src =
+    "class Cat\n"
+    "  fun box eq(that: U8): Bool => true\n"
+    "class Dog\n"
+    "  fun ref eq(that: U8): Bool => true\n"
+    "primitive P\n";
+  const char* needs = "this method needs a ref receiver, but the receiver can "
+    "be Dog val";
+
+  std::string call = std::string(src) +
+    "  fun f(x: (Cat val | Dog val)) => x.eq(1)\n";
+  DO(fails(call, "receiver type is not a subtype of target type"));
+  DO(check_info_at(needs, 4, 7));
+
+  std::string match = std::string(src) +
+    "  fun f(x: (Cat val | Dog val), y: U8) => match y | x => None end\n";
+  DO(fails(match, "eq cannot be called on this pattern"));
+  DO(check_info_at(needs, 4, 7));
+}
+
+
+TEST_F(UnionReceiverTest, ErrorNamesNoMemberIfNoneIsTheReason)
+{
+  // `why` is the last detail that explains the whole type.
+  const struct { const char* params; const char* receiver; const char* why; }
+    programs[] =
+  {
+    // These have one member.
+    {"(x: ERef val, y: V val)", "x", "ERef val is not a subtype of ERef ref^"},
+    {"(x: RefVal, y: V val)", "x", "ERef val is not a subtype of ERef ref^"},
+    {"[A: ERef val](x: A, y: V val)", "x", "A val is not a subtype of A ref ^"},
+    {"(x: Two[ERef, U8] box, y: V val)", "x.pair._1",
+      "ERef box is not a subtype of ERef ref^"},
+
+    // IRef accepts the call, so none of the members of its intersection is the
+    // reason.
+    {"(x: ((IRefAndIVal & IVal ref) | EBox val), y: V val)", "x",
+      "not every element of "},
+    {"(x: ((IVal ref & IRefAndIVal) | EBox val), y: V val)", "x",
+      "not every element of "},
+    {"[A: ((IRefAndIVal & IVal ref) | EBox val)](x: A, y: V val)", "x",
+      "A #read is not a subtype of "},
+    {"[A: ((IVal ref & IRefAndIVal) | EBox val)](x: A, y: V val)", "x",
+      "A #read is not a subtype of "}
+  };
+
+  for(const auto& p : programs)
+  {
+    std::string call = with_eq_classes(p.params, std::string(p.receiver) +
+      ".eq(y)");
+    DO(names_no_member(call, "receiver type is not a subtype of target type",
+      p.why));
+    EXPECT_EQ((size_t)1, details("target type: ")) << call;
+    DO(names_no_member(match_on(p.params, p.receiver),
+      "eq cannot be called on this pattern", p.why));
+  }
+}
+
+
+// An addressof checks the whole type, and not each member with its own method.
+TEST_F(UnionReceiverTest, ErrorOfAnAddressofNamesNoMember)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class ERef\n"
+    "  fun ref m() => None\n"
+    "class EBox\n"
+    "  fun box m() => None\n"
+    "primitive P\n"
+    "  fun f(x: (EBox val | ERef val)) => @sink(addressof x.m)\n";
+
+  DO(names_no_member(src, "receiver type is not a subtype of target type",
+    "not every element of (EBox val | ERef val) is a subtype of "));
+}
+
+
+TEST_F(UnionReceiverTest, ErrorDetailsOfACallThatNamesAMember)
+{
+  const char* hint = "this would be possible if the subcap were more "
+    "ephemeral. Perhaps you meant to consume this variable";
+
+  const struct { const char* params; const char* body; const char* detail; }
+    programs[] =
+  {
+    {"(x: (ERef iso | EBox val), y: V ref)", "x.keep(y)",
+      "this method needs a ref receiver, but the receiver can be "
+      "ERef iso"},
+    {"(x: (ERef iso | EBox val), y: V ref)", "x.keep(y)", hint},
+    {"(x: (ERef val | EBox val), y: V ref)", "x.>keep(y).keep(y)",
+      "this method needs a ref receiver, but the receiver can be "
+      "ERef val"},
+    {"(x: (ERef val | EBox val), y: V ref)", "let z = x~keep(y); true",
+      "this method needs a ref receiver, but the receiver can be "
+      "ERef val"},
+
+    // The set of a consumed type parameter isn't split up.
+    {"[S: (EBox #any | ERef #share)](x: S, y: V ref)", "(consume x).keep(y)",
+      "this method needs a box receiver, but the receiver can be "
+      "EBox #any^"},
+
+    // Through a box, an ERef ref is an ERef box.
+    {"[S: (ERef ref | EBox val)](x: Two[S, U8] box, y: V ref)",
+      "x.pair._1.keep(y)",
+      "this method needs a ref receiver, but the receiver can be "
+      "ERef box"}
+  };
+
+  for(const auto& p : programs)
+  {
+    std::string src = with_eq_classes(p.params, p.body);
+    size_t ref_eq = src.find("  fun ref eq(that: V val): Bool => true\n");
+    src.insert(ref_eq, "  fun ref keep(y: V ref): Bool => true\n");
+    size_t box_eq = src.find("  fun box eq(that: V val): Bool => true\n");
+    src.insert(box_eq, "  fun box keep(y: V ref): Bool => true\n");
+    DO(fails(src, "receiver type is not a subtype of target type"));
+    SCOPED_TRACE(src);
+    EXPECT_TRUE(has_info(p.detail)) << p.detail;
+  }
+
+  // The note about `!` is for the whole receiver.
+  DO(fails(with_eq_classes("[A: (ERef ref | EBox val), B: Any #any]"
+    "(h: Two[A, B] iso, y: V val)", "let q = (consume h).pair._1; q.eq(y)"),
+    "receiver type is not a subtype of target type"));
+  EXPECT_EQ((size_t)1, details("(iso^->A #read)! is an alias of a value of "
+    "type iso^->A #read."));
+  EXPECT_TRUE(has_info("this method needs a ref receiver, but the receiver can "
+    "be (iso^->ERef ref)! (which becomes 'ERef box' in this context)"));
+
+  // For a member behind `this->`, the error also says what it becomes.
+  const char* src =
+    "class ERef\n"
+    "  fun ref m() => None\n"
+    "class EBox\n"
+    "  fun box m() => None\n"
+    "class C\n"
+    "  let x: (ERef ref | EBox val) = ERef\n"
+    "  fun f() => x.m()\n";
+
+  DO(fails(src, "receiver type is not a subtype of target type"));
+  EXPECT_TRUE(has_info("this method needs a ref receiver, but the "
+    "receiver can be this->ERef ref (which becomes 'ERef box' in this "
+    "context)"));
 }
 
 

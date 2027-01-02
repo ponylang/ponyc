@@ -2253,10 +2253,8 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern, bool element)
   if((ast_id(cap) != TK_AT) &&
     !pattern_receiver_accepted(opt, pattern, pattern_type, ast_id(cap)))
   {
-    ast_t* r_type = convert_cap_and_ephemeral(pattern_type, ast_id(cap),
-      TK_EPHEMERAL, CAPENTRY_NEED, pattern);
     errorframe_t info = NULL;
-    is_subtype(pattern_type, r_type, &info, opt);
+    pattern_receiver_frames(opt, &info, pattern, pattern_type, ast_id(cap));
 
     errorframe_t frame = NULL;
     ast_error_frame(&frame, pattern, "eq cannot be called on this pattern");
@@ -2269,7 +2267,6 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern, bool element)
     ast_free_unattached(consumed);
     errorframe_append(&frame, &info);
     errorframe_report(&frame, opt->check.errors);
-    ast_free_unattached(r_type);
     ok = false;
   }
 

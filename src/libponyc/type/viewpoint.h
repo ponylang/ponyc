@@ -307,6 +307,16 @@ ast_t* viewpoint_alias_value_note(errorframe_t* errorf, ast_t* type,
 void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
   pass_opt_t* opt);
 
+/// Whether a value of type `type` can be used where the error is.
+typedef bool (*viewpoint_fits_fn)(ast_t* type, void* ctx, pass_opt_t* opt);
+
+/**
+ * As viewpoint_alias_note, but `fits` decides whether a type fits. It gets
+ * `ctx`.
+ */
+void viewpoint_alias_note_if(errorframe_t* errorf, ast_t* sub,
+  viewpoint_fits_fn fits, void* ctx, pass_opt_t* opt);
+
 /**
  * When `super` is an arrow whose whole-type steps end in an alias, add a frame
  * to `errorf` that explains the type. If `L->(R!)` can take its place and `sub`
