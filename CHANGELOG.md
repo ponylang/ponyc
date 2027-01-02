@@ -926,6 +926,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix rejected match patterns with a union type whose members have different `eq` methods ([PR #9872](https://github.com/ponylang/ponyc/pull/9872))
 - Fix false clashes between inherited methods whose types are written differently ([PR #9875](https://github.com/ponylang/ponyc/pull/9875))
 - Fix error details that name the wrong member of a union ([PR #9880](https://github.com/ponylang/ponyc/pull/9880))
+- Accept `\noalloc\` methods that pass a new object to a `\noalloc, noinline\` method in another package with `--thin-lto` ([PR #9881](https://github.com/ponylang/ponyc/pull/9881))
 
 ### Added
 
