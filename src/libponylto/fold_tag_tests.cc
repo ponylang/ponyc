@@ -154,38 +154,6 @@ static bool is_descriptor(const Value* value)
   return (variable != nullptr) && variable->hasMetadata(PONY_MD_DESCRIPTOR);
 }
 
-static Value* unwrap_pointer_from_int(const Value* value, const DataLayout& DL)
-{
-  if((Operator::getOpcode(value) != Instruction::PtrToInt) ||
-    !value->getType()->isIntegerTy())
-    return nullptr;
-
-  const Value* pointer = cast<Operator>(value)->getOperand(0);
-
-  if(!pointer->getType()->isPointerTy())
-    return nullptr;
-
-  if(DL.getTypeSizeInBits(value->getType()) !=
-    DL.getPointerTypeSizeInBits(pointer->getType()))
-    return nullptr;
-
-  return const_cast<Value*>(pointer);
-}
-
-// The pointer that this instruction stores, or nullptr if it stores something
-// else. When LLVM splits up an object on the stack, it can store a pointer as
-// an integer.
-static Value* stored_pointer(const StoreInst& store)
-{
-  const Value* value = store.getValueOperand();
-
-  if(Value* pointer =
-    unwrap_pointer_from_int(value, store.getModule()->getDataLayout()))
-    return pointer;
-
-  return value->getType()->isPointerTy() ? const_cast<Value*>(value) : nullptr;
-}
-
 static bool has_lifetime_marker(const AllocaInst* alloca)
 {
   return any_of(alloca->users(), [](const User* user) {
@@ -225,6 +193,41 @@ static bool has_unique_object_provenance(const Value* pointer,
   }
 
   return false;
+}
+
+static Value* unwrap_pointer_from_int(const Value* value, const DataLayout& DL)
+{
+  if((Operator::getOpcode(value) != Instruction::PtrToInt) ||
+    !value->getType()->isIntegerTy())
+    return nullptr;
+
+  const Value* pointer = cast<Operator>(value)->getOperand(0);
+
+  if(!pointer->getType()->isPointerTy())
+    return nullptr;
+
+  if(DL.getTypeSizeInBits(value->getType()) !=
+    DL.getPointerTypeSizeInBits(pointer->getType()))
+    return nullptr;
+
+  if(!has_unique_object_provenance(pointer, DL))
+    return nullptr;
+
+  return const_cast<Value*>(pointer);
+}
+
+// The pointer that this instruction stores, or nullptr if it stores something
+// else or a ptrtoint without unique object provenance. When LLVM splits up an
+// object on the stack, it can store a pointer as an integer.
+static Value* stored_pointer(const StoreInst& store)
+{
+  const Value* value = store.getValueOperand();
+
+  if(Value* pointer =
+    unwrap_pointer_from_int(value, store.getModule()->getDataLayout()))
+    return pointer;
+
+  return value->getType()->isPointerTy() ? const_cast<Value*>(value) : nullptr;
 }
 
 static std::pair<const Value*, bool> split_not(const Value* cond)
@@ -413,8 +416,7 @@ static Value* resolve_correlated_inttoptr_arm(const Use& arm_use,
 
   if(Value* pointer = unwrap_pointer_from_int(cur, DL))
   {
-    if((pointer->getType() == ptr_ty) &&
-      has_unique_object_provenance(pointer, DL))
+    if(pointer->getType() == ptr_ty)
       replacement = pointer;
   } else if(auto ci = dyn_cast<ConstantInt>(cur)) {
     replacement = ConstantExpr::getIntToPtr(ci, ptr_ty);
@@ -452,8 +454,7 @@ static bool simplify_correlated_inttoptr_select(SelectInst& select,
 {
   Type* ptr_ty = select.getType();
 
-  if(!select.getFunction()->hasFnAttribute(PONY_ATTR_GENERATED) ||
-    !ptr_ty->isPointerTy() ||
+  if(!ptr_ty->isPointerTy() ||
     !select.getCondition()->getType()->isIntegerTy(1))
     return false;
 
@@ -1134,6 +1135,9 @@ static bool fold_tag_tests(Function& function,
 PreservedAnalyses FoldTagTests::run(Function& function,
   FunctionAnalysisManager& analyses)
 {
+  if(!function.hasFnAttribute(PONY_ATTR_GENERATED))
+    return PreservedAnalyses::all();
+
   unsigned field_budget = MAX_FIELD_WORK;
   unsigned join_budget = MAX_JOIN_WORK;
   bool changed = false;

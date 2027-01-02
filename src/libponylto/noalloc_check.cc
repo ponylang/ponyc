@@ -6225,7 +6225,7 @@ PreservedAnalyses ResolveCheckedCalls::run(Module& M,
 
     for(Function& F : M)
     {
-      if(!F.isDeclaration() && F.hasFnAttribute(PONY_ATTR_GENERATED))
+      if(!F.isDeclaration())
         changed |= !FoldTagTests().run(F, FAM).areAllPreserved();
     }
   }

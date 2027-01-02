@@ -10766,7 +10766,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsFindsTarget)
   // second test can't fold while %b, which might be a tagged number, is an
   // input of %o. Folding the first test removes that input.
   const char* body =
-    "define void @caller(ptr %b) {\n"
+    "define void @caller(ptr %b) \"pony.generated\" {\n"
     "entry:\n"
     "  %c = icmp slt ptr @one_inst, null\n"
     "  br i1 %c, label %number, label %object\n"
@@ -10790,7 +10790,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsOfConstantInteger)
   // If codegen tests the tag of a constant, InstCombine compares an integer.
   parse(
     "@g = external global ptr\n"
-    "define i1 @f() {\n"
+    "define i1 @f() \"pony.generated\" {\n"
     "  %c = icmp slt i64 ptrtoint (ptr @g to i64), 0\n"
     "  ret i1 %c\n"
     "}\n");
@@ -10806,7 +10806,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsOfNewObject)
     {"call ptr @pony_alloc_small(ptr null, i32 0)", "alloca ptr, align 8"})
   {
     parse((std::string("declare ptr @pony_alloc_small(ptr, i32)\n"
-      "define i1 @f() {\n"
+      "define i1 @f() \"pony.generated\" {\n"
       "  %o = ") + object + "\n"
       "  %c = icmp slt ptr %o, null\n"
       "  ret i1 %c\n"
@@ -10838,7 +10838,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherComparisons)
   {
     parse((std::string("target datalayout = \"") + layout + "\"\n"
       "@g = external global ptr\n"
-      "define i1 @f(ptr %p) {\n"
+      "define i1 @f(ptr %p) \"pony.generated\" {\n"
       "  %c = icmp " + comparison + "\n"
       "  ret i1 %c\n"
       "}\n").c_str());
@@ -10860,7 +10860,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsOfNewObjectsDescriptor)
       "@desc = external constant ptr, !pony.descriptor !0\n"
       "@embed_desc = external constant ptr, !pony.descriptor !0\n"
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "define ptr @f(i1 %c) {\n"
+      "define ptr @f(i1 %c) \"pony.generated\" {\n"
       "  %o = ") + object + "\n"
       "  store volatile ptr @desc, ptr %o\n"
       "  %s = getelementptr inbounds i8, ptr %o, i64 16\n"
@@ -10951,7 +10951,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherLoads)
     parse((std::string("@desc = external constant ptr, !pony.descriptor !0\n"
       "@other = external constant ptr\n"
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "define ptr @f(ptr %p) {\n") + body +
+      "define ptr @f(ptr %p) \"pony.generated\" {\n") + body +
       "  ret ptr %d\n"
       "}\n"
       "!0 = !{}\n").c_str());
@@ -10980,7 +10980,7 @@ static std::string joined_objects_ir(const std::string& body)
     "@variable = global ptr @desc\n"
     "declare ptr @pony_alloc_small(ptr, i32)\n"
     "declare i1 @more(ptr)\n"
-    "define i1 @f(ptr %p, i1 %c) {\n"
+    "define i1 @f(ptr %p, i1 %c) \"pony.generated\" {\n"
     "entry:\n" + body +
     "}\n"
     "!0 = !{}\n";
@@ -12217,7 +12217,7 @@ TEST_F(NoAllocIRTest, FoldTagTestsKeepsResultThatIsNotKnown)
       "  store volatile ptr @second_type, ptr %y\n"
       "  %u = load volatile i1, ptr %p\n" + body +
       "  ret i1 %v\n") + "declare i32 @personality(...)\n";
-    const std::string signature = "@f(ptr %p, i1 %c)";
+    const std::string signature = "@f(ptr %p, i1 %c) \"pony.generated\"";
     ir.insert(ir.find(signature) + signature.size(),
       " personality ptr @personality");
     parse(ir.c_str());
@@ -12862,21 +12862,10 @@ static std::string call_joined_object(const std::string& attrs,
 
 TEST_F(NoAllocIRTest, FoldTagTestsFindsTargetOfJoinedObjects)
 {
-  parse(call_joined_object("", "").c_str());
+  parse(call_joined_object("#3", "").c_str());
   run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_TRUE(has_call("caller", "one_target"));
-}
-
-static bool has_inttoptr(const llvm::Function& f)
-{
-  for(const llvm::Instruction& inst : llvm::instructions(f))
-  {
-    if(llvm::isa<llvm::IntToPtrInst>(&inst))
-      return true;
-  }
-
-  return false;
 }
 
 static const llvm::Value* stored_to(const llvm::Function& f,
@@ -12891,6 +12880,305 @@ static const llvm::Value* stored_to(const llvm::Function& f,
   }
 
   return nullptr;
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsSkipsNonGeneratedFunctions)
+{
+  for(const bool generated : {true, false})
+  {
+    SCOPED_TRACE(generated ? "generated" : "non_generated");
+    const std::string attr = generated ? "\"pony.generated\" " : "";
+    std::string ir =
+      "target datalayout = \"p:64:64\"\n"
+      "@g = external global ptr\n"
+      "@desc = external constant ptr, !pony.descriptor !0\n"
+      "@first_type = external constant ptr, !pony.descriptor !0\n"
+      "@second_type = external constant ptr, !pony.descriptor !0\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare i1 @more(ptr)\n"
+      "define i1 @tag_test() " + attr + "{\n"
+      "  %o = alloca ptr, align 8\n"
+      "  %c = icmp slt ptr %o, null\n"
+      "  ret i1 %c\n"
+      "}\n"
+      "define i1 @global_tag_test() " + attr + "{\n"
+      "  %c = icmp slt ptr @g, null\n"
+      "  ret i1 %c\n"
+      "}\n"
+      "define ptr @descriptor_load(i1 %c) " + attr + "{\n"
+      "entry:\n"
+      "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %o\n"
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %d1 = load ptr, ptr %o\n"
+      "  ret ptr %d1\n"
+      "b:\n"
+      "  ret ptr null\n"
+      "}\n"
+      "define i1 @joined_descriptor_test(i1 %c) " + attr + "{\n"
+      "entry:\n"
+      "  br i1 %c, label %a, label %b\n"
+      "a:\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  br label %join\n"
+      "b:\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %o = phi ptr [ %x, %a ], [ %y, %b ]\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %is_first = icmp eq ptr %d, @first_type\n"
+      "  br i1 %is_first, label %done, label %second\n"
+      "second:\n"
+      "  %is_second = icmp eq ptr %d, @second_type\n"
+      "  br i1 %is_second, label %done, label %impossible\n"
+      "impossible:\n"
+      "  %k = call i1 @more(ptr null)\n"
+      "  ret i1 %k\n"
+      "done:\n"
+      "  ret i1 true\n"
+      "}\n"
+      "define void @joined_field(ptr %out, i1 %c) " + attr + "{\n"
+      "entry:\n"
+      "  %i = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %x = alloca [3 x ptr], align 8\n"
+      "  %y = alloca [3 x ptr], align 8\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  %of = getelementptr inbounds i8, ptr %o, i64 8\n"
+      "  store ptr %i, ptr %of\n"
+      "  %l = load ptr, ptr %of\n"
+      "  store volatile ptr %l, ptr %out, align 8\n"
+      "  ret void\n"
+      "}\n"
+      "!0 = !{}\n";
+    parse(ir.c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+    for(const char* name : {"tag_test", "global_tag_test"})
+    {
+      auto* ret = llvm::cast<llvm::ReturnInst>(
+        module->getFunction(name)->getEntryBlock().getTerminator());
+      EXPECT_EQ(!generated, llvm::isa<llvm::ICmpInst>(ret->getReturnValue()))
+        << name;
+    }
+
+    EXPECT_EQ(generated ? 0u : 1u, count_loads("descriptor_load"));
+    EXPECT_EQ(!generated, has_call("joined_descriptor_test", "more"));
+    EXPECT_EQ(generated ? 0u : 1u, count_loads("joined_field"));
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsChecksStoredPointerProvenance)
+{
+  const struct
+  {
+    const char* name;
+    const char* store_ir;
+    bool joined_store;
+    bool expect_forwarded;
+    const char* expect_val;
+  } cases[] = {
+    // Plain pointer stores preserve LLVM provenance for any pointer.
+    {"direct_arg_ptr", "  store ptr %arg, ptr %yf\n", false, true, "arg"},
+    {"direct_gep_ptr", "  store ptr %gep, ptr %yf\n", false, true, "gep"},
+    {"direct_joined_arg_ptr", "  store ptr %arg, ptr %of\n", true, true, "arg"},
+    // FoldTagTests unwraps ptrtoint only for unique-provenance base objects.
+    {"int_heap_alloc",
+      "  %vi = ptrtoint ptr %heap2 to i64\n  store i64 %vi, ptr %yf\n",
+      false, true, "heap2"},
+    {"int_joined_heap_alloc",
+      "  %vi = ptrtoint ptr %heap to i64\n  store i64 %vi, ptr %of\n",
+      true, true, "heap"},
+    {"int_static_alloca",
+      "  %vi = ptrtoint ptr %a_ok to i64\n  store i64 %vi, ptr %yf\n",
+      false, true, "a_ok"},
+    {"int_global",
+      "  %vi = ptrtoint ptr @g_obj to i64\n  store i64 %vi, ptr %yf\n",
+      false, true, "@g_obj"},
+    {"int_external_global",
+      "  %vi = ptrtoint ptr @g_ext to i64\n  store i64 %vi, ptr %yf\n",
+      false, true, "@g_ext"},
+    {"int_arg_ptr",
+      "  %vi = ptrtoint ptr %arg to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_joined_arg_ptr",
+      "  %vi = ptrtoint ptr %arg to i64\n  store i64 %vi, ptr %of\n",
+      true, false, nullptr},
+    {"int_gep_ptr",
+      "  %vi = ptrtoint ptr %gep to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_extern_weak",
+      "  %vi = ptrtoint ptr @ew to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_zero_sized_global",
+      "  %vi = ptrtoint ptr @g_zero to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_unsized_global",
+      "  %vi = ptrtoint ptr @g_unsized to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_absolute_symbol",
+      "  %vi = ptrtoint ptr @g_abs to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_lifetime_alloca",
+      "  call void @llvm.lifetime.start.p0(ptr %a_life)\n"
+      "  %vi = ptrtoint ptr %a_life to i64\n  store i64 %vi, ptr %yf\n"
+      "  call void @llvm.lifetime.end.p0(ptr %a_life)\n",
+      false, false, nullptr},
+    {"int_dynamic_alloca",
+      "  %a_dyn = alloca i64, i64 %n, align 8\n"
+      "  %vi = ptrtoint ptr %a_dyn to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_zero_sized_alloca",
+      "  %vi = ptrtoint ptr %a_zero to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_scalable_alloca",
+      "  %vi = ptrtoint ptr %a_scale to i64\n  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+    {"int_wrong_addrspace",
+      "  %vi = ptrtoint ptr addrspace(1) @g_as1 to i64\n"
+      "  store i64 %vi, ptr %yf\n",
+      false, false, nullptr},
+  };
+
+  for(const auto& tc : cases)
+  {
+    SCOPED_TRACE(tc.name);
+    std::string ir =
+      "target datalayout = \"p:64:64\"\n"
+      "%opaque = type opaque\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare void @llvm.lifetime.start.p0(ptr)\n"
+      "declare void @llvm.lifetime.end.p0(ptr)\n"
+      "@g_obj = global i64 0, align 8\n"
+      "@g_ext = external global i64\n"
+      "@g_as1 = addrspace(1) global i64 0, align 8\n"
+      "@ew = extern_weak global i64\n"
+      "@g_zero = global [0 x i8] zeroinitializer\n"
+      "@g_unsized = external global %opaque\n"
+      "@g_abs = external global i64, !absolute_symbol !0\n"
+      "define void @f(ptr %out, ptr %arg, i1 %c, i64 %n) \"pony.generated\" {\n"
+      "entry:\n"
+      "  %a_ok = alloca [2 x i64], align 8\n"
+      "  %a_life = alloca i64, align 8\n"
+      "  %a_zero = alloca [0 x i8], align 8\n"
+      "  %a_scale = alloca <vscale x 2 x i64>, align 16\n"
+      "  %gep = getelementptr inbounds i8, ptr %a_ok, i64 8\n"
+      "  %heap = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %heap2 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %x = alloca [3 x ptr], align 8\n"
+      "  %y = alloca [3 x ptr], align 8\n";
+
+    if(tc.joined_store)
+    {
+      ir +=
+        "  %o = select i1 %c, ptr %x, ptr %y\n"
+        "  %of = getelementptr inbounds i8, ptr %o, i64 8\n" +
+        std::string(tc.store_ir) +
+        "  %l = load ptr, ptr %of\n"
+        "  store volatile ptr %l, ptr %out, align 8\n"
+        "  ret void\n";
+    } else {
+      ir +=
+        "  %xf = getelementptr inbounds i8, ptr %x, i64 8\n"
+        "  store ptr %heap, ptr %xf\n"
+        "  %yf = getelementptr inbounds i8, ptr %y, i64 8\n" +
+        std::string(tc.store_ir) +
+        "  %o = select i1 %c, ptr %x, ptr %y\n"
+        "  %of = getelementptr inbounds i8, ptr %o, i64 8\n"
+        "  %l = load ptr, ptr %of\n"
+        "  store volatile ptr %l, ptr %out, align 8\n"
+        "  ret void\n";
+    }
+
+    ir += "}\n!0 = !{i64 0, i64 256}\n";
+    parse(ir.c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(tc.expect_forwarded ? 0u : 1u, count_loads("f"));
+
+    const llvm::Function& f = *module->getFunction("f");
+    const llvm::Value* stored = stored_to(f, f.getArg(0));
+    ASSERT_NE(nullptr, stored);
+
+    auto lookup = [&](const char* sym) -> const llvm::Value* {
+      if(std::string(sym) == "@g_obj")
+        return module->getGlobalVariable("g_obj");
+
+      if(std::string(sym) == "@g_ext")
+        return module->getGlobalVariable("g_ext");
+
+      return f.getValueSymbolTable()->lookup(sym);
+    };
+
+    if(!tc.expect_forwarded)
+    {
+      EXPECT_TRUE(llvm::isa<llvm::LoadInst>(stored));
+    } else if(tc.joined_store) {
+      EXPECT_FALSE(llvm::isa<llvm::SelectInst>(stored));
+      EXPECT_EQ(lookup(tc.expect_val), stored);
+    } else {
+      auto sel = llvm::dyn_cast<llvm::SelectInst>(stored);
+      ASSERT_NE(nullptr, sel);
+      EXPECT_EQ(f.getArg(2), sel->getCondition());
+      EXPECT_EQ(lookup("heap"), sel->getTrueValue());
+      EXPECT_EQ(lookup(tc.expect_val), sel->getFalseValue());
+    }
+  }
+
+  parse(
+    "target datalayout = \"p:64:64\"\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@ew_desc = extern_weak constant i64, !pony.descriptor !0\n"
+    "define void @non_entry_alloca(ptr %out, i1 %c) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %heap = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %x = alloca [3 x ptr], align 8\n"
+    "  %y = alloca [3 x ptr], align 8\n"
+    "  %xf = getelementptr inbounds i8, ptr %x, i64 8\n"
+    "  store ptr %heap, ptr %xf\n"
+    "  br label %body\n"
+    "body:\n"
+    "  %a_non_entry = alloca i64, align 8\n"
+    "  %vi = ptrtoint ptr %a_non_entry to i64\n"
+    "  %yf = getelementptr inbounds i8, ptr %y, i64 8\n"
+    "  store i64 %vi, ptr %yf\n"
+    "  %o = select i1 %c, ptr %x, ptr %y\n"
+    "  %of = getelementptr inbounds i8, ptr %o, i64 8\n"
+    "  %l = load ptr, ptr %of\n"
+    "  store volatile ptr %l, ptr %out, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @extern_weak_desc(i1 %c) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile i64 ptrtoint (ptr @ew_desc to i64), ptr %o\n"
+    "  br i1 %c, label %a, label %b\n"
+    "a:\n"
+    "  %d = load ptr, ptr %o\n"
+    "  ret ptr %d\n"
+    "b:\n"
+    "  ret ptr null\n"
+    "}\n"
+    "!0 = !{}\n");
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_EQ(count_loads("non_entry_alloca"), 1u);
+  EXPECT_EQ(count_loads("extern_weak_desc"), 1u);
+}
+
+static bool has_inttoptr(const llvm::Function& f)
+{
+  for(const llvm::Instruction& inst : llvm::instructions(f))
+  {
+    if(llvm::isa<llvm::IntToPtrInst>(&inst))
+      return true;
+  }
+
+  return false;
 }
 
 TEST_F(NoAllocIRTest, FoldTagTestsSimplifiesCorrelatedIntToPtrSelectInLoop)

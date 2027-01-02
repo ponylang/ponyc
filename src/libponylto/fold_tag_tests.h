@@ -78,6 +78,7 @@ llvm::Constant* descriptor_of_origin(const ObjectOrigin& origin,
 llvm::Constant* value_from_descriptors(const llvm::Instruction& inst,
   llvm::function_ref<const llvm::DominatorTree&()> dominators);
 
+// Transforms only functions that ponyc generated (`PONY_ATTR_GENERATED`).
 // Folds each comparison for which is_tag_test_of_object is true, and removes
 // the code for tagged numbers behind it. Also replaces each load, comparison
 // and truncation to one bit for which value_from_descriptors finds the value,
@@ -92,15 +93,17 @@ llvm::Constant* value_from_descriptors(const llvm::Instruction& inst,
 // to an integer reads if only a tagged number can get to it. The pass also
 // replaces a load of a pointer field of such an address, if each object is new
 // and only ever has one value in the field. If one store through the same
-// address sets the field, it can remove that store too. In a function that
-// ponyc generated, a pointer select can have an arm that is an inttoptr of an
-// integer select on the same, negated or inverted condition. The pass replaces
-// that arm with an inttoptr of the selected integer constant, or with the
-// pointer operand of a ptrtoint when that pointer is a heap allocation, a
-// static alloca of fixed non-zero size without lifetime markers, or a global of
-// fixed non-zero size that is neither extern_weak nor an absolute symbol. When
-// the pass changes a function, it also removes dead instructions, including
-// dead phi cycles that still use a ptrtoint of a new object.
+// address sets the field, it can remove that store too. A pointer select can
+// also have an arm that is an inttoptr of an integer select on the same,
+// negated or inverted condition; the pass replaces that arm with an inttoptr of
+// the selected integer constant or with the pointer operand of a ptrtoint.
+// Whenever the pass unwraps a ptrtoint (stored as an integer in a descriptor or
+// pointer field, or inside a correlated inttoptr select arm), the pointer must
+// be a heap allocation, a static alloca of fixed non-zero size without lifetime
+// markers, or a global of fixed non-zero size that is neither extern_weak nor
+// an absolute symbol. When the pass changes a function, it also removes dead
+// instructions, including dead phi cycles that still use a ptrtoint of a new
+// object.
 //
 // A call that gets a known target can be inlined, and its function can become
 // too large for LLVM to inline into a caller that needs that. A function that
