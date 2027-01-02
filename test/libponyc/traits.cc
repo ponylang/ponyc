@@ -20550,7 +20550,8 @@ static const char* const signature_decls =
   "type CellB is Cell[((W | H), U8)]\n"
   "type R1 is (W, (None | Array[R1]))\n"
   "type R2 is (H, (None | Array[R2]))\n"
-  "type Body is ((W, U8) | (H, U8) | Array[Body])\n";
+  "type Body is ((W, U8) | (H, U8) | Array[Body])\n"
+  "type RecDrop[X, Y] is (Y | Array[RecDrop[X, Y]])\n";
 
 static const char* const signature_clash =
   "clashing definitions for method 'f' provided, local disambiguation required";
@@ -20649,7 +20650,10 @@ TEST_F(TraitsTest, InheritedSignaturesThatClash)
     {"fun f[A: Any val](x: Id[A])", "fun f[A: Any val](x: A)"},
     {"fun f[A: Any val](x: (Id[A], U8))", "fun f[A: Any val](x: (A, U8))"},
     {"fun f[A: Any val](x: Joined[A])", "fun f[A: Any val](x: ((W | H), A))"},
-    {"fun f(x: {[A: Any val](Id[A]): U8})", "fun f(x: {[A: Any val](A): U8})"}
+    {"fun f(x: {[A: Any val](Id[A]): U8})", "fun f(x: {[A: Any val](A): U8})"},
+    // A recursive alias stays as it's written, also if it drops A.
+    {"fun f[A: Any val](x: Array[RecDrop[A, U8]])",
+      "fun f[A: Any val](x: Array[RecDrop[U8, U8]])"}
   };
 
   for(const auto& m : methods)
@@ -20662,6 +20666,42 @@ TEST_F(TraitsTest, InheritedSignaturesThatClash)
       TearDown();
       SetUp();
       TEST_ERRORS_1(src.c_str(), signature_clash);
+    }
+  }
+}
+
+// A call can infer the same type arguments with both methods.
+TEST_F(TraitsTest, InheritedSignaturesThatInferTheSame)
+{
+  static const struct { const char* a; const char* b; const char* call; }
+    types[] =
+  {
+    {"((W, A) | (H, A))", "((W | H), A)", "t.f((P, U8(1)))"},
+    {"((W, Id[A]) | (H, Id[A]))", "((W | H), A)", "t.f((P, U8(1)))"},
+    {"((Joined[A] | (H, A)), U8)", "(((W | H), A), U8)",
+      "t.f(((P, U8(1)), U8(2)))"},
+    {"Array[Drop[A]]", "Array[U8]", "t.f[U8]([1])"},
+    {"{[B: Any val](((W, B) | (H, B)), A)}", "{[B: Any val](((W | H), B), A)}",
+      "None"},
+    {"{[B: Any val](Array[Drop[B]])}", "{[B: Any val](Array[U8])}", "None"}
+  };
+
+  for(const auto& t : types)
+  {
+    for(const char* user : {"trait T3 is (T1 & T2)", "trait T3 is (T2 & T1)"})
+    {
+      std::string src = two_signatures(
+        std::string("fun f[A: Any val](x: ") + t.a + ")",
+        std::string("fun f[A: Any val](x: ") + t.b + ")", user) +
+        "type Drop[X] is U8\n"
+        "primitive P is W\n"
+        "  fun w(): U8 => 0\n"
+        "primitive Q\n"
+        "  fun q(t: T3) => " + t.call + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
     }
   }
 }

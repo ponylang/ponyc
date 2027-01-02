@@ -14329,8 +14329,7 @@ static guard_rel_t guard_unions_agree(ast_t* a, ast_t* b,
   // (U8 | U8) isn't the same type as U8, but the two are equivalent. Where A
   // can only be F64, an (A | F64) agrees with F64 too.
   bool same_kind = (ast_id(joined_a) == ast_id(joined_b)) ||
-    (with->mode == AGREE_EQUIVALENT) ||
-    (with->mode == AGREE_MERGE_EQUIVALENT) || (with->mode == AGREE_NARROWED);
+    (with->mode == AGREE_EQUIVALENT) || (with->mode == AGREE_NARROWED);
 
   if((joined_a == a) && (joined_b == b))
   {

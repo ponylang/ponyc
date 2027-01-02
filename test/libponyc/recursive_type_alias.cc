@@ -3450,9 +3450,13 @@ TEST_F(RecursiveTypeAliasTest, CapabilityOfTypeArgument)
     {"(None | (T1 ref & T2 ref) | Box[Tree])", "Box[Tree val]", true},
     {"(None | (U8, Box[Tree]) | (U8, U8, Box[Tree]))", "Box[Tree val]", true},
     {"(None | (U8, Box[Tree]) | (C ref, Box[Tree]))", "Box[Tree val]", true},
-    // The two tuples become one.
+    // The two tuples become the same one. A union of one tuple twice isn't the
+    // same type as the tuple.
     {"((C ref, (None | Box[Tree])) | (C box, (None | Box[Tree])))",
-      "Box[(C val, (None | Box[Tree] val))]", true}
+      "Box[((C val, (None | Box[Tree] val)) | (C val, (None | Box[Tree] val)))]",
+      true},
+    {"((C ref, (None | Box[Tree])) | (C box, (None | Box[Tree])))",
+      "Box[(C val, (None | Box[Tree] val))]", false}
   };
 
   for(const auto& c : cases)
