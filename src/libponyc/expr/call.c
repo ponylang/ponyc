@@ -2451,76 +2451,6 @@ static ast_t* make_explicit_typeparam_cap(ast_t* leaf, token_id cap,
   return copy;
 }
 
-static bool compound_members_differ_beyond_cap(ast_t* compound)
-{
-  ast_t* first = ast_child(compound);
-
-  if(first == NULL)
-    return false;
-
-  for(ast_t* child = ast_sibling(first); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(!nominals_same_def_and_typeargs(first, child))
-      return true;
-  }
-
-  return false;
-}
-
-static void deduplicate_compound_members(ast_t* compound)
-{
-  for(ast_t* a = ast_child(compound); a != NULL; a = ast_sibling(a))
-  {
-    for(ast_t* b = ast_sibling(a); b != NULL; )
-    {
-      ast_t* next = ast_sibling(b);
-
-      if(type_same_tree_ignore_nominal_names(a, b))
-        ast_remove(b);
-
-      b = next;
-    }
-  }
-}
-
-static ast_t* collapse_unsat_cross_nominal(ast_t* compound, bool is_union,
-  pass_opt_t* opt)
-{
-  for(ast_t* m = ast_child(compound); m != NULL; m = ast_sibling(m))
-  {
-    if(!is_concrete_single_nominal(m))
-      return NULL;
-  }
-
-  for(ast_t* cand = ast_child(compound); cand != NULL;
-    cand = ast_sibling(cand))
-  {
-    bool dominates = true;
-
-    for(ast_t* m = ast_child(compound); m != NULL; m = ast_sibling(m))
-    {
-      if(m == cand)
-        continue;
-
-      bool ok = is_union ? is_nominal_strictly_sub_by_provides(m, cand, opt) :
-        is_nominal_strictly_sub_by_provides(cand, m, opt);
-
-      if(!ok)
-      {
-        dominates = false;
-        break;
-      }
-    }
-
-    if(dominates && !viewpoint_erases_declared_unsat_origin(compound, cand,
-      opt))
-      return ast_dup(cand);
-  }
-
-  return NULL;
-}
-
 static ast_t* open_newref_arrow(ast_t* arrow, pass_opt_t* opt)
 {
   ast_t* unfolded = viewpoint_unfold_spine_aliases(arrow, opt);
@@ -3145,8 +3075,6 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
         }
       }
 
-      deduplicate_compound_members(u);
-
       if(ast_childcount(u) == 1)
       {
         if((out_indeterminate != NULL) && local_indet)
@@ -3156,21 +3084,6 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
         ast_set_scope(only, scope);
         ast_free_unattached(u);
         return only;
-      }
-
-      if(compound_members_differ_beyond_cap(u) &&
-        viewpoint_type_has_declared_unsat(u, true, opt))
-      {
-        ast_t* collapsed = collapse_unsat_cross_nominal(u, true, opt);
-
-        if(collapsed != NULL)
-        {
-          ast_set_scope(collapsed, scope);
-          ast_free_unattached(u);
-          return collapsed;
-        }
-
-        return u;
       }
 
       bool fold_indet = false;
@@ -3248,28 +3161,8 @@ static ast_t* normalize_newref_target(ast_t* type, bool in_compound,
 
       bool still_indet = false;
 
-      if(valid && (ast_childcount(flat) > 1) &&
-        compound_members_differ_beyond_cap(flat) &&
-        viewpoint_type_has_declared_unsat(flat, true, opt))
+      if(valid)
       {
-        if(isect_types_valid_outside_typeargs(flat, opt))
-        {
-          deduplicate_compound_members(flat);
-
-          if(ast_childcount(flat) == 1)
-          {
-            collapsed = ast_pop(flat);
-          } else {
-            collapsed = collapse_unsat_cross_nominal(flat, false, opt);
-
-            if(collapsed == NULL)
-            {
-              collapsed = flat;
-              flat = NULL;
-            }
-          }
-        }
-      } else if(valid) {
         bool isect_indet = false;
         collapsed = (ast_childcount(flat) == 1) ?
           ast_pop(flat) :
@@ -3345,7 +3238,7 @@ static ast_t* newref_target_cb(ast_t* decl_type,
   pass_opt_t* opt = cb->opt;
   bool view_indet = false;
 
-  if(viewpoint_type_has_declared_unsat_ex(decl_type, false, &view_indet, opt))
+  if(viewpoint_type_has_declared_unsat(decl_type, false, &view_indet, opt))
     return NULL;
 
   newref_memo_t memo = {

@@ -1126,14 +1126,8 @@ ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt);
  * is false, skips viewpoints inside nominal type arguments and lambda
  * interface signatures.
  */
-bool viewpoint_type_has_declared_unsat_ex(ast_t* type,
-  bool check_nominal_typeargs, bool* saw_indet, pass_opt_t* opt);
-
-/**
- * Like viewpoint_type_has_declared_unsat_ex with `saw_indet == NULL`.
- */
 bool viewpoint_type_has_declared_unsat(ast_t* type,
-  bool check_nominal_typeargs, pass_opt_t* opt);
+  bool check_nominal_typeargs, bool* saw_indet, pass_opt_t* opt);
 
 /**
  * Whether the left origin of `arrow` contains a type parameter (outside

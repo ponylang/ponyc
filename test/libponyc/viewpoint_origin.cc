@@ -8188,7 +8188,8 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
   ast_t* ex_union_iso = viewpoint_extract(u_union_iso, f_trn, &opt);
   ASSERT_NE((void*)NULL, ex_union_iso);
   EXPECT_EQ(TK_UNIONTYPE, ast_id(ex_union_iso));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_iso, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_iso, false, NULL,
+    &opt));
   ast_t* ex_union_iso_first = ast_child(ex_union_iso);
   ASSERT_ID(TK_ARROW, ex_union_iso_first);
   ast_t* up_union_iso = viewpoint_upper(ex_union_iso_first, &opt);
@@ -8201,7 +8202,8 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
     &opt);
   ASSERT_NE((void*)NULL, ex_union_flat);
   EXPECT_EQ(TK_UNIONTYPE, ast_id(ex_union_flat));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_flat, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_flat, false, NULL,
+    &opt));
   for(ast_t* m = ast_child(ex_union_flat); m != NULL; m = ast_sibling(m))
     EXPECT_NE(TK_UNIONTYPE, ast_id(m));
   ast_free_unattached(ex_union_flat);
@@ -8213,7 +8215,8 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
   ast_t* ex_union_mix = viewpoint_extract(u_union_mix, f_trn, &opt);
   ASSERT_NE((void*)NULL, ex_union_mix);
   EXPECT_EQ(TK_UNIONTYPE, ast_id(ex_union_mix));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_mix, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_mix, false, NULL,
+    &opt));
   ast_t* ex_union_mix_first = ast_child(ex_union_mix);
   ASSERT_ID(TK_ARROW, ex_union_mix_first);
   ast_t* up_union_mix = viewpoint_upper(ex_union_mix_first, &opt);
@@ -8225,7 +8228,8 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
   ast_t* ex_union_mix_ref = viewpoint_extract(u_union_mix, f_ref, &opt);
   ASSERT_NE((void*)NULL, ex_union_mix_ref);
   EXPECT_EQ(TK_UNIONTYPE, ast_id(ex_union_mix_ref));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_mix_ref, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_union_mix_ref, false, NULL,
+    &opt));
   ast_free_unattached(ex_union_mix_ref);
   ast_free_unattached(u_union_mix);
 
@@ -8235,7 +8239,7 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
   ast_t* ex_isect = viewpoint_extract(u_isect_iso, f_trn, &opt);
   ASSERT_NE((void*)NULL, ex_isect);
   EXPECT_EQ(TK_ISECTTYPE, ast_id(ex_isect));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_isect, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_isect, false, NULL, &opt));
   ast_t* ex_isect_first = ast_child(ex_isect);
   ASSERT_ID(TK_ARROW, ex_isect_first);
   ast_t* up_isect = viewpoint_upper(ex_isect_first, &opt);
@@ -8248,7 +8252,8 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
     &opt);
   ASSERT_NE((void*)NULL, ex_isect_flat);
   EXPECT_EQ(TK_ISECTTYPE, ast_id(ex_isect_flat));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_isect_flat, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_isect_flat, false, NULL,
+    &opt));
   for(ast_t* m = ast_child(ex_isect_flat); m != NULL; m = ast_sibling(m))
     EXPECT_NE(TK_ISECTTYPE, ast_id(m));
   ast_free_unattached(ex_isect_flat);
@@ -8349,7 +8354,7 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
     ast_t* ex = viewpoint_extract(type_of("u_iso"), type_of(c.name), &opt);
     ASSERT_NE((void*)NULL, ex);
     EXPECT_EQ(TK_ARROW, ast_id(ex));
-    EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex, false, &opt));
+    EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex, false, NULL, &opt));
     ast_t* up = viewpoint_upper(ex, &opt);
     ASSERT_NE((void*)NULL, up);
     EXPECT_EQ(c.cap, type_cap(up));
@@ -8362,14 +8367,15 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
   ASSERT_NE((void*)NULL, u_cap_view);
   ASSERT_ID(TK_TYPEPARAMREF, u_cap_view);
   EXPECT_TRUE(cap_series_ends_in_view(u_cap_view));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(u_cap_view, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(u_cap_view, false, NULL, &opt));
 
   // Exercise viewpoint_extract with cap_series_ends_in_view on l_type and
   // r_type, plus TK_ARROW right-side trn and val cases.
   ast_t* ex_l_cap_view = viewpoint_extract(u_cap_view, f_ref, &opt);
   ASSERT_NE((void*)NULL, ex_l_cap_view);
   EXPECT_EQ(TK_ARROW, ast_id(ex_l_cap_view));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_cap_view, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_cap_view, false, NULL,
+    &opt));
   ast_free_unattached(ex_l_cap_view);
 
   ast_t* r_cap_view = viewpoint_upper(type_of("tp_view"), &opt);
@@ -8379,7 +8385,8 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
   ast_t* ex_r_cap_view = viewpoint_extract(type_of("u_iso"), r_cap_view, &opt);
   ASSERT_NE((void*)NULL, ex_r_cap_view);
   EXPECT_EQ(TK_ARROW, ast_id(ex_r_cap_view));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_r_cap_view, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_r_cap_view, false, NULL,
+    &opt));
   ast_t* up_r_cap_view = viewpoint_upper(ex_r_cap_view, &opt);
   ASSERT_NE((void*)NULL, up_r_cap_view);
   EXPECT_EQ(TK_TAG, type_cap(up_r_cap_view));
@@ -8405,7 +8412,7 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
   ast_t* ex_l_view = viewpoint_extract(u_view_l, f_ref, &opt);
   ASSERT_NE((void*)NULL, ex_l_view);
   EXPECT_EQ(TK_ARROW, ast_id(ex_l_view));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_view, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_view, false, NULL, &opt));
   ast_t* up_l_view = viewpoint_upper(ex_l_view, &opt);
   ASSERT_NE((void*)NULL, up_l_view);
   EXPECT_EQ(TK_TAG, type_cap(up_l_view));
@@ -8415,7 +8422,8 @@ TEST_F(ViewpointOriginTest, ViewpointExtractPreservesUnsatAndUndecidedOrigins)
   ast_t* ex_l_view_trn = viewpoint_extract(u_view_l, f_trn, &opt);
   ASSERT_NE((void*)NULL, ex_l_view_trn);
   EXPECT_EQ(TK_ARROW, ast_id(ex_l_view_trn));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_view_trn, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ex_l_view_trn, false, NULL,
+    &opt));
   ast_t* up_l_view_trn = viewpoint_upper(ex_l_view_trn, &opt);
   ASSERT_NE((void*)NULL, up_l_view_trn);
   EXPECT_EQ(TK_VAL, type_cap(up_l_view_trn));
@@ -8535,14 +8543,15 @@ TEST_F(ViewpointOriginTest,
     type_of("t_box"), type_of("u_box"));
   ASSERT_NE((void*)NULL, joined_u);
   EXPECT_EQ(TK_UNIONTYPE, ast_id(joined_u));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_u, true, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_u, true, NULL, &opt));
   ast_free_unattached(joined_u);
 
   ast_t* joined_u_rev = type_join(&opt, TK_UNIONTYPE, false,
     type_of("u_box"), type_of("t_box"));
   ASSERT_NE((void*)NULL, joined_u_rev);
   EXPECT_EQ(TK_UNIONTYPE, ast_id(joined_u_rev));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_u_rev, true, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_u_rev, true, NULL,
+    &opt));
   ast_free_unattached(joined_u_rev);
 
   ast_t* joined_s = type_join(&opt, TK_UNIONTYPE, false,
@@ -8554,32 +8563,35 @@ TEST_F(ViewpointOriginTest,
   ast_t* joined_tup = type_join(&opt, TK_UNIONTYPE, false,
     type_of("t_tup"), type_of("u_tup"));
   ASSERT_NE((void*)NULL, joined_tup);
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_tup, true, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_tup, true, NULL, &opt));
   ast_free_unattached(joined_tup);
 
   ast_t* joined_isect = type_join(&opt, TK_ISECTTYPE, false,
     type_of("f_none"), type_of("u_none"));
   ASSERT_NE((void*)NULL, joined_isect);
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_isect, true, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_isect, true, NULL,
+    &opt));
   ast_free_unattached(joined_isect);
 
   ast_t* joined_tup_isect = type_join(&opt, TK_ISECTTYPE, false,
     type_of("f_tup_none"), type_of("u_tup_none"));
   ASSERT_NE((void*)NULL, joined_tup_isect);
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_tup_isect, true, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_tup_isect, true, NULL,
+    &opt));
   ast_free_unattached(joined_tup_isect);
 
   ast_t* joined_lam_isect = type_join(&opt, TK_ISECTTYPE, false,
     type_of("lam_def_none"), type_of("lam_def_u"));
   ASSERT_NE((void*)NULL, joined_lam_isect);
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_lam_isect, true, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(joined_lam_isect, true, NULL,
+    &opt));
   ast_free_unattached(joined_lam_isect);
 
   ast_t* joined_lam_isect_rev = type_join(&opt, TK_ISECTTYPE, false,
     type_of("lam_def_u"), type_of("lam_def_none"));
   ASSERT_NE((void*)NULL, joined_lam_isect_rev);
   EXPECT_TRUE(
-    viewpoint_type_has_declared_unsat(joined_lam_isect_rev, true, &opt));
+    viewpoint_type_has_declared_unsat(joined_lam_isect_rev, true, NULL, &opt));
   ast_free_unattached(joined_lam_isect_rev);
 }
 
@@ -9787,24 +9799,24 @@ TEST_F(ViewpointOriginTest, DeclaredUnsatExIndetAndViewCtxOnlyOrigin)
   TEST_COMPILE(src);
 
   bool saw_indet = true;
-  EXPECT_FALSE(viewpoint_type_has_declared_unsat_ex(
+  EXPECT_FALSE(viewpoint_type_has_declared_unsat(
     type_of("sat_v"), false, &saw_indet, &opt));
   EXPECT_FALSE(saw_indet);
 
   saw_indet = false;
-  EXPECT_FALSE(viewpoint_type_has_declared_unsat_ex(
+  EXPECT_FALSE(viewpoint_type_has_declared_unsat(
     type_of("indet_only"), false, &saw_indet, &opt));
   EXPECT_TRUE(saw_indet);
 
   saw_indet = false;
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat_ex(
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(
     type_of("indet_then_unsat"), false, &saw_indet, &opt));
   EXPECT_TRUE(saw_indet);
 
   ast_t* ctx_elem = type_of("ctx_elem");
   ASSERT_ID(TK_ARROW, ctx_elem);
   EXPECT_NE((void*)NULL, ast_arrow_view_ctx(ctx_elem));
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ctx_elem, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(ctx_elem, false, NULL, &opt));
   EXPECT_TRUE(viewpoint_erases_declared_unsat_origin(
     ctx_elem, type_of("sat_v"), &opt));
 }
@@ -9830,5 +9842,5 @@ TEST_F(ViewpointOriginTest,
   ast_t* arg1 = ast_sibling(arg0);
   ASSERT_ID(TK_ARROW, arg0);
   ASSERT_ID(TK_ARROW, arg1);
-  EXPECT_TRUE(viewpoint_type_has_declared_unsat(arg1, false, &opt));
+  EXPECT_TRUE(viewpoint_type_has_declared_unsat(arg1, false, NULL, &opt));
 }

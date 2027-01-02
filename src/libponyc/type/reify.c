@@ -1190,7 +1190,9 @@ bool keeps_not_constructable(ast_t* type)
   return is_alias_typearg(type) || is_constraint_member(type);
 }
 
-bool reify_gets_not_constructable(ast_t* ref, ast_t* typearg)
+// Whether the type that takes the place of `ref`, with the type argument
+// `typearg`, gets AST_FLAG_NOT_CONSTRUCTABLE.
+static bool gets_not_constructable(ast_t* ref, ast_t* typearg)
 {
   ast_t* def = (ast_t*)ast_data(ref);
 
@@ -1263,7 +1265,7 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
     typearg = reduced;
   }
 
-  bool not_constructable = reify_gets_not_constructable(ast, typearg);
+  bool not_constructable = gets_not_constructable(ast, typearg);
   ast_t* r_type = reify_typeparamref_typearg(ast, typearg, opt);
 
   if(needs_reduce && (prechecks != NULL) &&
