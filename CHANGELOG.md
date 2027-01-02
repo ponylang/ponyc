@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Reject `addressof` of a bare lambda that can have another signature ([PR #9343](https://github.com/ponylang/ponyc/pull/9343))
 - Write a null terminator in `String.unshift` ([PR #9819](https://github.com/ponylang/ponyc/pull/9819))
 - Accept an argument that all members of a union take when the union is in an intersection ([PR #9824](https://github.com/ponylang/ponyc/pull/9824))
 - Show type names and link labels when pony-doc has no destination ([PR #9714](https://github.com/ponylang/ponyc/pull/9714))

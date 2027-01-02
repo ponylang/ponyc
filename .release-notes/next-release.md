@@ -1,3 +1,35 @@
+## Reject `addressof` of a bare lambda that can have another signature
+
+A method guard can give a type parameter several bare lambda types with `or`. `addressof b.apply` gives C the bare lambda itself, and nothing converts its arguments or its result. So all of those types need the same signature as the function pointer. `ponyc` also accepted them if one signature was a subtype of the other:
+
+```pony
+use @sink[None](...)
+
+class Example[P]
+  fun run(b: P) =>
+    None
+
+  fun run(b: P) iftype P <: @{(U8): U8} or P <: @{(U8): Any val} =>
+    // One type returns a U8 and the other one an object. This was accepted.
+    @sink(addressof b.apply)
+```
+
+This is now a compile error. No running program had this problem, because a bare lambda type can't be a type argument yet. Code that only had to compile can need a change. Give each bare lambda type a guard of its own, so that `addressof` has one signature:
+
+```pony
+class Example[P]
+  fun run(b: P) =>
+    None
+
+  fun run(b: P) iftype P <: @{(U8): U8} =>
+    @sink(addressof b.apply)
+
+  fun run(b: P) iftype P <: @{(U8): Any val} =>
+    @sink(addressof b.apply)
+```
+
+A type in the guard that the constraints rule out doesn't count. If `Q` can only be a `U8` or a `U16`, and `P` is a `@{(Q): U8}`, then `P` is never a `@{(String): U8}`.
+
 ## Accept an argument that all members of a union take when the union is in an intersection
 
 A type parameter can have a constraint such as `((A | B) & C)`. A value of that type has the method of `C`, and the one of `A` or `B`. So its method takes what `C` takes, and also what `A` and `B` both take. If `A` and `B` take different types, `ponyc` only accepted what `C` takes:
