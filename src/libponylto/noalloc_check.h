@@ -53,9 +53,9 @@ private:
   bool hold;
 };
 
-// Inlines PONY_ATTR_HELD_CHECKED virtual targets into local \noalloc\
-// functions, PONY_MD_NOALLOC_VERSION copies, PONY_ATTR_HELD_CHECKED targets,
-// and PONY_ATTR_CHECKED_ONLY copies during CGSCC optimization (before
+// Inlines PONY_ATTR_HELD_CHECKED virtual targets into local
+// \noalloc\ functions, PONY_MD_NOALLOC_VERSION copies, PONY_ATTR_HELD_CHECKED
+// targets, and PONY_ATTR_CHECKED_ONLY copies during CGSCC optimization (before
 // HeapToStack, and before EliminateAvailableExternallyPass drops imported
 // bodies and descriptor globals). Also releases and inlines
 // PONY_ATTR_TARGET_REACH_NOINLINE calls that pass a local heap allocation, or
