@@ -9323,11 +9323,249 @@ static void merge_items(join_item_t* items, size_t count, size_t a, size_t b)
   }
 }
 
+// Whether `a` is enough without `b` for position `i`, as is_enough, or if the
+// two are equivalent. `kind` isn't TK_ISECTTYPE for a result.
+static guard_rel_t covers_3val(ast_t* a, ast_t* b, size_t i, token_id kind,
+  pass_opt_t* opt)
+{
+  ast_t* sub = (kind == TK_UNIONTYPE) ? b : a;
+  ast_t* super = (kind == TK_UNIONTYPE) ? a : b;
+  ast_t* arg = (i == 0) ? sub : consume_type(sub, TK_NONE, false, NULL, opt);
+
+  if(arg == NULL)
+    return GUARD_REL_NO;
+
+  guard_rel_t rel = guard_is_subtype_3val(arg, super, opt);
+
+  if(arg != sub)
+    ast_free_unattached(arg);
+
+  return ((rel == GUARD_REL_YES) &&
+    viewpoint_erases_declared_unsat_origin(b, a, opt)) ? GUARD_REL_NO : rel;
+}
+
+// Adds what the union for `type` has as members to `members`. `owned` gets the
+// unfolded aliases.
+static void add_union_members(ast_t* type, astlist_t** members,
+  astlist_t** owned)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    !typealias_is_recursive((ast_t*)ast_data(type)))
+  {
+    ast_t* unfolded = typealias_unfold_keep_recursive(type);
+    *owned = astlist_push(*owned, unfolded);
+
+    if((unfolded != NULL) && (ast_id(unfolded) == TK_UNIONTYPE))
+      type = unfolded;
+  }
+
+  if(ast_id(type) != TK_UNIONTYPE)
+  {
+    *members = astlist_append(*members, type);
+    return;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    add_union_members(c, members, owned);
+}
+
+// Whether ponyc can't compare `a` and `b`, or a member of each of them if
+// they're joined to a union.
+static bool cant_compare(ast_t* a, ast_t* b, size_t i, token_id kind,
+  pass_opt_t* opt)
+{
+  astlist_t* a_members = NULL;
+  astlist_t* b_members = NULL;
+  astlist_t* owned = NULL;
+
+  if(kind == TK_UNIONTYPE)
+  {
+    add_union_members(a, &a_members, &owned);
+    add_union_members(b, &b_members, &owned);
+  } else {
+    a_members = astlist_push(NULL, a);
+    b_members = astlist_push(NULL, b);
+  }
+
+  bool result = false;
+
+  for(astlist_t* m = a_members; !result && (m != NULL); m = astlist_next(m))
+  {
+    for(astlist_t* o = b_members; !result && (o != NULL); o = astlist_next(o))
+    {
+      ast_t* type = astlist_data(m);
+      ast_t* other = astlist_data(o);
+      result = (covers_3val(type, other, i, kind, opt) ==
+        GUARD_REL_INDETERMINATE) || (covers_3val(other, type, i, kind, opt) ==
+        GUARD_REL_INDETERMINATE);
+    }
+  }
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  astlist_free(a_members);
+  astlist_free(b_members);
+  return result;
+}
+
+// Sets `into[b]` to the index of a type that covers `types[b]` (covers_3val),
+// also if only a third one shows that, and to `b` if none does. Of several that
+// are equivalent, the one that directly covers the most others stays, whatever
+// the order.
+static void find_covers(ast_t** types, size_t* into, size_t count, size_t i,
+  token_id kind, pass_opt_t* opt)
+{
+  size_t covers_size = count * count * sizeof(bool);
+  size_t direct_size = count * sizeof(size_t);
+  bool* covers = (bool*)ponyint_pool_alloc_size(covers_size);
+  size_t* direct = (size_t*)ponyint_pool_alloc_size(direct_size);
+
+  for(size_t a = 0; a < count; a++)
+  {
+    into[a] = a;
+    direct[a] = 0;
+
+    for(size_t b = 0; b < count; b++)
+    {
+      covers[(a * count) + b] = (a == b) ||
+        (covers_3val(types[a], types[b], i, kind, opt) == GUARD_REL_YES);
+      direct[a] += covers[(a * count) + b] ? 1 : 0;
+    }
+  }
+
+  for(size_t c = 0; c < count; c++)
+  {
+    for(size_t ab = 0; ab < (count * count); ab++)
+      covers[ab] = covers[ab] || (covers[((ab / count) * count) + c] &&
+        covers[(c * count) + (ab % count)]);
+  }
+
+  // The best one that covers a type isn't covered by a better one.
+  for(size_t b = 0; b < count; b++)
+  {
+    for(size_t a = 0; a < count; a++)
+    {
+      size_t best = into[b];
+
+      if((a == best) || !covers[(a * count) + best])
+        continue;
+
+      if(covers[(best * count) + a])
+      {
+        int order = strcmp(ast_print_type(types[a], opt->strtab),
+          ast_print_type(types[best], opt->strtab));
+
+        if((direct[a] < direct[best]) || ((direct[a] == direct[best]) &&
+          ((order > 0) || ((order == 0) && (a > best)))))
+          continue;
+      }
+
+      into[b] = a;
+    }
+  }
+
+  ponyint_pool_free_size(covers_size, covers);
+  ponyint_pool_free_size(direct_size, direct);
+}
+
+// Joins the `left` items, which have the types of the methods, to a union of
+// the members that no other one covers (see find_covers). Returns how many
+// items are left: all of them if there's no such union.
+static size_t join_covering_members(join_item_t* items, size_t* order,
+  size_t count, size_t left, size_t i, pass_opt_t* opt)
+{
+  astlist_t* members = NULL;
+  astlist_t* owned = NULL;
+
+  for(size_t a = 0; a < left; a++)
+    add_union_members(items[order[a]].type, &members, &owned);
+
+  size_t total = astlist_length(members);
+  ast_t** types = (ast_t**)ponyint_pool_alloc_size(total * sizeof(ast_t*));
+  size_t* into = (size_t*)ponyint_pool_alloc_size(total * sizeof(size_t));
+  size_t n = 0;
+
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+    types[n++] = astlist_data(m);
+
+  find_covers(types, into, total, i, TK_UNIONTYPE, opt);
+  ast_t* all = NULL;
+  bool joins = true;
+
+  for(size_t a = 0; joins && (a < total); a++)
+  {
+    if(into[a] != a)
+      continue;
+
+    ast_t* joined = (all == NULL) ? ast_dup(types[a]) :
+      type_join_gather(opt, all, types[a]);
+    ast_free_unattached(all);
+    all = joined;
+    joins = all != NULL;
+  }
+
+  ponyint_pool_free_size(total * sizeof(ast_t*), types);
+  ponyint_pool_free_size(total * sizeof(size_t), into);
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  astlist_free(members);
+
+  if(!joins)
+    return left;
+
+  for(size_t a = 0; a < left; a++)
+  {
+    ast_free_unattached(items[order[a]].type);
+
+    if(a > 0)
+      merge_items(items, count, order[0], order[a]);
+  }
+
+  items[order[0]].type = all;
+  return 1;
+}
+
+// Drops the ones of the `left` items, which have the types of the methods for a
+// parameter, that another one covers (see find_covers). Returns how many stay.
+static size_t drop_covered_items(join_item_t* items, size_t* order,
+  size_t count, size_t left, size_t i, pass_opt_t* opt)
+{
+  ast_t** types = (ast_t**)ponyint_pool_alloc_size(left * sizeof(ast_t*));
+  size_t* into = (size_t*)ponyint_pool_alloc_size(left * sizeof(size_t));
+  size_t stay = left;
+
+  for(size_t a = 0; a < left; a++)
+    types[a] = items[order[a]].type;
+
+  find_covers(types, into, left, i, TK_ISECTTYPE, opt);
+
+  for(size_t a = 0; a < left; a++)
+  {
+    if(into[a] == a)
+      continue;
+
+    ast_free_unattached(types[a]);
+    merge_items(items, count, order[into[a]], order[a]);
+    stay--;
+  }
+
+  ponyint_pool_free_size(left * sizeof(ast_t*), types);
+  ponyint_pool_free_size(left * sizeof(size_t), into);
+  return stay;
+}
+
 // Joins item `b` into item `a` if some type stands for both. With `settled`,
 // the items have no intersection, so that's only if one of them isn't needed.
+// If `stopped` isn't NULL, this sets it and joins nothing if ponyc can't
+// compare the two.
 static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
   size_t a, size_t b, size_t i, token_id kind, bool settled, ast_t* signature,
-  pass_opt_t* opt)
+  bool* stopped, pass_opt_t* opt)
 {
   ast_t* type = items[a].type;
   ast_t* other = items[b].type;
@@ -9344,6 +9582,13 @@ static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
       joined = type_join_gather(opt, type, other);
     else
       joined = type_join(opt, kind, i != 0, type, other);
+
+    if((joined == NULL) && !settled && (stopped != NULL) &&
+      cant_compare(type, other, i, kind, opt))
+    {
+      *stopped = true;
+      return false;
+    }
 
     if(joined == NULL)
     {
@@ -9679,6 +9924,53 @@ static isect_t intersect_items(join_item_t* items, size_t* order, size_t count,
   return found;
 }
 
+// Joins the `left` ones of `order` that still have a type, two at a time, for
+// join_types_at. Returns how many are left. If `stopped` isn't NULL, this stops
+// and sets it at two types that ponyc can't compare.
+static size_t join_pairs(join_source_t* sources, join_item_t* items,
+  size_t* order, size_t count, size_t total, size_t left, size_t i,
+  token_id kind, ast_t* signature, bool* stopped, join_conflict_t* conflict,
+  pass_opt_t* opt)
+{
+  bool again = true;
+
+  while(again && (left > 1))
+  {
+    again = false;
+    bool settled = (i == 0) && (kind == TK_ISECTTYPE);
+
+    if(settled)
+    {
+      isect_t found = intersect_items(items, order, count, total, left, opt);
+      *conflict = conflict_of_isect(found);
+
+      if(found == ISECT_TYPE)
+        return 1;
+    }
+
+    // With `settled`, stop after each pair, because the ones that are left can
+    // have an intersection then.
+    for(size_t a = 0; !(settled && again) && (a < total); a++)
+    {
+      for(size_t b = a + 1; !(settled && again) && (b < total); b++)
+      {
+        if((items[order[a]].type != NULL) && (items[order[b]].type != NULL) &&
+          join_items(sources, items, count, order[a], order[b], i, kind,
+            settled, signature, stopped, opt))
+        {
+          left--;
+          again = true;
+        }
+
+        if((stopped != NULL) && *stopped)
+          return left;
+      }
+    }
+  }
+
+  return left;
+}
+
 // Joins the types at position `i` of `sources`, the methods of members of a
 // union or an intersection, and puts the result in `signature`. A union needs
 // an argument that every member takes, and gives a result that any member can
@@ -9732,49 +10024,40 @@ static join_conflict_t join_types_at(ast_t* signature, join_source_t* sources,
     }
   }
 
-  bool again = true;
+  // If ponyc can't compare two of the types, the order of the joins would make
+  // a difference. Then the second pass looks at all of the types at once. If
+  // that gives no type either, the last one joins what it can.
   join_conflict_t conflict = JOIN_OK;
+  bool undecided = false;
+  bool again = true;
 
-  while(again && (left > 1))
+  for(int pass = 0; again && (pass < 3); pass++)
   {
-    again = false;
-    bool settled = (i == 0) && (kind == TK_ISECTTYPE);
-
-    if(settled)
+    if(pass > 0)
     {
-      isect_t found = intersect_items(items, order, count, total, left, opt);
-      conflict = conflict_of_isect(found);
+      for(size_t a = 0; a < count; a++)
+        ast_free_unattached(items[a].type);
 
-      if(found == ISECT_TYPE)
-      {
-        left = 1;
-        break;
-      }
+      left = total = make_items(sources, items, order, count, i);
+      undecided = false;
     }
 
-    // With `settled`, stop after each pair, because the ones that are left can
-    // have an intersection then.
-    for(size_t a = 0; !(settled && again) && (a < total); a++)
-    {
-      for(size_t b = a + 1; !(settled && again) && (b < total); b++)
-      {
-        if((items[order[a]].type != NULL) && (items[order[b]].type != NULL) &&
-          join_items(sources, items, count, order[a], order[b], i, kind,
-            settled, signature, opt))
-        {
-          left--;
-          again = true;
-        }
-      }
-    }
+    if(pass == 1)
+      left = (kind == TK_UNIONTYPE) ?
+        join_covering_members(items, order, count, left, i, opt) :
+        drop_covered_items(items, order, count, left, i, opt);
+
+    bool stopped = false;
+    left = join_pairs(sources, items, order, count, total, left, i, kind,
+      signature, (pass == 0) ? &stopped : NULL, &conflict, opt);
+
+    for(size_t a = 0; (left == 1) && (kind == TK_UNIONTYPE) && (a < count); a++)
+      items[a].type = type_join_complete(opt, items[a].type, &undecided);
+
+    again = stopped || undecided || ((pass == 1) && (left > 1));
   }
 
   ponyint_pool_free_size(count * sizeof(size_t), order);
-
-  bool undecided = false;
-
-  for(size_t a = 0; (left == 1) && (kind == TK_UNIONTYPE) && (a < count); a++)
-    items[a].type = type_join_complete(opt, items[a].type, &undecided);
 
   if(undecided)
     conflict = JOIN_UNDECIDED;
