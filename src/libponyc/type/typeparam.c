@@ -6238,16 +6238,17 @@ static void fault_add_types(leaving_fault_t* to, leaving_reason_t reason,
 // typeargs_meet, own_constraints_hold and constraints_hold return false only if
 // something definitely isn't valid. If they return true, they add to
 // `undecided` what ponyc can't decide, or a limit. If they return false,
-// `undecided` says nothing.
+// `undecided` says nothing. `pos` is where the type has to be valid. An iftype
+// around it counts.
 
 // Whether the type arguments `typeargs` of `type` meet the constraints
 // `typeparams`.
 static bool typeargs_meet(ast_t* type, ast_t* typeparams, ast_t* typeargs,
-  leaving_fault_t* undecided, pass_opt_t* opt)
+  ast_t* pos, leaving_fault_t* undecided, pass_opt_t* opt)
 {
   ast_t* capped = ast_dup(typeargs);
   set_missing_caps(capped);
-  bool ok = check_constraints(NULL, typeparams, capped, false, opt);
+  bool ok = typeargs_fit_at(pos, typeparams, capped, opt);
 
   if(!ok && (typeargs_fault(typeparams, capped, opt) == TYPEARG_UNDECIDED))
   {
@@ -6260,20 +6261,22 @@ static bool typeargs_meet(ast_t* type, ast_t* typeparams, ast_t* typeargs,
   return ok;
 }
 
-// Whether the type arguments of the nominal type `type` itself meet the
-// constraints of its definition.
-static bool own_constraints_hold(ast_t* type, leaving_fault_t* undecided,
-  pass_opt_t* opt)
+// Whether the type arguments of `type` itself, a nominal type or a type alias,
+// meet the constraints of its definition.
+static bool own_constraints_hold(ast_t* type, ast_t* pos,
+  leaving_fault_t* undecided, pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(type);
-  ast_t* typeargs = ast_childidx(type, 2);
+  ast_t* typeargs = ast_childidx(type,
+    (ast_id(type) == TK_TYPEALIASREF) ? 1 : 2);
 
   return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
-    typeargs_meet(type, ast_childidx(def, 1), typeargs, undecided, opt);
+    typeargs_meet(type, ast_childidx(def, 1), typeargs, pos, undecided, opt);
 }
 
 typedef struct part_check_t
 {
+  ast_t* pos;
   leaving_fault_t* undecided;
 
   // A part isn't valid. walk_alias_descendants also returns false if the type
@@ -6284,7 +6287,7 @@ typedef struct part_check_t
 // Whether `node`, a part of a lambda type, is valid:
 // the type arguments meet the constraints, something can be read through a
 // viewpoint, and a parameter can have its type.
-static bool is_lambda_part_valid(ast_t* node, alias_part_t part,
+static bool is_lambda_part_valid(ast_t* node, alias_part_t part, ast_t* pos,
   leaving_fault_t* undecided, pass_opt_t* opt)
 {
   if(part == ALIAS_PART_VIEWPOINT)
@@ -6304,15 +6307,8 @@ static bool is_lambda_part_valid(ast_t* node, alias_part_t part,
   switch(ast_id(node))
   {
     case TK_NOMINAL:
-      return own_constraints_hold(node, undecided, opt);
-
     case TK_TYPEALIASREF:
-    {
-      ast_t* def = (ast_t*)ast_data(node);
-      ast_t* typeargs = ast_childidx(node, 1);
-      return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
-        typeargs_meet(node, ast_childidx(def, 1), typeargs, undecided, opt);
-    }
+      return own_constraints_hold(node, pos, undecided, opt);
 
     default:
       return true;
@@ -6324,15 +6320,16 @@ static bool lambda_part_valid(ast_t* node, alias_part_t part,
   pass_opt_t* opt, void* ctx)
 {
   part_check_t* check = (part_check_t*)ctx;
-  check->invalid = !is_lambda_part_valid(node, part, check->undecided, opt);
+  check->invalid = !is_lambda_part_valid(node, part, check->pos,
+    check->undecided, opt);
   return !check->invalid;
 }
 
 // is_lambda_part_valid for each part of `type`.
-static bool lambda_parts_valid(ast_t* type, leaving_fault_t* undecided,
-  pass_opt_t* opt)
+static bool lambda_parts_valid(ast_t* type, ast_t* pos,
+  leaving_fault_t* undecided, pass_opt_t* opt)
 {
-  part_check_t check = { undecided, false };
+  part_check_t check = { pos, undecided, false };
 
   if(walk_alias_descendants(type, NULL, opt, lambda_part_valid, &check))
     return true;
@@ -6344,33 +6341,34 @@ static bool lambda_parts_valid(ast_t* type, leaving_fault_t* undecided,
   return true;
 }
 
-// Whether each nominal type in `type`, at any depth, has type arguments that
-// meet its definition's constraints. The types in a lambda type have to be
+// Whether each nominal type and each type alias in `type`, at any depth, has
+// type arguments that meet its definition's constraints. This doesn't look at
+// what an alias stands for. The types in a lambda type have to be
 // valid in every way, because they're checked only where the program writes
 // them.
-static bool constraints_hold(ast_t* type, leaving_fault_t* undecided,
-  pass_opt_t* opt)
+static bool constraints_hold(ast_t* type, ast_t* pos,
+  leaving_fault_t* undecided, pass_opt_t* opt)
 {
   if((ast_id(type) == TK_NOMINAL) &&
     is_generic_lambda_type_def((ast_t*)ast_data(type)))
-    return lambda_parts_valid(type, undecided, opt) &&
+    return lambda_parts_valid(type, pos, undecided, opt) &&
       isect_types_valid(type, opt);
 
   // What the alias stands for can have a viewpoint that needs the condition.
   if((ast_id(type) == TK_TYPEALIASREF) &&
     (typealias_body_has_arrow((ast_t*)ast_data(type)) ||
       typealias_has_open_lambda((ast_t*)ast_data(type), opt)) &&
-    !lambda_parts_valid(type, undecided, opt))
+    !lambda_parts_valid(type, pos, undecided, opt))
     return false;
 
-  if((ast_id(type) == TK_NOMINAL) &&
-    !own_constraints_hold(type, undecided, opt))
+  if(((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEALIASREF)) &&
+    !own_constraints_hold(type, pos, undecided, opt))
     return false;
 
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(!constraints_hold(child, undecided, opt))
+    if(!constraints_hold(child, pos, undecided, opt))
       return false;
   }
 
@@ -9146,7 +9144,7 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
 
   // This only looks for what definitely isn't valid. What ponyc can't decide
   // about a type argument only counts for a type that a value can have.
-  if(!constraints_hold(super, &of_super, opt))
+  if(!constraints_hold(super, ast_parent(owner), &of_super, opt))
   {
     ast_free_unattached(super);
     return NULL;
@@ -9214,7 +9212,7 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   {
     leaving_fault_t typeargs = LEAVING_FAULT_NONE;
 
-    if(!constraints_hold(typed, &typeargs, opt))
+    if(!constraints_hold(typed, ast_parent(owner), &typeargs, opt))
     {
       ast_free_unattached(typed);
       return NULL;
@@ -9256,8 +9254,8 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
 // breaks a constraint is replaced by what it provides in turn, and is left
 // out if nothing valid remains. NULL if nothing valid remains at all, or if
 // `type` is a struct, which isn't a subtype of what it provides.
-static ast_t* provided_type(ast_t* type, leaving_fault_t* undecided,
-  pass_opt_t* opt)
+static ast_t* provided_type(ast_t* type, ast_t* pos,
+  leaving_fault_t* undecided, pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(type);
 
@@ -9278,12 +9276,12 @@ static ast_t* provided_type(ast_t* type, leaving_fault_t* undecided,
     ast_t* w = NULL;
     leaving_fault_t open = LEAVING_FAULT_NONE;
 
-    if(constraints_hold(r, &open, opt))
+    if(constraints_hold(r, pos, &open, opt))
     {
       fault_add(undecided, &open);
       w = r;
     } else if(ast_id(r) == TK_NOMINAL) {
-      w = provided_type(r, undecided, opt);
+      w = provided_type(r, pos, undecided, opt);
     }
 
     if(w != r)
@@ -9392,6 +9390,8 @@ static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
 // type, so there is no type if one in it breaks its own constraint.
 static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
 {
+  ast_t* outside = ast_parent(ctx->owner);
+
   for(ast_t* child = ast_child(typeargs); child != NULL;
     child = ast_sibling(child))
   {
@@ -9400,23 +9400,17 @@ static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
     child = c;
     leaving_fault_t open = LEAVING_FAULT_NONE;
 
-    if(constraints_hold(c, &open, ctx->opt))
+    if(constraints_hold(c, outside, &open, ctx->opt))
       faults_add(&ctx->faults, &open);
     else
       write_invalid(ctx);
   }
 
-  ast_t* def = (ast_t*)ast_data(ast);
   leaving_fault_t open = LEAVING_FAULT_NONE;
-  bool ok;
-
-  if(ast_id(ast) == TK_NOMINAL)
-    ok = is_generic_lambda_type_def(def) ?
-      constraints_hold(ast, &open, ctx->opt) :
-      own_constraints_hold(ast, &open, ctx->opt);
-  else
-    ok = (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
-      typeargs_meet(ast, ast_childidx(def, 1), typeargs, &open, ctx->opt);
+  bool ok = ((ast_id(ast) == TK_NOMINAL) &&
+    is_generic_lambda_type_def((ast_t*)ast_data(ast))) ?
+    constraints_hold(ast, outside, &open, ctx->opt) :
+    own_constraints_hold(ast, outside, &open, ctx->opt);
 
   if(ok)
     faults_add(&ctx->faults, &open);
@@ -10026,11 +10020,36 @@ static bool has_no_value(ast_t* arrow, write_ctx_t* ctx,
   return unsat == GUARD_REL_YES;
 }
 
+// Whether `type` can need the condition of the iftype `ctx->owner`: it names a
+// type parameter that the condition narrows, or its type arguments are only
+// valid because of a condition about a type parameter that is connected to one
+// in them. With B: Box[A], a Need[A] can need a condition about B.
+static bool needs_condition(ast_t* type, write_ctx_t* ctx)
+{
+  if(names_narrowing_of(type, ctx->owner))
+    return true;
+
+  if(!type_has_typeparamref(type))
+    return false;
+
+  // No value leaves a branch that never runs.
+  leaving_fault_t undecided = LEAVING_FAULT_NONE;
+  return !constraints_hold(type, ast_parent(ctx->owner), &undecided,
+    ctx->opt) && !guard_never_runs(ast_childidx(ctx->owner, 2), type, NULL,
+    ctx->opt);
+}
+
 // Writes the arrow at `astp`, the type of a value that leaves the branch.
 static void write_leaving_arrow(ast_t** astp, write_ctx_t* ctx)
 {
   if(!names_narrowing_of(*astp, ctx->owner))
+  {
+    // There's no narrowing to replace, so there's no other way to write it.
+    if(needs_condition(*astp, ctx))
+      write_invalid(ctx);
+
     return;
+  }
 
   ast_t* original = ast_dup(*astp);
   write_ctx_t attempt = *ctx;
@@ -10134,7 +10153,7 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 
     case TK_TYPEALIASREF:
     {
-      if(!names_narrowing_of(ast, ctx->owner))
+      if(!needs_condition(ast, ctx))
         return;
 
       // At the top level, an alias is written as what it stands for, so the
@@ -10161,7 +10180,7 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 
     case TK_NOMINAL:
     {
-      if(!names_narrowing_of(ast, ctx->owner))
+      if(!needs_condition(ast, ctx))
         return;
 
       // Only the faults of this type say if something else can replace it, and
@@ -10180,7 +10199,7 @@ static void write_parts_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       // can be written as what its type provides, if it is a subtype of that.
       leaving_fault_t open = LEAVING_FAULT_NONE;
       ast_t* provided = (top && ctx->provide) ?
-        provided_type(ast, &open, ctx->opt) : NULL;
+        provided_type(ast, ast_parent(ctx->owner), &open, ctx->opt) : NULL;
 
       if(provided == NULL)
       {

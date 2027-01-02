@@ -141,6 +141,10 @@ TEST_F(ValueFitsTest, Fits)
     {"[A: Any val, K, B: (Box[(A, K)] & (Box[(U8, U8)] | Box[(U16, U16)])),\n"
       "    L: (Wrap[K] & (Wrap[None] | Wrap[Bool]))]", "A", "D val", NULL},
 
+    // K has to be a (U8 | U16), and its constraint doesn't allow a U8.
+    {"[A: Any val, K: (A & (U16 | U32)), B: (Box[(U8 | U16)] & Box[K])]", "A",
+      "D val", NULL},
+
     // Nothing connects A to L, and each one has its own cases.
     {"[A: Any val, L: Any val, B: (Box[A] & (Box[U8] | Box[U16])),\n"
       "    K: (Box[L] & (Box[Bool] | Box[None]))]", "(A, L)",
@@ -168,6 +172,13 @@ TEST_F(ValueFitsTest, Fits)
     {"[A: Any val, X: A, L: Any val, B: (Box[X] & Box[L] &\n"
       "    (Box[U16] | Box[U8]))]", "L", "A", NULL},
     {"[A: Any val, X: A, B: (Box[X] & Box[U8])]", "U8", "A", NULL},
+
+    // X has to be a type that isn't a D, so it fits A.
+    {"[X: (A | D val), A, B: (Box[X] & Box[U8])]", "X", "A", NULL},
+    {"[X: (A | D val), A, B: (Box[X] & Box[(U8 | C iso)])]", "X", "A", NULL},
+    {"[X: (A | D val), A, B: (Box[X] & (Box[U8] | Box[A]))]", "X", "A", NULL},
+    {"[X: (A | D val), A, Y: X, B: (Box[X] & (Box[(U8 | C iso)] | Box[A])),\n"
+      "    K: (Wrap[X] & (Wrap[Y] | Box[Y]))]", "Y", "A", NULL},
 
     // The constraint of X leads back through an alias and through a union.
     {"[A: Any val, X: Both[A, U8], Y: (X | None), B: (Box[A] & Box[Y])]", "A",
@@ -355,6 +366,10 @@ TEST_F(ValueFitsTest, DoesntFit)
     {"[A: Any val, B: (A & (U8 | U16))]", "(Take[U8] & Take[U16])", "Take[B]",
       NULL},
 
+    // Q can be a (C ref | C val), also without the D.
+    {"[Q: (Any #read & (C #any | D iso)), R: Q]", "Q", "R", NULL},
+    {"[Q: (Any #read & (C #any | D iso)), R: (Q & Any val)]", "Q", "R", NULL},
+
     // One type can be a Tr[A] and also a Tr[U8] or a Tr[U16].
     {"[A: Any val, B: (Tr[A] & (Tr[U8] | Tr[U16]))]", "A", "(U8 | U16)", NULL},
 
@@ -368,6 +383,11 @@ TEST_F(ValueFitsTest, DoesntFit)
     // A can be a C ref, and it can be a (C iso | None).
     {"[A, X: A, B: (Box[X] & Box[C ref])]", "C val", "A", NULL},
     {"[A, X: A, B: (Box[X] & Box[C iso])]", "A", "C iso", NULL},
+
+    // X can be a D.
+    {"[X: (A | D val), A, B: (Box[X] & Box[(U8 | D val)])]", "X", "A", NULL},
+    {"[X: (A | Tr[U8] val), A, B: (Box[X] & Box[Tr[U16] val])]", "X", "A",
+      NULL},
 
     // L can be None.
     {"[A: Any val, L: Any val, B: (Box[A] & (Box[U8] | Box[U16])),\n"
@@ -425,6 +445,41 @@ TEST_F(ValueFitsTest, UndecidedIsAnErrorThatSaysSo)
     TEST_ERROR(src.c_str(), site.error);
     DO(check_frame_contains(0, "ponyc can't tell whether the constraints of"));
   }
+}
+
+
+// A value that leaves an iftype is checked with the type parameter outside of
+// it. So the condition doesn't say which member of a union A is, whether or not
+// there is another type parameter.
+TEST_F(ValueFitsTest, ConditionDoesntChooseForAValueThatLeaves)
+{
+  for(const char* other : {"", ", K", ", K: A"})
+  {
+    for(const char* constraint : {"(U8 | U16)", "(Any val & (U8 | U16))",
+      "(Same[A] val & (U8 | U16))"})
+    {
+      std::string src = std::string("interface Same[R]\n"
+        "class val Box[R]\n"
+        "primitive P\n"
+        "  fun f[A: ") + constraint + other + "](d: Bool, b: A, v: U8): A =>\n"
+        "    while d do iftype A <: U8 then break v else break b end else b "
+        "end\n";
+      SCOPED_TRACE(src);
+      restart();
+      TEST_ERROR(src.c_str(), body_error);
+    }
+  }
+
+  // Here, the constraint of B says it, also outside of the iftype.
+  const char* valid =
+    "class val Box[R]\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: (Box[A] & (Box[U8] | Box[U16]))](d: Bool, a: A):\n"
+    "    (U8 | U16)\n"
+    "  =>\n"
+    "    iftype A <: U8 then a else a end\n";
+  restart();
+  TEST_COMPILE(valid);
 }
 
 
@@ -725,14 +780,12 @@ TEST_F(ValueFitsTest, OtherUsesOnlyLookAtTheConstraint)
   {
     {"a + 1", "couldn't find 'add' in 'Any'"},
     {"let g = {(x: A): U8 => x}", body_error},
-    {"let o = object fun get(x: A): U8 => x end", body_error},
-    {"let n = Need[A]", "type argument is outside its constraint"}
+    {"let o = object fun get(x: A): U8 => x end", body_error}
   };
 
   for(const auto& c : cases)
   {
     std::string src = std::string("class Box[R]\n"
-      "class Need[N: U8]\n"
       "primitive P\n"
       "  fun f[A: Any val, B: (Box[A] & Box[U8])](a: A) =>\n"
       "    ") + c[0] + "\n";

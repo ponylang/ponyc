@@ -17228,26 +17228,17 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
   return res;
 }
 
-// What a comparison of two iftype guards uses about type arguments.
-// GUARD_TYPEARGS_SEPARATE compares the guards as written.
-// GUARD_TYPEARGS_SHARED also compares them with one name for the type
-// parameters that must have the same type argument, and for each combination of
-// capabilities that the type arguments can have.
-typedef enum guard_typeargs_t
-{
-  GUARD_TYPEARGS_SEPARATE,
-  GUARD_TYPEARGS_SHARED
-} guard_typeargs_t;
-
 // Whether the clauses `e` cover the clauses `l`, as in
-// guard_parts_cover_as_written. With GUARD_TYPEARGS_SHARED, also as in
-// guard_parts_cover_by_case.
+// guard_parts_cover_as_written or guard_parts_cover_by_case. The second one
+// uses one name for the type parameters that must have the same type argument,
+// and compares the clauses for each combination of capabilities that the type
+// arguments can have.
 static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
-  guard_typeargs_t typeargs, case_scope_t* scope, pass_opt_t* opt)
+  case_scope_t* scope, pass_opt_t* opt)
 {
   guard_rel_t res = guard_parts_cover_as_written(e, l, opt);
 
-  if((res == GUARD_REL_YES) || (typeargs == GUARD_TYPEARGS_SEPARATE))
+  if(res == GUARD_REL_YES)
     return res;
 
   if(subtype_work_spent())
@@ -17259,8 +17250,8 @@ static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
 // Whether an alternative of `earlier` covers the clauses `l`. The type
 // parameters of `earlier_tps` are rebound to those of `dst_tps`.
 static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
-  ast_t* earlier_tps, ast_t* dst_tps, guard_parts_t* l,
-  guard_typeargs_t typeargs, case_scope_t* scope, pass_opt_t* opt)
+  ast_t* earlier_tps, ast_t* dst_tps, guard_parts_t* l, case_scope_t* scope,
+  pass_opt_t* opt)
 {
   bool earlier_or = ast_id(earlier) == TK_IFTYPEGUARD_OR;
   guard_rel_t found = GUARD_REL_NO;
@@ -17271,8 +17262,7 @@ static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
   {
     guard_parts_t e;
     guard_alt_parts(e_alt, earlier_owner, earlier_tps, dst_tps, &e, opt);
-    found = guard_rel_or(found, guard_parts_cover(&e, l, typeargs, scope,
-      opt));
+    found = guard_rel_or(found, guard_parts_cover(&e, l, scope, opt));
     guard_parts_free(&e);
   }
 
@@ -17321,7 +17311,7 @@ static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
   guard_alt_parts(l_alt, later_owner, later_tps, tps, &l, opt);
   scope->method_tps = tps;
   guard_rel_t rel = guard_covers_parts(earlier, earlier_owner, earlier_tps, tps,
-    &l, GUARD_TYPEARGS_SHARED, scope, opt);
+    &l, scope, opt);
   scope->method_tps = NULL;
   guard_parts_free(&l);
   ast_free_unattached(tps);
@@ -18548,8 +18538,12 @@ guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
     (ast_childcount(tps) != ast_childcount(dst_tps)))
     return GUARD_REL_NO;
 
+  case_scope_t scope;
+  case_scope_init(&scope);
+  scope.method_tps = dst_tps;
   guard_rel_t res = guard_covers_parts(guard, NULL, tps, dst_tps, &conj->parts,
-    GUARD_TYPEARGS_SEPARATE, NULL, opt);
+    &scope, opt);
+  case_scope_free(&scope);
   return res;
 }
 

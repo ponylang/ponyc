@@ -2198,12 +2198,13 @@ TEST_F(ConstructableTest, UnionTypeArgumentForAConstructableParameter)
     {"", "(C val | C ref)", false},
     {"[A: C #read, B: C #read]", "(A | B)", false},
 
-    // B is the same class as A. With #read, it can have another capability.
+    // B is the same class as A, with the same capability.
     {"[A: C ref, B: A]", "(A | B)", true},
     {"[A: C ref, B: A]", "(B | A)", true},
-    {"[A: C #read, B: A]", "(A | B)", false},
-    {"[A: C #read, B: A]", "(B | A)", false},
-    {"[A: C #read, B: A]", "(box->A | box->B)", false},
+    {"[A: C #read, B: A]", "(A | B)", true},
+    {"[A: C #read, B: A]", "(B | A)", true},
+    {"[A: C #read, B: A]", "(box->A | box->B)", true},
+    {"[A: C #read, B: (A | C ref)]", "(A | B)", false},
     {"[A: C ref, B: A]", "(this->A | this->B)", true},
 
     // An alias is only a name.

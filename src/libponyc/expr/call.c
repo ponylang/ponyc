@@ -3216,6 +3216,19 @@ static ast_t* newref_resolved_typeparam(ast_t* norm, token_id cap,
   return res;
 }
 
+// normalize_newref_target. Sets `*indeterminate` if it isn't known whether
+// there is a target.
+static ast_t* normalized_newref_target(ast_t* type, bool* indeterminate,
+  pass_opt_t* opt)
+{
+  newref_memo_t memo = {{NULL, NULL}, {NULL, NULL}, {NULL, NULL}, NULL};
+  bool hit_cycle = false;
+  ast_t* norm = normalize_newref_target(type, false, NULL, &memo, &hit_cycle,
+    indeterminate, opt);
+  newref_memo_free(&memo);
+  return norm;
+}
+
 static ast_t* newref_target_cb(ast_t* decl_type,
   const viewpoint_decl_map_t* map, void* env)
 {
@@ -3226,12 +3239,22 @@ static ast_t* newref_target_cb(ast_t* decl_type,
   if(viewpoint_type_has_declared_unsat(decl_type, false, &view_indet, opt))
     return NULL;
 
-  newref_memo_t memo = {{NULL, NULL}, {NULL, NULL}, {NULL, NULL}, NULL};
-  bool hit_cycle = false;
   bool norm_indet = false;
-  ast_t* norm = normalize_newref_target(decl_type, false, NULL, &memo,
-    &hit_cycle, &norm_indet, opt);
-  newref_memo_free(&memo);
+  ast_t* norm = normalized_newref_target(decl_type, &norm_indet, opt);
+
+  // The constraints of other type parameters can leave one type for a viewpoint
+  // through a type parameter.
+  if((norm != NULL) && (ast_id(norm) == TK_ARROW))
+  {
+    ast_t* type = type_in_each_case(norm, cb->pos, opt);
+
+    if(type != NULL)
+    {
+      ast_free_unattached(norm);
+      norm = normalized_newref_target(type, &norm_indet, opt);
+      ast_free_unattached(type);
+    }
+  }
 
   if((norm == NULL) ||
     ((ast_id(norm) != TK_NOMINAL) && (ast_id(norm) != TK_TYPEPARAMREF)) ||
@@ -3789,8 +3812,7 @@ ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
   if(undecided_arg)
     *undecided = true;
 
-  if((out_resolved != NULL) && (resolved != NULL) &&
-    (ast_id(resolved) == TK_TYPEPARAMREF))
+  if((out_resolved != NULL) && (resolved != NULL))
   {
     if(free_resolved)
     {
@@ -3836,7 +3858,7 @@ bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
     (errorf != NULL) ? &frame : NULL, opt))
     return true;
 
-  if((resolved != NULL) && (ast_id(resolved) == TK_TYPEPARAMREF) &&
+  if((resolved != NULL) &&
     value_type_fits(recovered, resolved, bare_arg, NULL, opt))
   {
     errorframe_discard(&frame);
@@ -7703,7 +7725,7 @@ static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
   bool ok = takes_arg_count(ast_childidx(sig, 2),
     ast_childcount(positional)) &&
     reify_defaults(typeparams, args, false, opt) &&
-    check_constraints(NULL, typeparams, args, false, opt);
+    typeargs_fit_at(from, typeparams, args, opt);
 
   if(ok && (ast_id(typeparams) != TK_NONE) &&
     add_method_typeargs(opt, def, args))

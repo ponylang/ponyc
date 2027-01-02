@@ -5079,6 +5079,199 @@ TEST_F(TypeParamsTest, ValueThatFitsAClassInAnIntersectionConstraint)
   }
 }
 
+// The constraints of the type parameters decide together what a type argument
+// can be.
+TEST_F(TypeParamsTest, TypeArgumentFitsInEachCaseOfTheConstraints)
+{
+  struct { const char* method; bool fits; } cases[] =
+  {
+    // A has to be a U8.
+    {"f[A: Any val, B: (Box[A] & Box[U8])](): Need[A] => Need[A]", true},
+    {"f[A: Any val, B: (Box[A] & Box[U8])]() => P.need[A]()", true},
+    {"f[A: Any val, K: Need[A], B: (Box[A] & Box[U8])]() => None", true},
+    {"f[A: Any val, B: Box[A]]() => iftype B <: Box[U8] then Need[A] end",
+      true},
+    {"f[A: Any val, B: (Box[A] & (Box[U8] | Box[U16])),\n"
+      "    K: (Box[A] & (Box[U8] | Box[U32]))]() => Need[A]", true},
+    {"f[A: Any val, B: Box[A]]() => Need[A]", false},
+    {"f[A: Any val, B: (Box[A] & (Box[U8] | Box[U16]))]() => Need[A]", false},
+
+    // A is a union, and N needs a concrete type argument.
+    {"f[A: Any val, B: (Box[A] & Box[(U8 | U16)])]() => Need[A]", false},
+
+    // A type parameter names the other one in its constraint.
+    {"f[A: Any val, B: (Box[A] & Box[(U8 | U16)])]() => Two[A, U8]", true},
+    {"f[A: Any val, B: (Box[A] & Box[(U8 | U16)])]() => Two[U8, A]", false},
+    {"f[A: Any val, K: Any val, B: (Pair[A, K] &\n"
+      "    (Pair[U8, U16] | Pair[U16, U8]))]() => Two[(U8 | U16), A]", true},
+
+    // The capability has to be the same as in the constraint.
+    {"f[A, B: (Box[A] & Box[C iso])]() => Two[A, C iso]", true},
+    {"f[A, B: (Box[A] & Box[C iso])]() => Two[A, C val]", false},
+    {"f[A, B: (Box[A] & Box[C iso])]() => Two[A, C tag]", false},
+    {"f[A: C #read, B: (Box[A] & Box[C ref])]() => Two[A, C ref]", true},
+    {"f[A: C #read, B: (Box[A] & Box[C ref])]() => Two[A, C box]", false},
+    {"f[A, B: (Box[A] & Box[C val])]() => Two[A, C iso]", false},
+
+    // A type parameter without a constraint doesn't allow an iso^.
+    {"f[A: C #any, B: (Box[A] & Box[C iso])]() => Hold[A^]", false},
+    {"f[A: C #any, K, B: (Pair[A, K] & Pair[A, U8])]() => Hold[A^]", false},
+    {"f[A: C #any*, B: (Star[A] & Star[C iso^])]() => Hold[A]", false},
+    {"f[A: C #any*, B: (Star[A] & Star[C iso])]() => Hold[A]", true},
+    {"f[A: C #any, B: (Box[A] & Box[C val])]() => Hold[A^]", true},
+
+    // The type argument is inferred.
+    {"f[A: Any val, B: (Box[A] & Box[U8])](a: A) => P.take(a)", true},
+    {"f[A: Any val, B: Box[A]](a: A) => P.take(a)", false},
+
+    // An object literal and a partial application, which becomes one, only have
+    // the type parameters that they name.
+    {"f[A: Any val, B: (Box[A] & Box[U8])]() => P~need[A]()", false},
+    {"f[A: Any val, B: (Box[A] & Box[U8])]() =>\n"
+      "    object fun m() => Need[A] end", false},
+    {"f[A: Any val, B: (Box[A] & Box[U8])]() =>\n"
+      "    object fun m(b: (B | None)) => Need[A] end", true},
+
+    // Z and Y have to be the same.
+    {"f[Z: C #any, Y: Z]() => Two[Y, Z]", true},
+    {"f[Z: C #any, Y: (Z | None)]() => Two[Z, Y]", false},
+
+    // No type is a C and a D, so Z can only be a C ref.
+    {"f[Z: (C #any & (C ref | D val))]() => Two[Z, C ref]", true},
+    {"f[Z: (C #any & (D val | C ref))]() => Two[Z, C ref]", true},
+    {"f[W: C #any, Z: (W & (C ref | D val))]() => Two[Z, C ref]", true},
+    {"f[Z: (C #any & (C ref | C val))]() => Two[Z, C ref]", false},
+
+    // Q can be a (C ref | C val), also without the D.
+    {"f[Q: (Any #read & (C #any | D iso)), R: Q]() => Two[R, Q]", false},
+    {"f[Q: (Any #read & (C #any | D iso))]() => NeedC[Q]", false},
+    {"f[Q: (Any #read & (C #any | D iso)), R: Q]() => NeedC[(Q | R)]", false},
+    {"f[Q: (Any #read & (C #any | D iso)),\n"
+      "    B: (Box[Q] & (Box[(C val | C ref)] | Box[C ref]))]() => NeedC[Q]",
+      false},
+    {"f[Q: (C #read & (C ref | D iso))]() => NeedC[Q]", true},
+
+    // A type can be a T1 and a T2.
+    {"f[Z: (T1 #any & (T1 ref | T2 val))]() => Two[Z, T1 ref]", false},
+
+    // K has to be a (U8 | U16), and its constraint doesn't allow a U8.
+    {"f[A: Any val, K: (A & (U16 | U32)), B: (Box[(U8 | U16)] & Box[K])]() =>\n"
+      "    Two[(U8 | U32), A]", false},
+
+    // No type argument fits.
+    {"f[A: Any val, B: (Box[A] & Box[U8] & Box[U16])]() => Need[A]", false}
+  };
+
+  const std::string start =
+    "class C\n"
+    "class D\n"
+    "trait T1\n"
+    "trait T2\n"
+    "class val Box[X]\n"
+    "class val Pair[X, Y]\n"
+    "class val Need[N: U8]\n"
+    "class val Two[X, Y: X]\n"
+    "class val Hold[X]\n"
+    "class val NeedC[X: C #any]\n"
+    "class val Star[X: Any #any*]\n"
+    "primitive P\n"
+    "  fun need[N: U8]() => None\n"
+    "  fun take[N: U8](n: N) => None\n"
+    "  fun ";
+
+  for(const auto& c : cases)
+  {
+    std::string src = start + c.method + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.fits)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      // NeedC needs a concrete type argument, and a union is in its constraint.
+      TEST_ERRORS_1(src.c_str(), (strstr(c.method, "NeedC") != NULL) ?
+        "a constructable constraint can only be fulfilled by a concrete type "
+        "argument" : "type argument is outside its constraint");
+    }
+  }
+}
+
+// Lookup finds the method that accepts the type argument, in each order of the
+// members.
+TEST_F(TypeParamsTest, MethodThatTakesAnEqualTypeParameter)
+{
+  struct { const char* receiver; const char* result; bool fits; } cases[] =
+  {
+    {"(T1 & T3)", "Any val", true},
+    {"(T3 & T1)", "Any val", true},
+
+    // The foo of T3 takes a C.
+    {"(T1 & T3)", "C", false},
+    {"(T3 & T1)", "C", false},
+    {"(K | T1)", "Any val", true},
+    {"(K | T1)", "C", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class val Box[X]\n"
+      "class val C\n"
+      "interface val T1\n"
+      "  fun foo[N: U8](n: N): Any val\n"
+      "interface val T3\n"
+      "  fun foo[N: C](n: N): C\n"
+      "class val K\n"
+      "  fun foo[N: (U8 | C)](n: N): N => n\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: (Box[A] & Box[U8])](k: ") + c.receiver +
+      ", a: A): " + c.result + " =>\n"
+      "    k.foo[A](a)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.fits)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+// The type parameters of a type also decide together.
+TEST_F(TypeParamsTest, TypeArgumentInATypeFitsInEachCaseOfTheConstraints)
+{
+  for(bool fits : {true, false})
+  {
+    std::string params = std::string("[A: Any val, B: (Box[A] & Box[") +
+      (fits ? "U8" : "U16") + "])]";
+
+    for(const char* decl : {"class K@\n  let n: (Need[A] | None) = None\n",
+      "class K@ is Tr[A]\n", "actor K@\n  be f(n: Need[A]) => None\n",
+      "type K@ is (Need[A] | B)\n"})
+    {
+      std::string src = decl;
+      src.replace(src.find('@'), 1, params);
+      src = "class val Box[X]\n"
+        "class val Need[N: U8]\n"
+        "trait Tr[N: U8]\n" + src;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(fits)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+      }
+    }
+  }
+}
+
 TEST_F(TypeParamsTest, TypeArgumentThatIsTheOnlyTypeInAConstraint)
 {
   // The second type is the only one that X can be.

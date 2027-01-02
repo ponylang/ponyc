@@ -11103,6 +11103,14 @@ static void disallowed_ephemeral_frame(ast_t* part, capset_t which,
   note_star_typeparam(errorf, part, part);
 }
 
+bool typeparam_allows_ephemerals(ast_t* typeparam, ast_t* typearg,
+  pass_opt_t* opt)
+{
+  capset_t which = 0;
+  return disallowed_ephemeral(typearg, typeparam_capset(typeparam), &which,
+    opt) == NULL;
+}
+
 // typearg_meets_constraint, or typearg_meets_constraint_noting_guard if
 // `guard_stopped` isn't NULL.
 static bool meets_constraint(ast_t* typeparam, ast_t* typearg,
@@ -11648,7 +11656,9 @@ static bool is_literal_class(ast_t* def)
   }
 }
 
-// The errors are at `orig`. `pos` is where to look for code that never runs.
+// The errors are at `orig`. `pos` is where the type arguments have to be valid:
+// the constraints around it can make one fit, and the code there can be code
+// that never runs. If it's NULL, this checks neither.
 static bool check_constraints_impl(ast_t* orig, ast_t* pos, ast_t* typeparams,
   ast_t* typeargs, bool report_errors, pass_opt_t* opt)
 {
@@ -11740,6 +11750,21 @@ static bool check_constraints_impl(ast_t* orig, ast_t* pos, ast_t* typeparams,
         errorframe_discard(&info);
         return false;
       }
+    }
+
+    if((fault != TYPEARG_OK) && (pos != NULL))
+    {
+      ast_t* r_constraint = reify(ast_childidx(typeparam, 1), typeparams,
+        typeargs, opt, true);
+
+      if(typearg_fits_by_constraints(typeparam, typearg, r_constraint, pos,
+        opt) == GUARD_REL_YES)
+      {
+        errorframe_discard(&info);
+        fault = TYPEARG_OK;
+      }
+
+      ast_free_unattached(r_constraint);
     }
 
     if((fault == TYPEARG_OUTSIDE_CONSTRAINT) || (fault == TYPEARG_UNDECIDED))
@@ -11840,6 +11865,12 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
 {
   return check_constraints_at(orig, orig, typeparams, typeargs, report_errors,
     opt);
+}
+
+bool typeargs_fit_at(ast_t* pos, ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  return check_constraints_at(NULL, pos, typeparams, typeargs, false, opt);
 }
 
 // The first part of `typearg` that can be an iso^ or a trn^, or NULL if there

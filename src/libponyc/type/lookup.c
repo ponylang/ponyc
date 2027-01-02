@@ -1949,7 +1949,7 @@ static ast_t* typeargs_for_method(deferred_reification_t* method,
     bool ok = (all ?
         (ast_childcount(typeparams) == written) :
         reify_defaults(typeparams, result, false, opt)) &&
-      (check_constraints(NULL, typeparams, result, false, opt) ||
+      (typeargs_fit_at(from, typeparams, result, opt) ||
         (if_undecided &&
           (typeargs_fault(typeparams, result, opt) == TYPEARG_UNDECIDED)));
 

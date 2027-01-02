@@ -666,6 +666,13 @@ bool typearg_meets_constraint_noting_guard(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, bool* guard_stopped, pass_opt_t* opt);
 
 /**
+ * Whether `typeparam` allows each iso^ and trn^ that `typearg` can be. Its
+ * constraint doesn't always say so (see typearg_meets_constraint).
+ */
+bool typeparam_allows_ephemerals(ast_t* typeparam, ast_t* typearg,
+  pass_opt_t* opt);
+
+/**
  * Whether each of `typeargs` satisfies the constraint of its type parameter, as
  * for typearg_meets_constraint. Both lists must have the same length. This
  * doesn't check that a type argument is concrete where it has to be.
@@ -765,11 +772,22 @@ typearg_fault_t typeargs_fault(ast_t* typeparams, ast_t* typeargs,
  * A type argument outside its constraint is accepted if `orig` never runs (see
  * guard_never_runs).
  *
- * Without `report_errors`, it's never accepted. So method lookup gives the same
- * result in code that never runs as in other code.
+ * Without `report_errors`, that isn't accepted.
+ *
+ * If `orig` isn't NULL, a type argument is also accepted if the constraints of
+ * the type parameters around `orig` make it fit (typearg_fits_by_constraints).
  */
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);
+
+/**
+ * check_constraints for type arguments at `pos`, without reporting an error.
+ * Method lookup uses this at the position of the call, so that it accepts the
+ * same type arguments as the check of the call. But code that never runs
+ * doesn't change which method it finds. `pos` can be NULL.
+ */
+bool typeargs_fit_at(ast_t* pos, ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt);
 
 /**
  * Returns NULL if `typearg` can be the type argument of Pointer at `pos`. If it

@@ -6716,6 +6716,123 @@ TEST_F(IftypeTest, UsedResultWhoseClassProvidesNothingIsRejected)
     "where the iftype's condition holds");
 }
 
+// A type argument can also need the condition if that is about another type
+// parameter.
+TEST_F(IftypeTest, UsedResultThatNeedsAConnectedConditionIsRejected)
+{
+  struct { const char* method; bool valid; } cases[] =
+  {
+    // Outside of the iftype, A can be a String.
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then Need[A] else None end\n"
+      "    w", false},
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then Alias[A] else None end\n"
+      "    w", false},
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then (Need[A], U8(1)) else None end\n"
+      "    w", false},
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then Box[Need[A]] else None end\n"
+      "    w", false},
+
+    {"f[A: Any val, B: Box[A], D: Need[U8] #read](): Any tag ? =>\n"
+      "    let w = iftype B <: Box[U8] then mk[A, D]()? else None end\n"
+      "    w", false},
+    {"f[A: Any val, B: Box[A]](x: U8): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then\n"
+      "      if x == 0 then iftype A <: U8 then Need[A] else None end else\n"
+      "      None end else None end\n"
+      "    w", false},
+
+    // The type is an alias.
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then let q: Alias[A] = Need[A]; q else\n"
+      "      None end\n"
+      "    w", false},
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then\n"
+      "      let q: (OrNone[A] | U16) = None; q else None end\n"
+      "    w", false},
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then\n"
+      "      let q: Alias[A] = Need[A]; (q, U8(1)) else None end\n"
+      "    w", false},
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then Box[OrNone[A]] else None end\n"
+      "    w", false},
+    {"f[A: Any val, B: Box[A]](): Any val =>\n"
+      "    let w = iftype B <: Box[U8] then let q: Nothing[A] = None; q else\n"
+      "      None end\n"
+      "    w", true},
+
+    // The value can be written as what its class provides, or isn't used.
+    {"f[A: Any val, B: Box[A], D: Need[U8] #read]() ? =>\n"
+      "    iftype B <: Box[U8] then mk[A, D]()? else None end\n"
+      "    None", true},
+    {"f[A: Any val, B: Box[A]](): T val =>\n"
+      "    let w = iftype B <: Box[U8] then Provides[A] else Other end\n"
+      "    w", true},
+    {"f[A: Any val, B: Box[A]]() =>\n"
+      "    iftype B <: Box[U8] then Need[A] else None end\n"
+      "    None", true},
+
+    // The declared type is valid outside, also for a part of the value.
+    {"f[A: Any val, B: Box[A]](): (Need[U8] | None) =>\n"
+      "    iftype B <: Box[U8] then Need[A] else None end", true},
+    {"f[A: Any val, B: Box[A]]() =>\n"
+      "    let x: ((Need[U8] | None), U8) =\n"
+      "      iftype B <: Box[U8] then (Need[A], U8(1)) else (None, U8(2)) end",
+      true},
+    {"f[A: Any val, B: Box[A]](): (Need[U8] | None) =>\n"
+      "    iftype B <: Box[U8] then let q: (Need[A] | None) = Need[A]; q else\n"
+      "      None end", true},
+    {"f[A: Any val, B: Box[A]](): (Need[U8] | None) =>\n"
+      "    iftype B <: Box[U8] then\n"
+      "      if true then Need[A] else None end else None end", true},
+    {"f[A: Any val, B: Box[A]](): (Box[U16] | None) =>\n"
+      "    iftype B <: Box[U8] then let q: (Need[A] | None) = Need[A]; q else\n"
+      "      None end", false},
+
+    // A is a U8 in the whole method, so the condition doesn't matter.
+    {"f[A: Any val, B: (Box[A] & Box[U8])](): Any val =>\n"
+      "    let w = iftype A <: (U8 | U16) then Need[A] else None end\n"
+      "    w", true},
+    {"f[A: Any val, B: (Box[A] & Box[U8]), K](): Any val =>\n"
+      "    let w = iftype K <: U8 then Need[A] else None end\n"
+      "    w", true}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class val Box[X]\n"
+      "class val Need[N: U8]\n"
+      "type Alias[N: U8] is Need[N]\n"
+      "type OrNone[N: U8] is (Need[N] | None)\n"
+      "type Nothing[N: U8] is None\n"
+      "trait T\n"
+      "class val Provides[N: U8] is T\n"
+      "primitive Other is T\n"
+      "primitive P\n"
+      "  fun mk[N: U8, D: Need[U8] #read](): D->Need[N] ? => error\n"
+      "  fun ") + c.method + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.valid)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(),
+        "this value is used outside the iftype, but its type is valid only "
+        "where the iftype's condition holds");
+    }
+  }
+}
+
 TEST_F(IftypeTest, UnusedResultWhoseClassBreaksItsConstraintIsAccepted)
 {
   std::string src = std::string(inc_src) +

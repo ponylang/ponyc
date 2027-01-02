@@ -3366,8 +3366,7 @@ static bool newref_fits_trial(infer_call_t* call, ast_t* typeparam,
     opt);
 
   // Like newref_recovered_fits, passing call->questions to subtype checking.
-  if(!fits && (f->recovered != NULL) && (f->resolved != NULL) &&
-    (ast_id(f->resolved) == TK_TYPEPARAMREF))
+  if(!fits && (f->recovered != NULL) && (f->resolved != NULL))
   {
     ast_t* outside = type_at_outer(opt, f->recovered, expr, outer);
     fits = (outside != NULL) &&
