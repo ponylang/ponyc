@@ -1653,7 +1653,9 @@ static void pick_generated_branch(ast_t* iftype_set, ast_t** first,
   *second = NULL;
 
   // This code isn't generated, for example because it's in an ifdef for another
-  // platform. Either branch will do.
+  // platform. Use the else branch. The check of a consumed field always counts
+  // that one when it can't decide a condition, so if the call completes here,
+  // it does there too.
   if(*first == NULL)
     *first = ast_childidx(iftype_set, 1);
 }

@@ -5216,7 +5216,10 @@ static void sc_add_callee_info(errorframe_t* frame,
 
     case CONSUMED_FIELD_PARENT_WRITE:
       ast_error_frame(frame, error->at,
-        "this can assign to a field that '%s' was consumed through", name);
+        (ast_id(ast_parent(error->at)) == TK_ADDRESS) ?
+          "this can give C the address of a field that '%s' was consumed "
+          "through" :
+          "this can assign to a field that '%s' was consumed through", name);
       break;
 
     case CONSUMED_FIELD_PARENT_CONSUME:

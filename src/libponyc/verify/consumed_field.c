@@ -1561,8 +1561,15 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
   switch(ast_id(ast))
   {
     case TK_FVARREF:
-      if(can_be_consumed(f, ast) && reference_is_used(&ctx, ast))
+      if(!reference_is_used(&ctx, ast))
+        break;
+
+      if(can_be_consumed(f, ast))
         return found_error(f, ast, CONSUMED_FIELD_USE);
+
+      // C can write the field.
+      if((ast_id(ast_parent(ast)) == TK_ADDRESS) && is_parent_field(f, ast))
+        return found_error(f, ast, CONSUMED_FIELD_PARENT_WRITE);
       break;
 
     case TK_IFTYPE_SET:
