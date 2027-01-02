@@ -929,6 +929,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Accept `\noalloc\` methods that pass a new object to a `\noalloc, noinline\` method in another package with `--thin-lto` ([PR #9881](https://github.com/ponylang/ponyc/pull/9881))
 - Fix type argument inference for unions of equivalent tuples ([PR #9883](https://github.com/ponylang/ponyc/pull/9883))
 - Accept a type argument that fits because of another type parameter ([PR #9884](https://github.com/ponylang/ponyc/pull/9884))
+- Fix compiler hang on a constructor that creates several objects of its own type ([PR #9873](https://github.com/ponylang/ponyc/pull/9873))
 
 ### Added
 
