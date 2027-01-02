@@ -1355,3 +1355,84 @@ TEST_F(ViewpointContextTest, AliasUnfoldKeepsContext)
   ast_free_unattached(unfolded);
   ast_free_unattached(copy);
 }
+
+TEST_F(ViewpointContextTest, GuardThisPoolIsolateRemapsViewCtx)
+{
+  const char* src =
+    "class R\n"
+    "class Box\n"
+    "  fun box f(x: this->R ref, y: this->R iso) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* x = type_of("x");
+  ast_t* y = type_of("y");
+  ASSERT_ID(TK_ARROW, x);
+  ASSERT_ID(TK_ARROW, y);
+
+  guard_this_pool_t pool;
+  guard_this_pool_init(&pool, x);
+
+  // Isolate two distinct frames so `a` uses `$this$0` and `b` uses `$this$1`.
+  ast_t* a = ast_dup(x);
+  ASSERT_TRUE(guard_this_pool_isolate(&pool, &a, NULL, &opt));
+  ast_t* b = ast_dup(y);
+  ASSERT_TRUE(guard_this_pool_isolate(&pool, &a, &b, &opt));
+
+  ast_t* p0 = (ast_t*)ast_data(ast_child(a));
+  ast_t* p1 = (ast_t*)ast_data(ast_child(b));
+  ASSERT_ID(TK_TYPEPARAM, p0);
+  ASSERT_ID(TK_TYPEPARAM, p1);
+  ASSERT_NE(p0, p1);
+
+  // Swap `$this$1` before `$this$0` inside TK_VIEWCTX: canonicalization maps
+  // `$this$1 -> $this$0` and `$this$0 -> $this$1`. Visiting TK_VIEWCTX twice
+  // would apply the transposition a second time and undo the swap.
+  ast_t* swapped = ast_dup(b);
+  ast_t* ctx = build_ctx(swapped, b, {{a, {a}, false}});
+  ast_arrow_set_view_ctx(swapped, ctx);
+
+  ASSERT_TRUE(guard_this_pool_isolate(&pool, &swapped, NULL, &opt));
+  ASSERT_NE((void*)NULL, ast_arrow_view_ctx(swapped));
+
+  ast_t* leaf = ctx_leaf(swapped);
+  ast_t* seg = ast_sibling(leaf);
+  ast_t* gate = ast_child(seg);
+  ast_t* sib = ast_child(ast_sibling(gate));
+
+  ASSERT_EQ(p0, (ast_t*)ast_data(ast_child(swapped)));
+  ASSERT_EQ(p0, (ast_t*)ast_data(ast_child(leaf)));
+  ASSERT_EQ(p1, (ast_t*)ast_data(ast_child(gate)));
+  ASSERT_EQ(p1, (ast_t*)ast_data(ast_child(sib)));
+
+  ast_free_unattached(swapped);
+  ast_free_unattached(b);
+  ast_free_unattached(a);
+  guard_this_pool_destroy(&pool);
+}
+
+TEST_F(ViewpointContextTest, GuardThisPoolIsolateRejectsUnisolatableViewCtx)
+{
+  const char* src =
+    "class R\n"
+    "class Wrap[X: Any #any]\n"
+    "class Box\n"
+    "  fun box f[A: Wrap[this->R ref] ref](x: this->R ref, a: A) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* x = type_of("x");
+  ast_t* a = type_of("a");
+  ASSERT_ID(TK_ARROW, x);
+  ASSERT_ID(TK_TYPEPARAMREF, a);
+
+  guard_this_pool_t pool;
+  guard_this_pool_init(&pool, x);
+
+  ast_t* arr = ast_dup(x);
+  ast_arrow_set_view_ctx(arr, build_ctx(arr, a, {{NULL, {a}, false}}));
+  ASSERT_FALSE(guard_this_pool_isolate(&pool, &arr, NULL, &opt));
+  ASSERT_EQ((void*)NULL, arr);
+
+  guard_this_pool_destroy(&pool);
+}

@@ -23,6 +23,7 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -5841,6 +5842,44 @@ iftype_eval_t guard_eval_iftype(ast_t* iftype, pass_opt_t* opt)
   iftype_eval_t res = guard_eval(clause, NULL, opt);
   ast_free_unattached(clause);
   return res;
+}
+
+iftype_eval_t guard_combine_iftype_eval(iftype_eval_t pre, iftype_eval_t post)
+{
+  if((pre == IFTYPE_TRUE) || (pre == IFTYPE_FALSE))
+    return pre;
+
+  // Substituting an open caller type parameter strips enclosing iftype
+  // narrowings, so IFTYPE_UNDECIDED must not downgrade IFTYPE_INDETERMINATE.
+  if((post == IFTYPE_UNDECIDED) && (pre == IFTYPE_INDETERMINATE))
+    return IFTYPE_INDETERMINATE;
+
+  return post;
+}
+
+iftype_eval_t guard_eval_iftype_reified(ast_t* iftype,
+  deferred_reification_t* reify, pass_opt_t* opt)
+{
+  iftype_eval_t eval = guard_eval_iftype(iftype, opt);
+
+  if((eval == IFTYPE_TRUE) || (eval == IFTYPE_FALSE) || (reify == NULL))
+    return eval;
+
+  AST_GET_CHILDREN(iftype, sub, super);
+  ast_t* p_sub = typeparam_write_parents(sub, iftype);
+  ast_t* p_super = typeparam_write_parents(super, iftype);
+  ast_t* r_sub = deferred_reify_keep_isects(reify, p_sub, opt);
+  ast_t* r_super = deferred_reify_keep_isects(reify, p_super, opt);
+  ast_free_unattached(p_sub);
+  ast_free_unattached(p_super);
+
+  ast_t* clause = ast_from(iftype, TK_IFTYPEGUARD);
+  ast_append(clause, r_sub);
+  ast_append(clause, r_super);
+  iftype_eval_t r_eval = guard_eval(clause, NULL, opt);
+  ast_free_unattached(clause);
+
+  return guard_combine_iftype_eval(eval, r_eval);
 }
 
 static ast_t* find_last_surviving_narrowing(ast_t* surviving_guard,
@@ -21926,4 +21965,805 @@ capset_t guard_constraint_exact_capset(ast_t* tp, pass_opt_t* opt,
   exact_capset_ctx_free(&ctx);
   unfold_scope_end();
   return exact;
+}
+
+static ast_t* make_temp_read_typeparam(ast_t* scope, const char* name,
+  pass_opt_t* opt)
+{
+  // Prefer concrete `String #read` so subtype and viewpoint checks treat the
+  // placeholder as an inhabited concrete `#read` type.
+  ast_t* constraint = typearg_builtin("String", scope, opt);
+
+  if((constraint != NULL) && (ast_id((ast_t*)ast_data(constraint)) != TK_CLASS))
+  {
+    ast_free_unattached(constraint);
+    constraint = NULL;
+  }
+
+  if(constraint == NULL)
+    constraint = typearg_builtin("Any", scope, opt);
+
+  if(constraint == NULL)
+    return NULL;
+
+  ast_setid(ast_childidx(constraint, 3), TK_CAP_READ);
+
+  BUILD(param, scope,
+    NODE(TK_TYPEPARAM,
+      ID(name)
+      TREE(constraint)
+      NONE));
+
+  ast_setdata(param, param);
+  return param;
+}
+
+void guard_this_pool_init(guard_this_pool_t* pool, ast_t* scope)
+{
+  pony_assert(scope != NULL);
+  pool->scope = scope;
+  pool->params = NULL;
+  pool->temp_entered = false;
+}
+
+void guard_this_pool_destroy(guard_this_pool_t* pool)
+{
+  if(pool->temp_entered)
+  {
+    subtype_temp_typeparam_leave();
+    pool->temp_entered = false;
+  }
+
+  ast_free_unattached(pool->params);
+  pool->params = NULL;
+}
+
+static void ensure_pool_temp_entered(guard_this_pool_t* pool)
+{
+  if(!pool->temp_entered)
+  {
+    subtype_temp_typeparam_enter();
+    pool->temp_entered = true;
+  }
+}
+
+static ast_t* alloc_pool_this_param(guard_this_pool_t* pool, pass_opt_t* opt)
+{
+  ensure_pool_temp_entered(pool);
+
+  if(pool->params == NULL)
+    pool->params = ast_from(pool->scope, TK_TYPEPARAMS);
+
+  size_t idx = ast_childcount(pool->params);
+  char buf[32];
+  snprintf(buf, sizeof(buf), "$this$%zu", idx);
+  ast_t* param = make_temp_read_typeparam(pool->scope, buf, opt);
+
+  if(param == NULL)
+    return NULL;
+
+  ast_append(pool->params, param);
+  return param;
+}
+
+static bool ensure_pool_slots(guard_this_pool_t* pool, size_t count,
+  pass_opt_t* opt)
+{
+  size_t have = (pool->params != NULL) ? ast_childcount(pool->params) : 0;
+
+  while(have < count)
+  {
+    if(alloc_pool_this_param(pool, opt) == NULL)
+      return false;
+
+    have++;
+  }
+
+  return true;
+}
+
+typedef enum
+{
+  THIS_IDENT_PARAM,
+  THIS_IDENT_OWN
+} this_ident_kind_t;
+
+typedef enum
+{
+  THIS_LEFT_NONE,
+  THIS_LEFT_OWN,
+  THIS_LEFT_PARAM
+} this_left_kind_t;
+
+typedef struct this_ident_t
+{
+  this_ident_kind_t kind;
+  ast_t* param;
+} this_ident_t;
+
+#define THIS_IDENT_INLINE 16
+
+typedef struct this_ident_list_t
+{
+  this_ident_t inline_items[THIS_IDENT_INLINE];
+  this_ident_t* items;
+  size_t count;
+  size_t cap;
+  ast_t* pool_params;
+  ast_t* collapse_params;
+} this_ident_list_t;
+
+static void this_ident_list_init(this_ident_list_t* list, ast_t* pool_params,
+  ast_t* collapse_params)
+{
+  list->items = list->inline_items;
+  list->count = 0;
+  list->cap = THIS_IDENT_INLINE;
+  list->pool_params = pool_params;
+  list->collapse_params = collapse_params;
+}
+
+static void this_ident_list_destroy(this_ident_list_t* list)
+{
+  if(list->items != list->inline_items)
+    ponyint_pool_free_size(list->cap * sizeof(this_ident_t), list->items);
+}
+
+static void this_ident_list_add(this_ident_list_t* list,
+  this_ident_kind_t kind, ast_t* param)
+{
+  for(size_t i = 0; i < list->count; i++)
+  {
+    if((list->items[i].kind == kind) && (list->items[i].param == param))
+      return;
+  }
+
+  if(list->count == list->cap)
+  {
+    size_t new_cap = list->cap * 2;
+    this_ident_t* next = (this_ident_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(this_ident_t));
+    memcpy(next, list->items, list->count * sizeof(this_ident_t));
+
+    if(list->items != list->inline_items)
+      ponyint_pool_free_size(list->cap * sizeof(this_ident_t), list->items);
+
+    list->items = next;
+    list->cap = new_cap;
+  }
+
+  list->items[list->count].kind = kind;
+  list->items[list->count].param = param;
+  list->count++;
+}
+
+static bool pool_contains_param(ast_t* pool_params, ast_t* def)
+{
+  if((pool_params == NULL) || (def == NULL))
+    return false;
+
+  for(ast_t* p = ast_child(pool_params); p != NULL; p = ast_sibling(p))
+  {
+    if(p == def)
+      return true;
+  }
+
+  return false;
+}
+
+bool guard_typeargs_same(ast_t* a, ast_t* b)
+{
+  return (a == b) || ((a != NULL) && (b != NULL) && type_written_same(a, b));
+}
+
+bool guard_this_pool_typeargs_limited(const guard_this_pool_t* pool,
+  ast_t* typeargs)
+{
+  if((typeargs == NULL) || (ast_id(typeargs) != TK_TYPEARGS))
+    return false;
+
+  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
+  {
+    if((ast_id(arg) != TK_TYPEPARAMREF) ||
+      ((pool != NULL) &&
+        pool_contains_param(pool->params, (ast_t*)ast_data(arg))))
+      return true;
+  }
+
+  return false;
+}
+
+static bool is_temp_this_param(ast_t* pool_params, ast_t* collapse_params,
+  ast_t* def)
+{
+  return pool_contains_param(pool_params, def) ||
+    pool_contains_param(collapse_params, def);
+}
+
+static this_left_kind_t plain_this_left_kind(ast_t* left, ast_t* pool_params,
+  ast_t* collapse_params)
+{
+  if(ast_id(left) == TK_THISTYPE)
+  {
+    pony_assert(!ast_checkflag(left, AST_FLAG_ENCLOSING_THIS));
+    return THIS_LEFT_OWN;
+  }
+
+  if((ast_id(left) == TK_TYPEPARAMREF) && is_plain_typeparamref(left) &&
+    is_temp_this_param(pool_params, collapse_params, (ast_t*)ast_data(left)))
+    return THIS_LEFT_PARAM;
+
+  return THIS_LEFT_NONE;
+}
+
+static bool same_this_left(ast_t* a, ast_t* b, ast_t* pool_params,
+  ast_t* collapse_params)
+{
+  this_left_kind_t ka = plain_this_left_kind(a, pool_params, collapse_params);
+  this_left_kind_t kb = plain_this_left_kind(b, pool_params, collapse_params);
+
+  if((ka == THIS_LEFT_NONE) || (ka != kb))
+    return false;
+
+  return (ka != THIS_LEFT_PARAM) || (ast_data(a) == ast_data(b));
+}
+
+static bool is_plain_this_arrow(ast_t* ast, ast_t* pool_params,
+  ast_t* collapse_params)
+{
+  return (ast_id(ast) == TK_ARROW) && arrow_mods_empty(ast) &&
+    (ast_arrow_view_ctx(ast) == NULL) &&
+    (plain_this_left_kind(ast_child(ast), pool_params, collapse_params) !=
+      THIS_LEFT_NONE);
+}
+
+typedef struct collapse_memo_t
+{
+  this_left_kind_t kind[3];
+  ast_t* param[3];
+  ast_t* u;
+  ast_t* v;
+  struct collapse_memo_t* next;
+} collapse_memo_t;
+
+typedef struct collapse_arrows_ctx_t
+{
+  guard_this_pool_t* pool;
+  ast_t* collapse_params;
+  collapse_memo_t* memo;
+  pass_opt_t* opt;
+} collapse_arrows_ctx_t;
+
+static ast_t* alloc_collapse_param(collapse_arrows_ctx_t* ctx)
+{
+  ensure_pool_temp_entered(ctx->pool);
+
+  if(ctx->collapse_params == NULL)
+    ctx->collapse_params = ast_from(ctx->pool->scope, TK_TYPEPARAMS);
+
+  size_t idx = ast_childcount(ctx->collapse_params);
+  char buf[32];
+  snprintf(buf, sizeof(buf), "$this_c$%zu", idx);
+  ast_t* param = make_temp_read_typeparam(ctx->pool->scope, buf, ctx->opt);
+
+  if(param == NULL)
+    return NULL;
+
+  ast_append(ctx->collapse_params, param);
+  return param;
+}
+
+static bool lookup_or_alloc_collapse_pair(collapse_arrows_ctx_t* ctx,
+  ast_t* l1, ast_t* l2, ast_t* l3, ast_t** out_u, ast_t** out_v)
+{
+  ast_t* ls[3] = {l1, l2, l3};
+  this_left_kind_t ks[3];
+  ast_t* ps[3];
+
+  for(int i = 0; i < 3; i++)
+  {
+    ks[i] = plain_this_left_kind(ls[i], ctx->pool->params,
+      ctx->collapse_params);
+    ps[i] = (ks[i] == THIS_LEFT_PARAM) ? (ast_t*)ast_data(ls[i]) : NULL;
+  }
+
+  for(collapse_memo_t* m = ctx->memo; m != NULL; m = m->next)
+  {
+    if((m->kind[0] == ks[0]) && (m->param[0] == ps[0]) &&
+      (m->kind[1] == ks[1]) && (m->param[1] == ps[1]) &&
+      (m->kind[2] == ks[2]) && (m->param[2] == ps[2]))
+    {
+      *out_u = m->u;
+      *out_v = m->v;
+      return true;
+    }
+  }
+
+  ast_t* u = alloc_collapse_param(ctx);
+  ast_t* v = (u != NULL) ? alloc_collapse_param(ctx) : NULL;
+
+  if(v == NULL)
+    return false;
+
+  collapse_memo_t* entry = POOL_ALLOC(collapse_memo_t);
+  memcpy(entry->kind, ks, sizeof(ks));
+  memcpy(entry->param, ps, sizeof(ps));
+  entry->u = u;
+  entry->v = v;
+  entry->next = ctx->memo;
+  ctx->memo = entry;
+
+  *out_u = u;
+  *out_v = v;
+  return true;
+}
+
+static void collapse_nested_this_arrows(ast_t** astp,
+  collapse_arrows_ctx_t* ctx);
+
+static void collapse_nested_this_arrows_ctx(ast_t** typep, void* env)
+{
+  collapse_nested_this_arrows(typep, (collapse_arrows_ctx_t*)env);
+}
+
+static void collapse_nested_this_arrows(ast_t** astp,
+  collapse_arrows_ctx_t* ctx)
+{
+  ast_t* ast = *astp;
+
+  if(ast == NULL)
+    return;
+
+  if(ast_id(ast) == TK_ARROW)
+    viewpoint_ctx_each_type(ast, collapse_nested_this_arrows_ctx, ctx);
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_id(c) == TK_VIEWCTX)
+      continue;
+
+    collapse_nested_this_arrows(&c, ctx);
+  }
+
+  while(is_plain_this_arrow(*astp, ctx->pool->params, ctx->collapse_params))
+  {
+    AST_GET_CHILDREN(*astp, l1, mid);
+
+    if(!is_plain_this_arrow(mid, ctx->pool->params, ctx->collapse_params))
+      break;
+
+    AST_GET_CHILDREN(mid, l2, inner);
+
+    if(same_this_left(l1, l2, ctx->pool->params, ctx->collapse_params))
+    {
+      ast_replace(astp, ast_dup(mid));
+      continue;
+    }
+
+    if(!is_plain_this_arrow(inner, ctx->pool->params, ctx->collapse_params))
+      break;
+
+    AST_GET_CHILDREN(inner, l3, rhs);
+
+    // {ref, val, box} generates the 4-element monoid
+    // {ref, val, box, val o box}, so any length-3 chain has the same
+    // composite viewpoints as a fresh length-2 pair (conservatively dropping
+    // correlation with separate occurrences of l1/l2/l3).
+    ast_t* u = NULL;
+    ast_t* v = NULL;
+
+    if(!lookup_or_alloc_collapse_pair(ctx, l1, l2, l3, &u, &v))
+      break;
+
+    ast_t* u_ref = typeparam_plain_ref(u, ctx->opt);
+    ast_t* v_ref = typeparam_plain_ref(v, ctx->opt);
+    ast_replace(&l1, u_ref);
+    ast_replace(&l2, v_ref);
+    ast_replace(&inner, ast_dup(rhs));
+  }
+}
+
+typedef struct mentions_this_ctx_t
+{
+  ast_t* pool_params;
+  astlist_t** seen;
+  bool found;
+} mentions_this_ctx_t;
+
+static ast_t* enclosing_owner_root(ast_t* cur);
+
+static bool owner_mentions_this(ast_t* owner, ast_t* pool_params,
+  astlist_t** seen);
+
+static bool ast_mentions_this_or_pool(ast_t* ast, ast_t* pool_params,
+  astlist_t** seen);
+
+static void ast_mentions_this_or_pool_cb(ast_t** typep, void* env)
+{
+  mentions_this_ctx_t* s = (mentions_this_ctx_t*)env;
+
+  if(!s->found && ast_mentions_this_or_pool(*typep, s->pool_params, s->seen))
+    s->found = true;
+}
+
+static bool typeparam_mentions_this_or_pool(ast_t* def, ast_t* pool_params,
+  astlist_t** seen)
+{
+  if((def == NULL) || (astlist_find(*seen, def) != NULL))
+    return false;
+
+  *seen = astlist_push(*seen, def);
+
+  if(ast_mentions_this_or_pool(ast_childidx(def, 1), pool_params, seen))
+    return true;
+
+  ast_t* root = typeparam_root(def);
+
+  if((root != NULL) && (root != def) &&
+    typeparam_mentions_this_or_pool(root, pool_params, seen))
+    return true;
+
+  for(ast_t* cur = def; typeparam_parent(cur) != NULL;
+    cur = typeparam_parent(cur))
+  {
+    ast_t* owner = enclosing_owner_root(cur);
+
+    if((owner != NULL) && owner_mentions_this(owner, pool_params, seen))
+      return true;
+  }
+
+  return false;
+}
+
+static bool ast_mentions_this_or_pool(ast_t* ast, ast_t* pool_params,
+  astlist_t** seen)
+{
+  if(ast == NULL)
+    return false;
+
+  if(ast_id(ast) == TK_THISTYPE)
+    return true;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if(pool_contains_param(pool_params, def))
+      return true;
+
+    if(typeparam_mentions_this_or_pool(def, pool_params, seen))
+      return true;
+  }
+
+  if(ast_id(ast) == TK_ARROW)
+  {
+    mentions_this_ctx_t s = {pool_params, seen, false};
+    viewpoint_ctx_each_type(ast, ast_mentions_this_or_pool_cb, &s);
+
+    if(s.found)
+      return true;
+  }
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_id(c) == TK_VIEWCTX)
+      continue;
+
+    if(ast_mentions_this_or_pool(c, pool_params, seen))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* enclosing_owner_root(ast_t* cur)
+{
+  ast_t* store = ast_parent(cur);
+  ast_t* owner = (store != NULL) ? ast_parent(store) : NULL;
+
+  if(owner == NULL)
+    return NULL;
+
+  if(ast_id(owner) == TK_IFTYPE)
+    return owner;
+
+  if(ast_id(owner) == TK_IFTYPEGUARD)
+  {
+    while((ast_parent(owner) != NULL) &&
+      ((ast_id(ast_parent(owner)) == TK_IFTYPEGUARD_AND) ||
+        (ast_id(ast_parent(owner)) == TK_IFTYPEGUARD_OR)))
+      owner = ast_parent(owner);
+
+    return owner;
+  }
+
+  return NULL;
+}
+
+static bool owner_mentions_this(ast_t* owner, ast_t* pool_params,
+  astlist_t** seen)
+{
+  if(owner == NULL)
+    return false;
+
+  switch(ast_id(owner))
+  {
+    case TK_IFTYPE:
+    case TK_IFTYPEGUARD:
+      return ast_mentions_this_or_pool(ast_child(owner), pool_params, seen) ||
+        ast_mentions_this_or_pool(ast_childidx(owner, 1), pool_params, seen);
+
+    case TK_IFTYPEGUARD_AND:
+    case TK_IFTYPEGUARD_OR:
+      for(ast_t* c = ast_child(owner); c != NULL; c = ast_sibling(c))
+      {
+        if(owner_mentions_this(c, pool_params, seen))
+          return true;
+      }
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+static bool ast_has_unisolatable_typeparam(ast_t* ast, ast_t* pool_params,
+  astlist_t** seen);
+
+static void ast_has_unisolatable_typeparam_cb(ast_t** typep, void* env)
+{
+  mentions_this_ctx_t* s = (mentions_this_ctx_t*)env;
+
+  if(!s->found &&
+    ast_has_unisolatable_typeparam(*typep, s->pool_params, s->seen))
+    s->found = true;
+}
+
+static bool ast_has_unisolatable_typeparam(ast_t* ast, ast_t* pool_params,
+  astlist_t** seen)
+{
+  if(ast == NULL)
+    return false;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if((def != NULL) && !pool_contains_param(pool_params, def) &&
+      typeparam_mentions_this_or_pool(def, pool_params, seen))
+      return true;
+  }
+
+  if(ast_id(ast) == TK_ARROW)
+  {
+    mentions_this_ctx_t s = {pool_params, seen, false};
+    viewpoint_ctx_each_type(ast, ast_has_unisolatable_typeparam_cb, &s);
+
+    if(s.found)
+      return true;
+  }
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_id(c) == TK_VIEWCTX)
+      continue;
+
+    if(ast_has_unisolatable_typeparam(c, pool_params, seen))
+      return true;
+  }
+
+  return false;
+}
+
+static void collect_this_idents(ast_t* ast, this_ident_list_t* list);
+
+static void collect_this_idents_ctx(ast_t** typep, void* env)
+{
+  collect_this_idents(*typep, (this_ident_list_t*)env);
+}
+
+static void collect_this_idents(ast_t* ast, this_ident_list_t* list)
+{
+  if(ast == NULL)
+    return;
+
+  if(ast_id(ast) == TK_THISTYPE)
+  {
+    pony_assert(!ast_checkflag(ast, AST_FLAG_ENCLOSING_THIS));
+    this_ident_list_add(list, THIS_IDENT_OWN, NULL);
+    return;
+  }
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if(is_temp_this_param(list->pool_params, list->collapse_params, def))
+      this_ident_list_add(list, THIS_IDENT_PARAM, def);
+  }
+
+  if(ast_id(ast) == TK_ARROW)
+    viewpoint_ctx_each_type(ast, collect_this_idents_ctx, list);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(ast_id(child) == TK_VIEWCTX)
+      continue;
+
+    collect_this_idents(child, list);
+  }
+}
+
+typedef struct remap_ctx_t
+{
+  guard_this_pool_t* pool;
+  this_ident_list_t* list;
+  ast_t* collapse_params;
+  pass_opt_t* opt;
+} remap_ctx_t;
+
+static ast_t* canonical_pool_target(const remap_ctx_t* rctx, ast_t* def)
+{
+  for(size_t i = 0; i < rctx->list->count; i++)
+  {
+    if((rctx->list->items[i].kind == THIS_IDENT_PARAM) &&
+      (rctx->list->items[i].param == def))
+      return ast_childidx(rctx->pool->params, i);
+  }
+
+  return NULL;
+}
+
+static void remap_pool_refs(ast_t* ast, remap_ctx_t* rctx);
+
+static void remap_pool_refs_ctx(ast_t** typep, void* env)
+{
+  remap_pool_refs(*typep, (remap_ctx_t*)env);
+}
+
+static void remap_pool_refs(ast_t* ast, remap_ctx_t* rctx)
+{
+  if(ast == NULL)
+    return;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if(is_temp_this_param(rctx->pool->params, rctx->collapse_params, def))
+    {
+      ast_t* target = canonical_pool_target(rctx, def);
+
+      if((target != NULL) && (target != def))
+      {
+        ast_setdata(ast, target);
+        ast_set_name(ast_child(ast), ast_name(ast_child(target)),
+          rctx->opt->strtab);
+      }
+    }
+  }
+
+  if(ast_id(ast) == TK_ARROW)
+    viewpoint_ctx_each_type(ast, remap_pool_refs_ctx, rctx);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(ast_id(child) == TK_VIEWCTX)
+      continue;
+
+    remap_pool_refs(child, rctx);
+  }
+}
+
+static void isolate_apply_tree(ast_t** astp, remap_ctx_t* rctx)
+{
+  if((astp == NULL) || (*astp == NULL))
+    return;
+
+  remap_pool_refs(*astp, rctx);
+
+  for(size_t i = 0; i < rctx->list->count; i++)
+  {
+    if(rctx->list->items[i].kind == THIS_IDENT_PARAM)
+      continue;
+
+    ast_t* target = ast_childidx(rctx->pool->params, i);
+    ast_t* ref = typeparam_plain_ref(target, rctx->opt);
+    *astp = viewpoint_replacethis(*astp, ref, false, rctx->opt);
+    ast_free_unattached(ref);
+  }
+}
+
+bool guard_this_pool_isolate(guard_this_pool_t* pool, ast_t** a, ast_t** b,
+  pass_opt_t* opt)
+{
+  ast_t* ta = (a != NULL) ? *a : NULL;
+  ast_t* tb = (b != NULL) ? *b : NULL;
+
+  if((ta == NULL) && (tb == NULL))
+    return true;
+
+  astlist_t* seen = NULL;
+  bool unisolatable = ast_has_unisolatable_typeparam(ta, pool->params, &seen) ||
+    ast_has_unisolatable_typeparam(tb, pool->params, &seen);
+  astlist_free(seen);
+
+  if(unisolatable)
+  {
+    if(a != NULL)
+    {
+      ast_free_unattached(*a);
+      *a = NULL;
+    }
+
+    if(b != NULL)
+    {
+      ast_free_unattached(*b);
+      *b = NULL;
+    }
+
+    return false;
+  }
+
+  collapse_arrows_ctx_t collapse = {pool, NULL, NULL, opt};
+
+  if(ta != NULL)
+    collapse_nested_this_arrows(a, &collapse);
+
+  if(tb != NULL)
+    collapse_nested_this_arrows(b, &collapse);
+
+  ta = (a != NULL) ? *a : NULL;
+  tb = (b != NULL) ? *b : NULL;
+
+  this_ident_list_t list;
+  this_ident_list_init(&list, pool->params, collapse.collapse_params);
+  collect_this_idents(ta, &list);
+  collect_this_idents(tb, &list);
+
+  bool ok = true;
+  bool nested_entered = false;
+
+  if(list.count > 0)
+  {
+    ensure_pool_temp_entered(pool);
+    subtype_temp_typeparam_enter();
+    nested_entered = true;
+
+    if(ensure_pool_slots(pool, list.count, opt))
+    {
+      remap_ctx_t rctx = {pool, &list, collapse.collapse_params, opt};
+      isolate_apply_tree(a, &rctx);
+      isolate_apply_tree(b, &rctx);
+    } else {
+      if(a != NULL)
+      {
+        ast_free_unattached(*a);
+        *a = NULL;
+      }
+
+      if(b != NULL)
+      {
+        ast_free_unattached(*b);
+        *b = NULL;
+      }
+
+      ok = false;
+    }
+  }
+
+  while(collapse.memo != NULL)
+  {
+    collapse_memo_t* next = collapse.memo->next;
+    POOL_FREE(collapse_memo_t, collapse.memo);
+    collapse.memo = next;
+  }
+
+  if(nested_entered)
+    subtype_temp_typeparam_leave();
+
+  ast_free_unattached(collapse.collapse_params);
+
+  this_ident_list_destroy(&list);
+  return ok;
 }

@@ -27,18 +27,19 @@ typedef enum consumed_field_error_kind_t
   CONSUMED_FIELD_PARENT_WRITE,
   // It consumes something that the consumed field was reached through.
   CONSUMED_FIELD_PARENT_CONSUME,
-  // It refers to a method of a trait or an interface, so the method that runs
-  // isn't known.
+  // It refers to a method of a trait or an interface, or a method group with an
+  // indeterminate iftype specialization guard, so the method that runs isn't
+  // known.
   CONSUMED_FIELD_UNKNOWN_METHOD,
   // It is a value that C gets and that is a bare lambda for some type
   // arguments, so the code that C can call isn't known.
   CONSUMED_FIELD_UNKNOWN_BARE_LAMBDA,
+  // An iftype condition in called code is indeterminate, so the compiler can't
+  // tell which branch runs.
+  CONSUMED_FIELD_INDETERMINATE_IFTYPE,
   // Internal error: it refers to a method that its receiver doesn't have. The
   // check also uses this when it stops at a limit, but doesn't report it then.
-  CONSUMED_FIELD_UNRESOLVED_METHOD,
-  // Internal error: it is an iftype in a copy of a default argument, and the
-  // default argument doesn't have the iftype.
-  CONSUMED_FIELD_IFTYPE_SOURCE
+  CONSUMED_FIELD_UNRESOLVED_METHOD
 } consumed_field_error_kind_t;
 
 // The kind of an error and the node that has it. The node can be in called
@@ -50,7 +51,7 @@ typedef enum consumed_field_error_kind_t
 //   CONSUMED_FIELD_UNRESOLVED_METHOD
 // - an FFI argument, or an expression that gives one its value, for
 //   CONSUMED_FIELD_UNKNOWN_BARE_LAMBDA
-// - a TK_IFTYPE_SET for CONSUMED_FIELD_IFTYPE_SOURCE
+// - a TK_IFTYPE_SET for CONSUMED_FIELD_INDETERMINATE_IFTYPE
 typedef struct consumed_field_error_t
 {
   ast_t* at;
@@ -104,8 +105,10 @@ bool consumed_field_default_arg_error(consumed_field_t* f, pass_opt_t* opt,
 
 // As consumed_field_call_error, for `arg`, an argument of an FFI call or the
 // last expression of one. C can call a bare lambda that it gets, including one
-// from a branch of `arg`. A value whose type is only a bare-lambda type has no
-// error: C can also get a callback only to unregister it.
+// from a branch of `arg`. Both branches of iftype expressions in `arg` are
+// checked, matching the consuming method, while called bare-lambda bodies still
+// skip dead iftype branches. A value whose type is only a bare-lambda type has
+// no error: C can also get a callback only to unregister it.
 bool consumed_field_ffi_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error);
 

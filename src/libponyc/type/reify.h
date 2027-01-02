@@ -838,6 +838,14 @@ bool lambda_types_checked_here(ast_t* type, pass_opt_t* opt);
  */
 bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast);
 
+/**
+ * Refresh default start capabilities on narrowed TK_TYPEPARAMREF nodes inside
+ * a reified AST whose copied narrowing constraints changed under substitution.
+ * Preserves explicit written capabilities, pending capability sets, and
+ * capability series beyond ephemeral-only (`!` / `^`) modifiers.
+ */
+void reify_refresh_narrowed_typeparam_caps(ast_t* ast);
+
 PONY_EXTERN_C_END
 
 #endif

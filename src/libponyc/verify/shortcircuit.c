@@ -5052,7 +5052,6 @@ static sc_use_report_t sc_use_report(const consumed_field_error_t* error,
   switch(error->kind)
   {
     case CONSUMED_FIELD_UNRESOLVED_METHOD:
-    case CONSUMED_FIELD_IFTYPE_SOURCE:
       r.group = SC_REPORT_INTERNAL_ERROR;
       return r;
 
@@ -5242,6 +5241,11 @@ static void sc_add_callee_info(errorframe_t* frame,
         "the compiler can't tell which code C can call here");
       break;
 
+    case CONSUMED_FIELD_INDETERMINATE_IFTYPE:
+      ast_error_frame(frame, error->at,
+        "the compiler can't tell which branch of this iftype runs");
+      break;
+
     default:
       pony_assert(false);
   }
@@ -5320,14 +5324,9 @@ static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
       break;
 
     case SC_REPORT_INTERNAL_ERROR:
-      if(first->error.kind == CONSUMED_FIELD_UNRESOLVED_METHOD)
-        ast_error_frame(&frame, report->at,
-          "internal error: the method '%s' referred to here does not resolve "
-          "on its receiver", sc_method_ref_name(report->at));
-      else
-        ast_error_frame(&frame, report->at,
-          "internal error: this iftype isn't in the default argument it is a "
-          "copy of");
+      ast_error_frame(&frame, report->at,
+        "internal error: the method '%s' referred to here does not resolve "
+        "on its receiver", sc_method_ref_name(report->at));
       break;
   }
 
