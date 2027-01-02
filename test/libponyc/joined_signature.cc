@@ -5469,6 +5469,101 @@ TEST_F(JoinedSignatureTest, BranchesWithDifferentGenericLambdaTypes)
     DO(check(decls + value + "\n", "a struct can't be a member of a union"));
 }
 
+// ponyc can't compare Five[...] and Three[...], because there are too many
+// combinations of their type arguments. The third type shows how they're
+// related: both are equivalent to Plain, and Longer is between the other two.
+TEST_F(JoinedSignatureTest, ThirdMemberSettlesTwoThatCannotBeCompared)
+{
+  const std::string decls =
+    "interface val Five[A, B, C, D, E]\n"
+    "  fun turn(): Five[B, C, D, E, A]\n"
+    "  fun swap(): Five[B, A, C, D, E]\n"
+    "interface val Longest[A, B, C, D, E]\n"
+    "  fun turn(): Longest[B, C, D, E, A]\n"
+    "  fun swap(): Longest[B, A, C, D, E]\n"
+    "  fun more(): None\n"
+    "  fun most(): None\n"
+    "interface val Three[A, B, C]\n"
+    "  fun turn(): Three[B, C, A]\n"
+    "  fun swap(): Three[B, A, C]\n"
+    "interface val Plain\n"
+    "  fun turn(): Plain\n"
+    "  fun swap(): Plain\n"
+    "interface val Longer\n"
+    "  fun turn(): Longer\n"
+    "  fun swap(): Longer\n"
+    "  fun more(): None\n"
+    "interface val Get[X: Any val]\n"
+    "  fun get(): X\n"
+    "interface val Put[X: Any val]\n"
+    "  fun put(x: X)\n"
+    "type N5 is Five[U8, U16, U32, U64, U128]\n"
+    "type L5 is Longest[U8, U16, U32, U64, U128]\n"
+    "type N3 is Three[U8, U16, U32]\n"
+    "primitive Q\n";
+  const size_t orders[][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0},
+    {2, 0, 1}, {2, 1, 0}};
+  const struct { const char* types[3]; const char* all; } groups[] = {
+    {{"N5", "N3", "Plain"}, "Plain"}, {{"L5", "N3", "Longer"}, "N3"}};
+
+  for(const auto& g : groups)
+  {
+    for(const auto& o : orders)
+    {
+      std::string a = g.types[o[0]];
+      std::string b = g.types[o[1]];
+      std::string c = g.types[o[2]];
+      std::string all = g.all;
+      std::string got = "x: (Get[" + a + "] | Get[" + b + "] | Get[" + c + "])";
+
+      DO(check(decls +
+        "  fun q(" + got + "): " + all + " => x.get()\n"
+        "  fun r(b: Bool, " + got + "): (" + all + " | None) =>\n"
+        "    if b then x.get() end\n"
+        "  fun s(" + got + ") => let y = [x.get(); None]\n"
+        "  fun t(x: (Get[None] | Get[" + a + "] | Get[" + b + "] | Get[" + c +
+        "])): (" + all + " | None) => x.get()\n"
+        "  fun u(x: (Get[(" + a + ", U8)] | Get[(" + b + ", U8)] | Get[(" + c +
+        ", U8)])): (" + all + ", U8) => x.get()\n"
+        "  fun v(x: (Put[" + a + "] & Put[" + b + "] & Put[" + c + "]), y: " +
+        all + ") => x.put(y)\n", NULL));
+    }
+  }
+
+  // The results can be unions.
+  for(const auto& o : orders)
+  {
+    const char* results[] = {"(N5 | None)", "(N3 | String)", "Plain"};
+    std::string types;
+
+    for(size_t i = 0; i < 3; i++)
+    {
+      std::string n = std::to_string(i);
+      types += "interface val C" + n + "\n  fun get(): " + results[o[i]] +
+        "\n  fun own" + n + "()\n";
+    }
+
+    DO(check(types + decls +
+      "  fun q(x: (C0 | C1 | C2)): (Plain | None | String) => x.get()\n",
+      NULL));
+  }
+
+  // The argument for a parameter is consumed, so an iso fits a box.
+  DO(check("class val C0\n  fun put(x: L5 iso) => None\n"
+    "class val C1\n  fun put(x: N3 box) => None\n"
+    "class val C2\n  fun put(x: Longer ref) => None\n" + decls +
+    "  fun q(x: (C0 | C1 | C2), y: L5 iso) => x.put(consume y)\n"
+    "  fun r(x: (C1 | C0 | C2), y: L5 iso) => x.put(consume y)\n", NULL));
+
+  // Without a third type, nothing settles it.
+  for(const char* type : {"(Get[N5] | Get[N3])", "(Get[N3] | Get[N5])",
+    "(Get[N5] | Get[String] | Get[N3])"})
+  {
+    DO(check(decls + "  fun q(x: " + type + ") => x.get()\n",
+      "types that can't be combined into one type"));
+  }
+}
+
 // If the comparison of two types is too large to finish, the call is an error.
 // Each member of one union is compared with the members of the other up to the
 // same one. If they're in reverse order, that's about count * count / 2
