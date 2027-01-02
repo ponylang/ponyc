@@ -1261,6 +1261,23 @@ static bool fold_aliases_left(fold_t* fold, ast_t* ast)
   return changed;
 }
 
+bool union_replace_only_member(ast_t** astp)
+{
+  pony_assert(ast_id(*astp) == TK_UNIONTYPE);
+  ast_t* only = ast_child(*astp);
+
+  if(ast_sibling(only) != NULL)
+    return false;
+
+  ast_setflag(only, AST_FLAG_WRITTEN_AS_UNION);
+  ast_replace(astp, ast_pop(*astp));
+
+  if(keeps_not_constructable(*astp))
+    ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
+
+  return true;
+}
+
 static void fold_union(fold_t* fold, ast_t** astp, found_t* found)
 {
   found_t local = {false, false, false, false};
@@ -1292,18 +1309,8 @@ static void fold_union(fold_t* fold, ast_t** astp, found_t* found)
     return;
   }
 
-  ast_t* only = ast_child(*astp);
-
-  if(ast_sibling(only) == NULL)
-  {
-    ast_setflag(only, AST_FLAG_WRITTEN_AS_UNION);
-    ast_replace(astp, ast_pop(*astp));
-
-    if(keeps_not_constructable(*astp))
-      ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
-
+  if(union_replace_only_member(astp))
     local.changed = true;
-  }
 
   found_add(found, &local);
 }
@@ -1387,10 +1394,7 @@ static void fold_ref(fold_t* fold, ast_t** astp, found_t* found)
   }
 }
 
-// Keeps one of the members of the intersection `*astp` that folding made the
-// same type. With `type B is (A & (A | C))` and so on, where the union folds to
-// `A`, the type would otherwise double in size at each level.
-static void merge_isect_members(ast_t** astp)
+void merge_isect_members(ast_t** astp)
 {
   ast_t* ast = *astp;
   ast_t* next;

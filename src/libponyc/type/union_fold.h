@@ -155,6 +155,20 @@ void drop_replaced_members(ast_t* ast, bool as_value, bool* undecided,
   pass_opt_t* opt);
 
 /**
+ * If the union `*astp` has only one member left, replace it with that member,
+ * with the flags for a type that is written as a union. Returns whether it did.
+ */
+bool union_replace_only_member(ast_t** astp);
+
+/**
+ * Keep one of the members of the intersection `*astp` that are the same type
+ * after a change to its members, such as a fold. If one member is left, `*astp`
+ * becomes that member. With `type B is (A & (A | C))` and so on, where the
+ * union folds to `A`, the type would otherwise double in size at each level.
+ */
+void merge_isect_members(ast_t** astp);
+
+/**
  * `type`, an expected type, without each member that is a strict subtype of
  * another one with the same base structure: `Array[U8] box` for
  * `(Array[U8] val | Array[U8] box)`. Two types have the same base structure if

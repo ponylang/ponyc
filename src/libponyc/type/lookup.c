@@ -54,12 +54,16 @@ typedef struct allowed_t
 
 // The type parameters and arrows that a lookup is inside, the innermost one
 // first. `outside` has the answers that the lookup inside `type` got about the
-// ones around `type`.
+// ones around `type`. `settled` is true while the lookup is on what
+// unfold_possible made of an alias. That already left out the members that the
+// receiver can't be. It also folded the others, so comparing the folded members
+// with the constraints can give a wrong answer.
 typedef struct view_stack_t
 {
   ast_t* type;
   allowed_t* outside;
   struct view_stack_t* outer;
+  bool settled;
 } view_stack_t;
 
 typedef struct ref_memo_t ref_memo_t;
@@ -361,7 +365,11 @@ typedef enum checked_defaults_t
 // the lookup for lookup_undecided_member puts its result, or NULL. `all_args`
 // is as in call_may_use_method. `in_isect` is whether the lookup is inside an
 // intersection. Only an intersection leaves out a method because the receiver
-// can't call it.
+// can't call it. `constrained` is the definition of the type parameter whose
+// whole constraint the lookup is on, or NULL. A lookup that collects methods
+// uses `found->views` instead, so it's NULL there. It's also NULL on what
+// unfold_possible made of an alias. lookup_variant leaves it out, because
+// `refs` never has a result for an alias that is a whole constraint.
 typedef struct lookup_memo_t
 {
   ast_t* receiver;
@@ -377,6 +385,7 @@ typedef struct lookup_memo_t
   undecided_member_t* undecided;
   bool all_args;
   bool in_isect;
+  ast_t* constrained;
 } lookup_memo_t;
 
 // When `found` isn't NULL, the lookup adds to it and doesn't check default
@@ -2027,8 +2036,15 @@ static deferred_reification_t* lookup_in_view(pass_opt_t* opt, ast_t* from,
   lookup_memo_t* memo, allowed_t** outside)
 {
   if(found == NULL)
-    return lookup_base(opt, from, orig, call_type, type, name, errors,
-      allow_private, found, memo);
+  {
+    ast_t* constrained = memo->constrained;
+    memo->constrained = (ast_id(view) == TK_TYPEPARAMREF) ?
+      (ast_t*)ast_data(view) : NULL;
+    deferred_reification_t* method = lookup_base(opt, from, orig, call_type,
+      type, name, errors, allow_private, NULL, memo);
+    memo->constrained = constrained;
+    return method;
+  }
 
   // The methods have the outermost type parameter as `this`. An arrow, or a
   // type parameter with another capability such as `A!`, changes the type of
@@ -2039,7 +2055,7 @@ static deferred_reification_t* lookup_in_view(pass_opt_t* opt, ast_t* from,
   if(share && (memo->params == NULL))
     memo->params = ref_memo_create(param_results_free);
 
-  view_stack_t views = {view, NULL, found->views};
+  view_stack_t views = {view, NULL, found->views, false};
   lookup_memo_t inner = *memo;
   inner.refs = NULL;
 
@@ -2284,16 +2300,13 @@ static bool join_method(joined_method_t* joined, deferred_reification_t* method,
   return joins;
 }
 
-// Whether `receiver` is a type parameter with the capability that it's declared
-// with, and can be a member of `type`, a union in its constraint.
-static bool typeparam_can_be_any(ast_t* receiver, ast_t* type, pass_opt_t* opt)
+// Whether the type parameter that `def` defines can be a member of `type`, the
+// union that is its constraint.
+static bool typeparam_can_be_any(ast_t* def, ast_t* type, pass_opt_t* opt)
 {
-  if(!is_plain_typeparam(receiver))
-    return false;
-
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
-    if(typeparam_can_be((ast_t*)ast_data(receiver), child, opt))
+    if(typeparam_can_be(def, child, opt))
       return true;
   }
 
@@ -2324,16 +2337,25 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
   bool ok = true;
   bool need_called_on = (found != NULL) && (found->called_on != NULL);
 
+  bool settled = (found != NULL) && (found->views != NULL) &&
+    found->views->settled;
+
   // If the constraints rule every member out, the receiver is never one of
   // them. Every member counts then, so that the call still has a method.
-  bool can_be_any = need_called_on && receiver_can_be_any(found, type, opt);
-  bool can_be_typeparam = (found == NULL) && typeparam_can_be_any(orig, type,
-    opt);
+  bool can_be_any = need_called_on && !settled &&
+    receiver_can_be_any(found, type, opt);
+
+  // Compare the members with the type parameter that has this union as its
+  // constraint. One further out, like the `B` in `B: A!`, can have the members
+  // with other capabilities than they're written with.
+  ast_t* constrained = memo->constrained;
+  memo->constrained = NULL;
+  bool can_be_typeparam = (found == NULL) && (constrained != NULL) &&
+    typeparam_can_be_any(constrained, type, opt);
 
   while(child != NULL)
   {
-    if(can_be_typeparam && !typeparam_can_be((ast_t*)ast_data(orig), child,
-      opt))
+    if(can_be_typeparam && !typeparam_can_be(constrained, child, opt))
     {
       child = ast_sibling(child);
       continue;
@@ -2421,6 +2443,7 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
   }
 
   memo->undecided = undecided;
+  memo->constrained = constrained;
   joined_method_free_signatures(&joined);
 
   if(!ok)
@@ -2807,6 +2830,192 @@ static ast_t* unfold_for_lookup(ast_t* type, pass_opt_t* opt)
   return (unfolded == type) ? typealias_unfold_nested(type) : unfolded;
 }
 
+// Opens aliases without the members of a union that the receiver can't be.
+// `constrained` is as in lookup_memo_t. If `found` isn't NULL, the type
+// parameters in `found->views` count instead.
+typedef struct possible_t
+{
+  pass_opt_t* opt;
+  found_methods_t* found;
+  ast_t* constrained;
+
+  // The type that replaces each alias inside another one, or NULL if the alias
+  // stays. `opened` owns these types. Without `seen`, an alias that is used
+  // twice at each level would cost twice as much with each level.
+  alias_memo_t* seen;
+  astlist_t* opened;
+
+  // Whether the current type lost a member.
+  bool changed;
+} possible_t;
+
+static ast_t* open_possible(possible_t* possible, ast_t* type);
+
+// Whether the receiver can be a `type`, or with `any`, one of the members of
+// the union `type`.
+static bool possible_can_be(possible_t* possible, ast_t* type, bool any)
+{
+  found_methods_t* found = possible->found;
+  pass_opt_t* opt = possible->opt;
+
+  if(found != NULL)
+    return any ? receiver_can_be_any(found, type, opt) :
+      receiver_can_be(found, found->views, type, opt);
+
+  return any ? typeparam_can_be_any(possible->constrained, type, opt) :
+    typeparam_can_be(possible->constrained, type, opt);
+}
+
+// Replaces the alias `*astp` if a fold would open it and it has members that
+// the receiver can't be. An alias that a fold doesn't open stays, and
+// lookup_target takes those members out when the lookup gets to it.
+static void replace_alias(possible_t* possible, ast_t** astp)
+{
+  const void* seen = NULL;
+
+  if(!alias_memo_get(possible->seen, *astp, &seen))
+  {
+    ast_t* folded = fold_as_value(*astp, NULL, possible->opt);
+
+    if(folded != *astp)
+    {
+      ast_free_unattached(folded);
+      bool outer_changed = possible->changed;
+      possible->changed = false;
+      ast_t* opened = open_possible(possible, *astp);
+
+      if(possible->changed)
+      {
+        possible->opened = astlist_push(possible->opened, opened);
+        seen = opened;
+      } else {
+        ast_free_unattached(opened);
+      }
+
+      possible->changed = outer_changed;
+    }
+
+    alias_memo_add(&possible->seen, *astp, seen);
+  }
+
+  if(seen != NULL)
+  {
+    ast_replace(astp, ast_dup((ast_t*)seen));
+    possible->changed = true;
+  }
+}
+
+// Takes the members that the receiver can't be out of `*astp`, if it's a union.
+// `*astp` is unattached or a member of an unattached type. If the receiver
+// can't be any of the members, they all stay, as in lookup_union_members. For a
+// lookup that collects methods, this also goes into the members of a union or
+// an intersection, and into aliases (replace_alias).
+static void remove_impossible(possible_t* possible, ast_t** astp)
+{
+  // Only a lookup that collects methods looks inside the members.
+  bool inside = possible->found != NULL;
+
+  if(inside && (ast_id(*astp) == TK_TYPEALIASREF))
+  {
+    replace_alias(possible, astp);
+    return;
+  }
+
+  // The members of an alias in a union are also members of the union.
+  ast_t* flat = (ast_id(*astp) == TK_UNIONTYPE) ?
+    typealias_flatten(*astp) : NULL;
+
+  if(flat != NULL)
+    ast_replace(astp, flat);
+
+  ast_t* type = *astp;
+
+  // Comparing an alias can take long if it has many members. So first take out
+  // the ones that the receiver can't be.
+  if(inside && (ast_id(type) == TK_UNIONTYPE))
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    {
+      if(ast_id(c) == TK_TYPEALIASREF)
+        replace_alias(possible, &c);
+    }
+  }
+
+  if((ast_id(type) == TK_UNIONTYPE) && possible_can_be(possible, type, true))
+  {
+    ast_t* next;
+
+    for(ast_t* c = ast_child(type); c != NULL; c = next)
+    {
+      next = ast_sibling(c);
+
+      if(!possible_can_be(possible, c, false))
+      {
+        ast_remove(c);
+        possible->changed = true;
+      }
+    }
+
+    if(union_replace_only_member(astp))
+    {
+      if(inside)
+        remove_impossible(possible, astp);
+
+      return;
+    }
+  }
+
+  if(!inside ||
+    ((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE)))
+    return;
+
+  bool outer_changed = possible->changed;
+  possible->changed = false;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    remove_impossible(possible, &c);
+
+  if(possible->changed && (ast_id(type) == TK_ISECTTYPE))
+    merge_isect_members(astp);
+
+  possible->changed = possible->changed || outer_changed;
+}
+
+static ast_t* open_possible(possible_t* possible, ast_t* type)
+{
+  ast_t* unfolded = typealias_unfold_nested(type);
+
+  if(unfolded != NULL)
+  {
+    remove_impossible(possible, &unfolded);
+    fold_value(&unfolded, NULL, possible->opt);
+  }
+
+  return unfolded;
+}
+
+// As unfold_for_lookup, but without the members of a union that the receiver
+// can't be. Those have to go before the fold: for a value,
+// `((C iso | C tag) & T iso)` is `(C tag & T iso)`, which no type argument can
+// be, but a type argument can be a `(C iso & T iso)`.
+static ast_t* unfold_possible(ast_t* type, found_methods_t* found,
+  ast_t* constrained, pass_opt_t* opt)
+{
+  pony_assert((found == NULL) != (constrained == NULL));
+  possible_t possible = {opt, found, constrained, NULL, NULL, false};
+  ast_t* unfolded = open_possible(&possible, type);
+
+  while(possible.opened != NULL)
+  {
+    ast_t* opened;
+    possible.opened = astlist_pop(possible.opened, &opened);
+    ast_free_unattached(opened);
+  }
+
+  alias_memo_free(possible.seen);
+  return unfolded;
+}
+
 // A search for a field in the members of an intersection.
 typedef struct field_search_t
 {
@@ -2982,6 +3191,9 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   // receiver to check.
   ast_t* receiver = (from != NULL) ? call_type : NULL;
 
+  ast_t* constrained = memo->constrained;
+  memo->constrained = NULL;
+
   // This goes over every member, so the lookups after it don't have to judge
   // them again.
   undecided_member_t* undecided = memo->undecided;
@@ -3043,6 +3255,7 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   deferred_reify_free(conflict[0]);
   deferred_reify_free(conflict[1]);
   memo->undecided = undecided;
+  memo->constrained = constrained;
   return result;
 }
 
@@ -3088,13 +3301,32 @@ static deferred_reification_t* lookup_target(pass_opt_t* opt, ast_t* from,
     return lookup_typeparam(opt, from, orig, call_type, type, name, errors,
       allow_private, found, memo, NULL);
 
-  ast_t* unfolded = unfold_for_lookup(type, opt);
+  // Two lookups leave out members of a union: one that collects the methods for
+  // a call, and one on the whole constraint of a type parameter. For an alias,
+  // unfold_possible does that, and lookup_union_members doesn't.
+  ast_t* constrained = memo->constrained;
+  view_stack_t* view = ((found != NULL) && (found->called_on != NULL)) ?
+    found->views : NULL;
+  bool settled = (view != NULL) && view->settled;
+  ast_t* unfolded = ((view != NULL) || (constrained != NULL)) ?
+    unfold_possible(type, found, constrained, opt) :
+    unfold_for_lookup(type, opt);
 
   if(unfolded == NULL)
     return NULL;
 
+  memo->constrained = NULL;
+
+  if(view != NULL)
+    view->settled = true;
+
   deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
     unfolded, name, errors, allow_private, found, memo);
+  memo->constrained = constrained;
+
+  if(view != NULL)
+    view->settled = settled;
+
   ast_free_unattached(unfolded);
   return result;
 }

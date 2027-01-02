@@ -482,6 +482,22 @@ TEST_F(IsectCallTest, NamedArgumentOnRepeatedAliasesThroughAViewpoint)
   }
 }
 
+TEST_F(IsectCallTest, NamedArgumentOnRepeatedAliasesWithAnImpossibleMember)
+{
+  // An X is always a box, so it can't be the `A iso`, whose parameters have
+  // another order. Without that member, each level has to become one type
+  // again, or the type doubles in size at each level.
+  for(const char* step : {"(% & %)", "(% & (% | B box))"})
+  {
+    TEST_COMPILE(("trait A\n  fun tag a(x: U8, y: U8)\n"
+      "trait B\n  fun tag a(y: U8, x: U8)\n" +
+      repeated_types("type ", " is ", "\n",
+        "(B val | B box | A iso)", step, 40) +
+      "\nprimitive P\n  fun f[X: (T40 & Any box)](x: X) =>\n"
+      "    x.a(where x = 1, y = 2)\n").c_str());
+  }
+}
+
 // The type parameters A0 and B0 up to A<depth> and B<depth>. From A1 and B1 on,
 // each is a union of both type parameters of the level below.
 static std::string repeated_unions(const char* a, const char* b, int depth)
