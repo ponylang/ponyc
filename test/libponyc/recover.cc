@@ -12504,14 +12504,6 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "function body isn't the result type"
     },
     {
-      "primitive P\n"
-      "  fun f[A: Make #read, B: (Box[A] & Box[Impl val]),\n"
-      "    C: (Box[A] & Box[Impl ref])](): A\n"
-      "  =>\n"
-      "    A.create()\n",
-      "function body isn't the result type"
-    },
-    {
       "class ImplArg is MakeArg\n"
       "  new ref create(x: Dummy ref) => None\n"
       "primitive P\n"
@@ -13169,20 +13161,6 @@ TEST_F(RecoverTest, CantAutoRecover_ForcedTypeArgument)
     "primitive P\n"
       "  fun f[D: Impl #read, A: D, B: Box[D]](fb: A): A =>\n"
       "    iftype B <: Box[Impl val] then fb else A.create() end\n",
-    // The constraints don't fit together, so there are no type arguments.
-    "primitive P\n"
-      "  fun f[A: Impl #read, B: (Box[A] & Box[Any val])](): A =>\n"
-      "    A.create()\n",
-    "interface Make\n"
-      "  new ref create()\n"
-      "primitive P\n"
-      "  fun f[A: Make #read, B: (Box[A] & Box[Make val])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[A: Impl #read, K, B: (Pair[A, K] &\n"
-      "    (Pair[Impl val, U8] | Pair[Impl val, U16])),\n"
-      "    C: (Box[K] & (Box[U32] | Box[U64]))](): A =>\n"
-      "    A.create()\n",
     // More than one capability is left.
     "primitive P\n"
       "  fun f[A: Impl #read, K, B: (Pair[A, K] &\n"
@@ -13208,9 +13186,6 @@ TEST_F(RecoverTest, CantAutoRecover_ForcedTypeArgument)
       "    B: (M & (Pair[Impl val, U8] | Pair[Impl ref, U16])),\n"
       "    X: (B & Pair[D, K]), Y: (B & Pair[A, L]),\n"
       "    C: (Box[D] & Box[Impl val])](): A =>\n"
-      "    A.create()\n",
-    "primitive P\n"
-      "  fun f[D: Impl #read, A: D, B: (Box[D] & Box[Any val])](): A =>\n"
       "    A.create()\n"
   };
 
@@ -13301,8 +13276,17 @@ TEST_F(RecoverTest, TargetFromConstraintsTogether)
     {"A: Impl #read, B: (Box[A] & Box[Impl val] & Box[Impl ref])", TK_NONE,
       TK_NONE},
     {"A: Impl #read, B: (Box[A] & Box[Impl val])", TK_VAL, TK_NONE},
+    {"D: Impl #read, A: D, B: (Box[D] & Box[Any val])", TK_NONE, TK_NONE},
+    {"A: Make #read, B: (Box[A] & Box[Make val])", TK_NONE, TK_NONE},
+    {"A: Impl #read, B: (Box[A] & Box[Impl val]),\n"
+      "    C: (Box[A] & Box[Impl ref])", TK_NONE, TK_NONE},
     // The constraint of `A` alone says that it's a val, so `B` doesn't matter.
     {"A: Impl val, B: (Box[A] & Box[Any val])", TK_VAL, TK_NONE},
+    // `Y` has to be an Impl val, and only some `X` allow that.
+    {"X, Y: (X & Impl #any), A: (Y & Impl #any), B: (Box[Y] & Box[Impl val])",
+      TK_VAL, TK_NONE},
+    {"X, Y: (X & Impl #any), A: (Y & Impl #any), B: (Box[Y] & Box[Impl ref])",
+      TK_NONE, TK_NONE},
     // `A` is a val in each choice, but `C` rules out all of them.
     {"A: Impl #read, K, B: (Pair[A, K] & (Pair[Impl val, U8] |\n"
       "    Pair[Impl val, U16])), C: (Box[K] & (Box[U32] | Box[U64]))", TK_NONE,
@@ -13339,6 +13323,8 @@ TEST_F(RecoverTest, TargetFromConstraintsTogether)
       "class Gen[T]\n"
       "class Star[T: Any #any*]\n"
       "class StarPair[T: Any #any*, U]\n"
+      "interface Make\n"
+      "  new ref create()\n"
       "class W[G]\n"
       "interface GrowTwo[G]\n"
       "  fun g(): GrowTwo[W[G]]\n"
@@ -14096,6 +14082,30 @@ TEST_F(RecoverTest, DeclarationOrderProvidesArrowReReduced)
 TEST_F(RecoverTest, ValueWithNoTypeArgumentsFitsAnyTarget)
 {
   const char* const cases[] = {
+    "class Impl\n"
+    "  new ref create() => None\n"
+    "class Box[T]\n"
+    "primitive P\n"
+    "  fun f[A: Impl #read, B: (Box[A] & Box[Any val])](): A =>\n"
+    "    A.create()\n",
+
+    "interface Make\n"
+    "  new ref create()\n"
+    "class Box[T]\n"
+    "primitive P\n"
+    "  fun f[A: Make #read, B: (Box[A] & Box[Make val])](): A =>\n"
+    "    A.create()\n",
+
+    "class Impl\n"
+    "  new ref create() => None\n"
+    "class Box[T]\n"
+    "class Pair[T, U]\n"
+    "primitive P\n"
+    "  fun f[A: Impl #read, K, B: (Pair[A, K] &\n"
+    "    (Pair[Impl val, U8] | Pair[Impl val, U16])),\n"
+    "    C: (Box[K] & (Box[U32] | Box[U64]))](): A =>\n"
+    "    A.create()\n",
+
     "class Key\n"
     "class Foo\n"
     "  new ref create() => None\n"

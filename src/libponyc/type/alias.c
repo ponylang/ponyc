@@ -4280,7 +4280,25 @@ typedef struct forced_typeargs_t
   ast_t* params;
   ast_t* args;
   size_t* same_as;
+
+  // If it isn't decided whether the types fit the constraints, `params` and
+  // `args` only have the type parameters that have to be the same as another
+  // one. The other ones are in here. Can be NULL.
+  ast_t* undecided_params;
+  ast_t* undecided_args;
 } forced_typeargs_t;
+
+// The index in `defs` of the type parameter `def`, or `count`.
+static size_t typeparam_index(ast_t** defs, size_t count, ast_t* def)
+{
+  ast_t* root = typeparam_root(def);
+  size_t i = 0;
+
+  while((i < count) && (typeparam_root(defs[i]) != root))
+    i++;
+
+  return i;
+}
 
 // Whether each type can be the type argument for its type parameter. If the
 // type is another type parameter, this doesn't check it: forced_copies gives
@@ -4370,7 +4388,8 @@ static void add_constraint_members(ast_t* out, ast_t* def, ast_t* type)
 // The constraint for the copy of f->defs[i]. If f->defs[i] has a forced type,
 // it is that type. If not, it is the constraints of f->defs[i] and of each type
 // parameter that is the same, with the forced types in place of the type
-// parameters.
+// parameters. If it isn't decided whether the type that f->defs[i] has to be
+// fits, the constraint has that type too.
 static ast_t* forced_constraint(const forced_typeargs_t* f, size_t i,
   pass_opt_t* opt)
 {
@@ -4381,6 +4400,14 @@ static ast_t* forced_constraint(const forced_typeargs_t* f, size_t i,
     return ast_dup(type);
 
   ast_t* isect = ast_from(def, TK_ISECTTYPE);
+
+  if(f->undecided_params != NULL)
+  {
+    type = guard_forced_typearg(def, f->undecided_params, f->undecided_args);
+
+    if(type != NULL)
+      add_constraint_members(isect, def, ast_dup(type));
+  }
 
   for(size_t j = 0; j < f->count; j++)
   {
@@ -4397,6 +4424,152 @@ static ast_t* forced_constraint(const forced_typeargs_t* f, size_t i,
   ast_t* only = (first != NULL) ? ast_dup(first) : ast_from(def, TK_NONE);
   ast_free_unattached(isect);
   return only;
+}
+
+// Add the members of the constraint `type` to the intersection `out`. This
+// opens each alias of an intersection or of a union.
+static void open_constraint(ast_t* type, ast_t* out)
+{
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    !ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+  {
+    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      open_constraint(m, out);
+
+    return;
+  }
+
+  ast_t* unfolded = (ast_id(type) == TK_TYPEALIASREF) ?
+    typealias_unfold(type) : NULL;
+
+  if((unfolded != NULL) && ((ast_id(unfolded) == TK_ISECTTYPE) ||
+    (ast_id(unfolded) == TK_UNIONTYPE)))
+    open_constraint(unfolded, out);
+  else if(ast_id(type) != TK_NONE)
+    ast_append(out, ast_dup(type));
+
+  ast_free_unattached(unfolded);
+}
+
+// The state of leave_out_cycles for each copy.
+typedef enum
+{
+  COPY_NEW,
+  COPY_OPEN,
+  COPY_DONE
+} copy_state_t;
+
+static void leave_out_cycles(ast_t** copies, copy_state_t* states,
+  size_t count, size_t i, ast_t* types, pass_opt_t* opt);
+
+// Whether `type` names a copy that leave_out_cycles is still working on. This
+// doesn't look into type arguments. It calls leave_out_cycles for the copies in
+// `type` that haven't been looked at.
+static bool leads_to_open_copy(ast_t* type, ast_t** copies,
+  copy_state_t* states, size_t count, ast_t* types, alias_memo_t** seen,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      for(size_t i = 0; i < count; i++)
+      {
+        if((ast_t*)ast_data(type) == copies[i])
+        {
+          if(states[i] == COPY_NEW)
+            leave_out_cycles(copies, states, count, i, types, opt);
+
+          return states[i] == COPY_OPEN;
+        }
+      }
+
+      return false;
+
+    case TK_ARROW:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(leads_to_open_copy(c, copies, states, count, types, seen, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      // An alias can name another one twice, so the number of types can double
+      // with each alias. One that this has seen gave false.
+      const void* ignored;
+
+      if(!type_has_typeparamref(type) || alias_memo_get(*seen, type, &ignored))
+        return false;
+
+      alias_memo_add(seen, type, NULL);
+      ast_t* unfolded = typealias_unfold(type);
+      bool leads = (unfolded != NULL) &&
+        (ast_id(unfolded) != TK_TYPEALIASREF) &&
+        leads_to_open_copy(unfolded, copies, states, count, types, seen,
+          opt);
+      ast_free_unattached(unfolded);
+      return leads;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Leave out each part of the constraint of copies[i] that leads back to
+// copies[i], and do the same for the copies that it leads to. Type parameters
+// that have to be the same can have constraints like that, as in D: A and
+// E: (D | None) if A and E are the same. Adds each part that this leaves out to
+// `types`, after the type parameter (see tp_cases_t). `types` can be NULL.
+static void leave_out_cycles(ast_t** copies, copy_state_t* states,
+  size_t count, size_t i, ast_t* types, pass_opt_t* opt)
+{
+  states[i] = COPY_OPEN;
+  ast_t* constraint = ast_childidx(copies[i], 1);
+  bool constructable = !ast_checkflag(constraint, AST_FLAG_NOT_CONSTRUCTABLE);
+  ast_t* left = ast_from(constraint, TK_ISECTTYPE);
+  ast_t* members = ast_from(constraint, TK_ISECTTYPE);
+  open_constraint(constraint, members);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    alias_memo_t* seen = NULL;
+
+    if(is_own_constraint(m, copies[i]) ||
+      !leads_to_open_copy(m, copies, states, count, types, &seen, opt))
+    {
+      ast_append(left, ast_dup(m));
+    } else if(types != NULL) {
+      ast_append(types, typeparam_plain_ref(copies[i], opt));
+      ast_append(types, ast_dup(m));
+    }
+
+    alias_memo_free(seen);
+  }
+
+  ast_free_unattached(members);
+
+  // A type parameter without a constraint has itself as its constraint.
+  if(ast_child(left) == NULL)
+    ast_append(left, typeparam_plain_ref(copies[i], opt));
+
+  if(ast_sibling(ast_child(left)) == NULL)
+  {
+    ast_t* only = ast_pop(left);
+    ast_free_unattached(left);
+    left = only;
+  }
+
+  if(!constructable)
+    ast_setflag(left, AST_FLAG_NOT_CONSTRUCTABLE);
+
+  ast_replace(&constraint, left);
+  states[i] = COPY_DONE;
 }
 
 // Fill `copies` with a copy of each type parameter. The constraints are from
@@ -4439,6 +4612,25 @@ static void forced_copies(const forced_typeargs_t* f, ast_t** copies,
       f->count);
 }
 
+// leave_out_cycles for each copy.
+static void leave_out_all_cycles(ast_t** copies, size_t count, ast_t* types,
+  pass_opt_t* opt)
+{
+  size_t size = count * sizeof(copy_state_t);
+  copy_state_t* states = (copy_state_t*)ponyint_pool_alloc_size(size);
+
+  for(size_t i = 0; i < count; i++)
+    states[i] = COPY_NEW;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(states[i] == COPY_NEW)
+      leave_out_cycles(copies, states, count, i, types, opt);
+  }
+
+  ponyint_pool_free_size(size, states);
+}
+
 // Fill `f` with the types that guard_forced_typeargs finds for the component
 // `cs`. The answer is that of guard_forced_typeargs. `base` can be NULL, and
 // gets the index in `f` of the base of `cs`. Free `f` with
@@ -4451,6 +4643,8 @@ static guard_rel_t forced_typeargs_find(const connected_sibs_t* cs,
   f->params = ast_from(cs->base, TK_TYPEPARAMS);
   f->args = ast_from(cs->base, TK_TYPEARGS);
   f->same_as = (size_t*)ponyint_pool_alloc_size(cs->count * sizeof(size_t));
+  f->undecided_params = NULL;
+  f->undecided_args = NULL;
 
   for(size_t i = 0; i < cs->count; i++)
   {
@@ -4470,23 +4664,38 @@ static void forced_typeargs_free(const connected_sibs_t* cs,
 {
   ast_free_unattached(f->params);
   ast_free_unattached(f->args);
+  ast_free_unattached(f->undecided_params);
+  ast_free_unattached(f->undecided_args);
   ponyint_pool_free_size(cs->count * sizeof(ast_t*), f->defs);
   ponyint_pool_free_size(cs->count * sizeof(size_t), f->same_as);
 }
 
-// The most members of unions that tp_caps_together tries, over all the
+// The most members of unions that one question tries, over all the
 // combinations.
 #define TP_CASE_LIMIT 64
 
-// How many more AST nodes than the constraints in the program tp_caps_together
-// lets constraints have. A type can name a type parameter twice, so the size
+// How many more AST nodes than the constraints in the program each_tp_case lets
+// constraints have. A type can name a type parameter twice, so the size
 // can double with each choice.
 #define TP_CASE_GROWTH_LIMIT 4096
 
+// Goes through the cases that the constraints of connected type parameters
+// leave (each_tp_case).
 typedef struct tp_cases_t
 {
-  ast_t* ref;
+  // Look at the case `cs`. If `stopped`, a limit stopped the walk, and `cs` can
+  // allow more than the constraints do. Sets `done` if no other case can change
+  // the answer.
+  void (*look)(struct tp_cases_t* cases, const connected_sibs_t* cs,
+    bool stopped);
+
   ast_t* pos;
+
+  // The types that the question is about, as children of one node, with the type
+  // parameters of this case. NULL if there are none. The node can have more
+  // children after those, in pairs: a type, and another one that it fits. Such
+  // a fact is from a constraint that the case doesn't have any more.
+  ast_t* types;
 
   // How many more members this can try.
   size_t left;
@@ -4494,51 +4703,34 @@ typedef struct tp_cases_t
   // The most nodes that all constraints can have.
   size_t max_nodes;
 
-  // Whether to stop as soon as there are type arguments.
-  bool any;
+  bool done;
 
   // Whether this stopped at a limit.
   bool stopped;
 
-  // The capabilities from the cases so far.
-  tp_caps_t caps;
+  // Whether the constraints together say more in this case than each one on its
+  // own: a type parameter has to be another type, or one member of a union is
+  // left. If not, a subtype check has already given the answer.
+  bool narrowed;
+
   pass_opt_t* opt;
 } tp_cases_t;
 
-// Add the members of the constraint `type` to the intersection `out`. This
-// opens each alias of an intersection or of a union.
-static void open_constraint(ast_t* type, ast_t* out)
-{
-  if((ast_id(type) == TK_ISECTTYPE) &&
-    !ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
-  {
-    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
-      open_constraint(m, out);
-
-    return;
-  }
-
-  ast_t* unfolded = (ast_id(type) == TK_TYPEALIASREF) ?
-    typealias_unfold(type) : NULL;
-
-  if((unfolded != NULL) && ((ast_id(unfolded) == TK_ISECTTYPE) ||
-    (ast_id(unfolded) == TK_UNIONTYPE)))
-    open_constraint(unfolded, out);
-  else if(ast_id(type) != TK_NONE)
-    ast_append(out, ast_dup(type));
-
-  ast_free_unattached(unfolded);
-}
-
 // Whether a type argument for type parameter `i` of the component `cs` can be
 // taken to be one type, and not a union. That's so if it has to be concrete. If
-// not, and no constraint names the type parameter, each member of the union can
-// take the place of the union, and the constraints stay the same. Its own
-// constraint can name it too.
-static bool typearg_is_one_type(const connected_sibs_t* cs, size_t i)
+// not, it's only so if nothing names the type parameter: no constraint, also
+// not its own, and none of `types`, the types that the question is about. Then
+// each member of the union can take the place of the union. With
+// B: (A & (U8 | String)), a (B, B) can be a (U8, String), although it isn't if
+// B is one of the two.
+static bool typearg_is_one_type(const connected_sibs_t* cs, size_t i,
+  ast_t* types)
 {
   if(is_constructable(typeparam_root(cs->active_sibs[i])))
     return true;
+
+  if((types != NULL) && ast_references_typeparam(types, cs->sibs[i]))
+    return false;
 
   for(size_t j = 0; j < cs->count; j++)
   {
@@ -4550,13 +4742,24 @@ static bool typearg_is_one_type(const connected_sibs_t* cs, size_t i)
   return true;
 }
 
+// The first child of `ast` with the token `id`, or NULL.
+static ast_t* ast_child_of_id(ast_t* ast, token_id id)
+{
+  ast_t* child = ast_child(ast);
+
+  while((child != NULL) && (ast_id(child) != id))
+    child = ast_sibling(child);
+
+  return child;
+}
+
 // Find a union in a constraint of the component `cs` of which the type argument
 // has to fit one member. Returns the members, and sets `*index` to the type
 // parameter and `*rest` to the other members of its constraint. If the union
 // has more than `limit` members, the result doesn't have to have them all.
 // Returns NULL if there is none. The caller frees both.
-static ast_t* find_constraint_choice(const connected_sibs_t* cs, size_t limit,
-  size_t* index, ast_t** rest)
+static ast_t* find_constraint_choice(const connected_sibs_t* cs, ast_t* types,
+  size_t limit, size_t* index, ast_t** rest)
 {
   for(size_t i = 0; i < cs->count; i++)
   {
@@ -4567,22 +4770,24 @@ static ast_t* find_constraint_choice(const connected_sibs_t* cs, size_t limit,
     ast_t* members = ast_from(def, TK_ISECTTYPE);
     open_constraint(ast_childidx(def, 1), members);
 
-    // The choice only says something about a type parameter if the constraint
-    // has another member to compare it with.
-    if((ast_childcount(members) > 1) && type_has_typeparamref(members) &&
-      typearg_is_one_type(cs, i))
+    if(type_has_typeparamref(members) && typearg_is_one_type(cs, i, types))
     {
       for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
       {
         ast_t* choices = guard_class_choices(m, limit);
 
-        if(choices != NULL)
+        // The choice only says something about a type parameter if there is
+        // another type to compare it with.
+        if((choices != NULL) && ((ast_childcount(members) > 1) ||
+          (ast_child_of_id(choices, TK_ISECTTYPE) != NULL)))
         {
           ast_remove(m);
           *index = i;
           *rest = members;
           return choices;
         }
+
+        ast_free_unattached(choices);
       }
     }
 
@@ -4592,42 +4797,32 @@ static ast_t* find_constraint_choice(const connected_sibs_t* cs, size_t limit,
   return NULL;
 }
 
-static void tp_caps_case(tp_cases_t* cases, const connected_sibs_t* cs);
+static void tp_case(tp_cases_t* cases, const connected_sibs_t* cs);
 
-// Add the capabilities for the component `cs` without looking at choices. If
-// `stopped`, that's because of a limit. Then there can be more of them than the
-// constraints allow. That's still an answer if they are all the same.
-static void tp_caps_add(tp_cases_t* cases, const connected_sibs_t* cs,
+static void tp_case_look(tp_cases_t* cases, const connected_sibs_t* cs,
   bool stopped)
 {
-  ast_t* def = cs->active_sibs[cs->base_idx];
-  tp_caps_t caps = tp_caps_of(cases->ref, def, false, true, cases->pos, cs,
-    is_constructable(def), NULL, cases->opt);
-
-  if(stopped || (caps.satisfiable != GUARD_REL_YES))
-  {
-    caps.undecided = (capset_t)(caps.undecided | caps.certain);
-    caps.certain = CAPSET_NONE;
-  }
-
   cases->stopped = cases->stopped || stopped;
-  cases->caps = tp_caps_or(cases->caps, caps);
+  cases->look(cases, cs, stopped);
 }
 
-// Add the capabilities for the component `cs`. This looks at each choice
-// between the members of a union on its own, until the limit.
-static void tp_caps_choose(tp_cases_t* cases, const connected_sibs_t* cs)
+// Look at each choice between the members of a union in the component `cs` on
+// its own, until the limit.
+static void tp_case_choose(tp_cases_t* cases, const connected_sibs_t* cs)
 {
   size_t i = 0;
   ast_t* rest = NULL;
-  ast_t* choices = find_constraint_choice(cs, cases->left, &i, &rest);
+  ast_t* choices = find_constraint_choice(cs, cases->types, cases->left, &i,
+    &rest);
   size_t count = (choices != NULL) ? ast_childcount(choices) : 0;
 
   if((choices == NULL) || (count > cases->left))
   {
-    tp_caps_add(cases, cs, choices != NULL);
+    tp_case_look(cases, cs, choices != NULL);
   } else {
     cases->left -= count;
+    bool narrowed = cases->narrowed;
+    cases->narrowed = true;
     ast_t* constraint = ast_childidx(cs->active_sibs[i], 1);
 
     for(ast_t* choice = ast_child(choices); choice != NULL;
@@ -4636,16 +4831,15 @@ static void tp_caps_choose(tp_cases_t* cases, const connected_sibs_t* cs)
       ast_t* chosen = ast_dup(rest);
       ast_append(chosen, ast_dup(choice));
       ast_swap(constraint, chosen);
-      tp_caps_case(cases, cs);
+      tp_case(cases, cs);
       ast_swap(chosen, constraint);
       ast_free_unattached(chosen);
 
-      // Nothing that the other choices allow can change the answer.
-      if((cases->caps.satisfiable == GUARD_REL_YES) && (cases->any ||
-        base_mask_rules_out_all_lifting(
-          replay_capset_to_base_mask(cases->ref, cases->caps.certain))))
+      if(cases->done)
         break;
     }
+
+    cases->narrowed = narrowed;
   }
 
   ast_free_unattached(choices);
@@ -4668,8 +4862,8 @@ static size_t constraint_nodes(const connected_sibs_t* cs, size_t limit)
   return (nodes < limit) ? nodes : limit;
 }
 
-// tp_caps_choose for copies of the component that have the forced types.
-static void tp_caps_forced(tp_cases_t* cases, const forced_typeargs_t* f,
+// tp_case_choose for copies of the component that have the forced types.
+static void tp_case_forced(tp_cases_t* cases, const forced_typeargs_t* f,
   size_t base)
 {
   // If the base is the same as another type parameter, use that one. Its copy
@@ -4684,6 +4878,15 @@ static void tp_caps_forced(tp_cases_t* cases, const forced_typeargs_t* f,
   bool* reaches_base = (bool*)ponyint_pool_alloc_size(bools_size);
   subtype_temp_typeparam_enter();
   forced_copies(f, copies, cases->opt);
+  ast_t* types = cases->types;
+
+  if(types != NULL)
+  {
+    cases->types = ast_dup(types);
+    rebind_typeparam_refs(cases->types, f->defs, copies, f->count);
+  }
+
+  leave_out_all_cycles(copies, f->count, cases->types, cases->opt);
 
   // Each one still has to have a type argument, also if nothing connects it to
   // the base any more.
@@ -4705,9 +4908,15 @@ static void tp_caps_forced(tp_cases_t* cases, const forced_typeargs_t* f,
   connected_sibs_find_reverse(&cs);
 
   if(constraint_nodes(&cs, cases->max_nodes) < cases->max_nodes)
-    tp_caps_choose(cases, &cs);
+    tp_case_choose(cases, &cs);
   else
-    tp_caps_add(cases, &cs, true);
+    tp_case_look(cases, &cs, true);
+
+  if(types != NULL)
+  {
+    ast_free_unattached(cases->types);
+    cases->types = types;
+  }
 
   subtype_temp_typeparam_leave();
 
@@ -4719,11 +4928,80 @@ static void tp_caps_forced(tp_cases_t* cases, const forced_typeargs_t* f,
   ponyint_pool_free_size(bools_size, reaches_base);
 }
 
-// Add the capabilities for the component `cs`, after this replaces type
-// parameters by the types that guard_forced_typeargs finds for them. Then a
-// constraint that fixes one type parameter also counts where another constraint
-// names that type parameter.
-static void tp_caps_case(tp_cases_t* cases, const connected_sibs_t* cs)
+// Whether `type` names a type parameter outside of type arguments. A type alias
+// counts if it names one anywhere.
+static bool is_limited_by_typeparam(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_TYPEALIASREF:
+      return type_has_typeparamref(type);
+
+    case TK_ARROW:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(is_limited_by_typeparam(c))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+// Replace `cases->types` by a copy with the types that the type parameters have
+// to be. Adds what the constraints of those type parameters say as facts. The
+// caller frees the copy.
+static void reify_case_types(tp_cases_t* cases, const forced_typeargs_t* f)
+{
+  cases->types = ast_dup(cases->types);
+
+  // If D: A has to be a U8, then a U8 fits A. The case can lose the constraint
+  // that says so.
+  for(size_t i = 0; i < f->count; i++)
+  {
+    ast_t* type = guard_forced_typearg(f->defs[i], f->params, f->args);
+
+    if((type == NULL) || (f->same_as[i] < f->count))
+      continue;
+
+    ast_t* members = ast_from(type, TK_ISECTTYPE);
+    open_constraint(ast_childidx(f->defs[i], 1), members);
+
+    for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+    {
+      if(is_limited_by_typeparam(m) && !is_own_constraint(m, f->defs[i]))
+      {
+        ast_append(cases->types, ast_dup(type));
+        ast_append(cases->types, ast_dup(m));
+      }
+    }
+
+    ast_free_unattached(members);
+  }
+
+  for(ast_t* type = ast_child(cases->types); type != NULL;
+    type = ast_sibling(type))
+  {
+    ast_t* reified = reify(type, f->params, f->args, cases->opt, true);
+
+    if(reified != type)
+      ast_replace(&type, reified);
+  }
+}
+
+// Look at the component `cs`, after this replaces type parameters by the types
+// that guard_forced_typeargs finds for them. Then a constraint that fixes one
+// type parameter also counts where another constraint names it.
+static void tp_case(tp_cases_t* cases, const connected_sibs_t* cs)
 {
   forced_typeargs_t f;
   size_t base = 0;
@@ -4731,7 +5009,7 @@ static void tp_caps_case(tp_cases_t* cases, const connected_sibs_t* cs)
 
   if(fit == GUARD_REL_INDETERMINATE)
   {
-    tp_caps_add(cases, cs, true);
+    tp_case_look(cases, cs, true);
     forced_typeargs_free(cs, &f);
     return;
   }
@@ -4739,23 +5017,108 @@ static void tp_caps_case(tp_cases_t* cases, const connected_sibs_t* cs)
   if(fit == GUARD_REL_YES)
     fit = forced_typeargs_fit(&f, cases->opt);
 
-  // The types can depend on a choice that is still open. Go on without them.
-  // That can only give more capabilities.
-  if(fit == GUARD_REL_INDETERMINATE)
+  if(fit != GUARD_REL_NO)
   {
-    ast_free_unattached(f.params);
-    ast_free_unattached(f.args);
-    f.params = ast_from(cs->base, TK_TYPEPARAMS);
-    f.args = ast_from(cs->base, TK_TYPEARGS);
+    ast_t* types = cases->types;
+    bool narrowed = cases->narrowed;
 
-    for(size_t i = 0; i < f.count; i++)
-      f.same_as[i] = f.count;
+    if(ast_child(f.params) != NULL)
+    {
+      cases->narrowed = true;
+
+      if(types != NULL)
+        reify_case_types(cases, &f);
+    }
+
+    // Whether the types fit can depend on a choice that is still open, or on
+    // another type parameter, as with E: D. So the constraints have to stay.
+    // That can only give more cases. Type parameters that have to be the same
+    // still are.
+    if(fit == GUARD_REL_INDETERMINATE)
+    {
+      f.undecided_params = ast_from(cs->base, TK_TYPEPARAMS);
+      f.undecided_args = ast_from(cs->base, TK_TYPEARGS);
+      ast_t* param = ast_child(f.params);
+      ast_t* arg = ast_child(f.args);
+
+      while(param != NULL)
+      {
+        ast_t* next_param = ast_sibling(param);
+        ast_t* next_arg = ast_sibling(arg);
+        size_t i = typeparam_index(f.defs, f.count, param);
+
+        if(f.same_as[i] == f.count)
+        {
+          ast_append(f.undecided_params, ast_dup(param));
+          ast_append(f.undecided_args, ast_dup(arg));
+          ast_remove(param);
+          ast_remove(arg);
+        }
+
+        param = next_param;
+        arg = next_arg;
+      }
+    }
+
+    tp_case_forced(cases, &f, base);
+    cases->narrowed = narrowed;
+
+    if(cases->types != types)
+    {
+      ast_free_unattached(cases->types);
+      cases->types = types;
+    }
   }
 
-  if(fit != GUARD_REL_NO)
-    tp_caps_forced(cases, &f, base);
-
   forced_typeargs_free(cs, &f);
+}
+
+// Call `cases->look` for each case that the constraints of the component `cs`
+// leave. Each case has one member of each union that find_constraint_choice
+// finds, and the types that follow from that. If there is no case, no type
+// arguments fit the constraints.
+static void each_tp_case(tp_cases_t* cases, const connected_sibs_t* cs)
+{
+  size_t max_nodes = cases->max_nodes;
+  cases->max_nodes = constraint_nodes(cs, SIZE_MAX / 2) + TP_CASE_GROWTH_LIMIT;
+  tp_case(cases, cs);
+  cases->max_nodes = max_nodes;
+}
+
+// What tp_caps_together keeps while it goes through the cases.
+typedef struct caps_cases_t
+{
+  tp_cases_t cases;
+  ast_t* ref;
+
+  // Whether to stop as soon as there are type arguments.
+  bool any;
+
+  // The capabilities from the cases so far.
+  tp_caps_t caps;
+} caps_cases_t;
+
+// Add the capabilities for the case `cs`. If a limit stopped the walk, there
+// can be more of them than the constraints allow. That's still an answer if
+// they are all the same.
+static void look_at_caps(tp_cases_t* cases, const connected_sibs_t* cs,
+  bool stopped)
+{
+  caps_cases_t* c = (caps_cases_t*)cases;
+  ast_t* def = cs->active_sibs[cs->base_idx];
+  tp_caps_t caps = tp_caps_of(c->ref, def, false, true, cases->pos, cs,
+    is_constructable(def), NULL, cases->opt);
+
+  if(stopped || (caps.satisfiable != GUARD_REL_YES))
+  {
+    caps.undecided = (capset_t)(caps.undecided | caps.certain);
+    caps.certain = CAPSET_NONE;
+  }
+
+  c->caps = tp_caps_or(c->caps, caps);
+  cases->done = (c->caps.satisfiable == GUARD_REL_YES) && (c->any ||
+    base_mask_rules_out_all_lifting(
+      replay_capset_to_base_mask(c->ref, c->caps.certain)));
 }
 
 // The capabilities that the base of the component `cs` can have, if the
@@ -4766,18 +5129,18 @@ static void tp_caps_case(tp_cases_t* cases, const connected_sibs_t* cs)
 static tp_caps_t tp_caps_together(ast_t* ref, ast_t* pos,
   const connected_sibs_t* cs, bool any, bool* stopped, pass_opt_t* opt)
 {
-  tp_cases_t cases;
-  memset(&cases, 0, sizeof(cases));
-  cases.ref = ref;
-  cases.pos = pos;
-  cases.left = TP_CASE_LIMIT;
-  cases.max_nodes = constraint_nodes(cs, SIZE_MAX / 2) + TP_CASE_GROWTH_LIMIT;
-  cases.any = any;
-  cases.caps = tp_caps_none();
-  cases.opt = opt;
-  tp_caps_case(&cases, cs);
-  *stopped = cases.stopped;
-  return cases.caps;
+  caps_cases_t c;
+  memset(&c, 0, sizeof(c));
+  c.cases.look = look_at_caps;
+  c.cases.left = TP_CASE_LIMIT;
+  c.cases.pos = pos;
+  c.cases.opt = opt;
+  c.ref = ref;
+  c.any = any;
+  c.caps = tp_caps_none();
+  each_tp_case(&c.cases, cs);
+  *stopped = c.cases.stopped;
+  return c.caps;
 }
 
 // Whether no type arguments fit the declared constraints of the base of `cs`
@@ -6172,36 +6535,6 @@ void add_undecided_value_note(pass_opt_t* opt, errorframe_t* frame, ast_t* ast,
 }
 
 
-// The index in `f` of the type parameter `def`, or f->count.
-static size_t forced_index(const forced_typeargs_t* f, ast_t* def)
-{
-  ast_t* root = typeparam_root(def);
-  size_t i = 0;
-
-  while((i < f->count) && (typeparam_root(f->defs[i]) != root))
-    i++;
-
-  return i;
-}
-
-// The type parameter that stands for all the ones that have to be the same as
-// the one at `i`.
-static size_t forced_group(const forced_typeargs_t* f, size_t i)
-{
-  return (f->same_as[i] < f->count) ? f->same_as[i] : i;
-}
-
-static void reify_forced(ast_t** astp, const forced_typeargs_t* f,
-  pass_opt_t* opt)
-{
-  ast_t* reified = reify(*astp, f->params, f->args, opt, true);
-
-  if(reified != *astp)
-    ast_free_unattached(*astp);
-
-  *astp = reified;
-}
-
 // The type that `type` stands for, one level deep, if it is a type alias, or a
 // viewpoint of one or of a type with members. NULL for any other type.
 static ast_t* type_stands_for(ast_t* type, pass_opt_t* opt)
@@ -6238,212 +6571,13 @@ static ast_t* type_stands_for(ast_t* type, pass_opt_t* opt)
   return seen;
 }
 
-// Whether what is known of the values of `type` can come from the constraints
-// of `f`: a type parameter of `f`, a type alias with a type parameter, or a
-// viewpoint of one of these. A viewpoint counts as a whole. What a value fits
-// doesn't say what the value fits through a viewpoint: an `iso^` fits a `val`,
-// but `box->iso^` is a `tag`.
-static bool is_known_name(const forced_typeargs_t* f, ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEPARAMREF:
-      return forced_index(f, (ast_t*)ast_data(type)) < f->count;
-
-    case TK_TYPEALIASREF:
-      return type_has_typeparamref(type);
-
-    case TK_ARROW:
-      return type_has_typeparamref(viewpoint_right_end(type));
-
-    default:
-      return false;
-  }
-}
-
-typedef void (*known_name_visit_t)(ast_t** namep, void* env);
-
-// Call `visit` for each name in `*astp` (is_known_name). `visit` can replace
-// it. This doesn't look into type arguments, because a type argument has to be
-// the same and not a subtype.
-static void each_known_name(ast_t** astp, const forced_typeargs_t* f,
-  known_name_visit_t visit, void* env)
-{
-  if(is_known_name(f, *astp))
-  {
-    visit(astp, env);
-    return;
-  }
-
-  switch(ast_id(*astp))
-  {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* c = ast_child(*astp); c != NULL; c = ast_sibling(c))
-        each_known_name(&c, f, visit, env);
-
-      return;
-
-    default:
-      return;
-  }
-}
-
-// `ref`, a reference to a type parameter, with the type parameter `def` in its
-// place. The caller frees it.
-static ast_t* same_ref_to(ast_t* ref, ast_t* def, pass_opt_t* opt)
-{
-  ast_t* plain = typeparam_plain_ref(def, opt);
-  ast_t* same = reify_typeparamref_typearg(ref, plain, opt);
-
-  if(same != plain)
-    ast_free_unattached(plain);
-
-  return same;
-}
-
-// Type arguments to put in place of `params`, which stand for the ones that
-// have to be the same.
-typedef struct equal_typeparams_t
-{
-  ast_t* params;
-  ast_t** args;
-  size_t count;
-  pass_opt_t* opt;
-} equal_typeparams_t;
-
-// Replace a name in the type that a value goes to by the union of itself and
-// the same with each type parameter that has to be the same and has lower
-// bounds. They all have the same values, but a comparison looks at the
-// constraint of each one. A type alias stays as it is, because it can be much
-// larger if it's written out.
-static void add_equal_typeparams(ast_t** namep, void* env)
-{
-  equal_typeparams_t* equal = (equal_typeparams_t*)env;
-  ast_t* all = ast_from(*namep, TK_UNIONTYPE);
-
-  for(size_t i = 0; i < equal->count; i++)
-  {
-    ast_t* same = reify(*namep, equal->params, equal->args[i], equal->opt,
-      true);
-
-    if(!type_same_apart_from_copies(same, *namep))
-      ast_append(all, same);
-    else
-      ast_free_unattached(same);
-  }
-
-  if(ast_child(all) == NULL)
-  {
-    ast_free_unattached(all);
-    return;
-  }
-
-  ast_add(all, ast_dup(*namep));
-  ast_replace(namep, all);
-}
-
-// The number of type parameters before the one at `i` that have to be the same
-// as it and have lower bounds.
-static size_t equal_rank(const forced_typeargs_t* f, const bool* has_lower,
-  size_t i)
-{
-  size_t rank = 0;
-
-  for(size_t j = 0; j < i; j++)
-  {
-    if(has_lower[j] && (forced_group(f, j) == forced_group(f, i)))
-      rank++;
-  }
-
-  return rank;
-}
-
-// add_equal_typeparams for each name in `*target`.
-static void add_equal_to_target(ast_t** target, const forced_typeargs_t* f,
-  pass_opt_t* opt)
-{
-  size_t bools_size = f->count * sizeof(bool);
-  size_t args_size = f->count * sizeof(ast_t*);
-  bool* has_lower = (bool*)ponyint_pool_alloc_size(bools_size);
-  equal_typeparams_t equal;
-  equal.params = ast_from(*target, TK_TYPEPARAMS);
-  equal.args = (ast_t**)ponyint_pool_alloc_size(args_size);
-  equal.count = 0;
-  equal.opt = opt;
-
-  for(size_t i = 0; i < f->count; i++)
-  {
-    ast_t* plain = typeparam_plain_ref(f->defs[i], opt);
-    ast_t* lower = typeparam_lower(plain, opt);
-    has_lower[i] = (lower != NULL);
-    ast_free_unattached(lower);
-    ast_free_unattached(plain);
-
-    size_t rank = equal_rank(f, has_lower, i);
-
-    if(has_lower[i] && (rank >= equal.count))
-      equal.count = rank + 1;
-  }
-
-  for(size_t r = 0; r < equal.count; r++)
-    equal.args[r] = ast_from(*target, TK_TYPEARGS);
-
-  // After reify_forced, only the type parameters that stand for the others are
-  // left. The one at `i` is replaced by the one with lower bounds at each rank,
-  // or by the last one if there are fewer.
-  for(size_t i = 0; i < f->count; i++)
-  {
-    size_t last = f->count;
-
-    for(size_t j = 0; j < f->count; j++)
-    {
-      if(has_lower[j] && (forced_group(f, j) == i))
-        last = j;
-    }
-
-    if((forced_group(f, i) != i) || (last == f->count))
-      continue;
-
-    BUILD(param, f->defs[i],
-      NODE(TK_TYPEPARAM,
-        ID(ast_name(ast_child(f->defs[i])))
-        NONE
-        NONE));
-    ast_setdata(param, typeparam_root(f->defs[i]));
-    ast_append(equal.params, param);
-    size_t j = 0;
-
-    for(size_t r = 0; r < equal.count; r++)
-    {
-      while((j < last) && !(has_lower[j] && (forced_group(f, j) == i) &&
-        (equal_rank(f, has_lower, j) == r)))
-        j++;
-
-      ast_t* plain = typeparam_plain_ref(f->defs[j], opt);
-      ast_append(equal.args[r], plain);
-    }
-  }
-
-  if(ast_child(equal.params) != NULL)
-    each_known_name(target, f, add_equal_typeparams, &equal);
-
-  for(size_t r = 0; r < equal.count; r++)
-    ast_free_unattached(equal.args[r]);
-
-  ast_free_unattached(equal.params);
-  ponyint_pool_free_size(args_size, equal.args);
-  ponyint_pool_free_size(bools_size, has_lower);
-}
-
 // What is known of the values of a name (is_known_name).
 typedef struct known_name_t
 {
   ast_t* name;
 
   // The type that the name stands for, or for a type parameter an intersection
-  // of what its constraint and those of the ones that are the same say.
+  // of what its constraint and the facts about it say.
   ast_t* bounds;
 
   // Whether the values fit each part of the target.
@@ -6454,7 +6588,7 @@ typedef struct known_name_t
 
 typedef struct known_names_t
 {
-  const forced_typeargs_t* f;
+  const connected_sibs_t* cs;
 
   // The types in the target that a part of a value's type can have to fit.
   astlist_t* parts;
@@ -6468,11 +6602,110 @@ typedef struct known_names_t
   size_t count;
   bool ignore_cap;
 
+  // The first of the pairs in `types` of a tp_cases_t, or NULL.
+  ast_t* facts;
+
   // Whether an answer is missing.
   bool undecided;
 
   pass_opt_t* opt;
 } known_names_t;
+
+// Whether `type` is written the same as `plain` with a `^`.
+static bool is_ephemeral_of(ast_t* type, ast_t* plain, pass_opt_t* opt)
+{
+  ast_t* ephemeral = consume_type(plain, TK_NONE, true, NULL, opt);
+  bool same = (ephemeral != NULL) && type_written_same(ephemeral, type);
+  ast_free_unattached(ephemeral);
+  return same;
+}
+
+// Whether `fact`, the first type of a pair in known_names_t.facts, says
+// something about `type`. One about a type parameter is like a constraint, so
+// it also counts for a reference with a `^` or a `!`, and through a viewpoint.
+// One about another type also counts for that type with a `^`.
+static bool is_fact_about(ast_t* fact, ast_t* type, pass_opt_t* opt)
+{
+  if(!is_plain_typeparamref(fact))
+    return type_written_same(fact, type) || is_ephemeral_of(type, fact, opt);
+
+  ast_t* ref = viewpoint_right_end(type);
+  return (ast_id(ref) == TK_TYPEPARAMREF) && (ast_data(ref) == ast_data(fact));
+}
+
+// Whether what is known of the values of `type` can come from the constraints
+// of `known->cs` or from a fact. That's so for a type parameter of `known->cs`,
+// a type alias with a type parameter, a viewpoint of one of these, and a type
+// that a fact is about. A viewpoint counts as a whole. What a value fits
+// doesn't say what the value fits through a viewpoint: an `iso^` fits a `val`,
+// but `box->iso^` is a `tag`.
+static bool is_known_name(const known_names_t* known, ast_t* type)
+{
+  for(ast_t* fact = known->facts; fact != NULL;
+    fact = ast_sibling(ast_sibling(fact)))
+  {
+    if(is_fact_about(fact, type, known->opt))
+      return true;
+  }
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return typeparam_index(known->cs->active_sibs, known->cs->count,
+        (ast_t*)ast_data(type)) < known->cs->count;
+
+    case TK_TYPEALIASREF:
+      return type_has_typeparamref(type);
+
+    case TK_ARROW:
+      return type_has_typeparamref(viewpoint_right_end(type));
+
+    default:
+      return false;
+  }
+}
+
+// Returns the name in the tree after the call.
+typedef ast_t* (*known_name_visit_t)(ast_t** namep, void* env);
+
+// Call `visit` for each name in `*astp` (is_known_name). `visit` can replace
+// it. A tuple, a union or an intersection can be a name and have names in it.
+// This doesn't look into type arguments, because a type argument has to be the
+// same and not a subtype.
+static void each_known_name(ast_t** astp, const known_names_t* known,
+  known_name_visit_t visit, void* env)
+{
+  ast_t* type = *astp;
+
+  if(is_known_name(known, type))
+    type = visit(astp, env);
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        each_known_name(&c, known, visit, env);
+
+      return;
+
+    default:
+      return;
+  }
+}
+
+// `ref`, a reference to a type parameter, with `type` in the place of the type
+// parameter. This frees `type`. The caller frees the result, which can be NULL.
+static ast_t* ref_with_type(ast_t* ref, ast_t* type, pass_opt_t* opt)
+{
+  ast_t* result = reify_typeparamref_typearg(ref, type, opt);
+
+  if(result != type)
+    ast_free_unattached(type);
+
+  return result;
+}
 
 // The most names that a search looks at.
 #define KNOWN_NAMES_LIMIT 1000
@@ -6558,9 +6791,9 @@ static void add_name_bound(ast_t* bounds, ast_t* name, ast_t* bound,
     ast_append(bounds, seen);
 }
 
-static ast_t* known_name_bounds(const forced_typeargs_t* f, ast_t* name,
-  pass_opt_t* opt)
+static ast_t* known_name_bounds(known_names_t* known, ast_t* name)
 {
+  pass_opt_t* opt = known->opt;
   ast_t* type = type_stands_for(name, opt);
 
   if(type != NULL)
@@ -6569,55 +6802,70 @@ static ast_t* known_name_bounds(const forced_typeargs_t* f, ast_t* name,
   ast_t* bounds = ast_from(name, TK_ISECTTYPE);
   ast_t* ref = viewpoint_right_end(name);
 
-  if(ast_id(ref) != TK_TYPEPARAMREF)
-    return bounds;
-
-  size_t i = forced_index(f, (ast_t*)ast_data(ref));
-
-  for(size_t j = 0; (i < f->count) && (j < f->count); j++)
+  if(ast_id(ref) == TK_TYPEPARAMREF)
   {
-    if(forced_group(f, j) != forced_group(f, i))
-      continue;
-
-    ast_t* same = same_ref_to(ref, f->defs[j], opt);
-
-    if(same == NULL)
-      continue;
-
-    add_name_bound(bounds, name, typeparam_upper(same, opt), opt);
-    ast_free_unattached(same);
+    add_name_bound(bounds, name, typeparam_upper(ref, opt), opt);
 
     // The bound of a type parameter that has another one as its constraint
     // doesn't name that one.
-    ast_t* constraint = ast_childidx(f->defs[j], 1);
+    ast_t* def = (ast_t*)ast_data(ref);
+    ast_t* constraint = ast_childidx(def, 1);
 
-    if(is_plain_typeparamref(constraint))
+    if(is_plain_typeparamref(constraint) &&
+      !is_own_constraint(constraint, def))
       add_name_bound(bounds, name,
-        same_ref_to(ref, (ast_t*)ast_data(constraint), opt), opt);
+        ref_with_type(ref, typeparam_plain_ref((ast_t*)ast_data(constraint),
+          opt), opt), opt);
   }
 
-  reify_forced(&bounds, f, opt);
+  for(ast_t* fact = known->facts; fact != NULL;
+    fact = ast_sibling(ast_sibling(fact)))
+  {
+    if(!is_fact_about(fact, name, opt))
+      continue;
+
+    ast_t* bound = ast_dup(ast_sibling(fact));
+
+    if(is_plain_typeparamref(fact))
+    {
+      add_name_bound(bounds, name, ref_with_type(ref, bound, opt), opt);
+      continue;
+    }
+
+    // If T fits M, a T^ fits M^.
+    ast_t* ephemeral = is_ephemeral_of(name, fact, opt) ?
+      consume_type(bound, TK_NONE, true, NULL, opt) : NULL;
+
+    if((ephemeral != NULL) && (ephemeral != bound))
+    {
+      ast_free_unattached(bound);
+      bound = ephemeral;
+    }
+
+    ast_append(bounds, bound);
+  }
+
   return bounds;
 }
 
 // Add a name, and the ones in its bounds.
-static void add_known_name(ast_t** namep, void* env)
+static ast_t* add_known_name(ast_t** namep, void* env)
 {
   known_names_t* known = (known_names_t*)env;
 
   if(known_name_find(known, *namep) != NULL)
-    return;
+    return *namep;
 
   if(known->count == KNOWN_NAMES_LIMIT)
   {
     known->undecided = true;
-    return;
+    return *namep;
   }
 
   size_t size = known->part_count * sizeof(bool);
   known_name_t* k = POOL_ALLOC(known_name_t);
   k->name = ast_dup(*namep);
-  k->bounds = known_name_bounds(known->f, *namep, known->opt);
+  k->bounds = known_name_bounds(known, *namep);
   k->fits = (bool*)ponyint_pool_alloc_size(size);
   memset(k->fits, 0, size);
 
@@ -6626,18 +6874,19 @@ static void add_known_name(ast_t** namep, void* env)
   k->next = known->first;
   known->first = k;
   known->count++;
-  each_known_name(&k->bounds, known->f, add_known_name, known);
+  each_known_name(&k->bounds, known, add_known_name, known);
+  return *namep;
 }
 
 // Replace a name by its intersection with the parts of the target that it fits.
 // That doesn't change the values that the type has.
-static void put_known_fits(ast_t** namep, void* env)
+static ast_t* put_known_fits(ast_t** namep, void* env)
 {
   known_names_t* known = (known_names_t*)env;
   known_name_t* k = known_name_find(known, *namep);
 
   if(k == NULL)
-    return;
+    return *namep;
 
   ast_t* isect = ast_from(*namep, TK_ISECTTYPE);
   size_t i = 0;
@@ -6651,11 +6900,12 @@ static void put_known_fits(ast_t** namep, void* env)
   if(ast_child(isect) == NULL)
   {
     ast_free_unattached(isect);
-    return;
+    return *namep;
   }
 
   ast_add(isect, ast_dup(*namep));
   ast_replace(namep, isect);
+  return ast_child(*namep);
 }
 
 static guard_rel_t known_type_fits(ast_t* type, ast_t* target, bool ignore_cap,
@@ -6688,7 +6938,7 @@ static void find_known_fits(known_names_t* known)
     for(known_name_t* k = known->first; k != NULL; k = k->next)
     {
       ast_t* bounds = ast_dup(k->bounds);
-      each_known_name(&bounds, known->f, put_known_fits, known);
+      each_known_name(&bounds, known, put_known_fits, known);
       bool* fits = k->fits;
 
       for(astlist_t* p = known->parts; p != NULL; p = astlist_next(p), fits++)
@@ -6719,21 +6969,23 @@ static void find_known_fits(known_names_t* known)
   } while(found);
 }
 
-// Add to `*type` what the constraints of the type parameters of `f` say about
-// how its values fit `target`. Returns false if an answer is missing.
+// Add to `*type` what the constraints of the type parameters of `cs` say about
+// how its values fit `target`. The pairs of a tp_cases_t can follow `target`.
+// Returns false if an answer is missing.
 static bool add_known_fits(ast_t** type, ast_t* target,
-  const forced_typeargs_t* f, bool ignore_cap, pass_opt_t* opt)
+  const connected_sibs_t* cs, bool ignore_cap, pass_opt_t* opt)
 {
   known_names_t known;
   memset(&known, 0, sizeof(known_names_t));
-  known.f = f;
+  known.cs = cs;
   known.ignore_cap = ignore_cap;
+  known.facts = ast_sibling(target);
   known.opt = opt;
 
   add_target_parts(&known, target);
-  each_known_name(type, f, add_known_name, &known);
+  each_known_name(type, &known, add_known_name, &known);
   find_known_fits(&known);
-  each_known_name(type, f, put_known_fits, &known);
+  each_known_name(type, &known, put_known_fits, &known);
 
   while(known.first != NULL)
   {
@@ -6755,102 +7007,204 @@ static bool add_known_fits(ast_t** type, ast_t* target,
   return !known.undecided;
 }
 
-// A value's type and its target, with what the constraints of the type
-// parameters say together.
-typedef struct known_types_t
+// What value_fits_each_case keeps while it goes through the cases. The types of
+// a case are the type of the value, and the type that it goes to.
+typedef struct value_cases_t
 {
-  // The type of the value, with the parts of the target that each name in it
-  // fits.
-  ast_t* type;
+  tp_cases_t cases;
 
-  // The type of the value without those. It's easier to read in an error.
-  ast_t* shown;
+  // The type parameters that this has looked at.
+  astlist_t* seen;
 
-  // The type that the value goes to, with all the type parameters that have to
-  // be the same.
-  ast_t* target;
+  // Whether capabilities don't matter.
+  bool ignore_cap;
 
-  // Whether a type parameter has to be another type.
-  bool forced;
-} known_types_t;
+  // Whether the value fits in all cases so far.
+  guard_rel_t fits;
 
-static void known_types_free(known_types_t* known)
+  // Gets the frames that say why it doesn't fit, from the first case in which
+  // it doesn't. Can be NULL.
+  errorframe_t* errorf;
+} value_cases_t;
+
+static void each_value_case(value_cases_t* v);
+
+// Add to `v->fits` whether the value fits in the case `cs`. It does if the
+// types of this case fit, or if it fits in each case for the type parameters
+// that aren't connected to these.
+static void look_at_value(tp_cases_t* cases, const connected_sibs_t* cs,
+  bool stopped)
 {
-  ast_free_unattached(known->type);
-  ast_free_unattached(known->shown);
-  ast_free_unattached(known->target);
+  value_cases_t* v = (value_cases_t*)cases;
+  pass_opt_t* opt = cases->opt;
+  ast_t* def = cs->active_sibs[cs->base_idx];
+  ast_t* ref = typeparam_plain_ref(def, opt);
+  guard_rel_t live = tp_caps_of(ref, def, false, true, cases->pos, cs,
+    is_constructable(def), NULL, opt).satisfiable;
+  ast_free_unattached(ref);
+
+  // Without type arguments, there is no value.
+  if(live == GUARD_REL_NO)
+    return;
+
+  ast_t* types = cases->types;
+  ast_t* type = ast_child(types);
+  ast_t* target = ast_sibling(type);
+  guard_rel_t fits = cases->narrowed ?
+    known_type_fits(type, target, v->ignore_cap, opt) : GUARD_REL_NO;
+
+  if(fits != GUARD_REL_YES)
+  {
+    cases->types = ast_dup(types);
+
+    if(cases->narrowed)
+    {
+      type = ast_child(cases->types);
+      bool found = add_known_fits(&type, ast_sibling(type), cs, v->ignore_cap,
+        opt);
+      fits = guard_rel_or(fits, known_type_fits(type, ast_sibling(type),
+        v->ignore_cap, opt));
+
+      if(!found)
+        fits = guard_rel_or(fits, GUARD_REL_INDETERMINATE);
+    }
+
+    if(fits != GUARD_REL_YES)
+    {
+      astlist_t* seen = v->seen;
+
+      for(size_t i = 0; i < cs->count; i++)
+      {
+        if(cs->in_comp[i])
+          v->seen = astlist_push(v->seen, typeparam_root(cs->active_sibs[i]));
+      }
+
+      guard_rel_t before = v->fits;
+      errorframe_t* errorf = v->errorf;
+
+      // Only an answer of no explains why the value doesn't fit.
+      bool explain = !stopped && (live == GUARD_REL_YES) &&
+        (fits == GUARD_REL_NO);
+
+      if(!explain)
+        v->errorf = NULL;
+
+      v->fits = GUARD_REL_YES;
+      each_value_case(v);
+      fits = guard_rel_or(fits, v->fits);
+      v->fits = before;
+
+      if(!explain)
+        v->errorf = errorf;
+
+      while(v->seen != seen)
+      {
+        ast_t* popped;
+        v->seen = astlist_pop(v->seen, &popped);
+      }
+    }
+
+    ast_free_unattached(cases->types);
+    cases->types = types;
+  }
+
+  if((fits == GUARD_REL_NO) && (stopped || (live != GUARD_REL_YES)))
+    fits = GUARD_REL_INDETERMINATE;
+
+  if((fits == GUARD_REL_NO) && (v->errorf != NULL) && cases->narrowed)
+  {
+    errorframe_discard(v->errorf);
+    is_subtype(ast_child(types), ast_childidx(types, 1), v->errorf, opt);
+    v->errorf = NULL;
+  }
+
+  v->fits = guard_rel_and(v->fits, fits);
+  cases->done = v->fits == GUARD_REL_NO;
 }
 
-// Fill `known` for a value of `type` at `pos` that goes to `target`. If
-// `ignore_cap`, capabilities don't matter. Returns GUARD_REL_YES if there is no
-// value, because no type arguments satisfy the constraints, and
-// GUARD_REL_INDETERMINATE if an answer is missing.
-//
-// This doesn't check whether a type that a type parameter has to be can be its
-// type argument. If it can't, there is no value, and any answer is right.
-static guard_rel_t known_types_at(known_types_t* known, ast_t* type,
-  ast_t* target, ast_t* pos, bool ignore_cap, pass_opt_t* opt)
+// Look at the cases for the next type parameter in the types that this hasn't
+// looked at, with the ones that are connected to it. If there is none, the
+// value doesn't fit.
+static void each_value_case(value_cases_t* v)
 {
-  known->type = typeparam_at(type, pos, opt->strtab);
-  known->shown = ast_dup(known->type);
-  known->target = typeparam_at(target, pos, opt->strtab);
-  known->forced = false;
+  tp_cases_t* cases = &v->cases;
+  ast_t* type = ast_child(cases->types);
+  astlist_t* before = v->seen;
+  bool found = false;
 
-  guard_rel_t no_value = guard_rel_or(
-    type_has_unsatisfiable_typeparam(type, pos, opt),
-    type_has_unsatisfiable_typeparam(target, pos, opt));
-
-  astlist_t* done = NULL;
-
-  while(no_value != GUARD_REL_YES)
+  while(!found)
   {
-    ast_t* ref = next_typeparamref(known->type, done);
+    ast_t* ref = next_typeparamref(type, v->seen);
 
     if(ref == NULL)
-      ref = next_typeparamref(known->target, done);
+      ref = next_typeparamref(ast_sibling(type), v->seen);
 
     if(ref == NULL)
       break;
 
     ast_t* def = (ast_t*)ast_data(ref);
-    done = astlist_push(done, typeparam_root(def));
+    v->seen = astlist_push(v->seen, typeparam_root(def));
     connected_sibs_t cs;
 
-    if(!connected_sibs_collect(def, pos, opt->strtab, false, &cs))
-      continue;
-
-    for(size_t i = 0; i < cs.count; i++)
+    if(connected_sibs_collect(def, cases->pos, cases->opt->strtab, false, &cs))
     {
-      if(cs.in_comp[i])
-        done = astlist_push(done, typeparam_root(cs.sibs[i]));
+      found = true;
+      each_tp_case(cases, &cs);
+      connected_sibs_free(&cs);
     }
-
-    forced_typeargs_t f;
-    guard_rel_t found = forced_typeargs_find(&cs, &f, NULL, opt);
-
-    if(found != GUARD_REL_YES)
-    {
-      // GUARD_REL_NO means that no type arguments satisfy the constraints.
-      no_value = guard_rel_or(no_value, guard_rel_not(found));
-    } else if(ast_child(f.params) != NULL) {
-      reify_forced(&known->type, &f, opt);
-      reify_forced(&known->shown, &f, opt);
-      reify_forced(&known->target, &f, opt);
-      known->forced = true;
-      add_equal_to_target(&known->target, &f, opt);
-
-      if((known_type_fits(known->type, known->target, ignore_cap, opt) !=
-        GUARD_REL_YES) &&
-        !add_known_fits(&known->type, known->target, &f, ignore_cap, opt))
-        no_value = guard_rel_or(no_value, GUARD_REL_INDETERMINATE);
-    }
-
-    forced_typeargs_free(&cs, &f);
-    connected_sibs_free(&cs);
   }
 
-  astlist_free(done);
-  return no_value;
+  if(!found)
+    v->fits = GUARD_REL_NO;
+
+  while(v->seen != before)
+  {
+    ast_t* popped;
+    v->seen = astlist_pop(v->seen, &popped);
+  }
+}
+
+// Whether a value of `type` at `pos` fits `target` in each case that the
+// constraints of the type parameters leave. If there is no case, there is no
+// value, and the answer is yes. `errorf` is as for fits_by_constraints.
+static guard_rel_t value_fits_each_case(ast_t* type, ast_t* target, ast_t* pos,
+  bool ignore_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  guard_rel_t no_value = guard_rel_or(
+    type_has_unsatisfiable_typeparam(type, pos, opt),
+    type_has_unsatisfiable_typeparam(target, pos, opt));
+
+  if(no_value == GUARD_REL_YES)
+    return GUARD_REL_YES;
+
+  value_cases_t v;
+  memset(&v, 0, sizeof(v));
+  v.cases.look = look_at_value;
+  v.cases.pos = pos;
+  v.cases.opt = opt;
+  v.cases.types = ast_from(type, TK_TYPEARGS);
+  ast_append(v.cases.types, typeparam_at(type, pos, opt->strtab));
+  ast_append(v.cases.types, typeparam_at(target, pos, opt->strtab));
+  v.ignore_cap = ignore_cap;
+  v.fits = GUARD_REL_YES;
+
+  // First only put in the types that the type parameters have to be in every
+  // case. Often that is enough, and there can be many cases that make no
+  // difference.
+  each_value_case(&v);
+
+  if((v.fits != GUARD_REL_YES) && (v.cases.stopped || (errorf != NULL)))
+  {
+    v.cases.left = TP_CASE_LIMIT;
+    v.cases.done = false;
+    v.cases.stopped = false;
+    v.fits = GUARD_REL_YES;
+    v.errorf = errorf;
+    each_value_case(&v);
+  }
+
+  ast_free_unattached(v.cases.types);
+  return guard_rel_or(no_value, v.fits);
 }
 
 guard_rel_t satisfies_ignore_cap(ast_t* type, ast_t* super, ast_t* pos,
@@ -6874,15 +7228,8 @@ guard_rel_t satisfies_ignore_cap(ast_t* type, ast_t* super, ast_t* pos,
       type_has_unsatisfiable_typeparam(type, NULL, opt));
 
   bool saved_undecided = opt->check.undecided_caps;
-  known_types_t known;
   result = guard_rel_or(result,
-    known_types_at(&known, type, super, pos, true, opt));
-
-  if((result != GUARD_REL_YES) && known.forced)
-    result = guard_rel_or(result,
-      known_type_fits(known.type, known.target, true, opt));
-
-  known_types_free(&known);
+    value_fits_each_case(type, super, pos, true, NULL, opt));
   opt->check.undecided_caps = saved_undecided;
   return result;
 }
@@ -6898,23 +7245,8 @@ guard_rel_t fits_by_constraints(ast_t* type, ast_t* target, ast_t* pos,
     return GUARD_REL_NO;
 
   bool saved_undecided = opt->check.undecided_caps;
-  known_types_t known;
-  guard_rel_t result = known_types_at(&known, type, target, pos, false, opt);
-
-  if((result != GUARD_REL_YES) && known.forced)
-  {
-    result = guard_rel_or(result,
-      known_type_fits(known.type, known.target, false, opt));
-
-    // The frames so far can name a part of the type that fits after all.
-    if((result == GUARD_REL_NO) && (errorf != NULL))
-    {
-      errorframe_discard(errorf);
-      is_subtype(known.shown, known.target, errorf, opt);
-    }
-  }
-
-  known_types_free(&known);
+  guard_rel_t result = value_fits_each_case(type, target, pos, false, errorf,
+    opt);
   opt->check.undecided_caps = saved_undecided;
   return result;
 }
