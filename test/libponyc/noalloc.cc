@@ -8882,8 +8882,10 @@ TEST_F(NoAllocIRTest, KeepNoAllocCallsEmptyToKeepAndSelectiveWiring)
     "  %a = call i64 @imp_tup({ptr, i64} %t1) \"pony.noalloc\"\n"
     "  %c = call i64 @imp_inline_ptr(ptr %b) \"pony.noalloc\"\n"
     "  %d = call i64 @imp_scalar(i64 5) \"pony.noalloc\"\n"
+    "  %e = call i64 @imp_noipa(ptr %b) \"pony.noalloc\"\n"
     "  %s = add i64 %a, %c\n"
-    "  %r = add i64 %s, %d\n"
+    "  %t = add i64 %s, %d\n"
+    "  %r = add i64 %t, %e\n"
     "  ret i64 %r\n"
     "}\n"
     "define i64 @non_alloc_caller({ptr, i64} %t) #0 {\n"
@@ -8914,8 +8916,12 @@ TEST_F(NoAllocIRTest, KeepNoAllocCallsEmptyToKeepAndSelectiveWiring)
     "define available_externally i64 @imp_scalar(i64 %n) unnamed_addr #1 {\n"
     "  ret i64 %n\n"
     "}\n"
+    "define available_externally i64 @imp_noipa(ptr %p) unnamed_addr #2 {\n"
+    "  ret i64 2\n"
+    "}\n"
     "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
-    "attributes #1 = { noinline \"pony.noalloc\" \"pony.generated\" }\n");
+    "attributes #1 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { noinline noipa \"pony.noalloc\" \"pony.generated\" }\n");
   run<pony::KeepNoAllocCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
@@ -8924,11 +8930,13 @@ TEST_F(NoAllocIRTest, KeepNoAllocCallsEmptyToKeepAndSelectiveWiring)
   EXPECT_NE(nullptr,
     module->getFunction("imp_inline_ptr.noalloc_checked_copy"));
   EXPECT_EQ(nullptr, module->getFunction("imp_scalar.noalloc_checked_copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noipa.noalloc_checked_copy"));
 
   // Allocating caller and 2-hop checked copy wire noinline calls; non-noinline
-  // callee and non-allocating caller stay on original symbols.
+  // callee, noipa callee, and non-allocating caller stay on original symbols.
   EXPECT_TRUE(has_call("alloc_caller", "imp_tup.noalloc_checked_copy"));
   EXPECT_TRUE(has_call("alloc_caller", "imp_inline_ptr"));
+  EXPECT_TRUE(has_call("alloc_caller", "imp_noipa"));
   EXPECT_TRUE(has_call("non_alloc_caller", "imp_tup"));
   EXPECT_TRUE(has_call("imp_tup.noalloc_checked_copy",
     "imp_rec.noalloc_checked_copy"));
@@ -14230,9 +14238,14 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesCallThatAddsObject)
   const std::string recorded =
     "{\n  call void %f(ptr %b, ptr %b) \"pony.recorded_call\"=\"m\"\n"
     "  ret void\n}\n";
+  const std::string recorded_captures_n =
+    "{\n  call void %f(ptr %n, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+    "  ret void\n}\n";
   const std::string object = "  %n = call ptr @pony_alloc_small(ptr null, "
     "i32 0)\n";
   const std::string direct = "  call void @read(ptr %n, ptr %b, ptr %b)\n";
+  const std::string direct_const_other =
+    "  call void @read(ptr %n, ptr null, ptr null)\n";
   const std::string indirect =
     "  %rd = load ptr, ptr %p, align 8\n"
     "  %rslot = getelementptr inbounds i8, ptr %rd, i64 8\n"
@@ -14250,7 +14263,13 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesCallThatAddsObject)
   const std::tuple<std::string, std::string, std::string, bool> cases[] = {
     {object + direct, empty, "", false},
     {object + direct, empty, empty, true},
-    // ResolveCheckedCalls doesn't redirect a call to such a copy.
+    // ResolveCheckedCalls lets HeapToStack inspect a \noalloc\ copy that
+    // exposes a recorded call without redirecting; %n isn't captured when %f
+    // and %b are constants.
+    {object + direct_const_other, empty, recorded, true},
+    // read.copy captures %n through the recorded call.
+    {object + direct_const_other, empty, recorded_captures_n, false},
+    // read.copy captures non-constant %f and %b.
     {object + direct, empty, recorded, false},
     // The function that read.copy calls can keep the object.
     {object + "  call void @read(ptr %n, ptr null, ptr null) "
@@ -14273,7 +14292,6 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesCallThatAddsObject)
   {
     for(const auto& [calls, body, copy, released] : cases)
     {
-      // HeapToStack inspects a \noalloc\ copy only if it has no such call.
       const std::string attrs = std::string("noinline \"pony.generated\" ") +
         ((copy == delegates) ? "" : "\"pony.noalloc\" ");
       std::string ir = std::string(KNOWN_RECEIVER_IR) +
@@ -14309,6 +14327,204 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesCallThatAddsObject)
       EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
       EXPECT_EQ(!first_stage && !released, has_call("caller", "start"))
         << receiver << calls << copy;
+    }
+  }
+
+  // Non-inspectable imported \noalloc\ targets (noipa or pony.needs_ffi) must
+  // not resolve to their checked copies in InlineHeldCheckedTargets. Use a
+  // pony.noalloc indirect call so check_recorded_call and the direct
+  // pony.needs_ffi skip do not mask resolve_target_body.
+  const std::string indirect_const_other =
+    "  %rd = load ptr, ptr %p, align 8\n"
+    "  %rslot = getelementptr inbounds i8, ptr %rd, i64 8\n"
+    "  %rfn = load ptr, ptr %rslot, align 8\n"
+    "  call void %rfn(ptr %n, ptr null, ptr null) \"pony.noalloc\"\n";
+  const std::pair<const char*, bool> attr_cases[] = {
+    {"", false},
+    {"noipa", true},
+    {"\"pony.needs_ffi\"", true},
+  };
+  for(const auto& [extra_attr, kept_held] : attr_cases)
+  {
+    SCOPED_TRACE(extra_attr);
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@read_desc = available_externally constant %Desc "
+        "{ ptr null, ptr @read }\n"
+      "@read_inst = available_externally constant %Obj { ptr @read_desc }\n"
+      "define available_externally void @read(ptr %n, ptr %f, ptr %b) "
+        "noinline \"pony.generated\" \"pony.noalloc\" " +
+        std::string(extra_attr) + " {\n  ret void\n}\n"
+      "define internal void @read.copy(ptr %n, ptr %f, ptr %b) "
+        "noinline \"pony.generated\" \"pony.noalloc\" "
+        "!pony.noalloc.checked_copy !{ptr @read} {\n  ret void\n}\n"
+      "define available_externally void @start(ptr %p, ptr %b) #0 {\n"
+      "  %tagged = icmp slt ptr %p, null\n"
+      "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") +
+      object + indirect_const_other +
+      "  ret void\n"
+      "}\n"
+      "define internal void @caller(ptr %b) #1 {\n"
+      "  call void @start(ptr @read_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(kept_held, has_call("caller", "start"));
+  }
+
+  // Once capture analysis enters an imported \noalloc\ copy that exposes a
+  // recorded call (either directly or through a clean wrapper), it must
+  // resolve only inspectable imported \noalloc\ copies and exact local
+  // definitions (matching ResolveCheckedCalls), not .noalloc_version or
+  // non-\noalloc\ checked copies; a clean copy still resolves all of them.
+  const std::tuple<const char*, bool, bool> nested_cases[] = {
+    {"local_vt", false, false},
+    {"local_vt", true, true},
+    {"imp_vt", false, false},
+    {"imp_vt", true, true},
+    {"imp_inner", true, false},
+    {"imp_inner_noipa", true, true},
+    {"local_clean", true, false},
+  };
+  for(bool through_wrapper : {false, true})
+  {
+    for(const auto& [callee, with_recorded, kept_held] : nested_cases)
+    {
+      SCOPED_TRACE(std::string(through_wrapper ? "wrap_" : "root_") +
+        callee + (with_recorded ? "_rec" : "_clean"));
+      std::string ir = std::string(KNOWN_RECEIVER_IR) +
+        "@sink = global ptr null\n"
+        "define void @local_vt(ptr %n) noinline \"pony.generated\" "
+          "\"pony.virtual_target\"=\"vt\" {\n"
+        "  store ptr %n, ptr @sink, align 8\n"
+        "  ret void\n"
+        "}\n"
+        "define internal void @local_vt.noalloc_version(ptr %n) noinline "
+          "\"pony.generated\" !pony.noalloc.version !{ptr @local_vt} {\n"
+        "  ret void\n"
+        "}\n"
+        "define internal void @local_clean(ptr %n) noinline "
+          "\"pony.generated\" {\n"
+        "  %v = load i8, ptr %n, align 1\n"
+        "  ret void\n"
+        "}\n"
+        "declare void @imp_vt(ptr) noinline \"pony.generated\"\n"
+        "define internal void @imp_vt.copy(ptr %n) noinline "
+          "\"pony.generated\" !pony.noalloc.checked_copy !{ptr @imp_vt} {\n"
+        "  ret void\n"
+        "}\n"
+        "declare void @imp_inner(ptr) noinline \"pony.generated\" "
+          "\"pony.noalloc\"\n"
+        "define internal void @imp_inner.copy(ptr %n) noinline "
+          "\"pony.generated\" \"pony.noalloc\" "
+          "!pony.noalloc.checked_copy !{ptr @imp_inner} {\n"
+        "  %v = load i8, ptr %n, align 1\n"
+        "  ret void\n"
+        "}\n"
+        "declare void @imp_inner_noipa(ptr) noinline noipa "
+          "\"pony.generated\" \"pony.noalloc\"\n"
+        "define internal void @imp_inner_noipa.copy(ptr %n) noinline "
+          "\"pony.generated\" \"pony.noalloc\" "
+          "!pony.noalloc.checked_copy !{ptr @imp_inner_noipa} {\n"
+        "  ret void\n"
+        "}\n"
+        "define available_externally void @read(ptr %n, ptr %f, ptr %b) "
+          "noinline \"pony.generated\" \"pony.noalloc\" {\n  ret void\n}\n"
+        "define internal void @read.copy(ptr %n, ptr %f, ptr %b) noinline "
+          "\"pony.generated\" \"pony.noalloc\" "
+          "!pony.noalloc.checked_copy !{ptr @read} {\n"
+        "  call void @" + std::string(callee) + "(ptr %n)\n" +
+        (with_recorded ?
+          "  call void %f(ptr %b, ptr %b) \"pony.recorded_call\"=\"m\"\n" :
+          "") +
+        "  ret void\n"
+        "}\n"
+        "define internal void @wrap(ptr %n, ptr %f, ptr %b) noinline "
+          "\"pony.generated\" {\n"
+        "  call void @read(ptr %n, ptr %f, ptr %b)\n"
+        "  call void @read(ptr %n, ptr %f, ptr %b)\n"
+        "  ret void\n"
+        "}\n"
+        "define available_externally void @start(ptr %p, ptr %b) #0 {\n"
+        "  %tagged = icmp slt ptr %p, null\n"
+        "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+        call_method("t", "\"pony.recorded_call\"=\"m\"") + object +
+        (through_wrapper ?
+          "  call void @wrap(ptr %n, ptr null, ptr null)\n" :
+          direct_const_other) +
+        "  ret void\n"
+        "}\n"
+        "define internal void @caller(ptr %b) #1 {\n"
+        "  call void @start(ptr @one_inst, ptr %b) #2\n"
+        "  ret void\n"
+        "}\n";
+      parse(ir.c_str());
+      run_inline_held();
+      EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+      EXPECT_EQ(kept_held, has_call("caller", "start"));
+    }
+  }
+
+  // When F itself is an imported \noalloc, noinline\ checked copy that exposes
+  // a recorded call, Stage::Second capture analysis must not resolve
+  // .noalloc_version or non-\noalloc\ checked copies (unlike a local \noalloc\
+  // function), while target-reach stepping still resolves
+  // PONY_ATTR_HELD_CHECKED and detached imported targets (holding calls whose
+  // detached target still has a recorded call).
+  for(bool exposed_copy : {false, true})
+  {
+    SCOPED_TRACE(exposed_copy ? "exposed_copy" : "local_fn");
+    std::string ir = std::string(KNOWN_RECEIVER_IR) +
+      "@sink = global ptr null\n"
+      "declare void @orig_caller(ptr, ptr) noinline \"pony.generated\" "
+        "\"pony.noalloc\"\n"
+      "define void @local_vt(ptr %n) noinline \"pony.generated\" "
+        "\"pony.virtual_target\"=\"vt\" {\n"
+      "  store ptr %n, ptr @sink, align 8\n"
+      "  ret void\n"
+      "}\n"
+      "define internal void @local_vt.noalloc_version(ptr %n) noinline "
+        "\"pony.generated\" !pony.noalloc.version !{ptr @local_vt} {\n"
+      "  ret void\n"
+      "}\n"
+      "declare void @detached_bad(ptr) noinline \"pony.generated\"\n"
+      "define internal void @detached_bad.copy(ptr %f) noinline "
+        "\"pony.generated\" !pony.noalloc.checked_copy !{ptr @detached_bad} {\n"
+      "  call void %f(ptr null, ptr null) \"pony.recorded_call\"=\"m\"\n"
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @start(ptr %p, ptr %b) #0 {\n"
+      "  %tagged = icmp slt ptr %p, null\n"
+      "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+      call_method("t", "\"pony.recorded_call\"=\"m\"") + object +
+      "  call void @local_vt(ptr %n)\n"
+      "  ret void\n"
+      "}\n"
+      "define available_externally void @calls_bad(ptr %f) #0 {\n"
+      "  call void @detached_bad(ptr %f) \"pony.noalloc\"\n"
+      "  ret void\n"
+      "}\n" +
+      (exposed_copy ?
+        "define internal void @caller(ptr %f, ptr %b) noinline "
+          "\"pony.checked_only\" \"pony.generated\" \"pony.noalloc\" "
+          "!pony.noalloc.checked_copy !{ptr @orig_caller} {\n"
+        "  call void %f(ptr %b, ptr %b) \"pony.recorded_call\"=\"m\"\n"
+        "  call void @calls_bad(ptr %f) #2\n" :
+        "define internal void @caller(ptr %f, ptr %b) #1 {\n") +
+      "  call void @start(ptr @one_inst, ptr %b) #2\n"
+      "  ret void\n"
+      "}\n";
+    parse(ir.c_str());
+    run_inline_held();
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(exposed_copy, has_call("caller", "start"));
+
+    if(exposed_copy)
+    {
+      EXPECT_TRUE(has_call("caller", "calls_bad"));
+      EXPECT_TRUE(kept("caller", "calls_bad"));
     }
   }
 }
@@ -18891,6 +19107,943 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsCopiesAndStaleTargetReach)
   EXPECT_FALSE(has_call("stale_vt_wrap_root", "vt_calls_na"));
   EXPECT_FALSE(has_alloc("stale_vt_wrap_root"));
   EXPECT_FALSE(kept("stale_vt_wrap_root", "vt_calls_na.noalloc_version"));
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
+{
+  // Part 1: Mixed module with imported \noalloc\ copies that expose a recorded
+  // call alongside redirectable copies, local versioned/held targets, and
+  // non-inspectable targets.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @ponyint_gc_native_store(ptr, ptr)\n"
+    "@sink = global ptr null\n"
+    "@llvm.compiler.used = appending global [24 x ptr] ["
+      "ptr @imp_peek.copy, ptr @imp_tuple.copy, ptr @imp_chain1.copy, "
+      "ptr @imp_clean.copy, ptr @imp_hop1.copy, ptr @imp_hop2.copy, "
+      "ptr @imp_holder_init.copy, ptr @imp_dispatch.copy, "
+      "ptr @imp_calls_vt.copy, ptr @local_vt.noalloc_version, "
+      "ptr @imp_non_na.copy, ptr @imp_calls_non_na.copy, "
+      "ptr @imp_cap_store.copy, ptr @imp_cap_ret.copy, "
+      "ptr @imp_cap_native.copy, ptr @imp_cap_ind.copy, "
+      "ptr @imp_ffi.copy, ptr @imp_noipa_exp.copy, ptr @imp_noipa_clean.copy, "
+      "ptr @imp_nogen.copy, ptr @imp_weak.copy, ptr @imp_calls_held.copy, "
+      "ptr @local_held.noalloc_unchecked, ptr @vt_tbl], "
+      "section \"llvm.metadata\"\n"
+    "@vt_tbl = constant [1 x ptr] [ptr @local_vt]\n"
+    // 1. Scalar + null/tag-bit checks + recorded call.
+    "declare i64 @imp_peek(ptr, ptr) #1\n"
+    "define internal i64 @imp_peek.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  %z = icmp eq ptr %p, null\n"
+    "  %t = icmp slt ptr %p, null\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %b = or i1 %z, %t\n"
+    "  %e = zext i1 %b to i64\n"
+    "  %s = add i64 %v, %r\n"
+    "  %o = add i64 %s, %e\n"
+    "  ret i64 %o\n"
+    "}\n"
+    "define i64 @scalar_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 5, ptr %p\n"
+    "  %r = call i64 @imp_peek(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // 2. Tuple aggregate containing new object.
+    "declare i64 @imp_tuple({ ptr, i64 }, ptr) #1\n"
+    "define internal i64 @imp_tuple.copy({ ptr, i64 } %tup, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !1 {\n"
+    "  %p = extractvalue { ptr, i64 } %tup, 0\n"
+    "  %k = extractvalue { ptr, i64 } %tup, 1\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %k\n"
+    "  %o = add i64 %s, %r\n"
+    "  ret i64 %o\n"
+    "}\n"
+    "define i64 @tuple_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 7, ptr %p\n"
+    "  %t0 = insertvalue { ptr, i64 } poison, ptr %p, 0\n"
+    "  %t1 = insertvalue { ptr, i64 } %t0, i64 3, 1\n"
+    "  %r = call i64 @imp_tuple({ ptr, i64 } %t1, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // 3. Shared local helper (reachable from unchecked code) calling a
+    // recorded-call copy that calls a clean copy.
+    "declare i64 @imp_clean(ptr) #1\n"
+    "define internal i64 @imp_clean.copy(ptr %p) #2 "
+      "!pony.noalloc.checked_copy !3 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_chain1(ptr, ptr) #1\n"
+    "define internal i64 @imp_chain1.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !2 {\n"
+    "  %a = call i64 @imp_clean(ptr %p)\n"
+    "  %b = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %a, %b\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define internal i64 @shared_helper(ptr %ctx, ptr %fn) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 9, ptr %p\n"
+    "  %r = call i64 @imp_chain1(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @checked_uses_shared(ptr %ctx, ptr %fn) #0 {\n"
+    "  %r = call i64 @shared_helper(ptr %ctx, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unchecked_uses_shared(ptr %ctx, ptr %fn) #3 {\n"
+    "  %r = call i64 @shared_helper(ptr %ctx, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // 4. 2-hop acyclic chain with an intervening local helper allocating a
+    // holder initialized by an imported non-\noalloc\ constructor. chain_root
+    // precedes local_mid so promoting %box1 requires visiting local_mid first
+    // after imp_holder_init is redirected.
+    "declare void @imp_holder_init(ptr) #3\n"
+    "define internal void @imp_holder_init.copy(ptr %p) #9 "
+      "!pony.noalloc.checked_copy !17 {\n"
+    "  store i64 0, ptr %p\n"
+    "  ret void\n"
+    "}\n"
+    "declare i64 @imp_hop1(ptr, ptr, ptr) #1\n"
+    "declare i64 @imp_hop2(ptr, ptr) #1\n"
+    "define i64 @chain_root(ptr %ctx, ptr %fn) #0 {\n"
+    "  %box1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 11, ptr %box1\n"
+    "  %r = call i64 @imp_hop1(ptr %ctx, ptr %box1, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @imp_hop1.copy(ptr %ctx, ptr %box1, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !4 {\n"
+    "  %a = call i64 @local_mid(ptr %ctx, ptr %box1, ptr %fn)\n"
+    "  %b = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %a, %b\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @local_mid(ptr %ctx, ptr %box1, ptr %fn) #0 {\n"
+    "  %h = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_holder_init(ptr %h), !pony.newcall !21\n"
+    "  store ptr %box1, ptr %h\n"
+    "  %inner = load ptr, ptr %h\n"
+    "  %r = call i64 @imp_hop2(ptr %inner, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @imp_hop2.copy(ptr %inner, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !5 {\n"
+    "  %v = load i64, ptr %inner\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    // 4b. Mutual call cycle between local helpers through a single
+    // recorded-call copy: each helper allocates both a holder for its incoming
+    // parameter and a new object passed back into the cycle, so whichever
+    // helper is visited first cannot promote its outgoing object until the
+    // other promotes its holder.
+    "declare i64 @imp_dispatch(i64, ptr, ptr, ptr) #1\n"
+    "define i64 @cyc_root(ptr %ctx, ptr %fn) #0 {\n"
+    "  %b0 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 21, ptr %b0\n"
+    "  %r = call i64 @imp_dispatch(i64 1, ptr %ctx, ptr %b0, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @cyc_mid1(ptr %ctx, ptr %p, ptr %fn) #0 {\n"
+    "  %h1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_holder_init(ptr %h1), !pony.newcall !21\n"
+    "  store ptr %p, ptr %h1\n"
+    "  %v1 = load ptr, ptr %h1\n"
+    "  %x1 = load i64, ptr %v1\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 22, ptr %b1\n"
+    "  %r = call i64 @imp_dispatch(i64 1, ptr %ctx, ptr %b1, ptr %fn)\n"
+    "  %s = add i64 %x1, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @cyc_mid2(ptr %ctx, ptr %p, ptr %fn) #0 {\n"
+    "  %h2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @imp_holder_init(ptr %h2), !pony.newcall !21\n"
+    "  store ptr %p, ptr %h2\n"
+    "  %v2 = load ptr, ptr %h2\n"
+    "  %x2 = load i64, ptr %v2\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 23, ptr %b2\n"
+    "  %r = call i64 @imp_dispatch(i64 2, ptr %ctx, ptr %b2, ptr %fn)\n"
+    "  %s = add i64 %x2, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define internal i64 @imp_dispatch.copy(i64 %tag, ptr %ctx, ptr %p, "
+      "ptr %fn) #2 !pony.noalloc.checked_copy !18 {\n"
+    "  switch i64 %tag, label %leaf [i64 1, label %step2 i64 2, label %step1]\n"
+    "step2:\n"
+    "  %r2 = call i64 @cyc_mid2(ptr %ctx, ptr %p, ptr %fn)\n"
+    "  ret i64 %r2\n"
+    "step1:\n"
+    "  %r1 = call i64 @cyc_mid1(ptr %ctx, ptr %p, ptr %fn)\n"
+    "  ret i64 %r1\n"
+    "leaf:\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    // 5. Through a recorded-call copy calling a local PONY_MD_NOALLOC_VERSION
+    // target, HeapToStack must inspect @local_vt (which stores %p to @sink),
+    // not @local_vt.noalloc_version, keeping %p on the heap.
+    "define i64 @local_vt(ptr %p) #4 {\n"
+    "  store ptr %p, ptr @sink\n"
+    "  ret i64 1\n"
+    "}\n"
+    "define internal i64 @local_vt.noalloc_version(ptr %p) #3 "
+      "!pony.noalloc.version !7 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_calls_vt(ptr, ptr) #1\n"
+    "define internal i64 @imp_calls_vt.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !6 {\n"
+    "  %a = call i64 @local_vt(ptr %p)\n"
+    "  %b = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %a, %b\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @vt_version_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 13, ptr %p\n"
+    "  %r = call i64 @imp_calls_vt(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @imp_non_na(ptr) #3\n"
+    "define internal i64 @imp_non_na.copy(ptr %p) #2 "
+      "!pony.noalloc.checked_copy !22 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_calls_non_na(ptr, ptr) #1\n"
+    "define internal i64 @imp_calls_non_na.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !23 {\n"
+    "  %a = call i64 @imp_non_na(ptr %p)\n"
+    "  %b = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %a, %b\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @non_na_import_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 15, ptr %p\n"
+    "  %r = call i64 @imp_calls_non_na(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // 6. Negative capturing cases (store, return, native store, indirect call).
+    // Include an unlisted specialized clone before imp_cap_store.copy to verify
+    // llvm.compiler.used filtering ignores non-canonical clones.
+    "declare i64 @imp_cap_store(ptr, ptr) #1\n"
+    "define internal i64 @imp_cap_store.copy.specialized.1(ptr %p, ptr %fn) "
+      "#2 !pony.noalloc.checked_copy !8 {\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define internal i64 @imp_cap_store.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !8 {\n"
+    "  store ptr %p, ptr @sink\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @cap_store_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_cap_store(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare ptr @imp_cap_ret(ptr, ptr) #1\n"
+    "define internal ptr @imp_cap_ret.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !9 {\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret ptr %p\n"
+    "}\n"
+    "define ptr @cap_ret_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call ptr @imp_cap_ret(ptr %p, ptr %fn)\n"
+    "  ret ptr %r\n"
+    "}\n"
+    "declare i64 @imp_cap_native(ptr, ptr, ptr) #1\n"
+    "define internal i64 @imp_cap_native.copy(ptr %ctx, ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !10 {\n"
+    "  call void @ponyint_gc_native_store(ptr %ctx, ptr %p)\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @cap_native_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_cap_native(ptr %ctx, ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @imp_cap_ind(ptr, ptr) #1\n"
+    "define internal i64 @imp_cap_ind.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !11 {\n"
+    "  %r = call i64 %fn(ptr %p) \"pony.recorded_call\"=\"m\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @cap_ind_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_cap_ind(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // 7. Non-inspectable imported \noalloc\ targets (needs_ffi, noipa with or
+    // without a recorded call, missing pony.generated, extern_weak).
+    "declare i64 @imp_ffi(ptr, ptr) #5\n"
+    "define internal i64 @imp_ffi.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !12 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @ffi_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_ffi(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @imp_noipa_exp(ptr, ptr) #6\n"
+    "define internal i64 @imp_noipa_exp.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !13 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @noipa_exp_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_noipa_exp(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @imp_noipa_clean(ptr) #6\n"
+    "define internal i64 @imp_noipa_clean.copy(ptr %p) #2 "
+      "!pony.noalloc.checked_copy !14 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @noipa_clean_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_noipa_clean(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare i64 @imp_nogen(ptr, ptr) #7\n"
+    "define internal i64 @imp_nogen.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !15 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @nogen_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_nogen(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "declare extern_weak i64 @imp_weak(ptr, ptr) #1\n"
+    "define internal i64 @imp_weak.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !19 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @weak_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_weak(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // 8. NoIPA isolation on local_held across unchecked callers, imported
+    // \noalloc\ copies that expose a recorded call, and local pony.needs_ffi
+    // callers.
+    "define i64 @local_held(ptr %p) #8 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define internal i64 @local_held.noalloc_unchecked(ptr %p) #3 "
+      "!pony.noalloc.unchecked !16 {\n"
+    "  store ptr %p, ptr @sink\n"
+    "  ret i64 0\n"
+    "}\n"
+    "declare i64 @imp_calls_held(ptr, ptr) #1\n"
+    "define internal i64 @imp_calls_held.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !20 {\n"
+    "  %a = call i64 @local_held(ptr %p)\n"
+    "  %b = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %a, %b\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @checked_held_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 17, ptr %p\n"
+    "  %r = call i64 @local_held(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unchecked_held_caller(ptr %ctx) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 19, ptr %p\n"
+    "  %r = call i64 @local_held(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @held_via_exposed_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 23, ptr %p\n"
+    "  %r = call i64 @imp_calls_held(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @ffi_held_caller(ptr %ctx) #5 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 29, ptr %p\n"
+    "  %r = call i64 @local_held(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @keep_ffi_held(ptr %ctx) #3 {\n"
+    "  %r = call i64 @ffi_held_caller(ptr %ctx)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #3 = { \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.virtual_target\"=\"vt\" "
+      "\"pony.generated\" }\n"
+    "attributes #5 = { noinline \"pony.noalloc\" \"pony.needs_ffi\" "
+      "\"pony.generated\" }\n"
+    "attributes #6 = { noinline noipa \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #7 = { noinline \"pony.noalloc\" }\n"
+    "attributes #8 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"held\" \"pony.generated\" }\n"
+    "attributes #9 = { \"pony.checked_only\" \"pony.generated\" }\n"
+    "!0 = !{ptr @imp_peek}\n"
+    "!1 = !{ptr @imp_tuple}\n"
+    "!2 = !{ptr @imp_chain1}\n"
+    "!3 = !{ptr @imp_clean}\n"
+    "!4 = !{ptr @imp_hop1}\n"
+    "!5 = !{ptr @imp_hop2}\n"
+    "!6 = !{ptr @imp_calls_vt}\n"
+    "!7 = !{ptr @local_vt}\n"
+    "!8 = !{ptr @imp_cap_store}\n"
+    "!9 = !{ptr @imp_cap_ret}\n"
+    "!10 = !{ptr @imp_cap_native}\n"
+    "!11 = !{ptr @imp_cap_ind}\n"
+    "!12 = !{ptr @imp_ffi}\n"
+    "!13 = !{ptr @imp_noipa_exp}\n"
+    "!14 = !{ptr @imp_noipa_clean}\n"
+    "!15 = !{ptr @imp_nogen}\n"
+    "!16 = !{ptr @local_held}\n"
+    "!17 = !{ptr @imp_holder_init}\n"
+    "!18 = !{ptr @imp_dispatch}\n"
+    "!19 = !{ptr @imp_weak}\n"
+    "!20 = !{ptr @imp_calls_held}\n"
+    "!21 = !{}\n"
+    "!22 = !{ptr @imp_non_na}\n"
+    "!23 = !{ptr @imp_calls_non_na}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  // Calls stay on imported declarations and unredirected copies are removed.
+  EXPECT_TRUE(has_call("scalar_caller", "imp_peek"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_peek.copy"));
+  EXPECT_FALSE(has_alloc("scalar_caller"));
+
+  EXPECT_TRUE(has_call("tuple_caller", "imp_tuple"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_tuple.copy"));
+  EXPECT_FALSE(has_alloc("tuple_caller"));
+
+  EXPECT_TRUE(has_call("shared_helper", "imp_chain1"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_chain1.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_clean.copy"));
+  EXPECT_FALSE(has_alloc("shared_helper"));
+
+  EXPECT_TRUE(has_call("chain_root", "imp_hop1"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_hop1.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_hop2.copy"));
+  EXPECT_FALSE(has_alloc("chain_root"));
+  EXPECT_FALSE(has_alloc("local_mid"));
+
+  EXPECT_TRUE(has_call("cyc_root", "imp_dispatch"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_dispatch.copy"));
+  EXPECT_FALSE(has_alloc("cyc_root"));
+  EXPECT_FALSE(has_alloc("cyc_mid1"));
+  EXPECT_FALSE(has_alloc("cyc_mid2"));
+
+  EXPECT_TRUE(has_call("vt_version_caller", "imp_calls_vt"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_calls_vt.copy"));
+  EXPECT_TRUE(has_alloc("vt_version_caller"));
+
+  EXPECT_TRUE(has_call("non_na_import_caller", "imp_calls_non_na"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_calls_non_na.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_non_na.copy"));
+  EXPECT_TRUE(has_alloc("non_na_import_caller"));
+
+  EXPECT_TRUE(has_call("cap_store_caller", "imp_cap_store"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_cap_store.copy"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_cap_store.copy.specialized.1"));
+  EXPECT_TRUE(has_alloc("cap_store_caller"));
+
+  EXPECT_TRUE(has_call("cap_ret_caller", "imp_cap_ret"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_cap_ret.copy"));
+  EXPECT_TRUE(has_alloc("cap_ret_caller"));
+
+  EXPECT_TRUE(has_call("cap_native_caller", "imp_cap_native"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_cap_native.copy"));
+  EXPECT_TRUE(has_alloc("cap_native_caller"));
+
+  EXPECT_TRUE(has_call("cap_ind_caller", "imp_cap_ind"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_cap_ind.copy"));
+  EXPECT_TRUE(has_alloc("cap_ind_caller"));
+
+  // Non-inspectable imported targets are neither inspected nor redirected.
+  EXPECT_TRUE(has_call("ffi_caller", "imp_ffi"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_ffi.copy"));
+  EXPECT_TRUE(has_alloc("ffi_caller"));
+
+  EXPECT_TRUE(has_call("noipa_exp_caller", "imp_noipa_exp"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noipa_exp.copy"));
+  EXPECT_TRUE(has_alloc("noipa_exp_caller"));
+
+  EXPECT_TRUE(has_call("noipa_clean_caller", "imp_noipa_clean"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_noipa_clean.copy"));
+  EXPECT_TRUE(has_alloc("noipa_clean_caller"));
+
+  EXPECT_TRUE(has_call("nogen_caller", "imp_nogen"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_nogen.copy"));
+  EXPECT_TRUE(has_alloc("nogen_caller"));
+
+  EXPECT_TRUE(has_call("weak_caller", "imp_weak"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_weak.copy"));
+  EXPECT_TRUE(has_alloc("weak_caller"));
+
+  // Unchecked callers, unredirected copies, and needs_ffi callers keep
+  // local_held behind NoIPA; the checked caller's call is redirected to the
+  // fallback copy and its allocation is promoted.
+  EXPECT_TRUE(has_call("unchecked_held_caller", "local_held"));
+  EXPECT_TRUE(has_alloc("unchecked_held_caller"));
+  EXPECT_TRUE(has_call("held_via_exposed_caller", "imp_calls_held"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_calls_held.copy"));
+  EXPECT_TRUE(has_alloc("held_via_exposed_caller"));
+  EXPECT_TRUE(has_call("ffi_held_caller", "local_held"));
+  EXPECT_TRUE(has_alloc("ffi_held_caller"));
+  EXPECT_TRUE(
+    has_call("checked_held_caller", "local_held.noalloc_checked_copy"));
+  EXPECT_FALSE(has_alloc("checked_held_caller"));
+
+  // Part 2: Module where no calls are redirected (only imported \noalloc\
+  // copies with recorded calls), including a !pony.newcall call to an
+  // available_externally imported function that must not be inlined.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@llvm.compiler.used = appending global [2 x ptr] ["
+      "ptr @imp_only_exp.copy, ptr @imp_newcall.copy], "
+      "section \"llvm.metadata\"\n"
+    "declare i64 @imp_only_exp(ptr, ptr) #1\n"
+    "define internal i64 @imp_only_exp.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @only_exp_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 31, ptr %p\n"
+    "  %r = call i64 @imp_only_exp(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @only_exp_mid(ptr %p, ptr %fn) #3 {\n"
+    "  %r = call i64 @imp_only_exp(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @only_exp_wrap_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 33, ptr %p\n"
+    "  %r = call i64 @only_exp_mid(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define available_externally i64 @imp_newcall(ptr %p, ptr %fn) #1 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define internal i64 @imp_newcall.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !1 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @only_newcall_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 37, ptr %p\n"
+    "  %r = call i64 @imp_newcall(ptr %p, ptr %fn), !pony.newcall !2\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #3 = { noinline \"pony.generated\" }\n"
+    "!0 = !{ptr @imp_only_exp}\n"
+    "!1 = !{ptr @imp_newcall}\n"
+    "!2 = !{}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("only_exp_caller", "imp_only_exp"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_only_exp.copy"));
+  EXPECT_FALSE(has_alloc("only_exp_caller"));
+  EXPECT_TRUE(has_call("only_exp_mid", "imp_only_exp"));
+  EXPECT_FALSE(has_alloc("only_exp_wrap_caller"));
+  EXPECT_TRUE(has_call("only_newcall_caller", "imp_newcall"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_newcall.copy"));
+  EXPECT_FALSE(has_alloc("only_newcall_caller"));
+
+  // Part 3: Unredirected callers and unredirected copies stay isolated from
+  // in-place redirection mutations on clean imported \noalloc\ copies and
+  // shared local helpers, including mutually recursive clean copies; also
+  // covers non-promotable cyclic SCC termination.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@sink = global ptr null\n"
+    "@llvm.compiler.used = appending global [13 x ptr] ["
+      "ptr @local_held.noalloc_unchecked, ptr @local_vt.noalloc_version, "
+      "ptr @imp_clean_held.copy, ptr @imp_exp_to_clean_held.copy, "
+      "ptr @imp_clean_vt.copy, ptr @imp_exp_helper.copy, "
+      "ptr @imp_mrec_a.copy, ptr @imp_mrec_b.copy, "
+      "ptr @imp_cap_dispatch.copy, ptr @imp_clean_via_helper.copy, "
+      "ptr @imp_self_swap.copy, ptr @imp_clean_fwd.copy, "
+      "ptr @vt_tbl], section \"llvm.metadata\"\n"
+    "@vt_tbl = constant [1 x ptr] [ptr @local_vt]\n"
+    "define i64 @local_held(ptr %p) #5 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define internal i64 @local_held.noalloc_unchecked(ptr %p) #3 "
+      "!pony.noalloc.unchecked !0 {\n"
+    "  store ptr %p, ptr @sink\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define i64 @local_vt(ptr %p) #4 {\n"
+    "  store ptr %p, ptr @sink\n"
+    "  ret i64 1\n"
+    "}\n"
+    "define internal i64 @local_vt.noalloc_version(ptr %p) #3 "
+      "!pony.noalloc.version !1 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  ret i64 %v\n"
+    "}\n"
+    // Clean copy calling local_held, shared by checked and unredirected calls.
+    "declare i64 @imp_clean_held(ptr) #1\n"
+    "define internal i64 @imp_clean_held.copy(ptr %p) #2 "
+      "!pony.noalloc.checked_copy !2 {\n"
+    "  %v = call i64 @local_held(ptr %p)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_exp_to_clean_held(ptr, ptr) #1\n"
+    "define internal i64 @imp_exp_to_clean_held.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !3 {\n"
+    "  %a = call i64 @imp_clean_held(ptr %p)\n"
+    "  %b = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %a, %b\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @chk_clean_held_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 1, ptr %p\n"
+    "  %r = call i64 @imp_clean_held(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unchk_clean_held_caller(ptr %ctx) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 2, ptr %p\n"
+    "  %r = call i64 @imp_clean_held(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @exp_clean_held_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 3, ptr %p\n"
+    "  %r = call i64 @imp_exp_to_clean_held(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // Clean copy calling local_vt, shared by checked and unchecked callers.
+    "declare i64 @imp_clean_vt(ptr) #1\n"
+    "define internal i64 @imp_clean_vt.copy(ptr %p) #2 "
+      "!pony.noalloc.checked_copy !4 {\n"
+    "  %v = call i64 @local_vt(ptr %p)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @chk_clean_vt_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 4, ptr %p\n"
+    "  %r = call i64 @imp_clean_vt(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unchk_clean_vt_caller(ptr %ctx) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 5, ptr %p\n"
+    "  %r = call i64 @imp_clean_vt(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // Local helper shared between an allocating checked caller and an
+    // unredirected recorded-call copy.
+    "define internal i64 @shared_held_helper(ptr %p) #3 {\n"
+    "  %v = call i64 @local_held(ptr %p)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_exp_helper(ptr, ptr) #1\n"
+    "define internal i64 @imp_exp_helper.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !5 {\n"
+    "  %a = call i64 @shared_held_helper(ptr %p)\n"
+    "  %b = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %a, %b\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @chk_shared_helper_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 6, ptr %p\n"
+    "  %r = call i64 @shared_held_helper(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @exp_shared_helper_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 7, ptr %p\n"
+    "  %r = call i64 @imp_exp_helper(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // Mutually recursive clean copies calling local_held, shared by checked
+    // and unchecked callers.
+    "declare i64 @imp_mrec_a(ptr, i64) #1\n"
+    "declare i64 @imp_mrec_b(ptr, i64) #1\n"
+    "define internal i64 @imp_mrec_a.copy(ptr %p, i64 %n) #2 "
+      "!pony.noalloc.checked_copy !6 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %step\n"
+    "step:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  %r = call i64 @imp_mrec_b(ptr %p, i64 %m)\n"
+    "  ret i64 %r\n"
+    "done:\n"
+    "  ret i64 0\n"
+    "}\n"
+    "define internal i64 @imp_mrec_b.copy(ptr %p, i64 %n) #2 "
+      "!pony.noalloc.checked_copy !7 {\n"
+    "  %v = call i64 @local_held(ptr %p)\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %done, label %step\n"
+    "step:\n"
+    "  %m = sub i64 %n, 1\n"
+    "  %r = call i64 @imp_mrec_a(ptr %p, i64 %m)\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "done:\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @chk_mrec_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 8, ptr %p\n"
+    "  %r = call i64 @imp_mrec_a(ptr %p, i64 2)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unchk_mrec_caller(ptr %ctx) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 9, ptr %p\n"
+    "  %r = call i64 @imp_mrec_a(ptr %p, i64 2)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // Non-promotable mutual cycle through a recorded-call copy.
+    "declare i64 @imp_cap_dispatch(i64, ptr, ptr, ptr) #1\n"
+    "define i64 @cyc_cap1(ptr %ctx, ptr %p, ptr %fn) #0 {\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_cap_dispatch(i64 1, ptr %ctx, ptr %b1, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @cyc_cap2(ptr %ctx, ptr %p, ptr %fn) #0 {\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %r = call i64 @imp_cap_dispatch(i64 2, ptr %ctx, ptr %b2, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define internal i64 @imp_cap_dispatch.copy(i64 %tag, ptr %ctx, ptr %p, "
+      "ptr %fn) #2 !pony.noalloc.checked_copy !8 {\n"
+    "  switch i64 %tag, label %leaf [i64 1, label %s2 i64 2, label %s1]\n"
+    "s2:\n"
+    "  %r2 = call i64 @cyc_cap2(ptr %ctx, ptr %p, ptr %fn)\n"
+    "  ret i64 %r2\n"
+    "s1:\n"
+    "  %r1 = call i64 @cyc_cap1(ptr %ctx, ptr %p, ptr %fn)\n"
+    "  ret i64 %r1\n"
+    "leaf:\n"
+    "  store ptr %p, ptr @sink\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // Clean copy reaching local_vt only through an intermediate local helper.
+    "define internal i64 @clean_vt_helper(ptr %p) #3 {\n"
+    "  %v = call i64 @local_vt(ptr %p)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "declare i64 @imp_clean_via_helper(ptr) #1\n"
+    "define internal i64 @imp_clean_via_helper.copy(ptr %p) #2 "
+      "!pony.noalloc.checked_copy !9 {\n"
+    "  %v = call i64 @clean_vt_helper(ptr %p)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @chk_via_helper_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 10, ptr %p\n"
+    "  %r = call i64 @imp_clean_via_helper(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unchk_via_helper_caller(ptr %ctx) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 11, ptr %p\n"
+    "  %r = call i64 @imp_clean_via_helper(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // Self-recursive clean copy swapping args before calling local_vt.
+    "declare i64 @imp_self_swap(ptr, ptr, i64) #1\n"
+    "define internal i64 @imp_self_swap.copy(ptr %a, ptr %b, i64 %n) #2 "
+      "!pony.noalloc.checked_copy !10 {\n"
+    "  %c = icmp eq i64 %n, 0\n"
+    "  br i1 %c, label %base, label %rec\n"
+    "rec:\n"
+    "  %r = call i64 @imp_self_swap.copy(ptr %b, ptr %a, i64 0)\n"
+    "  ret i64 %r\n"
+    "base:\n"
+    "  %v = call i64 @local_vt(ptr %b)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @chk_self_swap_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 12, ptr %p\n"
+    "  %r = call i64 @imp_self_swap(ptr %p, ptr null, i64 1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unchk_self_swap_caller(ptr %ctx) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 13, ptr %p\n"
+    "  %r = call i64 @imp_self_swap(ptr %p, ptr null, i64 1)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    // Clean copy whose only direct callers are an allocating checked root and
+    // a non-allocating checked root called by an unchecked allocating caller.
+    "declare i64 @imp_clean_fwd(ptr) #1\n"
+    "define internal i64 @imp_clean_fwd.copy(ptr %p) #2 "
+      "!pony.noalloc.checked_copy !11 {\n"
+    "  %v = call i64 @local_vt(ptr %p)\n"
+    "  ret i64 %v\n"
+    "}\n"
+    "define i64 @chk_clean_fwd_caller(ptr %ctx) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 14, ptr %p\n"
+    "  %r = call i64 @imp_clean_fwd(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @nonalloc_checked_fwd(ptr %p) #0 {\n"
+    "  %r = call i64 @imp_clean_fwd(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @unchk_via_fwd_caller(ptr %ctx) #3 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 15, ptr %p\n"
+    "  %r = call i64 @nonalloc_checked_fwd(ptr %p)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "attributes #3 = { \"pony.generated\" }\n"
+    "attributes #4 = { noinline \"pony.virtual_target\"=\"vt\" "
+      "\"pony.generated\" }\n"
+    "attributes #5 = { noinline noduplicate noipa \"pony.held_checked\"=\"\" "
+      "\"pony.virtual_target\"=\"held\" \"pony.generated\" }\n"
+    "!0 = !{ptr @local_held}\n"
+    "!1 = !{ptr @local_vt}\n"
+    "!2 = !{ptr @imp_clean_held}\n"
+    "!3 = !{ptr @imp_exp_to_clean_held}\n"
+    "!4 = !{ptr @imp_clean_vt}\n"
+    "!5 = !{ptr @imp_exp_helper}\n"
+    "!6 = !{ptr @imp_mrec_a}\n"
+    "!7 = !{ptr @imp_mrec_b}\n"
+    "!8 = !{ptr @imp_cap_dispatch}\n"
+    "!9 = !{ptr @imp_clean_via_helper}\n"
+    "!10 = !{ptr @imp_self_swap}\n"
+    "!11 = !{ptr @imp_clean_fwd}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("chk_clean_held_caller", "imp_clean_held.copy"));
+  EXPECT_FALSE(has_alloc("chk_clean_held_caller"));
+  EXPECT_TRUE(has_call("unchk_clean_held_caller", "imp_clean_held"));
+  EXPECT_TRUE(has_alloc("unchk_clean_held_caller"));
+  EXPECT_TRUE(has_call("exp_clean_held_caller", "imp_exp_to_clean_held"));
+  EXPECT_TRUE(has_alloc("exp_clean_held_caller"));
+  EXPECT_EQ(nullptr,
+    module->getFunction("imp_clean_held.copy.noalloc_inspect"));
+
+  EXPECT_TRUE(has_call("chk_clean_vt_caller", "imp_clean_vt.copy"));
+  EXPECT_FALSE(has_alloc("chk_clean_vt_caller"));
+  EXPECT_TRUE(has_call("unchk_clean_vt_caller", "imp_clean_vt"));
+  EXPECT_TRUE(has_alloc("unchk_clean_vt_caller"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_clean_vt.copy.noalloc_inspect"));
+
+  EXPECT_TRUE(
+    has_call("chk_shared_helper_caller", "shared_held_helper.noalloc_priv"));
+  EXPECT_FALSE(has_alloc("chk_shared_helper_caller"));
+  EXPECT_TRUE(has_call("exp_shared_helper_caller", "imp_exp_helper"));
+  EXPECT_TRUE(has_alloc("exp_shared_helper_caller"));
+
+  EXPECT_TRUE(has_call("chk_mrec_caller", "imp_mrec_a.copy"));
+  EXPECT_FALSE(has_alloc("chk_mrec_caller"));
+  EXPECT_TRUE(has_call("unchk_mrec_caller", "imp_mrec_a"));
+  EXPECT_TRUE(has_alloc("unchk_mrec_caller"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_mrec_a.copy.noalloc_inspect"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_mrec_b.copy.noalloc_inspect"));
+
+  EXPECT_TRUE(has_alloc("cyc_cap1"));
+  EXPECT_TRUE(has_alloc("cyc_cap2"));
+
+  EXPECT_TRUE(has_call("chk_via_helper_caller", "imp_clean_via_helper.copy"));
+  EXPECT_FALSE(has_alloc("chk_via_helper_caller"));
+  EXPECT_TRUE(has_call("unchk_via_helper_caller", "imp_clean_via_helper"));
+  EXPECT_TRUE(has_alloc("unchk_via_helper_caller"));
+
+  EXPECT_TRUE(has_call("chk_self_swap_caller", "imp_self_swap.copy"));
+  EXPECT_FALSE(has_alloc("chk_self_swap_caller"));
+  EXPECT_TRUE(has_call("unchk_self_swap_caller", "imp_self_swap"));
+  EXPECT_TRUE(has_alloc("unchk_self_swap_caller"));
+
+  EXPECT_TRUE(has_call("chk_clean_fwd_caller", "imp_clean_fwd.copy"));
+  EXPECT_FALSE(has_alloc("chk_clean_fwd_caller"));
+  EXPECT_TRUE(has_call("nonalloc_checked_fwd", "imp_clean_fwd"));
+  EXPECT_TRUE(has_alloc("unchk_via_fwd_caller"));
+
+  // Part 4: Fallback scan when llvm.compiler.used is absent.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare i64 @imp_nocu(ptr, ptr) #1\n"
+    "define internal i64 @imp_nocu.copy(ptr %p, ptr %fn) #2 "
+      "!pony.noalloc.checked_copy !0 {\n"
+    "  %v = load i64, ptr %p\n"
+    "  %r = call i64 %fn() \"pony.recorded_call\"=\"m\"\n"
+    "  %s = add i64 %v, %r\n"
+    "  ret i64 %s\n"
+    "}\n"
+    "define i64 @nocu_caller(ptr %ctx, ptr %fn) #0 {\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store i64 41, ptr %p\n"
+    "  %r = call i64 @imp_nocu(ptr %p, ptr %fn)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #2 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
+    "!0 = !{ptr @imp_nocu}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("nocu_caller", "imp_nocu"));
+  EXPECT_EQ(nullptr, module->getFunction("imp_nocu.copy"));
+  EXPECT_FALSE(has_alloc("nocu_caller"));
 }
 
 TEST_F(NoAllocIRTest, NoAllocCheckUncheckedFixpointAndOptimizeGcCallsNoIPA)

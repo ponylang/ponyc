@@ -451,3 +451,57 @@ primitive CrossMixCleanStart
 primitive CrossNoInlineOuterMixClean is CrossNoInlineOuter
   fun \noinline\ job(b: CrossThinBox box): U64 =>
     CrossMixCleanStart(CrossMixCleanPlain1, b)
+
+trait val CrossPeekOp
+  fun run(b: CrossThinBox box): U64
+
+primitive CrossPeekOp1 is CrossPeekOp
+  fun run(b: CrossThinBox box): U64 => b.n + 1
+
+primitive CrossPeekOp2 is CrossPeekOp
+  fun run(b: CrossThinBox box): U64 => b.n + 2
+
+primitive CrossPeekOp3 is CrossPeekOp
+  fun run(b: CrossThinBox box): U64 => b.n + 3
+
+primitive CrossPeekOp4 is CrossPeekOp
+  fun run(b: CrossThinBox box): U64 => b.n + 4
+
+primitive CrossPeekOp5 is CrossPeekOp
+  fun run(b: CrossThinBox box): U64 => CrossThinBox(b.n + 5).n
+
+primitive CrossPeek
+  fun \noalloc, noinline\ apply(
+    a: CrossThinBox box,
+    op: CrossPeekOp,
+    b: CrossThinBox box)
+    : U64
+  =>
+    a.n + _run(op, b)
+
+  fun _run(op: CrossPeekOp, b: CrossThinBox box): U64 =>
+    op.run(b)
+
+primitive CrossPeekTuple
+  fun \noalloc, noinline\ apply(
+    p: (CrossThinBox box, U64),
+    op: CrossPeekOp,
+    b: CrossThinBox box)
+    : U64
+  =>
+    p._1.n + p._2 + _run(op, b)
+
+  fun _run(op: CrossPeekOp, b: CrossThinBox box): U64 =>
+    op.run(b)
+
+primitive CrossPeekOuter
+  fun \noalloc, noinline\ apply(
+    a: CrossThinBox box,
+    op: CrossPeekOp,
+    b: CrossThinBox box)
+    : U64
+  =>
+    CrossPeek(a, op, b) + _run(op, b)
+
+  fun _run(op: CrossPeekOp, b: CrossThinBox box): U64 =>
+    op.run(b)
