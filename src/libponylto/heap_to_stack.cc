@@ -596,24 +596,21 @@ static bool typeWritesNonPaddingRange(Type *ty, const APInt &base_off,
   return typeWritesNonPaddingRangeRel(ty, rel_off, target_size, dl, 0);
 }
 
-// Returns true when some CFG path that starts just after `from` reaches `to`
-// without passing an instruction in `stops` or returning to `from`. The walk
-// has no limit on path length.
-static bool reachesAvoiding(Instruction *from, Instruction *to,
+bool reachesAvoiding(const Instruction *from, const Instruction *to,
   const SmallPtrSetImpl<Instruction*> &stops)
 {
-  SmallPtrSet<BasicBlock*, 8> interesting_blocks;
+  SmallPtrSet<const BasicBlock*, 8> interesting_blocks;
   interesting_blocks.insert(from->getParent());
   interesting_blocks.insert(to->getParent());
   for(Instruction *stop : stops)
     interesting_blocks.insert(stop->getParent());
 
-  SmallVector<Instruction*, 16> work;
-  SmallPtrSet<BasicBlock*, 16> visited;
+  SmallVector<const Instruction*, 16> work;
+  SmallPtrSet<const BasicBlock*, 16> visited;
 
   if(from->isTerminator())
   {
-    for(BasicBlock *succ : successors(from->getParent()))
+    for(const BasicBlock *succ : successors(from->getParent()))
     {
       if(visited.insert(succ).second)
         work.push_back(&succ->front());
@@ -626,8 +623,8 @@ static bool reachesAvoiding(Instruction *from, Instruction *to,
 
   while(!work.empty())
   {
-    Instruction *inst = work.pop_back_val();
-    BasicBlock *bb = inst->getParent();
+    const Instruction *inst = work.pop_back_val();
+    const BasicBlock *bb = inst->getParent();
     bool stopped = false;
 
     if(interesting_blocks.count(bb))
@@ -648,7 +645,7 @@ static bool reachesAvoiding(Instruction *from, Instruction *to,
     if(stopped)
       continue;
 
-    for(BasicBlock *succ : successors(bb))
+    for(const BasicBlock *succ : successors(bb))
     {
       if(visited.insert(succ).second)
         work.push_back(&succ->front());

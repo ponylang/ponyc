@@ -20,6 +20,7 @@
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/ModuleSummaryIndex.h>
+#include <llvm/IR/ValueSymbolTable.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IR/Module.h>
 #include <llvm/AsmParser/Parser.h>
@@ -11763,8 +11764,16 @@ TEST_F(NoAllocIRTest, FoldTagTestsLimitsDescriptorSteps)
       "  store volatile ptr @first_type, ptr %x\n"
       "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
       "  store volatile ptr @second_type, ptr %y\n"
-      "  %o = select i1 %c, ptr %x, ptr %y\n"
-      "  %d = load ptr, ptr %o\n"
+      "  %o0 = select i1 %c, ptr %x, ptr %y\n";
+
+    // With more than 16 inputs, each test is only folded on its own.
+    for(int i = 1; i <= 16; i++)
+      body += "  %u" + std::to_string(i) + " = load volatile i1, ptr %p\n"
+        "  %o" + std::to_string(i) + " = select i1 %u" + std::to_string(i) +
+        ", ptr %x, ptr %o" + std::to_string(i - 1) + "\n";
+
+    body +=
+      "  %d = load ptr, ptr %o16\n"
       "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
       "  %t = load ptr, ptr %f\n"
       "  %g = getelementptr inbounds i8, ptr %t, i64 8\n"
@@ -11783,6 +11792,899 @@ TEST_F(NoAllocIRTest, FoldTagTestsLimitsDescriptorSteps)
     EXPECT_EQ(xors == 3, llvm::isa<llvm::Constant>(ret->getReturnValue()))
       << xors;
   }
+}
+
+// A join of a new object of @second_type, with one embedded at offset 16, and
+// the value %v, followed by `body`. `body` tests the object, and starts in the
+// block %test.
+static std::string joined_with(const std::string& value,
+  const std::string& body)
+{
+  return joined_objects_ir(
+    "  br i1 %c, label %a, label %b\n"
+    "a:\n"
+    "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @second_type, ptr %x\n"
+    "  %xe = getelementptr inbounds i8, ptr %x, i64 16\n"
+    "  store volatile ptr @second_type, ptr %xe\n"
+    "  br label %test\n"
+    "b:\n" + value +
+    "  br label %test\n"
+    "test:\n"
+    "  %o = phi ptr [ %x, %a ], [ %v, %b ]\n" + body +
+    "keep:\n"
+    "  %k = call i1 @more(ptr null)\n"
+    "  br label %done\n"
+    "done:\n"
+    "  ret i1 true\n");
+}
+
+static const char* const NEW_FIRST =
+  "  %v = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+  "  store volatile ptr @first_type, ptr %v\n";
+
+// A number in the low 32 bits that isn't known, and the type 12 above it.
+static const char* const NEW_NUMBER =
+  "  %pi = ptrtoint ptr %p to i64\n"
+  "  %n = and i64 %pi, 4294967295\n"
+  "  %t = or i64 %n, -9219994337134247936\n"
+  "  %v = inttoptr i64 %t to ptr\n";
+
+// Two numbers that aren't known, of the types 12 and 5.
+static const char* const TWO_NUMBERS =
+  "  %pi = ptrtoint ptr %p to i64\n"
+  "  %n = and i64 %pi, 4294967295\n"
+  "  %t1 = or i64 %n, -9219994337134247936\n"
+  "  %t2 = or i64 %n, -9221964661971222528\n"
+  "  %v1 = inttoptr i64 %t1 to ptr\n"
+  "  %v2 = inttoptr i64 %t2 to ptr\n"
+  "  %first = load volatile i1, ptr %p, !noundef !0\n"
+  "  %v = select i1 %first, ptr %v1, ptr %v2\n";
+
+// Goes to the block %trait if `object` has the trait that only @second_type
+// has, and to `otherwise` if not.
+static std::string test_trait(const std::string& otherwise,
+  const std::string& object = "%o")
+{
+  return "  %d = load ptr, ptr " + object + "\n"
+    "  %f = getelementptr inbounds i8, ptr %d, i64 8\n"
+    "  %bits = load ptr, ptr %f\n"
+    "  %g = getelementptr inbounds i8, ptr %bits, i64 8\n"
+    "  %w = load i64, ptr %g\n"
+    "  %m = and i64 %w, 4\n"
+    "  %z = icmp eq i64 %m, 0\n"
+    "  br i1 %z, label %" + otherwise + ", label %trait\n";
+}
+
+// Finds the descriptor of an object or a number, like the code that LLVM makes
+// of a match, and goes to %keep if it is `type`.
+static std::string match_type(const std::string& type)
+{
+  // Without the stores, LLVM can fold the switch itself.
+  return "  %c1 = icmp slt ptr %o, null\n"
+    "  br i1 %c1, label %number, label %object\n"
+    "number:\n"
+    "  %i = ptrtoint ptr %o to i64\n"
+    "  %s = lshr i64 %i, 48\n"
+    "  %id = and i64 %s, 32767\n"
+    "  switch i64 %id, label %never [\n"
+    "    i64 12, label %twelve\n"
+    "    i64 4, label %four\n"
+    "  ]\n"
+    "never:\n"
+    "  unreachable\n"
+    "twelve:\n"
+    "  store volatile i8 12, ptr %p\n"
+    "  br label %typed\n"
+    "four:\n"
+    "  store volatile i8 4, ptr %p\n"
+    "  br label %typed\n"
+    "object:\n"
+    "  %od = load ptr, ptr %o\n"
+    "  br label %typed\n"
+    "typed:\n"
+    "  %d = phi ptr [ @number_desc, %twelve ], [ @other_desc, %four ], "
+      "[ %od, %object ]\n"
+    "  %e = icmp eq ptr %d, @" + type + "\n"
+    "  br i1 %e, label %keep, label %done\n";
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsFollowsEachJoinedValue)
+{
+  const std::string trait_then = "trait:\n"
+    "  %d2 = load ptr, ptr %o\n";
+  const std::string phi = "  %o = phi ptr [ %x, %a ], [ %v, %b ]\n";
+  const std::string joins[] = {
+    phi,
+    "  %o1 = phi ptr [ %x, %a ], [ %v, %b ]\n  %o = freeze ptr %o1\n",
+    "  %o1 = phi ptr [ %x, %a ], [ %v, %b ]\n"
+    "  %u = load volatile i1, ptr %p\n"
+    "  %o = select i1 %u, ptr %o1, ptr %o1\n"
+  };
+  const struct
+  {
+    const char* name;
+    std::string ir;
+    bool keeps;
+  } cases[] = {
+    {"type of an object that has the trait",
+      joined_with(NEW_FIRST, test_trait("done") + trait_then +
+        "  %e = icmp eq ptr %d2, @second_type\n"
+        "  br i1 %e, label %done, label %keep\n"), false},
+    {"type of an object that doesn't have the trait",
+      joined_with(NEW_FIRST, test_trait("other") +
+        "trait:\n"
+        "  br label %done\n"
+        "other:\n"
+        "  %d2 = load ptr, ptr %o\n"
+        "  %e = icmp eq ptr %d2, @second_type\n"
+        "  br i1 %e, label %keep, label %done\n"), false},
+    {"case that one of the objects takes",
+      joined_with(NEW_FIRST, test_trait("done") + trait_then +
+        "  %e = icmp eq ptr %d2, @second_type\n"
+        "  br i1 %e, label %keep, label %done\n"), true},
+    {"two conditions in one",
+      joined_with(NEW_FIRST,
+        "  %d = load ptr, ptr %o\n"
+        "  %e1 = icmp eq ptr %d, @first_type\n"
+        "  %e2 = icmp eq ptr %d, @second_type\n"
+        "  %e = and i1 %e1, %e2\n"
+        "  br i1 %e, label %keep, label %done\n"), false},
+    {"either of two conditions",
+      joined_with(NEW_FIRST,
+        "  %d = load ptr, ptr %o\n"
+        "  %e1 = icmp eq ptr %d, @first_type\n"
+        "  %e2 = icmp eq ptr %d, @second_type\n"
+        "  %e = or i1 %e1, %e2\n"
+        "  br i1 %e, label %done, label %keep\n"), false},
+    {"two conditions in a select",
+      joined_with(NEW_FIRST,
+        "  %d = load ptr, ptr %o\n"
+        "  %e1 = icmp eq ptr %d, @first_type\n"
+        "  %e2 = icmp eq ptr %d, @second_type\n"
+        "  %e = select i1 %e1, i1 %e2, i1 false\n"
+        "  br i1 %e, label %keep, label %done\n"), false},
+    {"two conditions, and only one is known",
+      joined_with(NEW_FIRST,
+        "  %d = load ptr, ptr %o\n"
+        "  %e1 = load volatile i1, ptr %p\n"
+        "  %e2 = icmp eq ptr %d, @number_desc\n"
+        "  %e = and i1 %e1, %e2\n"
+        "  br i1 %e, label %keep, label %done\n"), false},
+    {"one of two conditions isn't known",
+      joined_with(NEW_FIRST,
+        "  %d = load ptr, ptr %o\n"
+        "  %e1 = icmp eq ptr %d, @number_desc\n"
+        "  %e2 = load volatile i1, ptr %p\n"
+        "  %e = or i1 %e1, %e2\n"
+        "  br i1 %e, label %keep, label %done\n"), true},
+    {"another type of a number that isn't known",
+      joined_with(NEW_NUMBER, match_type("other_desc")), false},
+    {"the type of a number that isn't known",
+      joined_with(NEW_NUMBER, match_type("number_desc")), true},
+    {"the type of the object and not of the number",
+      joined_with(NEW_NUMBER, match_type("second_type")), true},
+    {"another type of an object that isn't a number",
+      joined_with(NEW_NUMBER, match_type("first_type")), false},
+    {"another type than that of two numbers",
+      joined_with(TWO_NUMBERS, match_type("other_desc")), false},
+    {"the type of one of two numbers",
+      joined_with(TWO_NUMBERS, match_type("number_desc")), true},
+    {"type of an embedded object",
+      joined_with(NEW_FIRST + std::string(
+        "  %ve = getelementptr inbounds i8, ptr %v, i64 16\n"
+        "  store volatile ptr @first_type, ptr %ve\n"),
+        "  %oe = getelementptr inbounds i8, ptr %o, i64 16\n" +
+        test_trait("other", "%oe") +
+        "trait:\n"
+        "  br label %done\n"
+        "other:\n"
+        "  %d2 = load ptr, ptr %oe\n"
+        "  %e = icmp eq ptr %d2, @second_type\n"
+        "  br i1 %e, label %keep, label %done\n"), false},
+    {"comparison with the address of a global",
+      joined_with("  %v = getelementptr inbounds i8, ptr @string, i64 0\n",
+        "  %d = load ptr, ptr %o\n"
+        "  %e1 = icmp eq ptr %d, @second_type\n"
+        "  br i1 %e1, label %done, label %global\n"
+        "global:\n"
+        "  %e = icmp eq ptr %o, @string\n"
+        "  br i1 %e, label %done, label %keep\n"), false},
+    {"low bits of a number that isn't known",
+      joined_with(NEW_NUMBER,
+        "  %i = ptrtoint ptr %o to i64\n"
+        "  %l = trunc i64 %i to i32\n"
+        "  %c1 = icmp slt ptr %o, null\n"
+        "  %e1 = icmp eq i32 %l, 7\n"
+        "  %e = and i1 %c1, %e1\n"
+        "  br i1 %e, label %keep, label %done\n"), true},
+    {"argument",
+      joined_with("  %v = getelementptr inbounds i8, ptr %p, i64 0\n",
+        test_trait("done") + trait_then +
+        "  %e = icmp eq ptr %d2, @second_type\n"
+        "  br i1 %e, label %done, label %keep\n"), true},
+    {"object without a descriptor",
+      joined_with("  %v = call ptr @pony_alloc_small(ptr null, i32 0)\n",
+        test_trait("done") + trait_then +
+        "  %e = icmp eq ptr %d2, @second_type\n"
+        "  br i1 %e, label %done, label %keep\n"), true}
+  };
+
+  for(const auto& [name, ir, keeps] : cases)
+  {
+    for(const std::string& join : joins)
+    {
+      std::string joined = ir;
+      joined.replace(joined.find(phi), phi.size(), join);
+      parse(joined.c_str());
+      run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+      EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << name << join;
+      EXPECT_EQ(keeps, has_call("f", "more")) << name << join;
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsKeepsValueOfEarlierIteration)
+{
+  // %o is %x in the first iteration and %y after that. %old is the result of
+  // the type test in the iteration before, so it can differ from the result for
+  // %o.
+  const char* const loops[] = {
+    // Another phi in the block of %o.
+    "  %old = phi i1 [ false, %entry ], [ %is, %next ]\n"
+    "  %d = load ptr, ptr %o\n"
+    "  %is = icmp eq ptr %d, @second_type\n"
+    "  %both = and i1 %old, %is\n"
+    "  %r = xor i1 %is, %old\n"
+    "  br i1 %r, label %keep, label %next\n",
+    // %old is used in a block that only runs for %y.
+    "  %old = phi i1 [ false, %entry ], [ %is, %next ]\n"
+    "  %d = load ptr, ptr %o\n"
+    "  %is = icmp eq ptr %d, @second_type\n"
+    "  br i1 %is, label %second, label %next\n"
+    "second:\n"
+    "  br i1 %old, label %next, label %keep\n",
+    "  %old = phi i1 [ false, %entry ], [ %is, %next ]\n"
+    "  %d = load ptr, ptr %o\n"
+    "  %is = icmp eq ptr %d, @second_type\n"
+    "  br i1 %is, label %second, label %next\n"
+    "second:\n"
+    "  br i1 %old, label %keep, label %next\n"
+  };
+
+  for(const char* loop : loops)
+  {
+    parse(joined_objects_ir(std::string(
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  br label %loop\n"
+      "loop:\n"
+      "  %o = phi ptr [ %x, %entry ], [ %y, %next ]\n") + loop +
+      "next:\n"
+      "  %again = load volatile i1, ptr %p\n"
+      "  br i1 %again, label %loop, label %done\n"
+      "keep:\n"
+      "  %k = call i1 @more(ptr null)\n"
+      "  br label %done\n"
+      "done:\n"
+      "  ret i1 true\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << loop;
+    EXPECT_TRUE(has_call("f", "more")) << loop;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsKeepsResultThatIsNotKnown)
+{
+  // %o is a new object of one of two types. In all but the last case, the
+  // result depends on %u, which isn't known.
+  const std::string select = "  %o = select i1 %c, ptr %x, ptr %y\n";
+  const std::string tested = select + "  %d = load ptr, ptr %o\n"
+    "  %t = icmp eq ptr %d, @number_desc\n";
+  const std::string branch = "  br i1 %u, label %l, label %r\n";
+  const std::string both = branch +
+    "l:\n"
+    "  br label %m\n"
+    "r:\n"
+    "  br label %m\n"
+    "m:\n"
+    "  %n = phi i32 [ 1, %l ], [ 3, %r ]\n";
+  const std::string first_or_true = "  %d = load ptr, ptr %o\n"
+    "  %t = icmp eq ptr %d, @first_type\n"
+    "  %v = select i1 %t, i1 %u, i1 true\n";
+  const std::string bit =
+    "  %b = and i32 %n, 2\n"
+    "  %v = icmp eq i32 %b, 0\n";
+  std::string many;
+
+  for(int i = 0; i < 9000; i++)
+    many += "  %m" + std::to_string(i) + " = load volatile i1, ptr %p\n";
+
+  const struct
+  {
+    const char* name;
+    std::string body;
+  } cases[] = {
+    {"block that doesn't only run after the test",
+      "  br i1 %u, label %j, label %m\n"
+      "j:\n" + tested +
+      "  br label %m\n"
+      "m:\n"
+      "  %v = phi i1 [ %t, %j ], [ true, %entry ]\n"},
+    {"values of a phi",
+      tested + both + "  %v = icmp eq i32 %n, 1\n"},
+    {"bits of the values of a phi", tested + both + bit},
+    {"pointers of a phi",
+      tested + branch +
+      "l:\n"
+      "  br label %m\n"
+      "r:\n"
+      "  br label %m\n"
+      "m:\n"
+      "  %n = phi ptr [ @first_type, %l ], [ @second_type, %r ]\n"
+      "  %v = icmp eq ptr %n, @first_type\n"},
+    {"value from before the test, in the same block",
+      select + first_or_true},
+    {"value from before the test, in an earlier block",
+      "  br i1 %c, label %l, label %m\n"
+      "l:\n"
+      "  br label %m\n"
+      "m:\n"
+      "  %o = phi ptr [ %x, %l ], [ %y, %entry ]\n" + first_or_true},
+    {"values of a select",
+      tested + "  %n = select i1 %u, i32 1, i32 3\n" + bit},
+    {"result of an invoke",
+      tested + branch +
+      "l:\n"
+      "  %i = invoke i1 @more(ptr %p) to label %m unwind label %lp\n"
+      "lp:\n"
+      "  %pad = landingpad { ptr, i32 } catch ptr null\n"
+      "  br label %m\n"
+      "r:\n"
+      "  br label %m\n"
+      "m:\n"
+      "  %v = phi i1 [ %i, %l ], [ true, %r ], [ true, %lp ]\n"},
+    {"too many instructions",
+      select + "  %d = load ptr, ptr %o\n" + many +
+      "  %v = icmp eq ptr %d, @first_type\n"},
+  };
+
+  for(const auto& [name, body] : cases)
+  {
+    std::string ir = joined_objects_ir(
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @second_type, ptr %y\n"
+      "  %u = load volatile i1, ptr %p\n" + body +
+      "  ret i1 %v\n") + "declare i32 @personality(...)\n";
+    const std::string signature = "@f(ptr %p, i1 %c)";
+    ir.insert(ir.find(signature) + signature.size(),
+      " personality ptr @personality");
+    parse(ir.c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << name;
+
+    for(const llvm::BasicBlock& block : *module->getFunction("f"))
+    {
+      if(auto* ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator()))
+        EXPECT_FALSE(llvm::isa<llvm::Constant>(ret->getReturnValue())) << name;
+    }
+  }
+}
+
+// @f makes two objects with the same type and stores a new object in the field
+// at offset 8 of %x. `before_join` can do the same for %y. @f matches what it
+// loads from that field of one of them against a number.
+static std::string joined_field_ir(const std::string& before_join,
+  const std::string& after_join, const std::string& join)
+{
+  return joined_objects_ir(
+    "  %i1 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @desc, ptr %i1\n"
+    "  %i2 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @other_desc, ptr %i2\n"
+    "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @first_type, ptr %x\n"
+    "  %xf = getelementptr inbounds i8, ptr %x, i64 8\n"
+    "  store ptr %i1, ptr %xf\n"
+    "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @first_type, ptr %y\n"
+    "  %yf = getelementptr inbounds i8, ptr %y, i64 8\n" + before_join +
+    "  br i1 %c, label %a, label %test\n"
+    "a:\n"
+    "  br label %test\n"
+    "test:\n" + join + after_join +
+    "  %between = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %of = getelementptr inbounds i8, ptr %o, i64 8\n"
+    "  %l = load ptr, ptr %of\n"
+    "  %e = icmp slt ptr %l, null\n"
+    "  br i1 %e, label %keep, label %done\n"
+    "keep:\n"
+    "  %k = call i1 @more(ptr null)\n"
+    "  br label %done\n"
+    "done:\n"
+    "  ret i1 true\n") +
+    "declare void @reads(ptr captures(none) readonly)\n"
+    "declare void @writes(ptr captures(none))\n"
+    "declare void @captures(ptr readonly)\n";
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsForwardsFieldOfJoinedObjects)
+{
+  const std::string store = "  store ptr %i2, ptr %yf\n";
+  const std::string phi = "  %o = phi ptr [ %x, %a ], [ %y, %entry ]\n";
+  const struct
+  {
+    const char* name;
+    std::string before;
+    std::string after;
+    std::string join;
+    bool keeps;
+  } cases[] = {
+    {"phi", store, "", phi, false},
+    {"select", store, "", "  %o = select i1 %c, ptr %x, ptr %y\n", false},
+    {"freeze of a select", store, "",
+      "  %o1 = select i1 %c, ptr %x, ptr %y\n  %o = freeze ptr %o1\n", false},
+    {"select of a phi and an object", store, "",
+      "  %o1 = phi ptr [ %x, %a ], [ %y, %entry ]\n"
+      "  %u = load volatile i1, ptr %p\n"
+      "  %o = select i1 %u, ptr %o1, ptr %x\n", false},
+    {"call that only reads", store, "  call void @reads(ptr %o)\n", phi, false},
+    {"store in another field", store,
+      "  %og = getelementptr inbounds i8, ptr %o, i64 16\n"
+      "  store ptr %p, ptr %og\n", phi, false},
+    {"no store", "", "", phi, true},
+    {"store of something that isn't known", "  store ptr %p, ptr %yf\n", "",
+      phi, true},
+    {"two stores", store + "  store ptr %p, ptr %yf\n", "", phi, true},
+    {"store after the join", "", "  store ptr %i2, ptr %yf\n", phi, true},
+    {"second store after the join", store, "  store ptr %p, ptr %yf\n", phi,
+      true},
+    {"store through the join", store,
+      "  %og = getelementptr inbounds i8, ptr %o, i64 8\n"
+      "  store ptr %p, ptr %og\n", phi, true},
+    {"store of part of the field", store,
+      "  %og = getelementptr inbounds i8, ptr %y, i64 12\n"
+      "  store i32 -1, ptr %og\n", phi, true},
+    {"store at an offset that isn't known", store,
+      "  %q = ptrtoint ptr %p to i64\n"
+      "  %og = getelementptr inbounds i8, ptr %y, i64 %q\n"
+      "  store ptr %p, ptr %og\n", phi, true},
+    {"call that can write", store, "  call void @writes(ptr %o)\n", phi, true},
+    {"call that can keep the object", store, "  call void @captures(ptr %y)\n",
+      phi, true},
+    {"object that is stored", store, "  store ptr %y, ptr %p\n", phi, true},
+    {"store on one of two paths",
+      "  %u = load volatile i1, ptr %p\n"
+      "  br i1 %u, label %s, label %t\n"
+      "s:\n" + store +
+      "  br label %t\n"
+      "t:\n", "", "  %o = phi ptr [ %x, %a ], [ %y, %t ]\n", true},
+    {"wider store that starts before the field", store +
+      "  %pi = ptrtoint ptr %p to i128\n"
+      "  store i128 %pi, ptr %y\n", "", phi, true},
+    {"store through an earlier select",
+      "  %z = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %u = load volatile i1, ptr %p\n"
+      "  %q = select i1 %u, ptr %y, ptr %z\n"
+      "  %qf = getelementptr inbounds i8, ptr %q, i64 8\n"
+      "  store ptr %i2, ptr %qf\n", "", phi, true},
+    {"argument", store, "",
+      "  %o = phi ptr [ %x, %a ], [ %p, %entry ]\n", true}
+  };
+
+  for(const auto& [name, before, after, join, keeps] : cases)
+  {
+    parse(joined_field_ir(before, after, join).c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << name;
+    EXPECT_EQ(keeps, has_call("f", "more")) << name;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsForwardsFieldOfSameIteration)
+{
+  // %o is %x, or what %y was in the iteration before. In "one object in a
+  // select", it can be the current %y. The field of %y gets a new value in each
+  // iteration.
+  const std::string make_y =
+    "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @first_type, ptr %y\n"
+    "  %yf = getelementptr inbounds i8, ptr %y, i64 8\n";
+  const std::string make_stack_y =
+    "  %y = alloca [2 x ptr], align 8\n"
+    "  %yf = getelementptr inbounds i8, ptr %y, i64 8\n";
+  const std::string make_i2 =
+    "  %i2 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @desc, ptr %i2\n";
+  const std::string store = make_i2 + "  store ptr %i2, ptr %yf\n";
+  const std::string phi =
+    "  %o = phi ptr [ %x, %entry ], [ %y, %next ]\n";
+  const struct
+  {
+    const char* name;
+    std::string entry;
+    std::string loop;
+    std::string next;
+    bool keeps;
+  } cases[] = {
+    {"new object in each iteration", "", phi + make_y + store, "", false},
+    {"new object before the next iteration", "", phi, make_y + store, false},
+    {"one object", make_y, phi + store, "", true},
+    {"one object on the stack", make_stack_y, phi + store, "", true},
+    {"one object, and a store before the next iteration", make_y, phi, store,
+      true},
+    {"one object that goes through two joins", make_y,
+      "  %o1 = phi ptr [ %x, %entry ], [ %y, %next ]\n"
+      "  %u = load volatile i1, ptr %p\n"
+      "  %o = select i1 %u, ptr %o1, ptr %x\n" + store, "", true},
+    {"one object in a select", make_y,
+      "  %first = phi i1 [ true, %entry ], [ false, %next ]\n" + make_i2 +
+      "  store ptr %i2, ptr %yf\n"
+      "  %o = select i1 %first, ptr %x, ptr %y\n", "", true},
+    {"new object in an outer loop", "",
+      phi + make_y + "  br label %inner\n"
+      "inner:\n"
+      "  %oi = phi ptr [ %o, %loop ], [ %y, %inner ]\n" + store +
+      "  %oif = getelementptr inbounds i8, ptr %oi, i64 8\n"
+      "  %li = load ptr, ptr %oif\n"
+      "  store volatile ptr %li, ptr %p\n"
+      "  %more = load volatile i1, ptr %p\n"
+      "  br i1 %more, label %inner, label %after\n"
+      "after:\n", "", true},
+  };
+
+  for(const auto& [name, entry, loop, next, keeps] : cases)
+  {
+    parse((joined_objects_ir(
+      "  %i1 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @desc, ptr %i1\n"
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store volatile ptr @first_type, ptr %x\n"
+      "  %xf = getelementptr inbounds i8, ptr %x, i64 8\n"
+      "  store ptr %i1, ptr %xf\n" + entry +
+      "  br label %loop\n"
+      "loop:\n" + loop +
+      "  call void @other()\n"
+      "  %of = getelementptr inbounds i8, ptr %o, i64 8\n"
+      "  %l = load ptr, ptr %of\n"
+      "  store volatile ptr %l, ptr %p\n"
+      "  br label %next\n"
+      "next:\n" + next +
+      "  %again = load volatile i1, ptr %p\n"
+      "  br i1 %again, label %loop, label %done\n"
+      "done:\n"
+      "  ret i1 true\n") + "declare void @other()\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << name;
+
+    // The load in the inner loop is the one that the last case is about.
+    const char* load = (loop.find("%li") != std::string::npos) ? "li" : "l";
+    const llvm::ValueSymbolTable* names =
+      module->getFunction("f")->getValueSymbolTable();
+    EXPECT_EQ(keeps, names->lookup(load) != nullptr) << name;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsLimitsJoinedValues)
+{
+  // A switch that gives %o one of this many objects.
+  for(int count : {16, 17})
+  {
+    std::string blocks;
+    std::string targets;
+    std::string inputs;
+
+    for(int i = 0; i < count; i++)
+    {
+      const std::string n = std::to_string(i);
+      blocks += "b" + n + ":\n"
+        "  %x" + n + " = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+        "  store volatile ptr @" + ((i == 0) ? "second_type" : "first_type") +
+        ", ptr %x" + n + "\n  br label %test\n";
+      inputs += ((i == 0) ? "" : ", ") + ("[ %x" + n) + ", %b" + n + " ]";
+
+      if(i > 0)
+        targets += "    i64 " + n + ", label %b" + n + "\n";
+    }
+
+    parse(joined_objects_ir(
+      "  %i = ptrtoint ptr %p to i64\n"
+      "  switch i64 %i, label %b0 [\n" + targets + "  ]\n" + blocks +
+      "test:\n"
+      "  %o = phi ptr " + inputs + "\n" + test_trait("done") +
+      "trait:\n"
+      "  %d2 = load ptr, ptr %o\n"
+      "  %e = icmp eq ptr %d2, @second_type\n"
+      "  br i1 %e, label %done, label %keep\n"
+      "keep:\n"
+      "  %k = call i1 @more(ptr null)\n"
+      "  br label %done\n"
+      "done:\n"
+      "  ret i1 true\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << count;
+    EXPECT_EQ(count > 16, has_call("f", "more")) << count;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsLimitsEvaluatedInstructions)
+{
+  // The code behind %o has this many loads for each of the two objects.
+  for(int loads : {8000, 8300})
+  {
+    std::string body;
+
+    for(int i = 0; i < loads; i++)
+      body += "  %m" + std::to_string(i) + " = load volatile i1, ptr %p\n";
+
+    parse(joined_with(NEW_FIRST, body + test_trait("done") +
+      "trait:\n"
+      "  %d2 = load ptr, ptr %o\n"
+      "  %e = icmp eq ptr %d2, @second_type\n"
+      "  br i1 %e, label %done, label %keep\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_EQ(loads > 8000, has_call("f", "more")) << loads;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsLimitsObjectUses)
+{
+  // Each of these calls is a use of an object whose field is loaded.
+  for(int calls : {900, 1100})
+  {
+    std::string uses;
+
+    for(int i = 0; i < calls; i++)
+      uses += "  call void @reads(ptr %y)\n";
+
+    parse(joined_field_ir("  store ptr %i2, ptr %yf\n" + uses, "",
+      "  %o = phi ptr [ %x, %a ], [ %y, %entry ]\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_EQ(calls > 1000, has_call("f", "more")) << calls;
+  }
+}
+
+// Whether the value with this name can get to a conversion to an integer,
+// through any joins in between.
+static bool is_converted(const llvm::Function& f, const char* name)
+{
+  const llvm::Value* value = f.getValueSymbolTable()->lookup(name);
+
+  if(value == nullptr)
+    return false;
+
+  llvm::SmallPtrSet<const llvm::Value*, 8> seen{value};
+  llvm::SmallVector<const llvm::Value*, 8> work{value};
+
+  while(!work.empty())
+  {
+    for(const llvm::User* user : work.pop_back_val()->users())
+    {
+      if(llvm::isa<llvm::PtrToIntInst>(user))
+        return true;
+
+      if(llvm::isa<llvm::PHINode, llvm::SelectInst, llvm::FreezeInst>(user) &&
+        seen.insert(user).second)
+        work.push_back(user);
+    }
+  }
+
+  return false;
+}
+
+// Whether the function stores an integer that isn't a constant. That is the
+// number that it read.
+static bool stores_integer(const llvm::Function& f)
+{
+  for(const llvm::Instruction& inst : llvm::instructions(f))
+  {
+    auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst);
+
+    if((store != nullptr) && store->getValueOperand()->getType()->isIntegerTy(64)
+      && !llvm::isa<llvm::Constant>(store->getValueOperand()))
+      return true;
+  }
+
+  return false;
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsFollowsTypesOfSeveralNumbers)
+{
+  // The type of the number is 12 or 5, so one of the two tests is true.
+  parse(joined_objects_ir(
+    "  %pi = ptrtoint ptr %p to i64\n"
+    "  %n = and i64 %pi, 4294967295\n"
+    "  %t1 = or i64 %n, -9219994337134247936\n"
+    "  %t2 = or i64 %n, -9221964661971222528\n"
+    "  %v1 = inttoptr i64 %t1 to ptr\n"
+    "  %v2 = inttoptr i64 %t2 to ptr\n"
+    "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @first_type, ptr %x\n"
+    "  br i1 %c, label %test, label %a\n"
+    "a:\n"
+    "  %u = load volatile i1, ptr %p\n"
+    "  br i1 %u, label %test, label %b\n"
+    "b:\n"
+    "  br label %test\n"
+    "test:\n"
+    "  %o = phi ptr [ %x, %entry ], [ %v1, %a ], [ %v2, %b ]\n"
+    "  %c1 = icmp slt ptr %o, null\n"
+    "  br i1 %c1, label %number, label %done\n"
+    "number:\n"
+    "  %i = ptrtoint ptr %o to i64\n"
+    "  store volatile i64 %i, ptr %p\n"
+    "  %s = lshr i64 %i, 48\n"
+    "  %id = and i64 %s, 32767\n"
+    "  %q1 = icmp eq i64 %id, 12\n"
+    "  br i1 %q1, label %done, label %next\n"
+    "next:\n"
+    "  %q2 = icmp eq i64 %id, 5\n"
+    "  br i1 %q2, label %done, label %keep\n"
+    "keep:\n"
+    "  %k = call i1 @more(ptr null)\n"
+    "  br label %done\n"
+    "done:\n"
+    "  ret i1 true\n").c_str());
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(has_call("f", "more"));
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsReadsNumbersWithoutObjects)
+{
+  // A read of the number in %o is a use of the address of %x too. HeapToStack
+  // only ignores that if a tag test guards the read.
+  const std::string number =
+    "  %pi = ptrtoint ptr %p to i64\n"
+    "  %t = or i64 %pi, -9223372036854775808\n"
+    "  %v = inttoptr i64 %t to ptr\n";
+  const std::string x =
+    "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @first_type, ptr %x\n";
+  const std::string y =
+    "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store volatile ptr @second_type, ptr %y\n";
+  const std::string u = "  %u = load volatile i1, ptr %p\n";
+  const std::string xv = "  %o = select i1 %c, ptr %x, ptr %v\n";
+  const std::string tag = "  %c1 = icmp slt ptr %o, null\n";
+  const std::string go = "  br i1 %c1, label %number, label %done\n";
+  const std::string first = "  %d = load ptr, ptr %o\n"
+    "  %c1 = icmp eq ptr %d, @first_type\n" + go;
+  const struct
+  {
+    const char* name;
+    std::string body;
+    bool reads_x;
+    bool reads_y;
+  } cases[] = {
+    {"behind a tag test", xv + tag + go, false, false},
+    {"behind a tag test and another condition",
+      xv + tag + u +
+      "  %both = and i1 %c1, %u\n"
+      "  br i1 %both, label %number, label %done\n", false, false},
+    {"not behind the opposite of a tag test or another condition",
+      xv + tag + u +
+      "  %c2 = xor i1 %c1, true\n"
+      "  %either = or i1 %c2, %u\n"
+      "  br i1 %either, label %done, label %number\n", false, false},
+    {"behind a condition that isn't known",
+      xv + tag + u +
+      "  store volatile i1 %c1, ptr %p\n"
+      "  br i1 %u, label %number, label %done\n", true, false},
+    {"two objects",
+      u + "  %o1 = select i1 %c, ptr %x, ptr %y\n"
+      "  %o = select i1 %u, ptr %o1, ptr %v\n" + tag + go, false, false},
+    {"object and number, and then an object",
+      u + "  %o1 = select i1 %c, ptr %v, ptr %x\n"
+      "  %o = select i1 %u, ptr %o1, ptr %y\n" + tag + go, false, false},
+    {"global and number",
+      u + "  %o1 = select i1 %c, ptr %v, ptr @string\n"
+      "  %o = select i1 %u, ptr %o1, ptr %x\n" + tag + go, false, false},
+    {"only the first of two objects gets to the read",
+      u + "  %o1 = select i1 %c, ptr %x, ptr %y\n"
+      "  %o = select i1 %u, ptr %o1, ptr %v\n" + first, true, true},
+    {"only the last of two objects gets to the read",
+      u + "  %o1 = select i1 %c, ptr %y, ptr %x\n"
+      "  %o = select i1 %u, ptr %o1, ptr %v\n" + first, true, true},
+    {"in a loop",
+      "  br label %loop\n"
+      "loop:\n"
+      "  %o = phi ptr [ %x, %entry ], [ %v, %next ]\n" + tag +
+      "  br i1 %c1, label %read, label %next\n"
+      "read:\n"
+      "  %i1 = ptrtoint ptr %o to i64\n"
+      "  store volatile i64 %i1, ptr %p\n"
+      "  br label %next\n"
+      "next:\n"
+      "  %again = load volatile i1, ptr %p\n"
+      "  br i1 %again, label %loop, label %done\n", false, false},
+    // Both numbers in %o make the tag test of %k true, but %k is still one of
+    // the values that %x can be in.
+    {"behind a tag test of a join that has the first join as an input",
+      "  br i1 %c, label %test, label %a\n"
+      "a:\n" + u +
+      "  br i1 %u, label %test, label %b\n"
+      "b:\n"
+      "  br label %test\n"
+      "test:\n"
+      "  %o = phi ptr [ %x, %entry ], [ inttoptr (i64 -5 to ptr), %a ],"
+        " [ inttoptr (i64 -9 to ptr), %b ]\n"
+      "  call void @other()\n" + tag +
+      "  br i1 %c1, label %next, label %done\n"
+      "next:\n"
+      "  %oi = ptrtoint ptr %o to i64\n"
+      "  %q = icmp eq i64 %oi, -5\n"
+      "  br i1 %q, label %last, label %more\n"
+      "more:\n"
+      "  call void @other()\n"
+      "  br label %last\n"
+      "last:\n"
+      "  %k = phi ptr [ %o, %next ], [ inttoptr (i64 -7 to ptr), %more ]\n"
+      "  call void @other()\n"
+      "  %kt = icmp slt ptr %k, null\n"
+      "  br i1 %kt, label %kread, label %done\n"
+      "kread:\n"
+      "  %ki = ptrtoint ptr %k to i64\n"
+      "  store volatile i64 %ki, ptr %p\n"
+      "  br label %done\n", false, false},
+  };
+
+  for(const auto& [name, body, reads_x, reads_y] : cases)
+  {
+    parse((joined_objects_ir(x + y + number + body +
+      "number:\n"
+      "  %i = ptrtoint ptr %o to i64\n"
+      "  store volatile i64 %i, ptr %p\n"
+      "  br label %done\n"
+      "done:\n"
+      "  ret i1 true\n") + "declare void @other()\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << name;
+    const llvm::Function& f = *module->getFunction("f");
+    EXPECT_EQ(reads_x, is_converted(f, "x")) << name;
+    EXPECT_EQ(reads_y, is_converted(f, "y")) << name;
+    EXPECT_TRUE(stores_integer(f)) << name;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsForwardsFieldOfSelectedObject)
+{
+  // Each object keeps its own value.
+  parse((joined_objects_ir(
+    "  %i1 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %i2 = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %xf = getelementptr inbounds i8, ptr %x, i64 8\n"
+    "  store ptr %i1, ptr %xf\n"
+    "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %yf = getelementptr inbounds i8, ptr %y, i64 8\n"
+    "  store ptr %i2, ptr %yf\n"
+    "  %o = select i1 %c, ptr %x, ptr %y\n"
+    "  call void @other()\n"
+    "  %of = getelementptr inbounds i8, ptr %o, i64 8\n"
+    "  %l = load ptr, ptr %of\n"
+    "  store volatile ptr %l, ptr %p\n"
+    "  ret i1 true\n") + "declare void @other()\n").c_str());
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  const llvm::Function& f = *module->getFunction("f");
+  const llvm::ValueSymbolTable* names = f.getValueSymbolTable();
+  const llvm::SelectInst* forwarded = nullptr;
+
+  for(const llvm::Instruction& inst : llvm::instructions(f))
+  {
+    auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst);
+
+    if((store != nullptr) && (store->getPointerOperand() == f.getArg(0)))
+      forwarded = llvm::dyn_cast<llvm::SelectInst>(store->getValueOperand());
+  }
+
+  ASSERT_NE(nullptr, forwarded);
+  EXPECT_EQ(f.getArg(1), forwarded->getCondition());
+  EXPECT_EQ(names->lookup("i1"), forwarded->getTrueValue());
+  EXPECT_EQ(names->lookup("i2"), forwarded->getFalseValue());
 }
 
 // A call of a method of an object from either branch. Both have the same type.

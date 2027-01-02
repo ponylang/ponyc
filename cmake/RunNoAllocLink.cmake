@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
 
 # ctest wrapper: link programs that use \noalloc\ in each mode that runs the
-# link-time check, except one program that ThinLTO rejects. Link the accepted
-# programs in debug mode too, which doesn't run it. Run the programs that link.
+# link-time check, except the accepted programs that ThinLTO rejects. Link the
+# accepted programs in debug mode too, which doesn't run it. Run the programs
+# that link.
 #
 # Args (passed with -D): COMPILER (ponyc), OUTPUT (a scratch directory for the
 # builds), TEST_SRC (test/noalloc-link).
@@ -106,6 +107,12 @@ set(_methods_rejected-known-receiver
     "Caller[$][a-z]+_two_step_|a heap allocation"
     "Caller[$][a-z]+_noalloc_step_|a heap allocation"
     "Caller[$][a-z]+_match_union_|a heap allocation")
+set(_methods_rejected-live-cases
+    "Calls[$][a-z]+_live_trait_|a heap allocation"
+    "Calls[$][a-z]+_live_number_|a heap allocation"
+    "Calls[$][a-z]+_live_field_|a heap allocation"
+    "Calls[$][a-z]+_live_store_|a heap allocation"
+    "Calls[$][a-z]+_live_next_|a heap allocation")
 set(_methods_rejected-virtual-copy
     "Run[$][a-z]+_apply_|a heap allocation")
 set(_methods_rejected-recursive
@@ -120,8 +127,8 @@ set(_methods_rejected-runtime
     "_grow_|a heap allocation")
 
 foreach(program rejected rejected-virtual rejected-virtual-import
-    rejected-cross-thin rejected-known-receiver rejected-virtual-copy
-    rejected-recursive rejected-runtime)
+    rejected-cross-thin rejected-known-receiver rejected-live-cases
+    rejected-virtual-copy rejected-recursive rejected-runtime)
     foreach(mode full thin)
         compile(${program} ${mode})
         if(rc EQUAL 0)
@@ -240,6 +247,12 @@ string(CONCAT _output_accepted-branch-objects
     "either 23 23\nembedded 24 24\nmixed 23 23\nafter_branch 24 24\n"
     "string 23 23\ntwo_types 22 23\nother_traits 22 21\nvirtual_call 22 21\n"
     "number 2 21\nnumber_or_trait 2 21\nin_loop 18\nkept 101 101 101 101\n")
+string(CONCAT _output_accepted-dead-cases
+    "new_object 23\ntrait_call 21 22\nother_number 32 51\n"
+    "unknown_number 37 51\nfield 21 22\nfield_in_loop 48\n"
+    "kept 101 101 101\nlooped 331232131\n")
+set(_output_accepted-number-or-object
+    "inner_match 9 5 5 4\nlater_trait 7 6 7 3 11\nreplaced_number 5 2 9 12\n")
 set(_output_accepted-two-step "step 11\nnoalloc_step 12\nsum 1795\n")
 
 # A debug build doesn't put objects on the stack.
@@ -282,12 +295,13 @@ foreach(mode full thin)
     endif()
 endforeach()
 
-foreach(program accepted accepted-branch-objects accepted-known-receiver
-    accepted-match accepted-number-match accepted-two-step)
+foreach(program accepted accepted-branch-objects accepted-dead-cases
+    accepted-known-receiver accepted-match accepted-number-match
+    accepted-number-or-object accepted-two-step)
     set(_modes full thin debug)
-    # ThinLTO rejects accepted-branch-objects, because a case that can't run
-    # keeps an object (https://github.com/ponylang/ponyc/issues/9792).
-    if(program STREQUAL "accepted-branch-objects")
+    # ThinLTO rejects these, because a case that can't run keeps an object
+    # (https://github.com/ponylang/ponyc/issues/9792).
+    if(program MATCHES "^accepted-(branch-objects|dead-cases)$")
         set(_modes full debug)
     endif()
     foreach(mode IN LISTS _modes)

@@ -1,7 +1,9 @@
 #ifndef LIBPONYLTO_FOLD_TAG_TESTS_H
 #define LIBPONYLTO_FOLD_TAG_TESTS_H
 
+#include <llvm/ADT/APInt.h>
 #include <llvm/ADT/STLFunctionalExtras.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/PassManager.h>
 
@@ -30,6 +32,34 @@ const llvm::Value* tag_tested_pointer(llvm::CmpInst::Predicate predicate,
 bool is_tag_test_of_object(llvm::CmpInst::Predicate predicate,
   const llvm::Value* lhs, const llvm::Value* rhs, const llvm::DataLayout& DL);
 
+// One of the values that an address can have: an address in a new object or a
+// global, or a tagged number.
+struct ObjectOrigin
+{
+  const llvm::Value* base;
+  llvm::APInt offset;
+  // Where the address gets this value, such as an input of a phi.
+  const llvm::Use* use;
+  bool is_number;
+};
+
+// Finds every value that `root`, a join, can have. A join is a phi, a select or
+// a freeze. Returns false if one of them isn't known or if there are more than
+// `max_origins`.
+bool origins_of_join(const llvm::Instruction& root, unsigned max_origins,
+  llvm::SmallVectorImpl<ObjectOrigin>& origins);
+
+// Makes a copy of `root`, a join for which origins_of_join finds every value,
+// that has poison instead of each object. Code that only runs if `root` is a
+// tagged number can use the copy.
+llvm::Value* numbers_of_join(llvm::Instruction& root);
+
+// The descriptor that is stored at this offset from the address, or nullptr if
+// it isn't known or if the address is a tagged number.
+llvm::Constant* descriptor_of_origin(const ObjectOrigin& origin,
+  const llvm::APInt& offset, const llvm::DataLayout& DL,
+  llvm::function_ref<const llvm::DominatorTree&()> dominators);
+
 // The value of this instruction, if it loads an object's descriptor or computes
 // something from one and from constants, and the value is the same for every
 // object that the address can belong to. Each of them has to be a constant
@@ -56,9 +86,17 @@ llvm::Constant* value_from_descriptors(const llvm::Instruction& inst,
 // either an object or a number, or objects of several types, into a caller that
 // passes a global or a new object.
 //
-// The call can then be inlined, and the function can become too large for LLVM
-// to inline into a caller that needs that. So this must run after LLVM's
-// inliner.
+// If an address is a phi, a select or a freeze, a test can have a different
+// result for each object, but the same result every time it runs.
+// fold_joined_tests finds that, and takes the objects out of what a conversion
+// to an integer reads if only a tagged number can get to it. The pass also
+// replaces a load of a pointer field of such an address, if each object is new
+// and only ever has one value in the field.
+//
+// A call that gets a known target can be inlined, and its function can become
+// too large for LLVM to inline into a caller that needs that. A function that
+// gets smaller can now be inlined, and then its caller can become too large. So
+// this must run after LLVM's inliner.
 class FoldTagTests : public llvm::PassInfoMixin<FoldTagTests>
 {
 public:

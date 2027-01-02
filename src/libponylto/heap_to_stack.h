@@ -2,6 +2,7 @@
 #define LIBPONYLTO_HEAP_TO_STACK_H
 
 #include <llvm/ADT/STLFunctionalExtras.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LazyCallGraph.h>
@@ -26,6 +27,13 @@ bool callCapturesArg(const llvm::CallBase &call, const llvm::Function *callee,
   unsigned arg_i, llvm::ArrayRef<unsigned> path,
   llvm::function_ref<const llvm::Function*(const llvm::Function*)>
     resolve_body);
+
+// Whether some path that starts just after `from` reaches `to` without passing
+// an instruction in `stops` or returning to `from`. The walk has no limit on
+// path length.
+bool reachesAvoiding(const llvm::Instruction *from,
+  const llvm::Instruction *to,
+  const llvm::SmallPtrSetImpl<llvm::Instruction*> &stops);
 
 // Adds HeapToStack and the passes that have to run right before it.
 void addHeapToStackPasses(llvm::CGSCCPassManager &PM);

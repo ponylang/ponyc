@@ -1,8 +1,11 @@
 #include "fold_tag_tests.h"
+#include "fold_joined_tests.h"
+#include "heap_to_stack.h"
 #include "../common/lto_metadata.h"
 #include "../common/new_object_checks.h"
 #include "../common/object_tag.h"
 
+#include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SetVector.h>
@@ -31,6 +34,17 @@ static constexpr unsigned MAX_CHOICES = 256;
 // How many instructions to look through from a value to the load of the
 // descriptor that it is computed from. A match on a trait takes six.
 static constexpr unsigned MAX_DESCRIPTOR_STEPS = 8;
+
+// How many uses of objects to look at for the value that is stored in a field.
+static constexpr unsigned MAX_OBJECT_USES = 1024;
+
+// How many uses of objects, and how many blocks, the searches for the value of
+// a field can look at in one function.
+static constexpr unsigned MAX_FIELD_WORK = 1 << 18;
+
+// How many instructions fold_joined_tests can evaluate in one function. Each
+// input of a phi counts.
+static constexpr unsigned MAX_JOIN_WORK = 1 << 18;
 
 // HeapToStack can have moved the object to the stack.
 static bool is_new_object(const Value* value)
@@ -121,6 +135,12 @@ static std::pair<const Value*, APInt> split_address(const Value* address,
   return {base, offset};
 }
 
+static bool is_descriptor(const Value* value)
+{
+  auto variable = dyn_cast_or_null<GlobalVariable>(value);
+  return (variable != nullptr) && variable->hasMetadata(PONY_MD_DESCRIPTOR);
+}
+
 // The descriptor that is stored at this offset from a new object before `use`,
 // or nullptr if that isn't known.
 static Constant* stored_descriptor(const Value* object, const APInt& offset,
@@ -147,16 +167,349 @@ static Constant* stored_descriptor(const Value* object, const APInt& offset,
           std::make_pair(object, offset)))
         continue;
 
-      auto descriptor = dyn_cast<GlobalVariable>(store->getValueOperand());
+      const Value* value = store->getValueOperand();
 
-      if((descriptor != nullptr) &&
-        descriptor->hasMetadata(PONY_MD_DESCRIPTOR) &&
-        dominators().dominates(store, use))
-        return const_cast<GlobalVariable*>(descriptor);
+      if(is_descriptor(value) && dominators().dominates(store, use))
+        return const_cast<Constant*>(cast<Constant>(value));
     }
   }
 
   return nullptr;
+}
+
+// The value that this function stores in the pointer field at this offset in a
+// new object, if that is the value of the field whenever something reads it
+// through `join`, which has the object as an input. Otherwise nullptr, also if
+// the object itself is stored somewhere.
+static Value* only_stored_pointer(const Value* object, int64_t field,
+  const Use& join, const DataLayout& DL,
+  function_ref<const DominatorTree&()> dominators, unsigned& uses,
+  unsigned& budget)
+{
+  const int64_t field_end = field + DL.getPointerSize();
+  SmallVector<std::pair<const Value*, int64_t>, 8> addresses{{object, 0}};
+  SmallDenseSet<std::pair<const Value*, int64_t>, 8> seen;
+  const StoreInst* only_store = nullptr;
+
+  while(!addresses.empty())
+  {
+    const auto [address, offset] = addresses.pop_back_val();
+
+    if(!seen.insert({address, offset}).second)
+      continue;
+
+    for(const Use& use : address->uses())
+    {
+      if((++uses > MAX_OBJECT_USES) || (budget == 0))
+        return nullptr;
+
+      budget--;
+
+      auto user = cast<Instruction>(use.getUser());
+
+      if(isa<LoadInst, ICmpInst>(user) || user->isLifetimeStartOrEnd())
+        continue;
+
+      if(!choices_of(user).empty())
+      {
+        addresses.push_back({user, offset});
+        continue;
+      }
+
+      if(auto gep = dyn_cast<GetElementPtrInst>(user))
+      {
+        APInt step(DL.getIndexTypeSizeInBits(gep->getType()), 0);
+
+        if((use.getOperandNo() != 0) ||
+          !gep->accumulateConstantOffset(DL, step))
+          return nullptr;
+
+        addresses.push_back({gep, offset + step.getSExtValue()});
+        continue;
+      }
+
+      if(auto call = dyn_cast<CallBase>(user))
+      {
+        if(!call->isArgOperand(&use) ||
+          !call->onlyReadsMemory(call->getArgOperandNo(&use)) ||
+          !call->doesNotCapture(call->getArgOperandNo(&use)))
+          return nullptr;
+
+        continue;
+      }
+
+      auto store = dyn_cast<StoreInst>(user);
+
+      if((store == nullptr) ||
+        (use.getOperandNo() != store->getPointerOperandIndex()))
+        return nullptr;
+
+      Type* type = store->getValueOperand()->getType();
+      const TypeSize size = DL.getTypeStoreSize(type);
+
+      if(size.isScalable())
+        return nullptr;
+
+      if((offset >= field_end) ||
+        ((offset + (int64_t)size.getFixedValue()) <= field))
+        continue;
+
+      if((offset != field) || !type->isPointerTy() ||
+        ((only_store != nullptr) && (only_store != store)))
+        return nullptr;
+
+      only_store = store;
+    }
+  }
+
+  // The store must be to the object itself. A store through a phi only writes
+  // to one of the phi's objects.
+  if((only_store == nullptr) ||
+    (split_address(only_store->getPointerOperand(), DL).first != object) ||
+    !dominators().dominates(only_store, join))
+    return nullptr;
+
+  // In a loop, the store can run again after the join. That is fine if it then
+  // writes to a new object, but not if it changes the object that the join has.
+  const unsigned blocks = only_store->getFunction()->size();
+
+  if(budget < blocks)
+    return nullptr;
+
+  budget -= blocks;
+
+  SmallPtrSet<Instruction*, 1> allocation;
+  allocation.insert(const_cast<Instruction*>(cast<Instruction>(object)));
+
+  if(reachesAvoiding(cast<Instruction>(join.getUser()), only_store, allocation))
+    return nullptr;
+
+  return const_cast<Value*>(only_store->getValueOperand());
+}
+
+// A string literal or a primitive is a global.
+static bool is_object_base(const Value* base)
+{
+  return is_new_object(base) || isa<GlobalVariable>(base);
+}
+
+// A base and an offset from it.
+using Address = std::pair<Value*, int64_t>;
+
+static Address resolve(const Use& use, int64_t offset, const DataLayout& DL)
+{
+  auto [base, step] = split_address(use.get(), DL);
+  return {const_cast<Value*>(base), offset + step.getSExtValue()};
+}
+
+// Copies each of these joins next to the original, as a join of values of this
+// type. `values` has the value for each input that isn't one of the joins. Adds
+// the copies to it.
+static void rebuild_joins(ArrayRef<Address> joins, Type* type,
+  const DataLayout& DL, SmallDenseMap<Address, Value*, 8>& values)
+{
+  for(const Address& join : joins)
+  {
+    auto inst = cast<Instruction>(join.first);
+
+    if(auto phi = dyn_cast<PHINode>(inst))
+      values[join] = PHINode::Create(type,
+        phi->getNumIncomingValues(), "", phi->getIterator());
+    else
+      values[join] = inst->clone();
+  }
+
+  for(const Address& join : joins)
+  {
+    auto inst = cast<Instruction>(join.first);
+    auto value = cast<Instruction>(values[join]);
+
+    if(auto phi = dyn_cast<PHINode>(inst))
+    {
+      for(unsigned i = 0, e = phi->getNumIncomingValues(); i < e; i++)
+        cast<PHINode>(value)->addIncoming(
+          values[resolve(phi->getOperandUse(i), join.second, DL)],
+          phi->getIncomingBlock(i));
+    } else {
+      for(const Use& choice : choices_of(inst))
+        value->setOperand(choice.getOperandNo(),
+          values[resolve(choice, join.second, DL)]);
+
+      value->insertBefore(inst->getIterator());
+    }
+  }
+}
+
+Value* numbers_of_join(Instruction& root)
+{
+  const DataLayout& DL = root.getModule()->getDataLayout();
+  SmallDenseMap<Address, Value*, 8> values;
+  SmallVector<Address, 8> joins{{&root, 0}};
+  values[joins[0]] = nullptr;
+
+  for(unsigned i = 0; i < joins.size(); i++)
+  {
+    const Address join = joins[i];
+
+    for(const Use& choice : choices_of(join.first))
+    {
+      const Address input = resolve(choice, join.second, DL);
+
+      if(is_object_base(input.first))
+        values[input] = PoisonValue::get(root.getType());
+      else if(computeKnownBits(input.first, DL).isNegative())
+        values[input] = input.first;
+      else if(values.insert({input, nullptr}).second)
+        joins.push_back(input);
+    }
+  }
+
+  rebuild_joins(joins, root.getType(), DL, values);
+  return values[joins[0]];
+}
+
+// Replaces a load of a pointer field, if the address is a phi, a select or a
+// freeze of new objects, and the function stores one value in the field of each
+// object, before the object gets there and not again after that. The value is
+// then a phi, a select or a freeze of the stored values. LLVM doesn't do this
+// if there is a call in between that could write to the objects.
+static bool forward_joined_field(LoadInst& load, const DataLayout& DL,
+  function_ref<const DominatorTree&()> dominators, unsigned& budget)
+{
+  if(!load.isUnordered() || !load.getType()->isPointerTy())
+    return false;
+
+  const Address root = resolve(
+    load.getOperandUse(load.getPointerOperandIndex()), 0, DL);
+
+  if(choices_of(root.first).empty())
+    return false;
+
+  // The value of the field at each address. First find the stored values, so
+  // that nothing has changed if one of them isn't known.
+  SmallDenseMap<Address, Value*, 8> values;
+  SmallVector<Address, 8> joins{root};
+  values[root] = nullptr;
+  unsigned inputs = 0;
+  unsigned uses = 0;
+
+  for(unsigned i = 0; i < joins.size(); i++)
+  {
+    const Address join = joins[i];
+
+    for(const Use& choice : choices_of(join.first))
+    {
+      const Address input = resolve(choice, join.second, DL);
+
+      if(++inputs > MAX_CHOICES)
+        return false;
+
+      if(is_new_object(input.first))
+      {
+        // Each use needs its own check of when the store runs.
+        Value* value = only_stored_pointer(input.first, input.second, choice,
+          DL, dominators, uses, budget);
+
+        // Loads of descriptors are folded separately.
+        if((value == nullptr) || (value->getType() != load.getType()) ||
+          is_descriptor(value))
+          return false;
+
+        values[input] = value;
+        continue;
+      }
+
+      if(choices_of(input.first).empty())
+        return false;
+
+      if(values.insert({input, nullptr}).second)
+        joins.push_back(input);
+    }
+  }
+
+  rebuild_joins(joins, load.getType(), DL, values);
+  load.replaceAllUsesWith(values[root]);
+  load.eraseFromParent();
+  return true;
+}
+
+// Finds everything that `address` can be. `use` is where the address is used.
+// It can be nullptr if the address is a phi, a select or a freeze. Returns
+// false if one of the values isn't known, or if there are too many values or
+// inputs.
+static bool find_origins(const Value* address, const Use* use,
+  unsigned max_origins, const DataLayout& DL,
+  SmallVectorImpl<ObjectOrigin>& origins)
+{
+  const unsigned bits = DL.getIndexTypeSizeInBits(address->getType());
+  SmallVector<std::tuple<const Value*, const Use*, APInt>, 8> work{
+    {address, use, APInt(bits, 0)}};
+  SmallDenseSet<std::pair<const Value*, int64_t>, 8> seen;
+  unsigned inputs = 0;
+
+  while(!work.empty())
+  {
+    auto [value, value_use, offset] = work.pop_back_val();
+    const auto [base, base_offset] = split_address(value, DL);
+    offset += base_offset;
+
+    const bool is_object = is_object_base(base);
+
+    if(is_object || ((bits == 64) && computeKnownBits(base, DL).isNegative()))
+    {
+      if(origins.size() == max_origins)
+        return false;
+
+      origins.push_back({base, offset, value_use, !is_object});
+      continue;
+    }
+
+    // A loop can make a phi its own input.
+    if(!seen.insert({base, offset.getSExtValue()}).second)
+      continue;
+
+    const auto choices = choices_of(base);
+    inputs += range_size(choices);
+
+    if(choices.empty() || (inputs > MAX_CHOICES))
+      return false;
+
+    for(const Use& choice : choices)
+      work.push_back({choice.get(), &choice, offset});
+  }
+
+  return true;
+}
+
+Constant* descriptor_of_origin(const ObjectOrigin& origin, const APInt& offset,
+  const DataLayout& DL, function_ref<const DominatorTree&()> dominators)
+{
+  if(origin.is_number)
+    return nullptr;
+
+  const APInt total = origin.offset + offset;
+
+  // If this is an input of a phi, the descriptor has to be stored before the
+  // edge of that input. Before the load isn't enough: in a loop, the phi can
+  // have an object from an earlier iteration.
+  if(is_new_object(origin.base))
+    return stored_descriptor(origin.base, total, *origin.use, DL, dominators);
+
+  Constant* descriptor = ConstantFoldLoadFromConstPtr(
+    const_cast<GlobalVariable*>(cast<GlobalVariable>(origin.base)),
+    origin.base->getType(), total, DL);
+  return is_descriptor(descriptor) ? descriptor : nullptr;
+}
+
+bool origins_of_join(const Instruction& root, unsigned max_origins,
+  SmallVectorImpl<ObjectOrigin>& origins)
+{
+  const DataLayout& DL = root.getModule()->getDataLayout();
+
+  // An offset from a tagged number is poison.
+  return find_origins(&root, nullptr, max_origins, DL, origins) &&
+    none_of(origins, [](const ObjectOrigin& origin) {
+      return origin.is_number && !origin.offset.isZero(); });
 }
 
 // Finds every descriptor that `load` can read from the objects that its address
@@ -170,66 +523,26 @@ static bool object_descriptors(const LoadInst& load,
 
   const DataLayout& DL = load.getModule()->getDataLayout();
   const Use& address = load.getOperandUse(load.getPointerOperandIndex());
-  const unsigned bits = DL.getIndexTypeSizeInBits(address->getType());
+  SmallVector<ObjectOrigin, 4> origins;
 
-  // An address that the load can read from, and the offset of the descriptor
-  // from that address.
-  SmallVector<std::pair<const Use*, APInt>, 8> work{{&address, APInt(bits, 0)}};
-  SmallDenseSet<std::pair<const Value*, int64_t>, 8> seen;
-  unsigned inputs = 0;
+  if(!find_origins(address.get(), &address, MAX_CHOICES, DL, origins))
+    return false;
 
-  while(!work.empty())
+  const APInt start(DL.getIndexTypeSizeInBits(address->getType()), 0);
+
+  for(const ObjectOrigin& origin : origins)
   {
-    auto [use, offset] = work.pop_back_val();
-    const auto [base, base_offset] = split_address(use->get(), DL);
-    offset += base_offset;
-
-    if(is_new_object(base))
-    {
-      // If this is an input of a phi, the descriptor has to be stored before
-      // the edge of that input. Before the load isn't enough: in a loop, the
-      // phi can have an object from an earlier iteration.
-      Constant* descriptor =
-        stored_descriptor(base, offset, *use, DL, dominators);
-
-      if((descriptor == nullptr) || (descriptor->getType() != load.getType()))
-        return false;
-
-      descriptors.insert(descriptor);
-      continue;
-    }
-
-    // A string literal or a primitive.
-    if(auto global = dyn_cast<GlobalVariable>(base))
-    {
-      Constant* descriptor = ConstantFoldLoadFromConstPtr(
-        const_cast<GlobalVariable*>(global), load.getType(), offset, DL);
-      auto variable = dyn_cast_or_null<GlobalVariable>(descriptor);
-
-      if((variable == nullptr) || !variable->hasMetadata(PONY_MD_DESCRIPTOR))
-        return false;
-
-      descriptors.insert(descriptor);
-      continue;
-    }
-
     // The load can't run if the address is a tagged number, because codegen
     // tests the tag first.
-    if((bits == 64) && computeKnownBits(base, DL).isNegative())
+    if(origin.is_number)
       continue;
 
-    // A loop can make a phi its own input.
-    if(!seen.insert({base, offset.getSExtValue()}).second)
-      continue;
+    Constant* descriptor = descriptor_of_origin(origin, start, DL, dominators);
 
-    const auto choices = choices_of(base);
-    inputs += range_size(choices);
-
-    if(choices.empty() || (inputs > MAX_CHOICES))
+    if((descriptor == nullptr) || (descriptor->getType() != load.getType()))
       return false;
 
-    for(const Use& choice : choices)
-      work.push_back({&choice, offset});
+    descriptors.insert(descriptor);
   }
 
   return !descriptors.empty();
@@ -347,7 +660,8 @@ Constant* value_from_descriptors(const Instruction& inst,
 }
 
 static bool fold_tag_tests(Function& function,
-  FunctionAnalysisManager& analyses)
+  FunctionAnalysisManager& analyses, unsigned& field_budget,
+  unsigned& join_budget)
 {
   auto dominators = [&]() -> const DominatorTree& {
     return analyses.getResult<DominatorTreeAnalysis>(function);
@@ -357,6 +671,15 @@ static bool fold_tag_tests(Function& function,
 
   for(Instruction& inst : make_early_inc_range(instructions(function)))
   {
+    auto load = dyn_cast<LoadInst>(&inst);
+
+    if((load != nullptr) &&
+      forward_joined_field(*load, DL, dominators, field_budget))
+    {
+      changed = true;
+      continue;
+    }
+
     auto cmp = dyn_cast<ICmpInst>(&inst);
     Constant* result = nullptr;
 
@@ -364,7 +687,7 @@ static bool fold_tag_tests(Function& function,
       cmp->getOperand(0), cmp->getOperand(1), DL))
       result = ConstantInt::getFalse(cmp->getType());
     // InstCombine turns a test of the lowest bit into a truncation.
-    else if((cmp != nullptr) || isa<LoadInst>(inst) ||
+    else if((cmp != nullptr) || (load != nullptr) ||
       (isa<TruncInst>(inst) && inst.getType()->isIntegerTy(1)))
       result = value_from_descriptors(inst, dominators);
 
@@ -376,17 +699,19 @@ static bool fold_tag_tests(Function& function,
     changed = true;
   }
 
-  return changed;
+  return fold_joined_tests(function, dominators, join_budget) || changed;
 }
 
 PreservedAnalyses FoldTagTests::run(Function& function,
   FunctionAnalysisManager& analyses)
 {
+  unsigned field_budget = MAX_FIELD_WORK;
+  unsigned join_budget = MAX_JOIN_WORK;
   bool changed = false;
 
   // Removing a branch can turn the operand of another test into an object's
   // address.
-  while(fold_tag_tests(function, analyses))
+  while(fold_tag_tests(function, analyses, field_budget, join_budget))
   {
     changed = true;
     analyses.invalidate(function, PreservedAnalyses::none());
