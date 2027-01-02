@@ -952,6 +952,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check fixed inputs in PonyTest properties ([PR #9718](https://github.com/ponylang/ponyc/pull/9718))
 - Find implementations of traits and interfaces in pony-doc ([PR #9727](https://github.com/ponylang/ponyc/pull/9727))
 - Explain when a box function is the reason that a value is box ([PR #9846](https://github.com/ponylang/ponyc/pull/9846))
+- Allow `addressof` and partial application of a union's method if its parameter types combine ([PR #9847](https://github.com/ponylang/ponyc/pull/9847))
 
 ### Changed
 
