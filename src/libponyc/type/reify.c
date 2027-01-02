@@ -1247,7 +1247,7 @@ static ast_t* typearg_in_union(pass_opt_t* opt, ast_t* typearg)
 
   // If ponyc can't tell, the type argument stays as it is.
   bool undecided = false;
-  return type_join_own_tuples(opt, true, typearg, &undecided);
+  return type_join_own_tuples(opt, JOIN_EXACT, typearg, &undecided);
 }
 
 // Whether `type` is a member of a union, or can be one because it's a type

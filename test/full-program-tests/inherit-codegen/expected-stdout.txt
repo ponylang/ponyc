@@ -16,5 +16,6 @@ signature-struct-chain-with-type-arguments-called-on-accepted: h
 signature-struct-inherits-trait-default-body: t
 signature-struct-this-used-as-receiver-accepted: n gtrue h | n gtrue h
 signature-struct-using-this-as-receiver: s s true false true true true true
+types-of-inherited-methods-written-differently: 157 268 269 234 234 234 68 68 68 12 1 12 9 256 array of 1 element other 256 array of 1 element other
 codegen-for-loop-over-this: 10 10 113 10 6 3 5 14
 signature-behavior-group-overridden-by-non-actors: trait8

@@ -337,11 +337,7 @@ typedef enum
   COMPARE_INHERITED_SIGNATURE,
   // Like COMPARE_INHERITED_SIGNATURE, but requires exact cap_changes_equal on
   // TK_TYPEPARAMREF (not constraint-dependent cap_param_equal).
-  COMPARE_EXACT_CAP_CHANGES,
-  // Like COMPARE_INHERITED_SIGNATURE, but ignores TK_TYPEPARAMREF capabilities
-  // so deferred clashes can be verified post-PASS_TRAITS after declared-
-  // constraint capsets are cached.
-  COMPARE_IGNORE_TYPEPARAM_CAP
+  COMPARE_EXACT_CAP_CHANGES
 } signature_comparison_t;
 
 static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
@@ -534,9 +530,6 @@ static bool compare_typeparamref_caps(type_pairs_t* pairs, ast_t* sig_a,
   if(comparison == COMPARE_EXACT_CAP_CHANGES)
     return cap_changes_equal(sig_a, sig_b);
 
-  if(comparison == COMPARE_IGNORE_TYPEPARAM_CAP)
-    return true;
-
   // Two references to one parameter. The name each was written with can differ
   // once a narrowing of it has been substituted.
   return compare_nodes(pairs, ast_childidx(sig_a, 1),
@@ -656,8 +649,7 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
       // method, so two inherited defaults can differ. A type that combines
       // them only needs to know if there is a default, and if it's `__loc`.
       if((comparison == COMPARE_INHERITED_SIGNATURE) ||
-        (comparison == COMPARE_EXACT_CAP_CHANGES) ||
-        (comparison == COMPARE_IGNORE_TYPEPARAM_CAP))
+        (comparison == COMPARE_EXACT_CAP_CHANGES))
         return (param_default_kind(sig_a) == param_default_kind(sig_b)) &&
           compare_nodes(pairs, ast_child(sig_a), ast_child(sig_b),
             comparison) &&
@@ -708,8 +700,7 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
 
       if(((comparison == COMPARE_GUARDS) ||
         (comparison == COMPARE_INHERITED_SIGNATURE) ||
-        (comparison == COMPARE_EXACT_CAP_CHANGES) ||
-        (comparison == COMPARE_IGNORE_TYPEPARAM_CAP)) &&
+        (comparison == COMPARE_EXACT_CAP_CHANGES)) &&
         (a_id == TK_NOMINAL) && (ast_data(sig_a) != NULL) &&
         (ast_id((ast_t*)ast_data(sig_a)) != TK_TYPE))
       {
@@ -724,7 +715,6 @@ static bool compare_nodes(type_pairs_t* pairs, ast_t* sig_a, ast_t* sig_b,
         token_id eph_b = type_eph(sig_b);
 
         if((comparison == COMPARE_INHERITED_SIGNATURE) ||
-          (comparison == COMPARE_IGNORE_TYPEPARAM_CAP) ||
           (comparison == COMPARE_GUARDS))
         {
           cap_aliasing(&cap_a, &eph_a);
@@ -2134,12 +2124,25 @@ static bool same_inherited_signature(ast_t* a, ast_t* b,
   return true;
 }
 
-static bool is_constructable_only_clash(ast_t* a, ast_t* b,
-  signature_comparison_t comparison, pass_opt_t* opt)
+// The definitions are written in traits. `loc` and `other_loc` are where those
+// are provided.
+static void report_clashing_definitions(ast_t* loc, ast_t* method,
+  ast_t* other_loc, ast_t* other_method, pass_opt_t* opt)
 {
-  return (check_typeparams_constructable(ast_childidx(a, 2),
-    ast_childidx(b, 2)) == TP_CONSTRUCTABLE_MISMATCH) &&
-    same_inherited_signature(a, b, comparison, false, opt);
+  ast_error_continue(opt->check.errors, loc, "provided here");
+  ast_error_continue(opt->check.errors, method, "with this definition");
+  ast_error_continue(opt->check.errors, other_loc, "and here");
+  ast_error_continue(opt->check.errors, other_method, "with this definition");
+}
+
+static void report_undecided_signature_clash(ast_t* loc, ast_t* method,
+  ast_t* other_loc, ast_t* other_method, pass_opt_t* opt)
+{
+  ast_error(opt->check.errors, loc,
+    "ponyc can't tell whether the provided definitions of method '%s' have the "
+    "same signature, local disambiguation required",
+    ast_name(ast_childidx(method, 1)));
+  report_clashing_definitions(loc, method, other_loc, other_method, opt);
 }
 
 static void report_inherited_signature_clash(ast_t* loc, ast_t* method,
@@ -2149,10 +2152,7 @@ static void report_inherited_signature_clash(ast_t* loc, ast_t* method,
   ast_error(opt->check.errors, loc,
     "clashing definitions for method '%s' provided, local disambiguation "
     "required", ast_name(ast_childidx(method, 1)));
-  ast_error_continue(opt->check.errors, loc,
-    "provided here, type: %s", ast_print_type(method, opt->strtab));
-  ast_error_continue(opt->check.errors, other_loc,
-    "and here, type: %s", ast_print_type(other_method, opt->strtab));
+  report_clashing_definitions(loc, method, other_loc, other_method, opt);
 
   if(emit_constructable_note)
   {
@@ -2195,51 +2195,76 @@ static void pop_entity_frame(entity_frame_t f, pass_opt_t* opt)
   frame_pop(&opt->check);
 }
 
-// `compare_nodes` (in `same_inherited_signature`) matches alias and lambda
-// definitions by identity and compares their type arguments directly, so only
-// `TK_ARROW` nodes written in the signature AST need inspection.
-static bool type_has_arrow(ast_t* ast)
+// Whether two types are different for sure, without the results of PASS_TRAITS:
+// two named types with their own definitions. Each place where a lambda type is
+// written has a definition, so two of those can be the same type.
+static bool types_surely_differ(ast_t* a, ast_t* b)
 {
-  if(ast == NULL)
-    return false;
-
-  if(ast_id(ast) == TK_ARROW)
-    return true;
-
-  if(ast_id(ast) == TK_PARAM)
-    return type_has_arrow(ast_childidx(ast, 1));
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(type_has_arrow(child))
-      return true;
-  }
-
-  return false;
+  return (ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
+    (ast_data(a) != ast_data(b)) &&
+    !(is_lambda_type_def((ast_t*)ast_data(a)) &&
+    is_lambda_type_def((ast_t*)ast_data(b)));
 }
 
-static bool signature_can_match_after_arrow_reduce(ast_t* a, ast_t* b)
+// Whether the signatures of two inherited methods can be the same. What this
+// compares doesn't depend on PASS_TRAITS.
+static bool signatures_can_agree(ast_t* a, ast_t* b)
 {
-  if((ast_id(a) != ast_id(b)) ||
-    (ast_id(ast_child(a)) != ast_id(ast_child(b))) ||
-    (ast_id(ast_childidx(a, 6)) != ast_id(ast_childidx(b, 6))))
+  AST_GET_CHILDREN(a, a_cap, a_id, a_tps, a_params, a_result, a_guard,
+    a_partial);
+  AST_GET_CHILDREN(b, b_cap, b_id, b_tps, b_params, b_result, b_guard,
+    b_partial);
+
+  if((ast_id(a) != ast_id(b)) || (ast_id(a_cap) != ast_id(b_cap)) ||
+    (ast_id(a_partial) != ast_id(b_partial)) ||
+    (ast_childcount(a_tps) != ast_childcount(b_tps)) ||
+    (ast_childcount(a_params) != ast_childcount(b_params)) ||
+    types_surely_differ(a_result, b_result))
     return false;
 
-  ast_t* a_tps = ast_childidx(a, 2);
-  ast_t* b_tps = ast_childidx(b, 2);
+  // A call can pass an argument by name, or leave it out.
+  for(ast_t* ap = ast_child(a_params), *bp = ast_child(b_params); ap != NULL;
+    ap = ast_sibling(ap), bp = ast_sibling(bp))
+  {
+    if((ast_name(ast_child(ap)) != ast_name(ast_child(bp))) ||
+      (param_default_kind(ap) != param_default_kind(bp)) ||
+      types_surely_differ(ast_childidx(ap, 1), ast_childidx(bp, 1)))
+      return false;
+  }
 
-  if(ast_childcount(a_tps) != ast_childcount(b_tps))
-    return false;
+  return true;
+}
 
-  ast_t* a_params = ast_childidx(a, 3);
-  ast_t* b_params = ast_childidx(b, 3);
+// Whether two inherited methods have the same signature. `a_tps` and `b_tps`
+// are what their types name as the type parameters of the methods. Needs the
+// results of PASS_TRAITS.
+static guard_rel_t inherited_signatures_agree(ast_t* a, ast_t* a_tps, ast_t* b,
+  ast_t* b_tps, bool check_constructable, pass_opt_t* opt)
+{
+  if(check_constructable &&
+    !same_typeparams_constructable(ast_childidx(a, 2), ast_childidx(b, 2)))
+    return GUARD_REL_NO;
 
-  if(ast_childcount(a_params) != ast_childcount(b_params))
-    return false;
+  // If the trees match, so do the types. This is faster.
+  if(compare_signature_nodes(a, b, COMPARE_INHERITED_SIGNATURE))
+    return GUARD_REL_YES;
 
-  return type_has_arrow(a_tps) || type_has_arrow(b_tps) ||
-    type_has_arrow(a_params) || type_has_arrow(b_params) ||
-    type_has_arrow(ast_childidx(a, 4)) || type_has_arrow(ast_childidx(b, 4));
+  if(!signatures_can_agree(a, b))
+    return GUARD_REL_NO;
+
+  return guard_methods_agree_3val(a, a_tps, b, b_tps, opt);
+}
+
+// Whether two inherited methods have the same signature, except that a
+// constraint is only constructable in one of them. The parameters are as for
+// inherited_signatures_agree.
+static bool differ_in_constructability(ast_t* a, ast_t* a_tps, ast_t* b,
+  ast_t* b_tps, pass_opt_t* opt)
+{
+  return (check_typeparams_constructable(ast_childidx(a, 2),
+    ast_childidx(b, 2)) == TP_CONSTRUCTABLE_MISMATCH) &&
+    (inherited_signatures_agree(a, a_tps, b, b_tps, false, opt) ==
+      GUARD_REL_YES);
 }
 
 // The provided method must already be reified. `member` is the trait's method
@@ -2266,28 +2291,20 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   if(info->local_define)
     return true;
 
-  // During pass_traits, forward-declared traits and interfaces may not have
-  // inherited constructors yet, so defer constructability checks until after
-  // pass_traits.
-  bool in_traits = opt->traits_phase != TRAITS_PHASE_NONE;
-  bool check_constructable = !in_traits || use_semantic_guard_match;
-  signature_comparison_t sig_cmp = in_traits ?
-    COMPARE_EXACT_CAP_CHANGES : COMPARE_INHERITED_SIGNATURE;
+  // Forward-declared traits and interfaces may not have inherited constructors
+  // yet, so check_multisource_agreement compares those after PASS_TRAITS.
+  pony_assert(opt->traits_phase != TRAITS_PHASE_NONE);
+  bool check_constructable = use_semantic_guard_match;
   bool same_signature = same_inherited_signature(existing_method, method,
-    sig_cmp, check_constructable, opt);
+    COMPARE_EXACT_CAP_CHANGES, check_constructable, opt);
   const char* annotation = unmatched_annotation(existing_method, method);
 
   if(annotation == NULL)
     annotation = unmatched_annotation(method, existing_method);
 
-  bool deferred_tp_cap = !same_signature && (annotation == NULL) &&
-    in_traits &&
-    same_inherited_signature(existing_method, method,
-      COMPARE_IGNORE_TYPEPARAM_CAP, check_constructable, opt);
-  bool deferred_arrow = !same_signature && !deferred_tp_cap &&
-    (annotation == NULL) && in_traits &&
-    signature_can_match_after_arrow_reduce(existing_method, method);
-  bool deferred_sig = deferred_tp_cap || deferred_arrow;
+  // PASS_TRAITS can't compare the types. check_multisource_agreement does.
+  bool deferred_sig = !same_signature && (annotation == NULL) &&
+    signatures_can_agree(existing_method, method);
 
   if((!same_signature && !deferred_sig) || (annotation != NULL))
   {
@@ -2311,10 +2328,8 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
 
     if(!same_signature)
     {
-      bool constructable_only = check_constructable &&
-        is_constructable_only_clash(existing_method, method, sig_cmp, opt);
       report_inherited_signature_clash(trait_ref, method, info->trait_ref,
-        existing_method, constructable_only, opt);
+        existing_method, false, opt);
     } else {
       ast_error(opt->check.errors, trait_ref,
         "clashing definitions for method '%s' provided, local disambiguation "
@@ -3113,10 +3128,9 @@ static bool check_concrete_bodies(ast_t* entity, pass_opt_t* opt)
     (variety != TK_CLASS) && (variety != TK_ACTOR))
     return true;
 
-  // When any method on this entity has a deferred signature clash (explicit
-  // capability or constructability), defer all concrete-body checks on the
-  // entity to canonicalize_declared_caps so an earlier body error does not
-  // skip deferred signature/body checks.
+  // When any method on this entity has a deferred signature clash, defer all
+  // concrete-body checks on the entity to canonicalize_declared_caps so an
+  // earlier body error does not skip deferred signature/body checks.
   if(entity_has_deferred_clash(entity))
   {
     program_set_entity_bodies_deferred(entity);
@@ -5453,8 +5467,8 @@ static bool check_deferred_constructable_clash(ast_t* entity, ast_t* method,
 
       if((first_r != NULL) && (r != NULL))
       {
-        bool constructable_only = is_constructable_only_clash(first_r, r,
-          COMPARE_EXACT_CAP_CHANGES, opt);
+        bool constructable_only = differ_in_constructability(first_r,
+          ast_childidx(first_r, 2), r, ast_childidx(r, 2), opt);
         report_inherited_signature_clash(s->entry, r, sources->entry, first_r,
           constructable_only, opt);
       }
@@ -6669,6 +6683,8 @@ static bool check_multisource_agreement(ast_t* entity, ast_t* method,
 
   ast_t* first_r = NULL;
   method_source_t* first_s = sources;
+  ast_t* undecided_r = NULL;
+  method_source_t* undecided_s = NULL;
   bool ok = true;
 
   for(method_source_t* s = sources; s != NULL; s = s->next)
@@ -6729,11 +6745,21 @@ static bool check_multisource_agreement(ast_t* entity, ast_t* method,
     {
       first_r = r;
     } else {
-      if(!same_inherited_signature(first_r, r, COMPARE_INHERITED_SIGNATURE,
-        true, opt))
+      guard_rel_t agree = inherited_signatures_agree(first_r, m_tps, r, m_tps,
+        true, opt);
+
+      // Another definition can still clash for sure.
+      if((agree == GUARD_REL_INDETERMINATE) && (undecided_r == NULL))
       {
-        bool constructable_only = is_constructable_only_clash(first_r, r,
-          COMPARE_INHERITED_SIGNATURE, opt);
+        undecided_r = r;
+        undecided_s = s;
+        continue;
+      }
+
+      if(agree == GUARD_REL_NO)
+      {
+        bool constructable_only = differ_in_constructability(first_r, m_tps, r,
+          m_tps, opt);
         report_inherited_signature_clash(s->entry, r, first_s->entry, first_r,
           constructable_only, opt);
         ok = false;
@@ -6745,6 +6771,14 @@ static bool check_multisource_agreement(ast_t* entity, ast_t* method,
     }
   }
 
+  if(ok && (undecided_r != NULL))
+  {
+    report_undecided_signature_clash(undecided_s->entry, undecided_r,
+      first_s->entry, first_r, opt);
+    ok = false;
+  }
+
+  ast_free_unattached(undecided_r);
   ast_free_unattached(first_r);
   return ok;
 }

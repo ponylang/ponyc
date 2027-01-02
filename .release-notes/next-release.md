@@ -2163,7 +2163,7 @@ After:
     env.out.print(Call[WidthFirst](a).area(where width = 2, height = 3).string())
 ```
 
-A recursive type alias and the type that it names are two different types here as well. With `type Tree is (None | (U8, Array[Tree]))`, a call that gets a `Tree` and a `(None | (U8, Array[Tree]))` for the same type parameter also needs the type argument.
+A recursive type alias and the type that it names are two different types here as well. With `type Tree is (None | (U8, Array[Tree]))`, a call that gets a `Tree` and a `(None | (U8, Array[Tree]))` for the same type parameter also needs the type argument. So does a call that gets a union of two recursive aliases for tuples and the one tuple with the same values. With `type R1 is (WidthFirst, (None | Array[R1]))` and `type R2 is (HeightFirst, (None | Array[R2]))`, those are `(R1 | R2)` and `((WidthFirst | HeightFirst), (None | Array[R1] | Array[R2]))`.
 
 The type argument is also needed if another alias or a generic type puts a capability, a `!` or a `^` on the recursive alias.
 
@@ -19045,8 +19045,6 @@ actor Main
   new create(env: Env) =>
     env.out.print(C.f[U8]().string())
 ```
-
-A signature that has the method's type parameter on the left of a viewpoint, such as `A->D`, can still get an error.
 
 ## Fix rejection of `this` in a constructor when it goes through another expression
 

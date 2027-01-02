@@ -19507,9 +19507,11 @@ TEST_F(TraitsTest, ParentTraitsClashOnGetBothOrders)
   {
     const char* name;
     const char* decl;
+    size_t first_get;
+    size_t second_get;
   } const cases[] = {
-    {"s1_then_s2", "trait S3 is (S1 & S2)\n"},
-    {"s2_then_s1", "trait S3 is (S2 & S1)\n"}
+    {"s1_then_s2", "trait S3 is (S1 & S2)\n", 8, 5},
+    {"s2_then_s1", "trait S3 is (S2 & S1)\n", 5, 8}
   };
 
   for(const Case& c : cases)
@@ -19543,9 +19545,11 @@ TEST_F(TraitsTest, ParentTraitsClashOnGetBothOrders)
     };
     DO(test_expected_errors(src.c_str(), "traits", errs));
     DO(check_error_at(0, 16, 19));
-    DO(check_info_count(0, 2));
-    DO(check_nth_info(0, 0, "provided here, type: fun", 16, 19));
-    DO(check_nth_info(0, 1, "and here, type: fun", 16, 14));
+    DO(check_info_count(0, 4));
+    DO(check_nth_info(0, 0, "provided here", 16, 19));
+    DO(check_nth_info(0, 1, "with this definition", c.second_get, 3));
+    DO(check_nth_info(0, 2, "and here", 16, 14));
+    DO(check_nth_info(0, 3, "with this definition", c.first_get, 3));
   }
 }
 
@@ -20518,4 +20522,411 @@ TEST_F(TraitsTest, InheritedIftypeGuardsWithViewpointThatChangesNothing)
       }
     }
   }
+}
+
+// Types for the tests of inherited signatures. W and H are equivalent, and so
+// are the tuples W1 and H1.
+static const char* const signature_decls =
+  "interface val W\n"
+  "  fun w(): U8\n"
+  "interface val H\n"
+  "  fun w(): U8\n"
+  "interface val V\n"
+  "  fun w(): U8\n"
+  "  fun v(): U8\n"
+  "interface val Grow1[X]\n"
+  "  fun f(x: Grow1[Array[X] val] val)\n"
+  "interface val Grow2[X]\n"
+  "  fun f(x: Grow2[Array[X] val] val)\n"
+  "struct S1\n"
+  "struct S2\n"
+  "class Cell[A]\n"
+  "type W1 is (W, U8)\n"
+  "type H1 is (H, U8)\n"
+  "type Id[X] is X\n"
+  "type Joined[X] is ((W, X) | (H, X))\n"
+  "type Tree is (None | Array[Tree])\n"
+  "type CellA is Cell[(W1 | H1)]\n"
+  "type CellB is Cell[((W | H), U8)]\n"
+  "type R1 is (W, (None | Array[R1]))\n"
+  "type R2 is (H, (None | Array[R2]))\n"
+  "type Body is ((W, U8) | (H, U8) | Array[Body])\n";
+
+static const char* const signature_clash =
+  "clashing definitions for method 'f' provided, local disambiguation required";
+
+static std::string two_signatures(const std::string& a, const std::string& b,
+  const char* user)
+{
+  return std::string(signature_decls) + "trait T1\n  " + a + "\ntrait T2\n  " +
+    b + "\n" + user + "\n";
+}
+
+// Two inherited methods have the same signature if their types are the same,
+// however each of them is written.
+TEST_F(TraitsTest, InheritedSignaturesAgreeAsTypes)
+{
+  static const struct { const char* a; const char* b; } types[] =
+  {
+    {"(U8 | None)", "(None | U8)"},
+    {"(W & V)", "(V & W)"},
+    {"(U8 | U8 | None)", "(None | U8)"},
+    {"Id[U8]", "U8"},
+    {"{(U8): U8}", "{(U8): U8}"},
+    {"{((U8 | None)): U8}", "{((None | U8)): U8}"},
+    {"{[A: Any val](A): U8}", "{[B: Any val](B): U8}"},
+    {"Cell[(U8 | None)]", "Cell[(None | U8)]"},
+    {"(W1 | H1)", "((W | H), U8)"},
+    {"(W1 | H1)", "(H1 | W1)"},
+    {"((W1 | H1), U8)", "(((H | W), U8), U8)"},
+    {"((W, U8) | (H, U8) | (V, U8))", "((V, U8) | ((W | H), U8))"},
+    {"Cell[((W1 | H1) | None)]", "Cell[(None | ((W | H), U8))]"},
+    {"CellA", "CellB"},
+    {"{((W1 | H1)): U8}", "{(((W | H), U8)): U8}"},
+    {"(R1 | R2)", "(R2 | R1)"}
+  };
+
+  for(const auto& t : types)
+  {
+    for(const char* position : {"fun f(x: T)", "fun f(): T",
+      "fun f[M: Cell[T] val](x: M)", "fun f[M: Any val = Cell[T] val](x: M)",
+      "be f(x: Cell[T] val)"})
+    {
+      std::string method = position;
+      size_t at = method.find("T)");
+
+      if(at == std::string::npos)
+        at = method.find("T]");
+
+      if(at == std::string::npos)
+        at = method.rfind("T");
+
+      std::string a = method;
+      std::string b = method;
+      a.replace(at, 1, t.a);
+      b.replace(at, 1, t.b);
+
+      for(bool swap : {false, true})
+      {
+        std::string src = two_signatures(swap ? b : a, swap ? a : b,
+          "trait T3 is (T1 & T2)");
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+TEST_F(TraitsTest, InheritedSignaturesThatClash)
+{
+  static const struct { const char* a; const char* b; } methods[] =
+  {
+    {"fun f(x: U8)", "fun f(x: U16)"},
+    {"fun f(x: (U8 | U8))", "fun f(x: U8)"},
+    {"fun f(x: (W | V))", "fun f(x: W)"},
+    {"fun f(x: W)", "fun f(x: H)"},
+    {"fun f(x: (W1 | H1))", "fun f(x: ((W | H), U8, U8))"},
+    // A recursive alias isn't the same type as what it names.
+    {"fun f(x: Tree)", "fun f(x: (Array[Tree] | None))"},
+    {"fun f(): Cell[Tree]", "fun f(): Cell[(Array[Tree] | None)]"},
+    {"fun f(x: (R1 | R2))",
+      "fun f(x: ((W | H), (None | Array[R1] | Array[R2])))"},
+    {"fun f[A: Any val, B: Any val](x: A, y: (U8 | None)): B",
+      "fun f[A: Any val, B: Any val](x: B, y: (None | U8)): A"},
+    {"fun f(x: ((W, U8) | (V, U8)))", "fun f(x: ((W | V), U8))"},
+    {"fun f(x: ((S1, W) | (S2, H)))",
+      "fun f(x: ((S1, (W | H)) | (S2, (W | H))))"},
+    {"fun f(x: (W1 | H1), y: U8)", "fun f(x: ((W | H), U8), y: U16)"},
+    {"fun f(x: (U8 | None))", "fun f(y: (None | U8))"},
+    {"fun f(x: (U8 | None) = None)", "fun f(x: (None | U8))"},
+    {"fun f(x: (U8 | None)) ?", "fun f(x: (None | U8))"},
+    {"fun ref f(x: (U8 | None))", "fun f(x: (None | U8))"},
+    {"fun f[A: Any val = U8](x: (A | None))",
+      "fun f[A: Any val](x: (None | A))"},
+    // A call can only infer `A` from the second one.
+    {"fun f[A: Any val](x: Id[A])", "fun f[A: Any val](x: A)"},
+    {"fun f[A: Any val](x: (Id[A], U8))", "fun f[A: Any val](x: (A, U8))"},
+    {"fun f[A: Any val](x: Joined[A])", "fun f[A: Any val](x: ((W | H), A))"},
+    {"fun f(x: {[A: Any val](Id[A]): U8})", "fun f(x: {[A: Any val](A): U8})"}
+  };
+
+  for(const auto& m : methods)
+  {
+    for(bool swap : {false, true})
+    {
+      std::string src = two_signatures(swap ? m.b : m.a, swap ? m.a : m.b,
+        "trait T3 is (T1 & T2)");
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), signature_clash);
+    }
+  }
+}
+
+// The type parameters of two methods match by position, whatever their names.
+TEST_F(TraitsTest, InheritedSignaturesWithOtherNamesForTypeParameters)
+{
+  TEST_COMPILE(two_signatures(
+    "fun f[A: Any val, B: Any val](x: A, y: (U8 | None)): B",
+    "fun f[B: Any val, A: Any val](x: B, y: (None | U8)): A",
+    "trait T3 is (T1 & T2)").c_str());
+}
+
+// A call gets one of the two signatures. Which one that is depends on the order
+// of the traits, and it makes no difference for the call.
+TEST_F(TraitsTest, InheritedSignaturesInACall)
+{
+  for(const char* type : {"(U8 | None)", "(W1 | H1)", "Cell[(W1 | H1)] val"})
+  {
+    const char* other = (type[1] == 'U') ? "(None | U8)" :
+      (type[0] == 'C') ? "Cell[((W | H), U8)] val" : "((W | H), U8)";
+
+    for(const char* user : {"trait val T3 is (T1 & T2)",
+      "trait val T3 is (T2 & T1)"})
+    {
+      std::string src = two_signatures(std::string("fun f(): ") + type,
+        std::string("fun f(): ") + other, user) +
+        "primitive Q\n"
+        "  fun same[X](x: X, y: X) => None\n"
+        "  fun q(t: T3, a: " + type + ", b: " + other + ") =>\n"
+        "    same(t.f(), a)\n"
+        "    same(t.f(), b)\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+// Two different classes are an error in the traits pass already. So an error
+// about something else doesn't hide it.
+TEST_F(TraitsTest, InheritedSignaturesThatClashNextToAnotherError)
+{
+  const char* errs[] = {signature_clash, "no body found for method 'f'", NULL};
+  DO(test_expected_errors(two_signatures("fun f(x: U8)", "fun f(x: U16)",
+    "trait T3 is (T1 & T2)\nclass NoBody is T1").c_str(), "expr", errs));
+}
+
+// The note says what differs, also if the types are written differently.
+TEST_F(TraitsTest, InheritedSignaturesThatDifferInConstructability)
+{
+  const std::string make =
+    "interface val Make\n"
+    "  new val create()\n"
+    "trait G1[C: Any val]\n"
+    "  fun f[A: C](x: A, y: (U8 | None))\n"
+    "trait G2\n"
+    "  fun f[A: Make val](x: A, y: (None | U8))\n";
+
+  for(const char* user : {"trait T3 is (G1[Make val] & G2)\n",
+    "trait T3 is (G2 & G1[Make val])\n"})
+  {
+    SCOPED_TRACE(user);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1((make + user).c_str(), signature_clash);
+    DO(check_info_count(0, 5));
+    DO(check_nth_info(0, 4, "a method type parameter has a constructable "
+      "constraint in one definition and not the other", 7, user[13] == 'G' &&
+      user[14] == '1' ? 29 : 19));
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE((two_signatures("fun f[A: Make val](x: A, y: (U8 | None))",
+    "fun f[A: Id[Make] val](x: A, y: (None | U8))", "trait T3 is (T1 & T2)") +
+    "interface val Make\n"
+    "  new val create()\n").c_str());
+}
+
+// A type argument can make the types the same, or different.
+TEST_F(TraitsTest, InheritedSignaturesWithTypeArguments)
+{
+  const std::string traits = std::string(signature_decls) +
+    "trait T1[A: Any val]\n"
+    "  fun f(x: ((W, A) | (H, U8)))\n"
+    "trait T2[A: Any val]\n"
+    "  fun f(x: ((W | H), A))\n"
+    "trait One[A]\n"
+    "  fun f(x: A)\n";
+
+  TEST_COMPILE((traits + "trait T3 is (T1[U8] & T2[U8])\n").c_str());
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((traits + "trait T3 is (T1[U16] & T2[U16])\n").c_str(),
+    signature_clash);
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((traits +
+    "trait T3[X: Any val] is (T1[X] & T2[X])\n").c_str(), signature_clash);
+  TearDown();
+  SetUp();
+  TEST_COMPILE((traits +
+    "trait T3 is (One[(W1 | H1)] & One[((W | H), U8)])\n").c_str());
+}
+
+TEST_F(TraitsTest, InheritedSignaturesThatCantBeDecided)
+{
+  for(const char* user : {"trait T3 is (T1 & T2)", "trait T3 is (T2 & T1)"})
+  {
+    SCOPED_TRACE(user);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(two_signatures(
+      "fun f(x: ((Grow1[U8], U8) | (Grow2[U8], U8)))",
+      "fun f(x: ((Grow1[U8] | Grow2[U8]), U8))", user).c_str(),
+      "ponyc can't tell whether the provided definitions of method 'f' have "
+      "the same signature, local disambiguation required");
+    DO(check_info_count(0, 4));
+  }
+}
+
+// Two specializations need the same condition and the same signature, by the
+// same rules.
+TEST_F(TraitsTest, InheritedSpecializationsWrittenDifferently)
+{
+  static const char* const differ = "provided types have different iftype "
+    "specializations of method 'f'";
+  static const char* const joins = "((Grow1[U8], U8) | (Grow2[U8], U8))";
+  static const char* const joined = "((Grow1[U8] | Grow2[U8]), U8)";
+
+  static const struct
+  {
+    const char* param_a;
+    const char* param_b;
+    const char* condition_a;
+    const char* condition_b;
+    const char* error;
+  } cases[] =
+  {
+    {"U8", "U8", "Cell[((W1 | H1), U8)] val", "Cell[(((W | H), U8), U8)] val",
+      NULL},
+    {"U8", "U8", "Cell[((W1 | H1), U8)] val", "Cell[(((V | H), U8), U8)] val",
+      differ},
+    {"U8", "U8", joins, joined, "cannot decide iftype specialization guard for "
+      "inherited method 'f'"},
+    {"(W1 | H1)", "((W | H), U8)", "U8", "U8", NULL},
+    {"(U8 | None)", "(None | U8)", "U8", "U8", NULL},
+    {"(U8 | None)", "(None | U16)", "U8", "U8", signature_clash},
+    // The tuples in the body of a recursive alias are joined, also if the alias
+    // is in a larger union.
+    {"U8", "U8", "Cell[(Body | None)] val",
+      "Cell[((W, U8) | Array[Body] | None | (H, U8))] val", NULL},
+    {"U8", "U8", "Cell[(Body | None)] val",
+      "Cell[(((W | H), U8) | Array[Body] | None)] val", NULL},
+    {"U8", "U8", "Cell[(Body | None)] val",
+      "Cell[(((W | V), U8) | Array[Body] | None)] val", differ},
+    {"U8", "U8", "Cell[(Id[Body] | None)] val", "Cell[(None | Body)] val",
+      NULL},
+    // A join doesn't open two recursive aliases.
+    {"U8", "U8", "Cell[(R1 | R2)] val",
+      "Cell[((W, (None | Array[R1])) | (H, (None | Array[R2])))] val", differ},
+    {joins, joined, "U8", "U8", "ponyc can't tell whether the provided "
+      "definitions of method 'f' have the same signature"}
+  };
+
+  for(const auto& c : cases)
+  {
+    bool in_cell = (c.condition_a == joins);
+    std::string condition_a = in_cell ?
+      (std::string("Cell[") + joins + "] val") : c.condition_a;
+    std::string condition_b = in_cell ?
+      (std::string("Cell[") + joined + "] val") : c.condition_b;
+
+    for(const char* user : {"(T1[A] & T2[A])", "(T2[A] & T1[A])"})
+    {
+      std::string a = std::string("  fun f(x: A, y: ") + c.param_a + "): U8";
+      std::string b = std::string("  fun f(x: A, y: ") + c.param_b + "): U8";
+      std::string src = std::string(signature_decls) +
+        "trait T1[A: Any val]\n" + a + "\n" + a + " iftype A <: " +
+        condition_a + "\n"
+        "trait T2[A: Any val]\n" + b + "\n" + b + " iftype A <: " +
+        condition_b + "\n"
+        "trait T3[A: Any val] is " + user + "\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.error == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        DO(test_error(src.c_str(), "expr"));
+        errormsg_t* e = errors_get_first(opt.check.errors);
+        ASSERT_NE((void*)NULL, e);
+        ASSERT_NE((void*)NULL, strstr(e->msg, c.error)) << e->msg;
+      }
+    }
+  }
+}
+
+// Each alias has two tuples of the two aliases below it, and the pairs at each
+// level are equivalent. The comparison needs the joins of each level, and each
+// one only once.
+TEST_F(TraitsTest, InheritedSpecializationsWithNestedTuplesInBoundedTime)
+{
+  std::string src = signature_decls;
+
+  for(const char* names : {"AB", "CD"})
+  {
+    std::string a(1, names[0]);
+    std::string b(1, names[1]);
+    src += "type " + a + "0 is (W, U8)\ntype " + b + "0 is (H, U8)\n";
+
+    for(int i = 1; i <= 8; i++)
+    {
+      std::string below = std::to_string(i - 1);
+      std::string a_below = a + below;
+      std::string b_below = b + below;
+      src += "type " + a + std::to_string(i) + " is ((" + a_below + ", " +
+        b_below + ") | (" + b_below + ", " + a_below + ") | None)\n"
+        "type " + b + std::to_string(i) + " is (None | (" + b_below + ", " +
+        b_below + ") | (" + a_below + ", " + a_below + "))\n";
+    }
+  }
+
+  src +=
+    "trait T1[A: Any val]\n"
+    "  fun f(x: A): U8\n"
+    "  fun f(x: A): U8 iftype A <: Cell[(A8, U8)] val\n"
+    "trait T2[A: Any val]\n"
+    "  fun f(x: A): U8\n"
+    "  fun f(x: A): U8 iftype A <:\n"
+    "    Cell[((None | ((C7 | D7), (D7 | C7))), U8)] val\n"
+    "trait T3[A: Any val] is (T1[A] & T2[A])\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// As above, but each level is a recursive alias. Its body is only joined once.
+TEST_F(TraitsTest, InheritedSpecializationsWithRecursiveAliasesInBoundedTime)
+{
+  std::string src = signature_decls;
+
+  for(const char* name : {"L", "M"})
+  {
+    std::string below = "U8";
+
+    for(int i = 0; i <= 16; i++)
+    {
+      std::string alias = name + std::to_string(i);
+      src += "type " + alias + " is (((" + below + " | U8), W, Array[" +
+        alias + "]) | ((" + below + " | U8), H, Array[" + alias +
+        "]) | None)\n";
+      below = alias;
+    }
+  }
+
+  src +=
+    "trait T1[A: Any val]\n"
+    "  fun f(x: A): U8\n"
+    "  fun f(x: A): U8 iftype A <: Cell[(L16 | U8)] val\n"
+    "trait T2[A: Any val]\n"
+    "  fun f(x: A): U8\n"
+    "  fun f(x: A): U8 iftype A <: Cell[(U8 | M16)] val\n"
+    "trait T3[A: Any val] is (T1[A] & T2[A])\n";
+  TEST_COMPILE(src.c_str());
 }

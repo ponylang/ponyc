@@ -1078,7 +1078,7 @@ static bool fold_union(pass_opt_t* opt, ast_t** astp)
   // or a viewpoint on a reference to the alias does the same to the union of
   // two elements as to each of them.
   ast_t* joined = NULL;
-  bool decided = !can_join || (type_join_equivalent_tuples(opt, true,
+  bool decided = !can_join || (type_join_equivalent_tuples(opt, JOIN_EXACT,
     type_join_keeps_aliases(ast), ast, &joined) != GUARD_REL_INDETERMINATE);
 
   if(joined != NULL)
@@ -1520,7 +1520,7 @@ static bool has_type_of_other_node(ast_t* ast)
 static bool all_tuples_decided(pass_opt_t* opt, ast_t* type)
 {
   ast_t* joined;
-  bool decided = type_join_equivalent_tuples(opt, true, false, type,
+  bool decided = type_join_equivalent_tuples(opt, JOIN_EXACT, false, type,
     &joined) != GUARD_REL_INDETERMINATE;
   ast_free_unattached(joined);
   return decided;
@@ -1644,7 +1644,7 @@ static bool has_undecided_alias(pass_opt_t* opt, ast_t* type)
 
     // The body can be a union with such an alias, or only name one.
     if(!undecided)
-      ast_free_unattached(type_join_own_tuples(opt, true, c, &undecided));
+      ast_free_unattached(type_join_own_tuples(opt, JOIN_EXACT, c, &undecided));
   }
 
   for(astlist_t* o = owned; o != NULL; o = astlist_next(o))

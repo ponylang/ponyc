@@ -1196,7 +1196,8 @@ static ast_t* join_tuples_in(fold_t* fold, ast_t* ast, found_t* found)
   bool exact = is_held(fold->use);
   ast_t* joined;
 
-  if(type_join_equivalent_tuples(fold->opt, exact,
+  if(type_join_equivalent_tuples(fold->opt,
+    exact ? JOIN_EXACT : JOIN_VALUE,
     type_join_keeps_aliases(ast), ast, &joined) == GUARD_REL_INDETERMINATE)
     found->undecided = true;
 
