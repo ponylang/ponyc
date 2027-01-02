@@ -1,3 +1,57 @@
+## Fix false errors from `iftype` in `_final`, consumed-field, and `runtime_override_defaults` checks
+
+`ponyc` previously rejected valid code in `_final`, after consuming a `var` field, and in `Main.runtime_override_defaults` when an `iftype` expression or `iftype` method specialization guard was determined by call-site type arguments, type-parameter constraints, capabilities, or `#read` `this->` viewpoints.
+
+For example, calling a generic helper with a dead `iftype` branch from `Main.runtime_override_defaults` or `_final`, or calling a generic method whose `iftype` specialization shadows the default while a `var` field is consumed, failed with a false compile error:
+
+```pony
+class C
+
+primitive Helper
+  fun threads[A](): U32 =>
+    iftype A <: U8 then 1 else C; 2 end
+
+actor Main
+  new create(env: Env) => None
+
+  fun @runtime_override_defaults(rto: RuntimeOptions) =>
+    rto.ponymaxthreads = Helper.threads[U8]()
+```
+
+`ponyc` now skips dead `iftype` branches and unreachable `iftype` specializations in `_final`, consumed-field, and `Main.runtime_override_defaults` checks when the `iftype` condition or guard holds or fails.
+
+Inside a `fun box` method, `this->` viewpoints are still checked across all `#read` capabilities rather than narrowed to the receiver's capability at the call site. When `this->` appears in a specialization-guard supertype, or inside a type-parameter constraint or a type narrowed by an enclosing `iftype`, `ponyc` still checks all branches or candidate specializations.
+
+## Reject undecidable `iftype` expressions and guards in `_final`, consumed-field, and `runtime_override_defaults` checks
+
+`ponyc` now rejects an `iftype` expression or specialization guard in `_final`, consumed-field verification, and `Main.runtime_override_defaults` when `ponyc` cannot decide the subtype check, even when every branch or candidate specialization is safe, unless a generic method already passes for arbitrary type arguments.
+
+Before:
+
+```pony
+primitive P1
+
+class W[X]
+
+interface LoopI
+  fun f(): LoopI
+
+class GrowBare[X]
+  fun f(): GrowBare[W[X]] => GrowBare[W[X]]
+
+class H[G: GrowBare[P1] val]
+  fun _final() =>
+    iftype G <: LoopI val then None else None end
+```
+
+After: remove the undecidable `iftype` expression, or bound the type parameter so `ponyc` can decide the subtype check:
+
+```pony
+class H[G: U8]
+  fun _final() =>
+    iftype G <: U8 then None else None end
+```
+
 ## Reject `addressof` of a bare lambda that can have another signature
 
 A method guard can give a type parameter several bare lambda types with `or`. `addressof b.apply` gives C the bare lambda itself, and nothing converts its arguments or its result. So all of those types need the same signature as the function pointer. `ponyc` also accepted them if one signature was a subtype of the other:

@@ -595,12 +595,6 @@ bool expr_location(pass_opt_t* opt, ast_t* ast);
 bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super,
   bool* stopped);
 
-/** For an iftype set whose condition names no type parameter and has no `this`
- * viewpoint, the branch that runs, by iftype_condition_holds. NULL for any
- * other condition, and if the check stops before it has an answer.
- */
-ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set);
-
 /**
  * Whether `type`, the type of an assignment's target, is a declared type or a
  * tuple with one in it.

@@ -18504,7 +18504,35 @@ TEST_F(VerifyTest, CalledMethodSafeWithTheTypeArgumentsOfTheCall)
       "    : U8 => x\n",
       "[B]() =>\n"
       "    let l = E~f[U8, B]()\n"
-      "    a = (Sink(consume a); l(1); K)"}};
+      "    a = (Sink(consume a); l(1); K)"},
+    {"condition that fails only by a capability",
+      "class E[A]\n"
+      "  fun f(): U8 => iftype A <: S box then Reset(C) else 0 end\n",
+      "(e: (E[(S val | S box)] | Other)) =>\n"
+      "    a = (Sink(consume a); e.f(); K)"},
+    {"guard that fails only by a capability",
+      "class E[A]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: S box => Reset(C)\n"
+      "primitive G\n"
+      "  fun g[A](e: (E[(S val | S box)] | Other)): U8 =>\n"
+      "    iftype A <: String val then Reset(C) else 0 end\n"
+      "    e.f()\n",
+      "(e: E[(S val | S box)]) => a = (Sink(consume a); G.g[U8](e); K)"},
+    {"condition on a structural type",
+      "interface I\n"
+      "  fun get(): (K iso^ | None)\n"
+      "class W[X: Any #any]\n"
+      "  fun get(): (X | None) => None\n"
+      "class E[A]\n"
+      "  fun f(): U8 => iftype A <: I ref then Reset(C) else 0 end\n",
+      "(e: E[W[K iso] ref]) => a = (Sink(consume a); e.f(); K)"},
+    {"condition on a type argument behind an alias",
+      "type Al is K iso^\n"
+      "class W[X: Any #any*]\n"
+      "class E[A]\n"
+      "  fun f(): U8 => iftype A <: W[K iso] ref then Reset(C) else 0 end\n",
+      "(e: E[W[Al] ref]) => a = (Sink(consume a); e.f(); K)"}};
 
   for(auto& c : cases)
   {
@@ -18626,46 +18654,12 @@ TEST_F(VerifyTest, CalledMethodUnsafeWithTheTypeArgumentsOfTheCall)
       "    end\n",
       "() => None", CANT_CALL("m", "c.a")},
 
-    // The code that runs can have another `^` in its type arguments than the
-    // call. So the check doesn't rely on a comparison of capabilities or type
-    // arguments.
+    // K iso does not satisfy K iso^, so the else branch runs.
     {"condition that a `^` decides",
       "primitive E\n"
       "  fun f[A: Any #any*](): U8 =>\n"
       "    iftype A <: K iso^ then 0 else Reset(C) end\n",
-      "() => a = (Sink(consume a); E.f[K iso](); K)", CANT_CALL("f", "a")},
-    {"condition that fails only by a capability",
-      "class E[A]\n"
-      "  fun f(): U8 => iftype A <: S box then Reset(C) else 0 end\n",
-      "(e: (E[(S val | S box)] | Other)) =>\n"
-      "    a = (Sink(consume a); e.f(); K)",
-      CANT_CALL("f", "a")},
-    {"guard that fails only by a capability",
-      "class E[A]\n"
-      "  fun f(): U8 => 0\n"
-      "  fun f(): U8 iftype A <: S box => Reset(C)\n"
-      "primitive G\n"
-      "  fun g[A](e: (E[(S val | S box)] | Other)): U8 =>\n"
-      "    iftype A <: String val then Reset(C) else 0 end\n"
-      "    e.f()\n",
-      "(e: E[(S val | S box)]) => a = (Sink(consume a); G.g[U8](e); K)",
-      CANT_CALL("g", "a")},
-    {"condition on a structural type",
-      "interface I\n"
-      "  fun get(): (K iso^ | None)\n"
-      "class W[X: Any #any]\n"
-      "  fun get(): (X | None) => None\n"
-      "class E[A]\n"
-      "  fun f(): U8 => iftype A <: I ref then Reset(C) else 0 end\n",
-      "(e: E[W[K iso] ref]) => a = (Sink(consume a); e.f(); K)",
-      CANT_CALL("f", "a")},
-    {"condition on a type argument behind an alias",
-      "type Al is K iso^\n"
-      "class W[X: Any #any*]\n"
-      "class E[A]\n"
-      "  fun f(): U8 => iftype A <: W[K iso] ref then Reset(C) else 0 end\n",
-      "(e: E[W[Al] ref]) => a = (Sink(consume a); e.f(); K)",
-      CANT_CALL("f", "a")}};
+      "() => a = (Sink(consume a); E.f[K iso](); K)", CANT_CALL("f", "a")}};
 
   for(auto& c : cases)
   {
@@ -44293,7 +44287,8 @@ TEST_F(VerifyTest, IftypeElseBranchThatExactTypeArgsExclude)
 {
   // Only the `else` branch writes the field. The check reads a called method
   // with the type arguments in place of the type parameters. That tells which
-  // branch runs, unless a viewpoint changes the capability.
+  // branch runs, including for a viewpoint when every capability it can produce
+  // satisfies the supertype.
   struct { const char* arg; const char* super; bool ok; } cases[] = {
     {"Good ref", "Good ref", true}, {"Good box", "Good box", true},
     {"Good val", "Good val", true}, {"Good tag", "Good tag", true},
@@ -44301,7 +44296,7 @@ TEST_F(VerifyTest, IftypeElseBranchThatExactTypeArgsExclude)
     {"Good ref", "Good box", false}, {"Good box", "Good ref", false},
     {"Good ref", "Other ref", false},
     {"this->Good ref", "Good ref", false},
-    {"this->Good ref", "Good #read", false},
+    {"this->Good ref", "Good #read", true},
     {"this->Good val", "Good val", true},
     {"Good iso", "Good iso", true}, {"Good trn", "Good trn", true},
     {"Good iso", "Any #send", true}, {"Good iso", "Good tag", false},
@@ -45065,11 +45060,9 @@ TEST_F(VerifyTest, DefaultArgOfRecursiveProvidedMethod)
 
 TEST_F(VerifyTest, IftypeOnTupleInCopiedDefaultCheckedForTheCall)
 {
-  // The iftype's condition still names the type parameter `B`, so the compiler
-  // checks both branches of the default. As it is written, the call in it is on
-  // an interface. With the type arguments of the call, it is on `L`, whose `f`
-  // is safe and doesn't have the parameter that the call omits the argument
-  // for.
+  // With the type arguments of the call, `L` isn't a `HasF`, so the first
+  // tuple element refutes the iftype condition to false even while `B` is
+  // open, skipping the `then` branch.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -45266,9 +45259,8 @@ TEST_F(VerifyTest, FieldReadOnTypeParamInProvidedMethodRejected)
 
 TEST_F(VerifyTest, FieldReadOnInterfaceInBranchThatCannotRunCompiles)
 {
-  // `HasF` isn't a `C`, so the then branch can't run. The iftype's condition
-  // still names the type parameter `B`, so the compiler checks both branches.
-  // The object has the type `HasF`, which has no field.
+  // `HasF` isn't a `C`, so the first tuple element refutes the iftype
+  // condition to false even while `B` is open, skipping the `then` branch.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -45790,9 +45782,8 @@ TEST_F(VerifyTest, ArrayLiteralInCopiedDefaultRejected)
 TEST_F(VerifyTest, FieldWithMethodNameInProvidedMethodCompiles)
 {
   // Each class has a field with the name of the method, so it isn't a `HasF`,
-  // and the then branch can't run. The iftype's condition still names the type
-  // parameter `B`, so the compiler checks both branches. In the then branch, no
-  // type satisfies the constraint of `A`.
+  // and the first tuple element refutes the iftype condition to false even
+  // while `B` is open, skipping the `then` branch.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -45831,12 +45822,10 @@ TEST_F(VerifyTest, FieldWithMethodNameInProvidedMethodCompiles)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(VerifyTest, FieldWithMethodNameBehindViewpointOrAliasRejected)
+TEST_F(VerifyTest, FieldWithMethodNameBehindViewpointOrAliasCompiles)
 {
-  // These programs are valid too. They are as in
-  // FieldWithMethodNameInProvidedMethodCompiles, but the object is behind a
-  // viewpoint or an alias. There the type loses what the iftype narrowed it to.
-  // It is the class, which has a field with the name of the method.
+  // WithLet, WithVar, and WithEmbed do not provide HasF box, so the iftype
+  // condition is false even when B is open.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -45874,23 +45863,15 @@ TEST_F(VerifyTest, FieldWithMethodNameBehindViewpointOrAliasRejected)
     "  =>\n"
     "    a = (Sink(consume a); d.viewpoint(x); K)";
 
-  const char* errs[] = {
-    consumed_field_unresolved_call,
-    consumed_field_unresolved_call,
-    consumed_field_unresolved_call,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 19, 51, "'a' is consumed here", 29, 15));
-  DO(check_error_info(1, 21, 51, "'a' is consumed here", 31, 15));
-  DO(check_error_info(2, 19, 51, "'a' is consumed here", 35, 15));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(VerifyTest, MethodNotFoundInProvidedMethodRejected)
 {
-  // With `Evil` for `B`, each `g` writes the field. The classes give `B` for
-  // both type parameters of `T`. Then the type behind `this->` loses what the
-  // iftype narrowed it to. It is `B`, which has no constraint, or one without
-  // `f`. The check finds no method, so it can't accept the call.
+  // With `Evil box` for `B`, each `g` writes the field. The classes give `B`
+  // for both type parameters of `T`. Then the type behind `this->` loses what
+  // the iftype narrowed it to. It is `B`, which has no constraint, or one
+  // without `f`. The check finds no method, so it can't accept the call.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -45910,7 +45891,7 @@ TEST_F(VerifyTest, MethodNotFoundInProvidedMethodRejected)
     "  fun box f(): U8 => W.w(C)\n"
     "trait T[A, A2]\n"
     "  fun box g(): U8 =>\n"
-    "    iftype (A, A2) <: (Evil ref, Evil ref) then Make[this->A]().f() else"
+    "    iftype (A, A2) <: (Evil box, Evil box) then Make[this->A]().f() else"
     " 0 end\n"
     "class NoConstraint[B] is T[B, B]\n"
     "class ByInterface[B: I1 box] is T[B, B]\n"
@@ -50226,4 +50207,1013 @@ TEST_F(VerifyTest, BareLambdaTypeGetsTypeArgumentsOnce)
     {17, 28, CANT_CALL("m", "a"),
       {{11, 20, "the compiler can't tell which method 'foo' is here"},
         {17, 15, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ConsumedFieldFourValuedIftypeAndSpecializations)
+{
+  const char* prefix =
+    "use @cb[None](...)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Reset\n"
+    "  fun apply(c: C): U8 => c.a = K; 1\n"
+    "class val Plain\n"
+    "class R\n"
+    "class val W[T: Any val]\n"
+    "primitive P1\n"
+    "class Wrap[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[Wrap[X]] => GrowBare[Wrap[X]]\n";
+
+  struct
+  {
+    const char* name;
+    const char* extra;
+    const char* method;
+  } const accepted[] = {
+    {"specialization_shadows_default",
+      "primitive E\n"
+      "  fun f[A: Any val](): U8 => Reset(C)\n"
+      "  fun f[A: Any val](): U8 iftype A <: U8 => 0\n"
+      "  fun g[B: Any val](): U8 => f[B]()\n",
+      "fun ref run() => a = (Sink(consume a); E.g[U8](); K)\n"},
+    {"interface_in_condition",
+      "interface val Showable\n"
+      "  fun show(): U8\n"
+      "primitive E\n"
+      "  fun f[A](): U8 => iftype A <: Showable val then Reset(C) else 0 end\n",
+      "fun ref run() => a = (Sink(consume a); E.f[Plain](); K)\n"},
+    {"capability_diff_in_condition",
+      "primitive E\n"
+      "  fun f[A: R #any](): U8 =>\n"
+      "    iftype A <: R val then Reset(C) else 0 end\n",
+      "fun ref run() => a = (Sink(consume a); E.f[R ref](); K)\n"},
+    {"typearg_diff_in_condition",
+      "primitive E\n"
+      "  fun f[A](): U8 => iftype A <: W[U8] then Reset(C) else 0 end\n",
+      "fun ref run() => a = (Sink(consume a); E.f[W[U16]](); K)\n"},
+    {"constrained_typeparam_in_iftype_expr",
+      "primitive E\n"
+      "  fun f[A: Any val](): U8 => iftype A <: U8 then Reset(C) else 0 end\n",
+      "fun ref run[X: U16]() => a = (Sink(consume a); E.f[X](); K)\n"},
+    {"tuple_false_dominates_indeterminate",
+      "primitive E\n"
+      "  fun f[A: Any val, B: GrowBare[P1] val](): U8 =>\n"
+      "    iftype (A, B) <: (U8, LoopI val) then Reset(C) else 0 end\n",
+      "fun ref run() =>\n"
+      "  a = (Sink(consume a); E.f[Plain, GrowBare[P1] val](); K)\n"},
+    {"non_bare_ffi_arg_beside_indeterminate_iftype",
+      "",
+      "fun ref run[G: GrowBare[P1] val]() =>\n"
+      "  a = (\n"
+      "    Sink(consume a)\n"
+      "    @cb((iftype G <: LoopI val then None else None end; U8(1)), U8(2))\n"
+      "    K)\n"},
+    {"top_level_ffi_arg_indeterminate_iftype_safe_branches_accepted",
+      "",
+      "fun ref run[G: GrowBare[P1] val]() =>\n"
+      "  a = (\n"
+      "    Sink(consume a)\n"
+      "    @cb(iftype G <: LoopI val then @{() => None}\n"
+      "      else @{() => None} end)\n"
+      "    K)\n"},
+    {"unsubstituted_safe_callee_with_indeterminate_iftype",
+      "primitive E\n"
+      "  fun f[T: Any val](): U8 =>\n"
+      "    iftype T <: LoopI val then 0 else 0 end\n",
+      "fun ref run() =>\n"
+      "  a = (Sink(consume a); E.f[GrowBare[P1] val](); K)\n"},
+    {"unsubstituted_safe_copied_default_with_indeterminate_iftype",
+      "primitive E\n"
+      "  fun f[T: Any val](\n"
+      "    x: U8 = iftype T <: LoopI val then 0 else 0 end): U8 => x\n",
+      "fun ref run() =>\n"
+      "  a = (Sink(consume a); E.f[GrowBare[P1] val](); K)\n"},
+    {"this_arrow_satisfies_read_cap_set",
+      "primitive D\n"
+      "  fun f[A: Any #any](): U8 =>\n"
+      "    iftype A <: R #read then 0 else Reset(C) end\n"
+      "class Boxed[A: Any #any]\n"
+      "  fun box step(): U8 => D.f[this->A]()\n",
+      "fun ref run(b: Boxed[R ref] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n"},
+    {"this_arrow_2hop_satisfies_read_cap_set",
+      "primitive D\n"
+      "  fun f[A: Any #any](): U8 iftype A <: R #read => 0\n"
+      "  fun f[A: Any #any](): U8 => Reset(C)\n"
+      "class Step\n"
+      "  fun box step[A: Any #any](): U8 => D.f[A]()\n"
+      "class Boxed[A: Any #any]\n"
+      "  fun box go(): U8 => Step.step[this->A]()\n",
+      "fun ref run(b: Boxed[R ref] box) =>\n"
+      "  a = (Sink(consume a); b.go(); K)\n"},
+    {"this_arrow_same_frame_correlates",
+      "primitive D\n"
+      "  fun f[A: Any #any, B: Any #any](): U8 =>\n"
+      "    iftype A <: B then 0 else Reset(C) end\n"
+      "    iftype (A, B) <: (R val, R ref) then Reset(C) else 0 end\n"
+      "class Boxed\n"
+      "  fun box step(): U8 => D.f[this->R ref, this->R ref]()\n",
+      "fun ref run(b: Boxed box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n"},
+    {"this_arrow_recursive_rotation_terminates",
+      "class Rec\n"
+      "  fun box go(): U8 => rec[this->R ref, this->R ref](true)\n"
+      "  fun box rec[A: Any #any, B: Any #any](n: Bool): U8 =>\n"
+      "    iftype A <: U8 then Reset(C) else 0 end\n"
+      "    if n then rec[B, this->R ref](false) else 0 end\n",
+      "fun ref run(r: Rec box) =>\n"
+      "  a = (Sink(consume a); r.go(); K)\n"},
+    {"this_arrow_val_arg_shadows_unsafe_default_and_indeterminate_spec",
+      "primitive H\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 iftype Y <: U8 => Reset(C)\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 iftype X <: R val => 0\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 iftype Y <: LoopI val => 0\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 => Reset(C)\n"
+      "class Boxed[A: Any #any, B: Any #any, D: Any val]\n"
+      "  fun box step(): U8 => inner[this->A, this->B, D]()\n"
+      "  fun box inner[W1: Any #any, X: Any #any, Y: Any val](): U8 =>\n"
+      "    iftype Y <: U8 then Reset(C) else H.m[X, Y]() end\n",
+      "fun ref run(b: Boxed[R ref, R val, GrowBare[P1] val] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n"},
+    {"this_arrow_tuple_false_overrides_indeterminate",
+      "class Boxed[A: Any #any, D: GrowBare[P1] val]\n"
+      "  fun box step(): U8 => inner[this->A, D]()\n"
+      "  fun box inner[X: Any #any, Z: GrowBare[P1] val](): U8 =>\n"
+      "    iftype (X, Z) <: (U8, LoopI val) then Reset(C) else 0 end\n",
+      "fun ref run(b: Boxed[R ref, GrowBare[P1] val] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n"},
+    {"this_arrow_narrowing_unsubstituted_safe_callee",
+      "class Safe[A: Any #any]\n"
+      "  fun box noop(): U8 => 0\n"
+      "primitive SafeSpec\n"
+      "  fun run[T: Any #any](): U8 => 0\n"
+      "  fun run[T: Any #any](): U8 iftype T <: Wrap[R val] ref => 0\n"
+      "class Holder[A: Any #any]\n"
+      "  fun box go(): U8 =>\n"
+      "    iftype A <: Wrap[this->R ref] ref then\n"
+      "      Safe[A].noop()\n"
+      "      SafeSpec.run[A]()\n"
+      "    else 0 end\n",
+      "fun ref run[A: Any #any](h: Holder[A] box) =>\n"
+      "  a = (Sink(consume a); h.go(); K)\n"},
+    {"as_written_call_inside_this_arrow_callee",
+      "primitive Inner\n"
+      "  fun g[T: R #any](): U8 =>\n"
+      "    iftype T <: R val then Reset(C) else 0 end\n"
+      "class Boxed[A: Any #any]\n"
+      "  fun box step(): U8 => inner[this->A]()\n"
+      "  fun box inner[X: Any #any](): U8 =>\n"
+      "    iftype X <: U8 then Reset(C) else Inner.g[R ref]() end\n",
+      "fun ref run(b: Boxed[R ref] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n"},
+    {"pre_reify_narrowing_preserved_under_open_arg",
+      "trait Tr\n"
+      "class val Foo is Tr\n"
+      "primitive Helper\n"
+      "  fun f[A: Any val, B: Any val](): U8 =>\n"
+      "    iftype A <: U8 then 0 else Reset(C) end\n"
+      "    iftype B <: Foo val then\n"
+      "      iftype B <: U16 then Reset(C) else 0 end\n"
+      "      iftype B <: Tr val then 0 else Reset(C) end\n"
+      "    else 0 end\n",
+      "fun ref run[Z: Any val]() =>\n"
+      "  a = (Sink(consume a); Helper.f[U8, Z](); K)\n"},
+    {"this_arrow_mutually_recursive_rotation_terminates",
+      "interface I[X: Any #any, Y: Any #any]\n"
+      "  fun tag marker()\n"
+      "class M\n"
+      "  fun tag marker() => None\n"
+      "class Rec1[X: Any #any, Y: Any #any, Z: Any #any]\n"
+      "  fun box go(): U8 =>\n"
+      "    iftype X <: U8 then Reset(C) else Rec2[Z, Y, X].go() end\n"
+      "class Rec2[Z: Any #any, Y: Any #any, X: Any #any]\n"
+      "  fun box go(): U8 =>\n"
+      "    iftype Y <: U8 then Reset(C) else Rec1[X, Y, Z].go() end\n"
+      "class Step[A: Any #any, B: Any #any]\n"
+      "  fun box step(): U8 => Rec1[A, B, this->R ref].go()\n"
+      "primitive Entry\n"
+      "  fun box start[A: I[B, this->R ref] #read,\n"
+      "    B: I[A, this->R ref] #read](): U8 => Step[A, B].step()\n",
+      "fun ref run() =>\n"
+      "  a = (Sink(consume a); Entry.start[M val, M val](); K)\n"},
+    {"top_level_ffi_bare_lambda_body_skips_dead_iftype",
+      "",
+      "fun ref run[X: U8]() =>\n"
+      "  a = (\n"
+      "    Sink(consume a)\n"
+      "    @cb(@{() => iftype X <: U8 then None else Reset(C); None end})\n"
+      "    K)\n"}
+  };
+
+  for(const auto& c : accepted)
+  {
+    SCOPED_TRACE(c.name);
+    std::string src = std::string(prefix) + c.extra +
+      "class C\n"
+      "  var a: K iso = K\n"
+      "  " + c.method;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+
+  struct
+  {
+    const char* name;
+    const char* extra;
+    const char* method;
+    const char* err;
+    const char* info;
+  } const rejected[] = {
+    {"specialization_does_not_shadow_default",
+      "primitive E\n"
+      "  fun f[A: Any val](): U8 => Reset(C)\n"
+      "  fun f[A: Any val](): U8 iftype A <: U8 => 0\n"
+      "  fun g[B: Any val](): U8 => f[B]()\n",
+      "fun ref run() => a = (Sink(consume a); E.g[U16](); K)\n",
+      CANT_CALL("g", "a"), INFO_USES_FIELD("a")},
+    {"interface_matches_condition",
+      "interface val Showable\n"
+      "  fun show(): U8\n"
+      "class val Shown\n"
+      "  fun show(): U8 => 1\n"
+      "primitive E\n"
+      "  fun f[A](): U8 => iftype A <: Showable val then Reset(C) else 0 end\n",
+      "fun ref run() => a = (Sink(consume a); E.f[Shown](); K)\n",
+      CANT_CALL("f", "a"), INFO_USES_FIELD("a")},
+    {"capability_matches_condition",
+      "primitive E\n"
+      "  fun f[A: R #any](): U8 =>\n"
+      "    iftype A <: R val then Reset(C) else 0 end\n",
+      "fun ref run() => a = (Sink(consume a); E.f[R val](); K)\n",
+      CANT_CALL("f", "a"), INFO_USES_FIELD("a")},
+    {"typearg_matches_condition",
+      "primitive E\n"
+      "  fun f[A](): U8 => iftype A <: W[U8] then Reset(C) else 0 end\n",
+      "fun ref run() => a = (Sink(consume a); E.f[W[U8]](); K)\n",
+      CANT_CALL("f", "a"), INFO_USES_FIELD("a")},
+    {"unconstrained_typeparam_in_iftype_expr",
+      "primitive E\n"
+      "  fun f[A: Any val](): U8 => iftype A <: U8 then Reset(C) else 0 end\n",
+      "fun ref run[X: Any val]() => a = (Sink(consume a); E.f[X](); K)\n",
+      CANT_CALL("f", "a"), INFO_USES_FIELD("a")},
+    {"nested_iftype_preserves_indeterminate_with_open_arg",
+      "primitive E\n"
+      "  fun f[A: Any val](): U8 =>\n"
+      "    iftype A <: GrowBare[P1] val then\n"
+      "      iftype A <: LoopI val then 0 else 0 end\n"
+      "    else 0 end\n",
+      "fun ref run[X: Any val]() => a = (Sink(consume a); E.f[X](); K)\n",
+      CANT_CALL("f", "a"),
+      "the compiler can't tell which branch of this iftype runs"},
+    {"this_arrow_does_not_skip_cap_iftype",
+      "class Boxed[A: Any #any]\n"
+      "  fun box step(): U8 => inner[this->A]()\n"
+      "  fun box inner[X: Any #any](): U8 =>\n"
+      "    iftype X <: R val then Reset(C) else 0 end\n",
+      "fun ref run(b: Boxed[R ref] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n",
+      CANT_CALL("step", "a"), INFO_USES_FIELD("a")},
+    {"this_arrow_does_not_skip_cap_specialization",
+      "primitive H\n"
+      "  fun m[X: Any #any](): U8 iftype X <: R val => Reset(C)\n"
+      "  fun m[X: Any #any](): U8 => 0\n"
+      "class Boxed[A: Any #any]\n"
+      "  fun box step(): U8 => inner[this->A]()\n"
+      "  fun box inner[X: Any #any](): U8 => H.m[X]()\n",
+      "fun ref run(b: Boxed[R ref] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n",
+      CANT_CALL("step", "a"), INFO_USES_FIELD("a")},
+    {"this_arrow_rejects_indeterminate_guard",
+      "primitive H\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 iftype Y <: U8 => Reset(C)\n"
+      "  fun m[X: Any #any, Y: Any val](): U8\n"
+      "    iftype (X, Y) <: (R #read, LoopI val) => 0\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 => 0\n"
+      "class Boxed[A: Any #any, B: Any val]\n"
+      "  fun box step(): U8 => inner[this->A, B]()\n"
+      "  fun box inner[X: Any #any, Y: Any val](): U8 =>\n"
+      "    iftype Y <: U8 then Reset(C) else H.m[X, Y]() end\n",
+      "fun ref run(b: Boxed[R ref, GrowBare[P1] val] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n",
+      CANT_CALL("step", "a"), INFO_UNKNOWN_METHOD("m")},
+    {"this_arrow_open_cap_cannot_shadow_indeterminate_spec",
+      "primitive H\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 iftype Y <: U8 => Reset(C)\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 iftype X <: R ref => 0\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 iftype Y <: LoopI val => 0\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 => 0\n"
+      "class Boxed[A: Any #any, B: Any val]\n"
+      "  fun box step(): U8 => inner[this->A, B]()\n"
+      "  fun box inner[X: Any #any, Y: Any val](): U8 =>\n"
+      "    iftype Y <: U8 then Reset(C) else H.m[X, Y]() end\n",
+      "fun ref run(b: Boxed[R ref, GrowBare[P1] val] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n",
+      CANT_CALL("step", "a"), INFO_UNKNOWN_METHOD("m")},
+    {"this_arrow_and_guard_with_indeterminate_rejected",
+      "primitive H\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 iftype Y <: U8 => Reset(C)\n"
+      "  fun m[X: Any #any, Y: Any val](): U8\n"
+      "    iftype X <: R val and Y <: LoopI val => 0\n"
+      "  fun m[X: Any #any, Y: Any val](): U8 => 0\n"
+      "class Boxed[A: Any #any, B: Any val]\n"
+      "  fun box step(): U8 => inner[this->A, B]()\n"
+      "  fun box inner[X: Any #any, Y: Any val](): U8 =>\n"
+      "    iftype Y <: U8 then Reset(C) else H.m[X, Y]() end\n",
+      "fun ref run(b: Boxed[R ref, GrowBare[P1] val] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n",
+      CANT_CALL("step", "a"), INFO_UNKNOWN_METHOD("m")},
+    {"this_arrow_tuple_iftype_with_indeterminate_rejected",
+      "class Boxed[A: Any #any, B: Any val]\n"
+      "  fun box step(): U8 => inner[this->A, B]()\n"
+      "  fun box inner[X: Any #any, Y: Any val](): U8 =>\n"
+      "    iftype Y <: U8 then Reset(C) else\n"
+      "      iftype (X, Y) <: (R val, LoopI val) then 0 else 0 end\n"
+      "    end\n",
+      "fun ref run(b: Boxed[R ref, GrowBare[P1] val] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n",
+      CANT_CALL("step", "a"),
+      "the compiler can't tell which branch of this iftype runs"},
+    {"this_arrow_single_nominal_cap_mismatch_indeterminate_rejected",
+      "class Boxed[A: Any #any]\n"
+      "  fun box step(): U8 => inner[this->A]()\n"
+      "  fun box inner[X: Any #any](): U8 =>\n"
+      "    iftype X <: U8 then Reset(C) else\n"
+      "      iftype X <: LoopI val then 0 else 0 end\n"
+      "    end\n",
+      "fun ref run(b: Boxed[GrowBare[P1] ref] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n",
+      CANT_CALL("step", "a"),
+      "the compiler can't tell which branch of this iftype runs"},
+    {"this_arrow_rejects_indeterminate_iftype_expr",
+      "class Boxed[A: Any #any, B: Any val]\n"
+      "  fun box step(): U8 => inner[this->A, B]()\n"
+      "  fun box inner[X: Any #any, Y: Any val](): U8 =>\n"
+      "    iftype Y <: U8 then Reset(C) else\n"
+      "      iftype (X, Y) <: (R #read, LoopI val) then 0 else 0 end\n"
+      "    end\n",
+      "fun ref run(b: Boxed[R ref, GrowBare[P1] val] box) =>\n"
+      "  a = (Sink(consume a); b.step(); K)\n",
+      CANT_CALL("step", "a"),
+      "the compiler can't tell which branch of this iftype runs"},
+    {"indeterminate_iftype_in_callee_rejected",
+      "primitive E\n"
+      "  fun f[G: GrowBare[P1] val](): U8 =>\n"
+      "    iftype G <: LoopI val then 0 else 0 end\n",
+      "fun ref run() =>\n"
+      "  a = (Sink(consume a); E.f[GrowBare[P1] val](); K)\n",
+      CANT_CALL("f", "a"),
+      "the compiler can't tell which branch of this iftype runs"},
+    {"substitution_induced_indeterminate_iftype_in_callee_rejected",
+      "primitive E\n"
+      "  fun f[T: Any val](): U8 =>\n"
+      "    iftype T <: U8 then Reset(C) else 0 end\n"
+      "    iftype T <: LoopI val then 0 else 0 end\n",
+      "fun ref run() =>\n"
+      "  a = (Sink(consume a); E.f[GrowBare[P1] val](); K)\n",
+      CANT_CALL("f", "a"),
+      "the compiler can't tell which branch of this iftype runs"},
+    {"copied_default_hybrid_indeterminate_rejected",
+      "primitive E\n"
+      "  fun f[T: Any val](\n"
+      "    x: U8 = (iftype T <: U8 then Reset(C) else 0 end\n"
+      "      iftype T <: LoopI val then 0 else 0 end)): U8 => x\n",
+      "fun ref run() =>\n"
+      "  a = (Sink(consume a); E.f[GrowBare[P1] val](); K)\n",
+      CANT_CALL("f", "a"),
+      "the compiler can't tell which branch of this iftype runs"},
+    {"indeterminate_iftype_definite_error_takes_precedence",
+      "primitive E\n"
+      "  fun f[G: GrowBare[P1] val](): U8 =>\n"
+      "    iftype G <: LoopI val then 0 else Reset(C) end\n",
+      "fun ref run() =>\n"
+      "  a = (Sink(consume a); E.f[GrowBare[P1] val](); K)\n",
+      CANT_CALL("f", "a"), INFO_USES_FIELD("a")},
+    {"this_arrow_constraint_collision_rejected",
+      "primitive Callee\n"
+      "  fun box g[X: Any #any](): U8 =>\n"
+      "    iftype X <: Wrap[this->R ref] ref then 0 else Reset(C) end\n"
+      "class Holder\n"
+      "  fun box bad[B: Wrap[this->R ref] ref](): U8 => Callee.g[B]()\n",
+      "fun ref run[B: Wrap[R ref] ref](h: Holder ref) =>\n"
+      "  a = (Sink(consume a); h.bad[B](); K)\n",
+      CANT_CALL("bad", "a"), INFO_USES_FIELD("a")},
+    {"this_arrow_narrowing_2frame_collision_rejected",
+      "primitive Callee\n"
+      "  fun box g[X: Any #any](): U8 =>\n"
+      "    iftype X <: Wrap[this->R ref] ref then 0 else Reset(C) end\n"
+      "class Holder[A: Any #any]\n"
+      "  fun box bad(): U8 =>\n"
+      "    iftype A <: Wrap[this->R ref] ref then Callee.g[A]() else 0 end\n",
+      "fun ref run[A: Any #any](h: Holder[A] box) =>\n"
+      "  a = (Sink(consume a); h.bad(); K)\n",
+      CANT_CALL("bad", "a"), INFO_USES_FIELD("a")},
+    {"this_arrow_narrowing_3frame_collision_rejected",
+      "primitive Callee\n"
+      "  fun box f[A: Any #any, B: Any #any](): U8 =>\n"
+      "    iftype A <: B then 0 else Reset(C) end\n"
+      "class Step[A: Any #any]\n"
+      "  fun box step[Y: Any #any](): U8 =>\n"
+      "    iftype Y <: Wrap[this->R ref] ref then Callee.f[A, Y]() else 0 end\n"
+      "class Holder[X: Any #any, Y: Any #any]\n"
+      "  fun box bad(): U8 =>\n"
+      "    iftype X <: Wrap[this->R ref] ref then\n"
+      "      Step[X].step[Y]()\n"
+      "    else 0 end\n",
+      "fun ref run[X: Any #any, Y: Any #any](h: Holder[X, Y] box) =>\n"
+      "  a = (Sink(consume a); h.bad(); K)\n",
+      CANT_CALL("bad", "a"), INFO_USES_FIELD("a")},
+    {"this_arrow_2hop_cross_frame_collision_rejected",
+      "primitive Callee\n"
+      "  fun box f[A: Any #any, B: Any #any](): U8 =>\n"
+      "    iftype A <: B then 0 else Reset(C) end\n"
+      "class Step\n"
+      "  fun box step[A: Any #any](): U8 => Callee.f[A, this->R ref]()\n"
+      "class Holder\n"
+      "  fun box go(): U8 => Step.step[this->R ref]()\n",
+      "fun ref run(h: Holder box) =>\n"
+      "  a = (Sink(consume a); h.go(); K)\n",
+      CANT_CALL("go", "a"), INFO_USES_FIELD("a")},
+    {"top_level_ffi_arg_decided_iftype_unsafe_else_rejected",
+      "",
+      "fun ref run[X: U8]() =>\n"
+      "  a = (\n"
+      "    Sink(consume a)\n"
+      "    @cb(iftype X <: U8 then @{() => None}\n"
+      "      else @{() => Reset(C); None} end)\n"
+      "    K)\n",
+      CANT_PASS_TO_C("a"), INFO_USES_FIELD("a")},
+    {"top_level_ffi_arg_jumping_decided_iftype_rejected",
+      "",
+      "fun ref run[X: U8]() =>\n"
+      "  a = (\n"
+      "    Sink(consume a)\n"
+      "    @cb(try\n"
+      "      iftype X <: U8 then error else None end\n"
+      "      @{() => Reset(C); None}\n"
+      "    else\n"
+      "      @{() => None}\n"
+      "    end)\n"
+      "    K)\n",
+      CANT_PASS_TO_C("a"), INFO_USES_FIELD("a")},
+    {"this_arrow_narrowing_conservatively_rejected",
+      "primitive Callee\n"
+      "  fun box f[A: Any #any, B: Any #any](): U8 =>\n"
+      "    iftype A <: B then 0 else Reset(C) end\n"
+      "class Holder[A: Any #any]\n"
+      "  fun box bad(): U8 =>\n"
+      "    iftype A <: Wrap[this->R ref] ref then\n"
+      "      Callee.f[A, Wrap[this->R ref] ref]()\n"
+      "    else 0 end\n",
+      "fun ref run[A: Any #any](h: Holder[A] box) =>\n"
+      "  a = (Sink(consume a); h.bad(); K)\n",
+      CANT_CALL("bad", "a"), INFO_USES_FIELD("a")},
+    {"this_arrow_narrowing_unsafe_spec_methodgroup_rejected",
+      "primitive BadSpec\n"
+      "  fun run[T: Any #any](): U8 => 0\n"
+      "  fun run[T: Any #any](): U8 iftype T <: Wrap[R val] ref => Reset(C)\n"
+      "class Holder[A: Any #any]\n"
+      "  fun box bad(): U8 =>\n"
+      "    iftype A <: Wrap[this->R ref] ref then\n"
+      "      BadSpec.run[A]()\n"
+      "    else 0 end\n",
+      "fun ref run[A: Any #any](h: Holder[A] box) =>\n"
+      "  a = (Sink(consume a); h.bad(); K)\n",
+      CANT_CALL("bad", "a"), INFO_USES_FIELD("a")},
+    {"indeterminate_iftype_in_callee_bare_ffi_arg_rejected",
+      "primitive E\n"
+      "  fun f[G: GrowBare[P1] val]() =>\n"
+      "    @cb(iftype G <: LoopI val then @{() => None}\n"
+      "      else @{() => None} end)\n",
+      "fun ref run[G: GrowBare[P1] val]() =>\n"
+      "  a = (Sink(consume a); E.f[G](); K)\n",
+      CANT_CALL("f", "a"),
+      "the compiler can't tell which branch of this iftype runs"},
+    {"indeterminate_iftype_in_callee_bare_ffi_arg_definite_error_wins",
+      "primitive E\n"
+      "  fun f[G: GrowBare[P1] val]() =>\n"
+      "    @cb(iftype G <: LoopI val then @{() => None}\n"
+      "      else @{() => Reset(C); None} end)\n",
+      "fun ref run[G: GrowBare[P1] val]() =>\n"
+      "  a = (Sink(consume a); E.f[G](); K)\n",
+      CANT_CALL("f", "a"), INFO_USES_FIELD("a")},
+    {"indeterminate_iftype_in_callee_ffi_arg1_definite_error_in_arg2_wins",
+      "primitive E\n"
+      "  fun f[G: GrowBare[P1] val]() =>\n"
+      "    @cb(iftype G <: LoopI val then U8(0) else U8(1) end, Reset(C))\n",
+      "fun ref run[G: GrowBare[P1] val]() =>\n"
+      "  a = (Sink(consume a); E.f[G](); K)\n",
+      CANT_CALL("f", "a"), INFO_USES_FIELD("a")},
+    {"this_arrow_2hop_val_box_rec_soundness_rejected",
+      "class Box[X: Any #any]\n"
+      "type Rec is (None | (R ref, R iso, Box[Rec] val))\n"
+      "type RecValTag is (None | (R val, R tag, Box[Rec] val))\n"
+      "primitive Leaf\n"
+      "  fun check[A: Any #any](): U8 =>\n"
+      "    iftype A <: Box[RecValTag] then Reset(C) else 0 end\n"
+      "class Mid\n"
+      "  fun box step[B: Any #any](): U8 => Leaf.check[Box[this->B]]()\n"
+      "class Holder\n"
+      "  fun box go(): U8 => Mid.step[this->Rec]()\n",
+      "fun ref run(h: Holder box) =>\n"
+      "  a = (Sink(consume a); h.go(); K)\n",
+      CANT_CALL("go", "a"), INFO_USES_FIELD("a")}
+  };
+
+  for(const auto& c : rejected)
+  {
+    SCOPED_TRACE(c.name);
+    std::string src = std::string(prefix) + c.extra +
+      "class C\n"
+      "  var a: K iso = K\n"
+      "  " + c.method;
+    DO(test_expected_error_with_frame(src.c_str(), "verify", c.err, c.info));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsIftypeEvaluation)
+{
+  const char* prefix =
+    "class NonPrim\n"
+    "  fun f() => None\n"
+    "class R\n"
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n";
+
+  struct
+  {
+    const char* name;
+    const char* extra;
+    const char* body;
+  } const accepted[] = {
+    {"iftype_in_generic_callee",
+      "primitive H\n"
+      "  fun n[A](): U32 => iftype A <: U8 then 1 else NonPrim; 2 end\n",
+      "H.n[U8]()\n"},
+    {"outer_generic_skips_false_specialization",
+      "primitive Helper\n"
+      "  fun maybe[T: Any val]() iftype T <: U8 => NonPrim\n"
+      "  fun maybe[T: Any val]() => None\n"
+      "  fun outer[T: Any val]() => maybe[T]()\n",
+      "Helper.outer[U16]()\n"},
+    {"outer_generic_specialization_shadows_default",
+      "primitive Helper\n"
+      "  fun inner[T: Any val]() => NonPrim\n"
+      "  fun inner[T: Any val]() iftype T <: U8 => None\n"
+      "  fun outer[T: Any val]() => inner[T]()\n",
+      "Helper.outer[U8]()\n"},
+    {"receiver_typearg_iftype",
+      "primitive H[A]\n"
+      "  fun n(): U32 => iftype A <: U8 then 1 else NonPrim; 2 end\n",
+      "H[U8].n()\n"},
+    {"copied_default_arg_iftype",
+      "primitive H\n"
+      "  fun n[A](\n"
+      "    x: U32 = iftype A <: U8 then 1 else NonPrim; 2 end): U32 => x\n",
+      "H.n[U8]()\n"},
+    {"recursive_generic_primitive_receiver_typeargs",
+      "primitive P[A: Any val]\n"
+      "  fun f[T: Any val]() => NonPrim\n"
+      "  fun f[T: Any val]() iftype A <: U16 => P[T].f[U16]()\n",
+      "P[U16].f[U16]()\n"},
+    {"match_pattern_eq_reified_iftype_accepted",
+      "primitive Pat[A: Any val]\n"
+      "  fun eq(that: Pat[A]): Bool =>\n"
+      "    iftype A <: U8 then true else NonPrim; false end\n"
+      "primitive Helper\n"
+      "  fun run[A: Any val](x: Pat[A]) =>\n"
+      "    match x\n"
+      "    | Pat[A] => None\n"
+      "    end\n",
+      "Helper.run[U8](Pat[U8])\n"},
+    {"elseiftype_first_clause_skips_indeterminate",
+      "primitive Helper\n"
+      "  fun run[A: Any val]() =>\n"
+      "    iftype A <: U8 then None\n"
+      "    elseif A <: LoopI val then NonPrim\n"
+      "    else NonPrim end\n",
+      "Helper.run[U8]()\n"},
+    {"safe_growing_typearg_recursion_passes_unsubstituted",
+      "primitive P[A: Any val]\n"
+      "  fun f(n: Bool) => if n then P[W[A] val].f(false) end\n",
+      "P[U8].f(true)\n"},
+    {"this_arrow_satisfying_cap_set_on_val_and_box",
+      "primitive Helper\n"
+      "  fun f[A: Any #read]() =>\n"
+      "    iftype A <: R #read then None else NonPrim.f() end\n"
+      "primitive Caller\n"
+      "  fun box go() => Helper.f[this->R ref]()\n",
+      "let a: Caller val = Caller\n"
+      "let b: Caller box = Caller\n"
+      "a.go()\n"
+      "b.go()\n"},
+    {"unsubstituted_safe_callee_with_indeterminate_iftype",
+      "primitive H\n"
+      "  fun n[T: Any val]() =>\n"
+      "    iftype T <: LoopI val then None else None end\n",
+      "H.n[GrowBare[P1] val]()\n"},
+    {"unsubstituted_safe_copied_default_with_indeterminate_iftype",
+      "primitive H\n"
+      "  fun n[T: Any val](\n"
+      "    x: None = iftype T <: LoopI val then None else None end) => x\n",
+      "H.n[GrowBare[P1] val]()\n"},
+    {"iftype_false_skips_then_branch",
+      "primitive H\n"
+      "  fun n[A: Any val]() =>\n"
+      "    iftype A <: U8 then NonPrim else None end\n",
+      "H.n[U16]()\n"},
+    {"dead_iftype_branch_suppresses_indeterminate_spec_in_open_check",
+      "primitive Spec\n"
+      "  fun m[G: GrowBare[P1] val]() iftype G <: LoopI val => None\n"
+      "  fun m[G: GrowBare[P1] val]() => None\n"
+      "primitive H\n"
+      "  fun n[A: Any val]() =>\n"
+      "    iftype A <: U8 then None else Spec.m[GrowBare[P1] val]() end\n",
+      "H.n[U8]()\n"},
+    {"isect_receiver_with_generic_primitive_reified",
+      "interface val Marker\n"
+      "  fun tag mark() => None\n"
+      "primitive P[A: Any val] is Marker\n"
+      "  fun f() => iftype A <: U8 then None else NonPrim end\n"
+      "primitive H\n"
+      "  fun call[T: Any val, X: (P[T] val & Marker val)](x: X) => x.f()\n",
+      "H.call[U8, P[U8] val](P[U8])\n"},
+    {"isect_trait_first_primitive_second_accepted",
+      "trait val Tr\n"
+      "  fun go()\n"
+      "primitive Good is Tr\n"
+      "  fun go() => None\n"
+      "primitive H\n"
+      "  fun call[X: (Tr val & Good val)](x: X) => x.go()\n",
+      "H.call[Good](Good)\n"},
+    {"tuple_false_overrides_indeterminate",
+      "class val Plain\n"
+      "primitive H\n"
+      "  fun f[A: Any val, B: GrowBare[P1] val]() =>\n"
+      "    iftype (A, B) <: (U8, LoopI val) then NonPrim else None end\n",
+      "H.f[Plain, GrowBare[P1] val]()\n"},
+    {"same_frame_this_arrow_correlates",
+      "primitive Callee\n"
+      "  fun box f[A: Any #any, B: Any #any]() =>\n"
+      "    iftype A <: B then None else NonPrim end\n"
+      "    iftype (A, B) <: (R val, R ref) then NonPrim else None end\n"
+      "primitive Caller\n"
+      "  fun box go() => Callee.f[this->R ref, this->R ref]()\n",
+      "Caller.go()\n"},
+    {"same_frame_receiver_and_method_this_arrow_correlate",
+      "primitive Callee[A: Any #any]\n"
+      "  fun box f[B: Any #any]() =>\n"
+      "    iftype A <: B then None else NonPrim end\n"
+      "primitive Caller\n"
+      "  fun box go() => Callee[this->R ref].f[this->R ref]()\n",
+      "Caller.go()\n"},
+    {"recursive_this_arrow_rotation_terminates",
+      "primitive Rec\n"
+      "  fun box rec[A: Any #any, B: Any #any](n: Bool) =>\n"
+      "    iftype A <: U8 then NonPrim else None end\n"
+      "    if n then rec[B, this->R ref](false) end\n"
+      "primitive Caller\n"
+      "  fun box go() => Rec.rec[this->R ref, this->R ref](true)\n",
+      "Caller.go()\n"},
+    {"bare_lambda_dead_iftype_accepted",
+      "primitive H\n"
+      "  fun mk[A: Any val]() =>\n"
+      "    let f = @{() =>\n"
+      "      iftype A <: U8 then None else NonPrim; None end}\n",
+      "H.mk[U8]()\n"},
+    {"open_check_constrained_iftype_true_skips_nonprim_else",
+      "primitive H\n"
+      "  fun f[A: U8]() => iftype A <: U8 then None else NonPrim.f() end\n",
+      "H.f[U8]()\n"},
+    {"open_check_constrained_iftype_false_skips_nonprim_then",
+      "primitive H\n"
+      "  fun f[A: U16]() => iftype A <: U8 then NonPrim.f() else None end\n",
+      "H.f[U16]()\n"},
+    {"this_arrow_narrowing_safe_single_and_methodgroup",
+      "primitive Safe[A: Any #any]\n"
+      "  fun box noop() => None\n"
+      "primitive SafeSpec\n"
+      "  fun run[T: Any #any]() => None\n"
+      "  fun run[T: Any #any]() iftype T <: W[R val] ref => None\n"
+      "primitive Helper\n"
+      "  fun box go[A: Any #any]() =>\n"
+      "    iftype A <: W[this->R ref] ref then\n"
+      "      Safe[A].noop()\n"
+      "      SafeSpec.run[A]()\n"
+      "    end\n",
+      "Helper.go[W[R val] ref]()\n"}
+  };
+
+  for(const auto& c : accepted)
+  {
+    SCOPED_TRACE(c.name);
+    std::string src = std::string(prefix) + c.extra +
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+      "    " + c.body;
+    DO(test_compile(src.c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+
+  struct
+  {
+    const char* name;
+    const char* extra;
+    const char* body;
+    const char* err;
+  } const rejected[] = {
+    {"iftype_in_generic_callee_else_runs",
+      "primitive H\n"
+      "  fun n[A](): U32 => iftype A <: U8 then 1 else NonPrim; 2 end\n",
+      "H.n[String]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"bare_lambda_live_iftype_rejected",
+      "primitive H\n"
+      "  fun mk[A: Any val]() =>\n"
+      "    let f = @{() =>\n"
+      "      iftype A <: U8 then None else NonPrim; None end}\n",
+      "H.mk[U16]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"open_check_constrained_iftype_true_live_nonprim_rejected",
+      "primitive H\n"
+      "  fun f[A: U8]() => iftype A <: U8 then NonPrim.f() else None end\n",
+      "H.f[U8]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_narrowing_unsafe_spec_methodgroup_rejected",
+      "primitive BadSpec\n"
+      "  fun run[T: Any #any]() => None\n"
+      "  fun run[T: Any #any]() iftype T <: W[R val] ref => NonPrim.f()\n"
+      "primitive Helper\n"
+      "  fun box go[A: Any #any]() =>\n"
+      "    iftype A <: W[this->R ref] ref then BadSpec.run[A]() end\n",
+      "Helper.go[W[R val] ref]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_narrowing_this_spec_guard_collision_rejected",
+      "primitive BadSpec\n"
+      "  fun box run[T: Any #any]() iftype T <: W[this->R ref] ref => None\n"
+      "  fun box run[T: Any #any]() => NonPrim.f()\n"
+      "primitive Helper\n"
+      "  fun box go[A: Any #any]() =>\n"
+      "    iftype A <: W[this->R ref] ref then BadSpec.run[A]() end\n",
+      "Helper.go[W[R val] ref]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_narrowing_unsafe_single_method_rejected",
+      "primitive Bad\n"
+      "  fun run[T: Any #any]() =>\n"
+      "    iftype T <: W[R val] ref then NonPrim.f() else None end\n"
+      "primitive Helper\n"
+      "  fun box go[A: Any #any]() =>\n"
+      "    iftype A <: W[this->R ref] ref then Bad.run[A]() end\n",
+      "Helper.go[W[R val] ref]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"outer_generic_runs_true_specialization",
+      "primitive Helper\n"
+      "  fun maybe[T: Any val]() iftype T <: U8 => NonPrim\n"
+      "  fun maybe[T: Any val]() => None\n"
+      "  fun outer[T: Any val]() => maybe[T]()\n",
+      "Helper.outer[U8]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"outer_generic_falls_through_to_default",
+      "primitive Helper\n"
+      "  fun inner[T: Any val]() => NonPrim\n"
+      "  fun inner[T: Any val]() iftype T <: U8 => None\n"
+      "  fun outer[T: Any val]() => inner[T]()\n",
+      "Helper.outer[U16]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"receiver_typearg_iftype_else_runs",
+      "primitive H[A]\n"
+      "  fun n(): U32 => iftype A <: U8 then 1 else NonPrim; 2 end\n",
+      "H[String].n()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"copied_default_arg_iftype_else_runs",
+      "primitive H\n"
+      "  fun n[A](\n"
+      "    x: U32 = iftype A <: U8 then 1 else NonPrim; 2 end): U32 => x\n",
+      "H.n[String]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"isect_receiver_with_generic_primitive_else_runs",
+      "interface val Marker\n"
+      "  fun tag mark() => None\n"
+      "primitive P[A: Any val] is Marker\n"
+      "  fun f() => iftype A <: U8 then None else NonPrim end\n"
+      "primitive H\n"
+      "  fun call[T: Any val, X: (P[T] val & Marker val)](x: X) => x.f()\n",
+      "H.call[U16, P[U16] val](P[U16])\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"unsafe_growing_typearg_recursion_hits_cutoff",
+      "primitive P[A: Any val]\n"
+      "  fun f(n: Bool) =>\n"
+      "    iftype A <: NonPrim val then NonPrim end\n"
+      "    if n then P[W[A] val].f(n) end\n",
+      "P[U8].f(true)\n",
+      "could not verify call to 'f' in runtime_override_defaults"},
+    {"this_arrow_cap_val_conservatively_rejected_on_val",
+      "primitive Helper\n"
+      "  fun f[A: Any #read]() =>\n"
+      "    iftype A <: R val then None else NonPrim.f() end\n"
+      "primitive Caller\n"
+      "  fun box go() => Helper.f[this->R ref]()\n",
+      "let a: Caller val = Caller\n"
+      "a.go()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_cap_val_conservatively_rejected_on_box_after_val",
+      "primitive Helper\n"
+      "  fun f[A: Any #read]() =>\n"
+      "    iftype A <: R val then None else NonPrim.f() end\n"
+      "primitive Caller\n"
+      "  fun box go() => Helper.f[this->R ref]()\n",
+      "let a: Caller val = Caller\n"
+      "let b: Caller box = Caller\n"
+      "a.go()\n"
+      "b.go()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_1hop_does_not_collide_across_frames",
+      "primitive Callee\n"
+      "  fun box f[A: Any #any]() =>\n"
+      "    iftype A <: W[this->R ref] #any then None else NonPrim end\n"
+      "primitive Caller\n"
+      "  fun box go() => Callee.f[W[this->R ref]]()\n",
+      "Caller.go()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_1hop_specialization_guard_does_not_collide",
+      "primitive Callee\n"
+      "  fun box f[A: Any #any]() iftype A <: W[this->R ref] #any => None\n"
+      "  fun box f[A: Any #any]() => NonPrim\n"
+      "primitive Caller\n"
+      "  fun box go() => Callee.f[W[this->R ref]]()\n",
+      "Caller.go()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"isect_two_unions_sharing_unsafe_primitive_rejected",
+      "primitive Good1\n"
+      "  fun go() => None\n"
+      "primitive Good2\n"
+      "  fun go() => None\n"
+      "primitive Bad\n"
+      "  fun go() => NonPrim\n"
+      "primitive Helper\n"
+      "  fun call_it[T: ((Good1 | Bad) & (Good2 | Bad))](x: T) => x.go()\n",
+      "Helper.call_it[Bad](Bad)\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"recursive_generic_primitive_receiver_typeargs_rejected",
+      "primitive P[A: Any val]\n"
+      "  fun f[T: Any val]() => NonPrim\n"
+      "  fun f[T: Any val]() iftype A <: U16 => P[T].f[U16]()\n",
+      "P[U16].f[String]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"match_pattern_eq_reified_iftype_rejected",
+      "primitive Pat[A: Any val]\n"
+      "  fun eq(that: Pat[A]): Bool =>\n"
+      "    iftype A <: U8 then true else NonPrim; false end\n"
+      "primitive Helper\n"
+      "  fun run[A: Any val](x: Pat[A]) =>\n"
+      "    match x\n"
+      "    | Pat[A] => None\n"
+      "    end\n",
+      "Helper.run[String](Pat[String])\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_2hop_does_not_collide_across_frames",
+      "primitive Callee\n"
+      "  fun box f[A: Any #any, B: Any #any]() =>\n"
+      "    iftype A <: B then None else NonPrim end\n"
+      "primitive Step\n"
+      "  fun box step[A: Any #any]() => Callee.f[A, this->R ref]()\n"
+      "primitive Caller\n"
+      "  fun box go() => Step.step[this->R ref]()\n",
+      "Caller.go()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"isect_with_union_and_trait_rejects_unsafe_union_member",
+      "trait val Tr\n"
+      "  fun go()\n"
+      "primitive Good is Tr\n"
+      "  fun go() => None\n"
+      "primitive Bad is Tr\n"
+      "  fun go() => NonPrim\n"
+      "primitive Helper\n"
+      "  fun call_it[T: (Good | Bad)](x: T) =>\n"
+      "    iftype T <: Tr val then x.go() end\n",
+      "Helper.call_it[Bad](Bad)\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_receiver_1hop_does_not_collide_across_frames",
+      "primitive Callee[A: Any #any]\n"
+      "  fun box f() =>\n"
+      "    iftype A <: W[this->R ref] #any then None else NonPrim end\n"
+      "primitive Caller\n"
+      "  fun box go() => Callee[W[this->R ref]].f()\n",
+      "Caller.go()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_receiver_2hop_does_not_collide_across_frames",
+      "primitive Callee[A: Any #any]\n"
+      "  fun box f[B: Any #any]() =>\n"
+      "    iftype A <: B then None else NonPrim end\n"
+      "primitive Step[A: Any #any]\n"
+      "  fun box step() => Callee[A].f[this->R ref]()\n"
+      "primitive Caller\n"
+      "  fun box go() => Step[this->R ref].step()\n",
+      "Caller.go()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"this_arrow_2hop_tuple_does_not_collide_across_frames",
+      "primitive Callee\n"
+      "  fun box f[A: Any #any, B: Any #any]() =>\n"
+      "    iftype (A, B) <: (R val, R ref) then NonPrim else None end\n"
+      "primitive Step\n"
+      "  fun box step[A: Any #any]() => Callee.f[A, this->R ref]()\n"
+      "primitive Caller\n"
+      "  fun box go() => Step.step[this->R ref]()\n",
+      "Caller.go()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"indeterminate_spec_does_not_hide_later_non_primitive_error",
+      "primitive H\n"
+      "  fun m[G: GrowBare[P1] val]() iftype G <: LoopI val => None\n"
+      "  fun m[G: GrowBare[P1] val]() => NonPrim\n",
+      "H.m[GrowBare[P1] val]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"indeterminate_iftype_in_callee_rejected",
+      "primitive H\n"
+      "  fun n[G: GrowBare[P1] val]() =>\n"
+      "    iftype G <: LoopI val then None else None end\n",
+      "H.n[GrowBare[P1] val]()\n",
+      "could not determine which branch of this iftype runs in "
+      "runtime_override_defaults"},
+    {"substitution_induced_indeterminate_iftype_in_callee_rejected",
+      "primitive H\n"
+      "  fun n[T: Any val]() =>\n"
+      "    iftype T <: U8 then NonPrim end\n"
+      "    iftype T <: LoopI val then None else None end\n",
+      "H.n[GrowBare[P1] val]()\n",
+      "could not determine which branch of this iftype runs in "
+      "runtime_override_defaults"},
+    {"copied_default_hybrid_indeterminate_rejected",
+      "primitive H\n"
+      "  fun n[T: Any val](\n"
+      "    x: None = (iftype T <: U8 then NonPrim; None else None end\n"
+      "      iftype T <: LoopI val then None else None end)) => x\n",
+      "H.n[GrowBare[P1] val]()\n",
+      "could not determine which branch of this iftype runs in "
+      "runtime_override_defaults"},
+    {"indeterminate_iftype_definite_non_primitive_takes_precedence",
+      "primitive H\n"
+      "  fun n[G: GrowBare[P1] val]() =>\n"
+      "    iftype G <: LoopI val then None else NonPrim end\n",
+      "H.n[GrowBare[P1] val]()\n",
+      "the runtime_override_defaults method of the Main actor can only call "
+      "functions on primitives"},
+    {"non_growing_instance_budget_hits_cutoff",
+      "primitive Fan\n"
+      "  fun f[A: Any val, B: Any val, C: Any val, D: Any val, E: Any val,\n"
+      "    F: Any val, G: Any val, H: Any val, I: Any val]() =>\n"
+      "    iftype A <: NonPrim val then NonPrim end\n"
+      "    f[B, C, D, E, F, G, H, I, U8]()\n"
+      "    f[B, C, D, E, F, G, H, I, U16]()\n",
+      "Fan.f[U8, U8, U8, U8, U8, U8, U8, U8, U8]()\n",
+      "could not verify call to 'f' in runtime_override_defaults"}
+  };
+
+  for(const auto& c : rejected)
+  {
+    SCOPED_TRACE(c.name);
+    std::string src = std::string(prefix) + c.extra +
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+      "    " + c.body;
+    TEST_ERRORS_1(src.c_str(), c.err);
+    TearDown();
+    SetUp();
+  }
 }

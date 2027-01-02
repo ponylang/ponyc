@@ -3694,6 +3694,26 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   return reachable_methods(opt, fun, typeargs, false, false, NULL);
 }
 
+astlist_t* lookup_all_group_methods(ast_t* method)
+{
+  ast_t* group = ast_parent(method);
+
+  if((group == NULL) || (ast_id(group) != TK_METHODGROUP))
+    return astlist_push(NULL, method);
+
+  ast_t* default_method = ast_child(group);
+  astlist_t* list = NULL;
+
+  for(ast_t* spec = ast_sibling(default_method); spec != NULL;
+    spec = ast_sibling(spec))
+    list = astlist_push(list, spec);
+
+  if(!ast_checkflag(default_method, AST_FLAG_OVERRIDDEN_DEFAULT))
+    list = astlist_push(list, default_method);
+
+  return astlist_reverse(list);
+}
+
 static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, size_t written, bool check_typeargs,
   bool need_called_on, bool each_member, dispatch_this_ref_t* dispatch_this)

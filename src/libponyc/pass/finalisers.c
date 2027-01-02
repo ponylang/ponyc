@@ -6,6 +6,8 @@
 #include "../type/lookup.h"
 #include "../type/subtype.h"
 #include "../type/reify.h"
+#include "../type/typeparam.h"
+#include "../type/viewpoint.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
 #include "../expr/match.h"
@@ -72,6 +74,19 @@ typedef struct omitting_t
   struct omitting_t* next;
 } omitting_t;
 
+typedef struct pre_reify_eval_t
+{
+  ast_t* iftype;
+  iftype_eval_t eval;
+  struct pre_reify_eval_t* next;
+} pre_reify_eval_t;
+
+typedef struct reified_code_t
+{
+  ast_t* code;
+  struct reified_code_t* next;
+} reified_code_t;
+
 // The check of one _final. `stopped` is true once a type is over reach's limit,
 // until the end of the call, addressof, FFI call or case in the _final that
 // this comes from. Then the type arguments of some method keep growing, and
@@ -95,7 +110,17 @@ typedef struct final_check_t
   // For check_without_typeargs.
   size_t next_index;
   size_t lowest_index;
-  // The lists above have nodes of these, so free this after them.
+  // Pre-reify guard_eval_iftype verdicts for TK_IFTYPE nodes in the current
+  // reified body, preserved across reification when open caller type arguments
+  // strip enclosing narrowings.
+  pre_reify_eval_t* pre_reify;
+  guard_this_pool_t this_pool;
+  // Reified copies of bodies and defaults, kept alive until teardown because
+  // visited keys can hold pointers to their internal TK_TYPEPARAM narrowings.
+  reified_code_t* reified_codes;
+  bool temp_entered;
+  // `open`, `of_type`, and `all` hold nodes from these, so free this after
+  // them.
   omitting_t* omitting;
 } final_check_t;
 
@@ -103,12 +128,14 @@ static int check_body_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
   bool in_final);
 
 // What visit_value_patterns gets for a case. `result` has the FINAL_* flags for
-// the parts of the pattern so far.
+// the parts of the pattern so far. `shown` records whether any send was
+// reported.
 typedef struct case_send_ctx_t
 {
   pass_opt_t* opt;
   final_check_t* check;
   int result;
+  bool shown;
 } case_send_ctx_t;
 
 static bool show_pattern_send(ast_t* pattern, void* arg);
@@ -147,7 +174,7 @@ static bool look_in(ast_t* ast)
   return ast_cansend(ast) || ast_mightsend(ast) || is_checked(ast);
 }
 
-static bool omits_argument(ast_t* ast)
+static bool omits_argument(ast_t* ast, strtable_t* strtab)
 {
   if(ast_id(ast) != TK_CALL)
     return false;
@@ -155,7 +182,7 @@ static bool omits_argument(ast_t* ast)
   for(ast_t* arg = ast_child(ast_childidx(ast, 1)); arg != NULL;
     arg = ast_sibling(arg))
   {
-    if(ast_id(arg) == TK_OMITTEDARG)
+    if(arg_is_omitted(arg, strtab))
       return true;
   }
 
@@ -163,32 +190,53 @@ static bool omits_argument(ast_t* ast)
 }
 
 // Reports the parts of the pattern of `ast`, a case, whose eq method can send.
-static void show_case_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
+static bool show_case_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
 {
-  case_send_ctx_t ctx = {opt, check, FINAL_NO_SEND};
+  case_send_ctx_t ctx = {opt, check, FINAL_NO_SEND, false};
   visit_value_patterns(ast_child(ast), show_pattern_send, &ctx);
+  return ctx.shown;
 }
 
-static void show_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
+static bool show_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
 {
-  // In an iftype whose branch is decided here, only that branch can send.
   if(ast_id(ast) == TK_IFTYPE_SET)
   {
-    ast_t* taken = iftype_decided_branch(opt, ast);
+    AST_GET_CHILDREN(ast, left_control, right);
+    ast_t* left = ast_childidx(left_control, 2);
+    iftype_eval_t eval = guard_eval_iftype(left_control, opt);
 
-    if(taken != NULL)
+    if(eval == IFTYPE_TRUE)
+      return look_in(left) && show_send(opt, left, check);
+
+    if(eval == IFTYPE_FALSE)
+      return look_in(right) && show_send(opt, right, check);
+
+    bool shown = false;
+
+    if(look_in(left))
+      shown |= show_send(opt, left, check);
+
+    if(look_in(right))
+      shown |= show_send(opt, right, check);
+
+    if((eval == IFTYPE_INDETERMINATE) && !shown)
     {
-      show_send(opt, taken, check);
-      return;
+      ast_error_continue(opt->check.errors, ast,
+        "the compiler can't tell which branch of this iftype runs");
+      shown = true;
     }
+
+    return shown;
   }
 
+  bool shown = false;
   ast_t* child = ast_child(ast);
 
   while(child != NULL)
   {
-    if(look_in(child))
-      show_send(opt, child, check);
+    if(!ast_has_annotation(child, COPIED_DEFAULT_ANNOTATION, opt->strtab) &&
+      look_in(child))
+      shown |= show_send(opt, child, check);
 
     child = ast_sibling(child);
   }
@@ -196,81 +244,26 @@ static void show_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
   if(ast_id(ast) == TK_CASE)
   {
     if(ast_cansend(ast) || ast_mightsend(ast))
-      show_case_send(opt, ast, check);
+      shown |= show_case_send(opt, ast, check);
   } else if(is_checked(ast)) {
-    // The default arguments of the method that runs aren't in the call.
-    const char* where = omits_argument(ast) ?
+    // Omitted and copied default arguments are skipped in the call and checked
+    // on the callee.
+    const char* where = omits_argument(ast, opt->strtab) ?
       ", or in a default argument that this call runs" : "";
 
     if(ast_cansend(ast))
+    {
       ast_error_continue(opt->check.errors, ast, "a message can be sent here%s",
         where);
-    else if(ast_mightsend(ast))
+      shown = true;
+    } else if(ast_mightsend(ast)) {
       ast_error_continue(opt->check.errors, ast,
         "a message might be sent here%s", where);
-  }
-}
-
-// Whether two types are written the same, without the history of their
-// capabilities.
-static bool same_written_type(ast_t* a, ast_t* b)
-{
-  if(ast_id(a) != ast_id(b))
-    return false;
-
-  switch(ast_id(a))
-  {
-    case TK_NOMINAL:
-    case TK_TYPEALIASREF:
-    case TK_TYPEPARAMREF:
-      if(ast_data(a) != ast_data(b))
-        return false;
-      break;
-
-    // Bare TK_ISO/TK_TRN on the left of a TK_ARROW can carry a TK_EPHEMERAL
-    // child; nominal/typeparam capability nodes carry TK_CAPENTRY children.
-    case TK_ISO:
-    case TK_TRN:
-    {
-      ast_t* ac = ast_child(a);
-      ast_t* bc = ast_child(b);
-      bool a_eph = (ac != NULL) && (ast_id(ac) == TK_EPHEMERAL);
-      bool b_eph = (bc != NULL) && (ast_id(bc) == TK_EPHEMERAL);
-      return a_eph == b_eph;
+      shown = true;
     }
-
-    // The names are the definitions' names. A capability can have the changes
-    // that led to it as its children.
-    case TK_ID:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-    case TK_CAP_READ:
-    case TK_CAP_SEND:
-    case TK_CAP_SHARE:
-    case TK_CAP_ALIAS:
-    case TK_CAP_ANY:
-    case TK_CAP_SEND_STAR:
-    case TK_CAP_ANY_STAR:
-      return true;
-
-    default: {}
   }
 
-  ast_t* a_child = ast_child(a);
-  ast_t* b_child = ast_child(b);
-
-  while((a_child != NULL) && (b_child != NULL))
-  {
-    if(!same_written_type(a_child, b_child))
-      return false;
-
-    a_child = ast_sibling(a_child);
-    b_child = ast_sibling(b_child);
-  }
-
-  return (a_child == NULL) && (b_child == NULL);
+  return shown;
 }
 
 static visited_t* find_visited(visited_t* visited, const visited_t* key)
@@ -282,9 +275,9 @@ static visited_t* find_visited(visited_t* visited, const visited_t* key)
     // checked for each.
     if((v->code == key->code) && (v->type_name == key->type_name) &&
       (v->typeargs_name == key->typeargs_name) &&
-      same_written_type(v->type, key->type) &&
+      type_written_same(v->type, key->type) &&
       ((key->typeargs == NULL) ||
-        same_written_type(v->typeargs, key->typeargs)))
+        type_written_same(v->typeargs, key->typeargs)))
       return v;
   }
 
@@ -302,6 +295,79 @@ static void visited_free(visited_t* visited, visited_t* end)
     POOL_FREE(visited_t, visited);
     visited = next;
   }
+}
+
+static void collect_pre_reify_iftypes(ast_t* ast, pre_reify_eval_t** list,
+  pass_opt_t* opt)
+{
+  if(ast == NULL)
+    return;
+
+  switch(ast_id(ast))
+  {
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      return;
+
+    case TK_IFTYPE:
+    {
+      iftype_eval_t eval = guard_eval_iftype(ast, opt);
+
+      if(eval != IFTYPE_UNDECIDED)
+      {
+        pre_reify_eval_t* entry = POOL_ALLOC(pre_reify_eval_t);
+        entry->iftype = ast;
+        entry->eval = eval;
+        entry->next = *list;
+        *list = entry;
+      }
+
+      collect_pre_reify_iftypes(ast_childidx(ast, 2), list, opt);
+      return;
+    }
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    collect_pre_reify_iftypes(child, list, opt);
+}
+
+static void free_pre_reify_iftypes(pre_reify_eval_t* list)
+{
+  while(list != NULL)
+  {
+    pre_reify_eval_t* next = list->next;
+    POOL_FREE(pre_reify_eval_t, list);
+    list = next;
+  }
+}
+
+static iftype_eval_t eval_final_iftype(ast_t* iftype,
+  const final_check_t* check, pass_opt_t* opt)
+{
+  iftype_eval_t pre = IFTYPE_UNDECIDED;
+
+  for(pre_reify_eval_t* p = check->pre_reify; p != NULL; p = p->next)
+  {
+    if(p->iftype == iftype)
+    {
+      pre = p->eval;
+      break;
+    }
+  }
+
+  if((pre == IFTYPE_TRUE) || (pre == IFTYPE_FALSE))
+    return pre;
+
+  return guard_combine_iftype_eval(pre, guard_eval_iftype(iftype, opt));
 }
 
 // The FINAL_* flags for running `code`, a method's body or default argument,
@@ -338,8 +404,11 @@ static int check_without_typeargs(pass_opt_t* opt, ast_t* code,
   check->open = v;
 
   size_t lowest_index = check->lowest_index;
+  pre_reify_eval_t* saved_pre = check->pre_reify;
   check->lowest_index = v->index;
+  check->pre_reify = NULL;
   v->result = check_body_send(opt, code, check, false);
+  check->pre_reify = saved_pre;
 
   if(check->lowest_index == v->index)
   {
@@ -364,6 +433,95 @@ static int check_without_typeargs(pass_opt_t* opt, ast_t* code,
   }
 
   return v->result;
+}
+
+typedef struct captures_tp_ctx_t
+{
+  ast_t* typeparams;
+  astlist_t** seen;
+  bool found;
+} captures_tp_ctx_t;
+
+static bool type_captures_typeparams(ast_t* ast, ast_t* typeparams,
+  astlist_t** seen);
+
+static void type_captures_typeparams_cb(ast_t** typep, void* env)
+{
+  captures_tp_ctx_t* s = (captures_tp_ctx_t*)env;
+
+  if(!s->found && type_captures_typeparams(*typep, s->typeparams, s->seen))
+    s->found = true;
+}
+
+static bool typeparams_contain(ast_t* typeparams, ast_t* target)
+{
+  for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
+  {
+    if(p == target)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `ast` references any parameter in `typeparams` directly or through
+// constraints/narrowings, which would be captured if `typeparams` are left
+// unsubstituted during a partial reification.
+static bool type_captures_typeparams(ast_t* ast, ast_t* typeparams,
+  astlist_t** seen)
+{
+  if(ast == NULL)
+    return false;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if(def != NULL)
+    {
+      ast_t* root = typeparam_root(def);
+
+      if(typeparams_contain(typeparams, root))
+        return true;
+
+      if(astlist_find(*seen, def) == NULL)
+      {
+        *seen = astlist_push(*seen, def);
+
+        if(type_captures_typeparams(ast_childidx(def, 1), typeparams, seen))
+          return true;
+
+        if((root != NULL) && (root != def) &&
+          (astlist_find(*seen, root) == NULL))
+        {
+          *seen = astlist_push(*seen, root);
+
+          if(type_captures_typeparams(ast_childidx(root, 1), typeparams, seen))
+            return true;
+        }
+      }
+    }
+  }
+
+  if(ast_id(ast) == TK_ARROW)
+  {
+    captures_tp_ctx_t s = {typeparams, seen, false};
+    viewpoint_ctx_each_type(ast, type_captures_typeparams_cb, &s);
+
+    if(s.found)
+      return true;
+  }
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_id(c) == TK_VIEWCTX)
+      continue;
+
+    if(type_captures_typeparams(c, typeparams, seen))
+      return true;
+  }
+
+  return false;
 }
 
 // The FINAL_* flags for running `code`, the body or a default argument of
@@ -391,6 +549,31 @@ static int check_code_send(pass_opt_t* opt, ast_t* fun, ast_t* code,
   if(used != TYPEARGS_ALL)
     typeargs = NULL;
 
+  ast_t* entity_typeargs = (ast_id(type) == TK_NOMINAL) ?
+    ast_childidx(type, 2) : NULL;
+  ast_t* entity_typeparams = (ast_id(type) == TK_NOMINAL) ?
+    ast_childidx(def, 1) : NULL;
+  bool has_entity = (entity_typeargs != NULL) &&
+    (ast_id(entity_typeargs) == TK_TYPEARGS) &&
+    (ast_id(entity_typeparams) == TK_TYPEPARAMS);
+
+  ast_t* typeparams = ast_childidx(fun, 2);
+  bool has_method = (typeargs != NULL) && (ast_id(typeparams) == TK_TYPEPARAMS);
+
+  // Substituting entity type arguments while leaving `fun`'s method type
+  // parameters unsubstituted would capture a reference to `fun`'s own method
+  // type parameter from an outer frame. Fall back to TYPEARGS_ALL.
+  if(has_entity && !has_method && (ast_id(typeparams) == TK_TYPEPARAMS))
+  {
+    astlist_t* seen = NULL;
+    bool captures = type_captures_typeparams(entity_typeargs, typeparams,
+      &seen);
+    astlist_free(seen);
+
+    if(captures)
+      return FINAL_MAY_SEND;
+  }
+
   // The type arguments decide what the code calls, so it's checked for each.
   visited_t** visited = (used == TYPEARGS_ALL) ? &check->all : &check->of_type;
   visited_t key = {code, type, typeargs, ast_print_type(type, opt->strtab),
@@ -415,34 +598,66 @@ static int check_code_send(pass_opt_t* opt, ast_t* fun, ast_t* code,
   *visited = v;
 
   // Reify the body with the type arguments of the receiver type and of the
-  // method. Without this, expressions like `_min.lt(_max)` inside
-  // `Range[USize]` have receiver type `A` (the type parameter), which does not
-  // resolve to a single concrete type in guard_find_single_concrete_type() and
-  // produces a false positive FINAL_MAY_SEND. An iftype on a type parameter
-  // would be undecided, and each of its branches would count.
+  // method in one substitution on a closed copy so internal iftype narrowings
+  // stay paired with their copied TK_IFTYPE nodes and entity type arguments
+  // are not re-substituted by method type parameters.
   ast_t* reified_code = NULL;
+  pre_reify_eval_t* pre_reify = NULL;
 
-  if(ast_id(type) == TK_NOMINAL)
+  if(has_entity || has_method)
   {
-    ast_t* entity_typeargs = ast_childidx(type, 2);
-    ast_t* entity_typeparams = ast_childidx(def, 1);
+    if(!check->temp_entered)
+    {
+      subtype_temp_typeparam_enter();
+      check->temp_entered = true;
+    }
 
-    if((ast_id(entity_typeargs) == TK_TYPEARGS) &&
-      (ast_id(entity_typeparams) == TK_TYPEPARAMS))
-      reified_code = reify(code, entity_typeparams, entity_typeargs, NULL,
-        true);
+    ast_t* copy = ast_dup_closed(code);
+    collect_pre_reify_iftypes(copy, &pre_reify, opt);
+
+    if(has_entity && has_method)
+    {
+      ast_t* combined_tps = ast_from(entity_typeparams, TK_TYPEPARAMS);
+      ast_t* combined_tas = ast_from(entity_typeargs, TK_TYPEARGS);
+
+      for(ast_t* p = ast_child(entity_typeparams); p != NULL;
+        p = ast_sibling(p))
+        ast_append(combined_tps, ast_dup(p));
+
+      for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
+        ast_append(combined_tps, ast_dup(p));
+
+      for(ast_t* a = ast_child(entity_typeargs); a != NULL; a = ast_sibling(a))
+        ast_append(combined_tas, ast_dup(a));
+
+      for(ast_t* a = ast_child(typeargs); a != NULL; a = ast_sibling(a))
+        ast_append(combined_tas, ast_dup(a));
+
+      reified_code = reify(copy, combined_tps, combined_tas, opt, false);
+      ast_free_unattached(combined_tps);
+      ast_free_unattached(combined_tas);
+    } else if(has_entity) {
+      reified_code = reify(copy, entity_typeparams, entity_typeargs, opt,
+        false);
+    } else {
+      reified_code = reify(copy, typeparams, typeargs, opt, false);
+    }
+
+    reify_refresh_narrowed_typeparam_caps(reified_code);
+
+    reified_code_t* rc = POOL_ALLOC(reified_code_t);
+    rc->code = reified_code;
+    rc->next = check->reified_codes;
+    check->reified_codes = rc;
   }
 
-  ast_t* typeparams = ast_childidx(fun, 2);
-
-  if((typeargs != NULL) && (ast_id(typeparams) == TK_TYPEPARAMS))
-    reified_code = reify((reified_code != NULL) ? reified_code : code,
-      typeparams, typeargs, NULL, reified_code == NULL);
-
+  pre_reify_eval_t* saved_pre = check->pre_reify;
+  check->pre_reify = pre_reify;
   v->result = check_body_send(opt,
     (reified_code != NULL) ? reified_code : code, check, false);
+  check->pre_reify = saved_pre;
 
-  ast_free_unattached(reified_code);
+  free_pre_reify_iftypes(pre_reify);
   return v->result;
 }
 
@@ -527,7 +742,7 @@ static int check_omitted_send(pass_opt_t* opt, ast_t* fun, ast_t* args,
   for(; param != NULL; param = ast_sibling(param))
   {
     ast_t* def_arg = ast_childidx(param, 2);
-    bool omitted = (arg == NULL) || (ast_id(arg) == TK_OMITTEDARG);
+    bool omitted = (arg == NULL) || arg_is_omitted(arg, opt->strtab);
 
     if(arg != NULL)
       arg = ast_sibling(arg);
@@ -539,9 +754,11 @@ static int check_omitted_send(pass_opt_t* opt, ast_t* fun, ast_t* args,
 
     // The lambda of a partial application passes the omitted argument on to the
     // call in its body.
-    ast_t* code = is_passed_on_default(def_arg) ?
+    bool passed_on = is_passed_on_default(def_arg);
+    ast_t* code = passed_on ?
       omitting_body(fun, ast_index(param), check) : def_arg;
-    r |= check_code_send(opt, fun, code, type, typeargs, check);
+    ast_t* code_fun = passed_on ? ast_parent(code) : fun;
+    r |= check_code_send(opt, code_fun, code, type, typeargs, check);
   }
 
   return r;
@@ -570,34 +787,67 @@ static void mark_send(ast_t* ast, int r, const final_check_t* check,
 static int check_named_method_send(pass_opt_t* opt, ast_t* type,
   const char* name, ast_t* typeargs, ast_t* args, final_check_t* check)
 {
-  // Use lookup_try to resolve the method, which handles inherited methods
-  // from the provides chain. ast_get only searches the entity's own scope.
+  // Use lookup_try_default to resolve the method, which handles inherited
+  // methods from the provides chain without evaluating specialization guards
+  // prematurely. ast_get only searches the entity's own scope.
   ast_t* run_type = concrete_type(type);
+  ast_t* iso_typeargs = (typeargs != NULL) ? ast_dup(typeargs) : NULL;
+  bool isolated = guard_this_pool_isolate(&check->this_pool, &run_type,
+    &iso_typeargs, opt);
+
+  if(!isolated)
+    run_type = concrete_type(type);
+
   // In a branch that never runs for these type arguments, the type can have no
   // such method, or a field with that name.
   deferred_reification_t* method_ref = lookup_has_method(run_type, name) ?
-    lookup_try(opt, NULL, run_type, name, true) : NULL;
+    lookup_try_default(opt, NULL, run_type, name, true) : NULL;
 
   if(method_ref == NULL)
   {
+    ast_free_unattached(iso_typeargs);
     ast_free_unattached(run_type);
     return FINAL_MAY_SEND;
   }
 
-  bool indeterminate = false;
-  astlist_t* methods = lookup_reachable_methods_ex(opt, method_ref, typeargs,
-    false, &indeterminate);
-  int r = indeterminate ? FINAL_MAY_SEND : FINAL_NO_SEND;
+  int r = FINAL_NO_SEND;
 
-  for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
+  if(!isolated)
   {
-    ast_t* fun = astlist_data(p);
-    r |= check_method_send(opt, fun, run_type, typeargs, check);
-    r |= check_omitted_send(opt, fun, args, run_type, typeargs, check);
+    typeargs_used_t saved_used = check->used;
+    check->used = TYPEARGS_NONE;
+    astlist_t* methods = lookup_all_group_methods(method_ref->ast);
+
+    for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
+    {
+      ast_t* fun = astlist_data(p);
+      r |= check_method_send(opt, fun, run_type, NULL, check);
+      r |= check_omitted_send(opt, fun, args, run_type, NULL, check);
+    }
+
+    astlist_free(methods);
+    check->used = saved_used;
+
+    if((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) != 0)
+      r = FINAL_MAY_SEND;
+  } else {
+    bool indeterminate = false;
+    astlist_t* methods = lookup_reachable_methods_ex(opt, method_ref,
+      iso_typeargs, false, &indeterminate);
+    r = indeterminate ? FINAL_MAY_SEND : FINAL_NO_SEND;
+
+    for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
+    {
+      ast_t* fun = astlist_data(p);
+      r |= check_method_send(opt, fun, run_type, iso_typeargs, check);
+      r |= check_omitted_send(opt, fun, args, run_type, iso_typeargs, check);
+    }
+
+    astlist_free(methods);
   }
 
-  astlist_free(methods);
   deferred_reify_free(method_ref);
+  ast_free_unattached(iso_typeargs);
   ast_free_unattached(run_type);
   return r;
 }
@@ -613,17 +863,28 @@ static void pick_final_iftype_branches(ast_t* iftype_set, ast_t** first,
   ast_t** second, void* ctx)
 {
   ffi_send_ctx_t* c = (ffi_send_ctx_t*)ctx;
-  ast_t* taken = iftype_decided_branch(c->opt, iftype_set);
+  AST_GET_CHILDREN(iftype_set, left_control, right);
+  ast_t* left = ast_childidx(left_control, 2);
+  iftype_eval_t eval = eval_final_iftype(left_control, c->check, c->opt);
 
-  if(taken != NULL)
+  if(eval == IFTYPE_TRUE)
   {
-    *first = taken;
+    *first = left;
     *second = NULL;
     return;
   }
 
-  AST_GET_CHILDREN(iftype_set, left, right);
-  *first = ast_childidx(left, 2);
+  if(eval == IFTYPE_FALSE)
+  {
+    *first = right;
+    *second = NULL;
+    return;
+  }
+
+  if(eval == IFTYPE_INDETERMINATE)
+    c->result |= FINAL_MAY_SEND;
+
+  *first = left;
   *second = right;
 }
 
@@ -721,11 +982,15 @@ static bool show_pattern_send(ast_t* pattern, void* arg)
   check_pattern_send(pattern, c);
 
   if((c->result & FINAL_CAN_SEND) != 0)
+  {
     ast_error_continue(c->opt->check.errors, pattern,
       "a message can be sent here, in the eq method of this pattern");
-  else if((c->result & FINAL_MAY_SEND) != 0)
+    c->shown = true;
+  } else if((c->result & FINAL_MAY_SEND) != 0) {
     ast_error_continue(c->opt->check.errors, pattern,
       "a message might be sent here, in the eq method of this pattern");
+    c->shown = true;
+  }
 
   return true;
 }
@@ -733,7 +998,7 @@ static bool show_pattern_send(ast_t* pattern, void* arg)
 // The match runs the eq method of each value in the pattern of `ast`, a case.
 static int check_case_send(pass_opt_t* opt, ast_t* ast, final_check_t* check)
 {
-  case_send_ctx_t ctx = {opt, check, FINAL_NO_SEND};
+  case_send_ctx_t ctx = {opt, check, FINAL_NO_SEND, false};
   visit_value_patterns(ast_child(ast), check_pattern_send, &ctx);
   return ctx.result;
 }
@@ -813,25 +1078,46 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast,
   if(is_checked(ast))
     send |= check_run_send(opt, ast, check, in_final);
 
-  // An iftype whose branch is decided here runs only that branch.
   if(ast_id(ast) == TK_IFTYPE_SET)
   {
-    ast_t* taken = iftype_decided_branch(opt, ast);
+    AST_GET_CHILDREN(ast, left_control, right);
+    ast_t* left = ast_childidx(left_control, 2);
+    iftype_eval_t eval = eval_final_iftype(left_control, check, opt);
 
-    if(taken != NULL)
+    if(eval == IFTYPE_TRUE)
     {
-      if(ast_mightsend(taken))
-        send |= check_expr_send(opt, taken, check, in_final);
+      if(look_in(left))
+        send |= check_expr_send(opt, left, check, in_final);
 
       return send;
     }
+
+    if(eval == IFTYPE_FALSE)
+    {
+      if(look_in(right))
+        send |= check_expr_send(opt, right, check, in_final);
+
+      return send;
+    }
+
+    if(eval == IFTYPE_INDETERMINATE)
+      send |= FINAL_MAY_SEND;
+
+    if(look_in(left))
+      send |= check_expr_send(opt, left, check, in_final);
+
+    if(look_in(right))
+      send |= check_expr_send(opt, right, check, in_final);
+
+    return send;
   }
 
   ast_t* child = ast_child(ast);
 
   while(child != NULL)
   {
-    if(look_in(child))
+    if(!ast_has_annotation(child, COPIED_DEFAULT_ANNOTATION, opt->strtab) &&
+      look_in(child))
       send |= check_expr_send(opt, child, check, in_final);
 
     child = ast_sibling(child);
@@ -872,8 +1158,8 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
     return true;
 
   ast_t* body = ast_childidx(fun, 7);
-  final_check_t check = {NULL, NULL, NULL, TYPEARGS_OF_TYPE, false, 0,
-    SIZE_MAX, NULL};
+  final_check_t check = { .used = TYPEARGS_OF_TYPE, .lowest_index = SIZE_MAX };
+  guard_this_pool_init(&check.this_pool, fun);
   int r = check_body_send(opt, body, &check, true);
   bool ok = (r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0;
 
@@ -902,6 +1188,18 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
     check.omitting = next;
   }
 
+  if(check.temp_entered)
+    subtype_temp_typeparam_leave();
+
+  while(check.reified_codes != NULL)
+  {
+    reified_code_t* next = check.reified_codes->next;
+    ast_free_unattached(check.reified_codes->code);
+    POOL_FREE(reified_code_t, check.reified_codes);
+    check.reified_codes = next;
+  }
+
+  guard_this_pool_destroy(&check.this_pool);
   return ok;
 }
 

@@ -4961,25 +4961,6 @@ bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super,
   return is_subtype_constraint_noting_guard(sub, super, stopped, opt);
 }
 
-ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set)
-{
-  pony_assert(ast_id(iftype_set) == TK_IFTYPE_SET);
-  AST_GET_CHILDREN(iftype_set, left_control, right);
-  AST_GET_CHILDREN(left_control, sub, super, left);
-
-  if(type_mentions_typeparam(sub) || type_mentions_typeparam(super) ||
-    type_contains_thistype(sub) || type_contains_thistype(super))
-    return NULL;
-
-  bool stopped = false;
-  bool holds = iftype_condition_holds(opt, sub, super, &stopped);
-
-  if(!holds && stopped)
-    return NULL;
-
-  return holds ? left : right;
-}
-
 bool typeparam_can_be_bare(ast_t* type)
 {
   pony_assert(ast_id(type) == TK_TYPEPARAMREF);

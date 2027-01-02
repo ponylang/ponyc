@@ -200,6 +200,13 @@ astlist_t* lookup_reachable_methods_ex(pass_opt_t* opt,
   deferred_reification_t* fun, ast_t* typeargs, bool stop_on_indeterminate,
   bool* indeterminate);
 
+// All candidate methods in the method group holding `method` without
+// evaluating specialization guards: every specialization in declaration order,
+// followed by the default method unless AST_FLAG_OVERRIDDEN_DEFAULT is set.
+// For a method outside a method group, returns a 1-element list holding only
+// `method`. Free the list with astlist_free.
+astlist_t* lookup_all_group_methods(ast_t* method);
+
 // A type that a call runs a method on. If `view` isn't NULL, it's an arrow, and
 // the type is `type` as the left side of that arrow sees it. called_on_type
 // gives that type. It writes out the aliases in `type`, so the result can be

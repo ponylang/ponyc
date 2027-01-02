@@ -10,6 +10,8 @@
 
 PONY_EXTERN_C_BEGIN
 
+struct deferred_reification_t;
+
 /**
  * Four-valued evaluation outcome for an iftype method specialization guard
  * (design/PONY_LANGUAGE_DESIGN.md).
@@ -174,6 +176,24 @@ iftype_eval_t guard_eval(ast_t* guard, ast_t* narrowing_owner,
  * the iftypes and the guard around `iftype` do count.
  */
 iftype_eval_t guard_eval_iftype(ast_t* iftype, pass_opt_t* opt);
+
+/**
+ * Combine an unsubstituted iftype evaluation `pre` with a substituted
+ * evaluation `post`. Returns `pre` when `pre` is IFTYPE_TRUE or IFTYPE_FALSE;
+ * otherwise returns `post`, except that an IFTYPE_UNDECIDED `post` preserves
+ * an IFTYPE_INDETERMINATE `pre`.
+ */
+iftype_eval_t guard_combine_iftype_eval(iftype_eval_t pre, iftype_eval_t post);
+
+/**
+ * Evaluate the condition of `iftype`, a TK_IFTYPE, using `reify` (which may be
+ * NULL) when the unsubstituted evaluation is IFTYPE_UNDECIDED or
+ * IFTYPE_INDETERMINATE. A definite IFTYPE_TRUE or IFTYPE_FALSE from the
+ * reified evaluation overrides an unsubstituted IFTYPE_INDETERMINATE, while
+ * IFTYPE_UNDECIDED preserves IFTYPE_INDETERMINATE.
+ */
+iftype_eval_t guard_eval_iftype_reified(ast_t* iftype,
+  struct deferred_reification_t* reify, pass_opt_t* opt);
 
 /**
  * Simplify the guard on `method` in place and return its four-valued
@@ -917,6 +937,58 @@ guard_rel_t guard_constraint_capset_unsat(ast_t* tp, pass_opt_t* opt);
  * Whether a constraint-capset solve is currently active on this thread.
  */
 bool guard_in_capset_solve(void);
+
+/**
+ * Owns temporary type parameters created by `guard_this_pool_isolate` so open
+ * `this` viewpoints from distinct call frames do not collide while recursive
+ * calls reuse the same canonical parameters. Fields are internal; destroy only
+ * after freeing every AST isolated with this pool.
+ */
+typedef struct guard_this_pool_t
+{
+  ast_t* scope;
+  ast_t* params;
+  bool temp_entered;
+} guard_this_pool_t;
+
+/**
+ * Initialize `pool`. `scope` must be a non-NULL attached AST node in scope for
+ * builtin type lookup.
+ */
+void guard_this_pool_init(guard_this_pool_t* pool, ast_t* scope);
+
+/**
+ * Release all temporary type parameters owned by `pool` and leave its
+ * temporary-typeparam region if entered. Call only after freeing every AST
+ * isolated with `pool`.
+ */
+void guard_this_pool_destroy(guard_this_pool_t* pool);
+
+/**
+ * Return true if `a` and `b` are both NULL or have identical written types.
+ */
+bool guard_typeargs_same(ast_t* a, ast_t* b);
+
+/**
+ * Return true if `typeargs` contains any non-type-parameter argument or any
+ * temporary `this` placeholder owned by `pool`, meaning the call instance
+ * counts toward substitution limits.
+ */
+bool guard_this_pool_typeargs_limited(const guard_this_pool_t* pool,
+  ast_t* typeargs);
+
+/**
+ * Replace open TK_THISTYPE nodes in `*a` and `*b` with temporary `#read` type
+ * parameters from `pool`, collapsing redundant `#read` `this` arrows and
+ * canonicalizing pool parameters in left-to-right order of first occurrence.
+ * Returns false if any reachable non-pool TK_TYPEPARAMREF has a constraint or
+ * narrowing owner that transitively mentions TK_THISTYPE or a `pool`
+ * parameter, or if pool allocation fails; on false, frees and nulls `*a` and
+ * `*b` (when non-NULL), and callers must check conservatively without
+ * substitution. Either `a`, `b`, or their pointees may be NULL.
+ */
+bool guard_this_pool_isolate(guard_this_pool_t* pool, ast_t** a, ast_t** b,
+  pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 

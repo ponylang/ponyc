@@ -6080,10 +6080,10 @@ static bool is_tuple_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 // on that: defs_rule_out_subtype, is_distinct_concrete_nominal and
 // is_part_sub_part in this file, nominal_sub_no in type/overlap.c,
 // refute_unfolded_pair and atom_pair_unsatisfiable in type/guard.c,
-// defs_are_unrelated in type/union_fold.c, object_can_have_nominal in
-// expr/reference.c, and never_fits in verify/consumed_field.c. A change to the
-// rule needs the same change in each, or they can say that two types are
-// unrelated when one is a subtype of the other.
+// defs_are_unrelated in type/union_fold.c, and object_can_have_nominal in
+// expr/reference.c. A change to the rule needs the same change in each, or
+// they can say that two types are unrelated when one is a subtype of the
+// other.
 static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {

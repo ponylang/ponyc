@@ -1522,6 +1522,7 @@ TEST_F(FinalisersTest, TypeArgumentsOfMethodThatCreateNoActor)
     "More.both[Loud, Z](Loud)",
     "More.both[HasField, Z](HasField)",
     "BothOnType[HasField, Z].both(HasField)",
+    "OtherOnType[HasField, Z].both(HasField)",
     // Two finalisers use one method.
     "More.plain()\nclass D\n  fun _final() => More.plain()"
   };
@@ -1563,9 +1564,7 @@ TEST_F(FinalisersTest, TypeArgumentsOfMethodThatCreateActor)
     // The second method sends only through the first one.
     "More.loop2(true)",
     "More.plain(); More.loop2(true)",
-    "Maker.grow[U8](true); Maker.make[A]()",
-    // The type has a field with the name of the method that the branch calls.
-    "OtherOnType[HasField, Z].both(HasField)"
+    "Maker.grow[U8](true); Maker.make[A]()"
   };
 
   for(const char* use : uses)
@@ -4489,4 +4488,970 @@ TEST_F(FinalisersTest, IndeterminateGuardInCalledMethodRejected)
   DO(test_expected_error_with_frame(sends_src, "final",
     "_final cannot create actors or send messages",
     "a message can be sent here"));
+}
+
+TEST_F(FinalisersTest, IftypeWithThisViewpointAndConstrainedTypeParam)
+{
+  const char* accepted[] =
+  {
+    // Wrap[this->R] is never U8, in a default argument or method body.
+    "class R\n"
+    "class Wrap[A]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive D\n"
+    "  fun f[A: Any #any](\n"
+    "    x: U8 = iftype A <: U8 then (Ping.ping(); 1) else 0 end)\n"
+    "  => None\n"
+    "class H\n"
+    "  fun _final() => D.f[Wrap[this->R]]()\n",
+
+    "class R\n"
+    "class Wrap[A]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive D\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    iftype A <: U8 then Ping.ping() else None end\n"
+    "class H\n"
+    "  fun _final() => D.f[Wrap[this->R]]()\n",
+
+    // this->R ref satisfies R #read for all {ref, val, box}.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive D\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    iftype A <: R #read then None else Ping.ping() end\n"
+    "class H\n"
+    "  fun _final() => D.f[this->R ref]()\n",
+
+    // Constrained type parameter X: U16 refutes X <: U8 in callee and _final.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Helper\n"
+    "  fun f[T: Any val](p: Ping) =>\n"
+    "    iftype T <: U8 then p.ping() else None end\n"
+    "actor HasFinal[X: U16]\n"
+    "  let _p: Ping\n"
+    "  new create(p: Ping) => _p = p\n"
+    "  fun _final() => Helper.f[X](_p)\n",
+
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "actor HasFinal[X: U16]\n"
+    "  let _p: Ping\n"
+    "  new create(p: Ping) => _p = p\n"
+    "  fun _final() =>\n"
+    "    iftype X <: U8 then _p.ping() else None end\n",
+
+    // Provided trait methods with constrained type parameter in iftype (false
+    // and true branches).
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "trait Tr[A: Any val]\n"
+    "  fun f(p: Ping) =>\n"
+    "    iftype A <: U8 then p.ping() else None end\n"
+    "actor HasFinal[X: U16] is Tr[X]\n"
+    "  let _p: Ping\n"
+    "  new create(p: Ping) => _p = p\n"
+    "  fun _final() => f(_p)\n",
+
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "trait Tr[A: Any val]\n"
+    "  fun f(p: Ping) =>\n"
+    "    iftype A <: U8 then None else p.ping() end\n"
+    "actor HasFinal[X: U8] is Tr[X]\n"
+    "  let _p: Ping\n"
+    "  new create(p: Ping) => _p = p\n"
+    "  fun _final() => f(_p)\n",
+
+    // Unsubstituted check of generic callee with safe branches passes.
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "primitive Helper\n"
+    "  fun m[T: Any val]() =>\n"
+    "    iftype T <: LoopI val then None else None end\n"
+    "class H\n"
+    "  fun _final() => Helper.m[GrowBare[P1] val]()\n",
+
+    // Constrained `this->` bare-lambda FFI arg skips sending else branch.
+    "use @cb[None](...)\n"
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive D\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    @cb(iftype A <: R #read then @{() => None}\n"
+    "      else @{() => Ping.ping()} end)\n"
+    "class H\n"
+    "  fun _final() => D.f[this->R ref]()\n",
+
+    // Bare-lambda FFI arg with false iftype skips sending then branch.
+    "use @cb[None](...)\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive D\n"
+    "  fun f[A: Any val]() =>\n"
+    "    @cb(iftype A <: U8 then @{() => Ping.ping()}\n"
+    "      else @{() => None} end)\n"
+    "class H\n"
+    "  fun _final() => D.f[U16]()\n",
+
+    // Same-frame `this->` arguments still correlate.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Callee\n"
+    "  fun box f[A: Any #any, B: Any #any]() =>\n"
+    "    iftype A <: B then None else Ping.ping() end\n"
+    "    iftype (A, B) <: (R val, R ref) then Ping.ping() else None end\n"
+    "class H\n"
+    "  fun _final() => Callee.f[this->R ref, this->R ref]()\n",
+
+    // Same-frame `this->` on generic receiver and method typearg correlate.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Callee[A: Any #any]\n"
+    "  fun box f[B: Any #any]() =>\n"
+    "    iftype A <: B then None else Ping.ping() end\n"
+    "class H\n"
+    "  fun _final() => Callee[this->R ref].f[this->R ref]()\n",
+
+    // Unsubstituted-safe callee (single method and method group) passes even
+    // when a receiver or call typearg is a `this->`-narrowed type parameter.
+    "class R\n"
+    "class Wrap[X]\n"
+    "class Safe[A: Any #any]\n"
+    "  fun box noop() => None\n"
+    "primitive SafeSpec\n"
+    "  fun run[T: Any #any]() => None\n"
+    "  fun run[T: Any #any]() iftype T <: Wrap[R val] ref => None\n"
+    "class H[X: Any #any]\n"
+    "  fun _final() =>\n"
+    "    iftype X <: Wrap[this->R ref] ref then\n"
+    "      Safe[X].noop()\n"
+    "      SafeSpec.run[X]()\n"
+    "    end\n",
+
+    // Recursive `this->` rotation canonicalizes and terminates.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Rec\n"
+    "  fun box rec[A: Any #any, B: Any #any](n: Bool) =>\n"
+    "    iftype A <: U8 then Ping.ping() else None end\n"
+    "    if n then rec[B, this->R ref](false) end\n"
+    "class H\n"
+    "  fun _final() => Rec.rec[this->R ref, this->R ref](true)\n",
+
+    // Recursive `this->A` growth collapses length-3 chains and terminates.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Rec[A: Any #any]\n"
+    "  fun box go() =>\n"
+    "    iftype A <: U8 then Ping.ping() else Rec[this->A].go() end\n"
+    "class H\n"
+    "  fun _final() => Rec[this->R ref].go()\n",
+
+    // Repeated 3-hop `this->` type arguments in one call stay correlated.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Leaf\n"
+    "  fun check[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype X <: Y then None else Ping.ping() end\n"
+    "class F2\n"
+    "  fun box step[B: Any #any]() => Leaf.check[this->B, this->B]()\n"
+    "class F1\n"
+    "  fun box step[A: Any #any]() => F2.step[this->A]()\n"
+    "class H\n"
+    "  fun _final() => F1.step[this->R ref]()\n",
+
+    // Pre-reify narrowing keeps inner false/true iftype decided under open Z.
+    "trait Tr\n"
+    "class val Foo is Tr\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Helper\n"
+    "  fun f[A: Any val, B: Any val]() =>\n"
+    "    iftype A <: U8 then None else Ping.ping() end\n"
+    "    iftype B <: Foo val then\n"
+    "      iftype B <: U16 then Ping.ping() else None end\n"
+    "      iftype B <: Tr val then None else Ping.ping() end\n"
+    "    end\n"
+    "class H[Z: Any val]\n"
+    "  fun _final() => Helper.f[U8, Z]()\n",
+
+    // Reified entity typearg refreshes narrowed method typeparam start cap,
+    // including aliased `B!` and uninhabited narrowings.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Callee[T: Any #any]\n"
+    "  fun check() =>\n"
+    "    iftype T <: R val then None else Ping.ping() end\n"
+    "class Helper[A: Any #any]\n"
+    "  fun f[B: Any #any]() =>\n"
+    "    iftype B <: A then\n"
+    "      iftype B <: R val then None else Ping.ping() end\n"
+    "      iftype B! <: R val then None else Ping.ping() end\n"
+    "      Callee[B!].check()\n"
+    "    end\n"
+    "  fun g[B: Any val]() =>\n"
+    "    iftype B <: A then\n"
+    "      iftype B <: U8 then Ping.ping() else None end\n"
+    "    end\n"
+    "class H[X: Any #any, Y: Any val]\n"
+    "  fun _final() =>\n"
+    "    Helper[R val].f[X]()\n"
+    "    Helper[R ref].g[Y]()\n",
+
+    // Concrete instantiation of mutually recursive `this->`-constrained type
+    // parameters compiles.
+    "class R\n"
+    "interface I[X: Any #any, Y: Any #any]\n"
+    "  fun tag marker()\n"
+    "class M\n"
+    "  fun tag marker() => None\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Rec1[X: Any #any, Y: Any #any, Z: Any #any]\n"
+    "  fun box go() =>\n"
+    "    iftype X <: U8 then Ping.ping() else Rec2[Z, Y, X].go() end\n"
+    "class Rec2[Z: Any #any, Y: Any #any, X: Any #any]\n"
+    "  fun box go() =>\n"
+    "    iftype Y <: U8 then Ping.ping() else Rec1[X, Y, Z].go() end\n"
+    "class Step[A: Any #any, B: Any #any]\n"
+    "  fun box step() => Rec1[A, B, this->R ref].go()\n"
+    "primitive Entry\n"
+    "  fun box start[A: I[B, this->R ref] #read,\n"
+    "    B: I[A, this->R ref] #read]() => Step[A, B].step()\n"
+    "class H\n"
+    "  fun _final() => Entry.start[M val, M val]()\n",
+
+    // Repeated 2-hop `this->B` keeps identity across occurrences.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Leaf\n"
+    "  fun check[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype X <: Y then None else Ping.ping() end\n"
+    "primitive Mid\n"
+    "  fun box step[B: Any #any]() => Leaf.check[this->B, this->B]()\n"
+    "class H\n"
+    "  fun _final() => Mid.step[this->R ref]()\n",
+
+    // Same-frame nested `this->(this->R ref)` collapses to `this->R ref`.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Leaf\n"
+    "  fun check[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype X <: Y then None else Ping.ping() end\n"
+    "class H\n"
+    "  fun _final() => Leaf.check[this->(this->R ref), this->R ref]()\n",
+
+    // Partial-application omitting body checks omitted default with call
+    // typeargs.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Helper\n"
+    "  fun m[A: Any val](\n"
+    "    x: U8 = iftype A <: U8 then 0 else Ping.ping(); 1 end,\n"
+    "    y: U8 = 0): U8 => x + y\n"
+    "class H\n"
+    "  fun _final() =>\n"
+    "    let pa = Helper~m[U8](where y = 0)\n"
+    "    pa()\n",
+
+    // Definite true union member overrides unsubstituted indeterminate, and
+    // true first `elseif` clause skips later indeterminate clause.
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Helper\n"
+    "  fun f[A: Any val, B: GrowBare[P1] val]() =>\n"
+    "    iftype B <: (A | LoopI val) then None else Ping.ping() end\n"
+    "  fun g[A: Any val]() =>\n"
+    "    iftype A <: U8 then None\n"
+    "    elseif A <: LoopI val then Ping.ping()\n"
+    "    else Ping.ping() end\n"
+    "class H\n"
+    "  fun _final() =>\n"
+    "    Helper.f[GrowBare[P1] val, GrowBare[P1] val]()\n"
+    "    Helper.g[U8]()\n",
+
+    // Definite false tuple member overrides unsubstituted indeterminate.
+    "primitive P1\n"
+    "class W[X]\n"
+    "class val Plain\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Helper\n"
+    "  fun f[A: Any val, B: GrowBare[P1] val]() =>\n"
+    "    iftype (A, B) <: (U8, LoopI val) then Ping.ping() else None end\n"
+    "class H\n"
+    "  fun _final() => Helper.f[Plain, GrowBare[P1] val]()\n",
+
+    // Unsubstituted-safe copied default passes even when substituted iftype
+    // is indeterminate.
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "primitive Helper\n"
+    "  fun f[T: Any val](\n"
+    "    x: U8 = iftype T <: LoopI val then 0 else 0 end): U8 => x\n"
+    "class H\n"
+    "  fun _final() => Helper.f[GrowBare[P1] val]()\n"
+  };
+
+  for(const char* src : accepted)
+  {
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "final"));
+    TearDown();
+    SetUp();
+  }
+
+  const char* rejected[] =
+  {
+    // Counterfactual: box->R iso is R tag, not in R #read, so else can run.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive D\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    iftype A <: R #read then None else Ping.ping() end\n"
+    "class H\n"
+    "  fun _final() => D.f[this->R iso]()\n",
+
+    // Counterfactual: unconstrained X can be U8.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "actor HasFinal[X: Any val]\n"
+    "  let _p: Ping\n"
+    "  new create(p: Ping) => _p = p\n"
+    "  fun _final() =>\n"
+    "    iftype X <: U8 then _p.ping() else None end\n",
+
+    // Partial substitution of entity type arguments must keep an open method
+    // type parameter's iftype undecided instead of detaching its narrowing.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "interface Boxed[T]\n"
+    "  fun get(): T\n"
+    "primitive P[X: Any val]\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    iftype X <: U8 then Ping.ping() end\n"
+    "    iftype A <: Boxed[A] then None else Ping.ping() end\n"
+    "class H[Z: Any #any]\n"
+    "  fun _final() => P[U16].f[Z]()\n",
+
+    // Counterfactual bare-lambda FFI arg: box->R iso is R tag, so else runs.
+    "use @cb[None](...)\n"
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive D\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    @cb(iftype A <: R #read then @{() => None}\n"
+    "      else @{() => Ping.ping()} end)\n"
+    "class H\n"
+    "  fun _final() => D.f[this->R iso]()\n",
+
+    // 1-hop `this->` across caller and callee must not collide.
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Callee\n"
+    "  fun box f[A: Any #any]() =>\n"
+    "    iftype A <: Wrap[this->R ref] #any then None else Ping.ping() end\n"
+    "class H\n"
+    "  fun _final() => Callee.f[Wrap[this->R ref]]()\n",
+
+    // 2-hop `this->` across frames must not collide on A <: B.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Callee\n"
+    "  fun box f[A: Any #any, B: Any #any]() =>\n"
+    "    iftype A <: B then None else Ping.ping() end\n"
+    "class Step\n"
+    "  fun box step[A: Any #any]() => Callee.f[A, this->R ref]()\n"
+    "class H\n"
+    "  fun _final() => Step.step[this->R ref]()\n",
+
+    // 2-hop tuple `this->` across frames can instantiate to (R val, R ref).
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Callee\n"
+    "  fun box f[A: Any #any, B: Any #any]() =>\n"
+    "    iftype (A, B) <: (R val, R ref) then Ping.ping() else None end\n"
+    "class Step\n"
+    "  fun box step[A: Any #any]() => Callee.f[A, this->R ref]()\n"
+    "class H\n"
+    "  fun _final() => Step.step[this->R ref]()\n",
+
+    // Generic receiver carrying `this->`: 1-hop non-collision.
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Callee[A: Any #any]\n"
+    "  fun box f() =>\n"
+    "    iftype A <: Wrap[this->R ref] #any then None else Ping.ping() end\n"
+    "class H\n"
+    "  fun _final() => Callee[Wrap[this->R ref]].f()\n",
+
+    // Generic receiver carrying `this->`: 2-hop cross-frame non-collision.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Callee[A: Any #any]\n"
+    "  fun box f[B: Any #any]() =>\n"
+    "    iftype A <: B then None else Ping.ping() end\n"
+    "class Step[A: Any #any]\n"
+    "  fun box step() => Callee[A].f[this->R ref]()\n"
+    "class H\n"
+    "  fun _final() => Step[this->R ref].step()\n",
+
+    // Ephemeral `iso^->` and non-ephemeral `iso->` must not alias in cache.
+    "class R\n"
+    "type EphView[L: R iso, T: R #read] is L^->T\n"
+    "type PlainView[L: R iso, T: R #read] is L->T\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Helper\n"
+    "  fun f[A: Any #any*]() =>\n"
+    "    iftype A <: (R iso^ | R val) then None else Ping.ping() end\n"
+    "class H[T: R #read]\n"
+    "  fun _final() =>\n"
+    "    Helper.f[EphView[R iso, T]]()\n"
+    "    Helper.f[PlainView[R iso, T]]()\n",
+
+    // Two distinct `#read` frames compose as `val o box` on compound types
+    // (`(R val, R tag)`), which no single `#read` cap produces.
+    "class R\n"
+    "class Box[X: Any #any]\n"
+    "type Rec is (None | (R ref, R iso, Box[Rec] val))\n"
+    "type RecValTag is (None | (R val, R tag, Box[Rec] val))\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Leaf\n"
+    "  fun check[A: Any #any]() =>\n"
+    "    iftype A <: Box[RecValTag] then Ping.ping() else None end\n"
+    "primitive Mid\n"
+    "  fun box step[B: Any #any]() => Leaf.check[Box[this->B]]()\n"
+    "class H\n"
+    "  fun _final() => Mid.step[this->Rec]()\n",
+
+    // `A` and `this->A` from distinct `#read` frames can differ in cap.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Leaf\n"
+    "  fun check[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype X <: Y then None else Ping.ping() end\n"
+    "primitive Step\n"
+    "  fun box step[A: Any #any]() => Leaf.check[A, this->A]()\n"
+    "class H\n"
+    "  fun _final() => Step.step[this->R ref]()\n",
+
+    // Length-3 `#read` collapse preserves `val o box` soundness.
+    "class R\n"
+    "class Box[X: Any #any]\n"
+    "type Rec is (None | (R ref, R iso, Box[Rec] val))\n"
+    "type RecValTag is (None | (R val, R tag, Box[Rec] val))\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Leaf\n"
+    "  fun check[A: Any #any]() =>\n"
+    "    iftype A <: Box[RecValTag] then Ping.ping() else None end\n"
+    "class F2\n"
+    "  fun box step[B: Any #any]() => Leaf.check[Box[this->B]]()\n"
+    "class F1\n"
+    "  fun box step[A: Any #any]() => F2.step[this->A]()\n"
+    "class H\n"
+    "  fun _final() => F1.step[this->Rec]()\n",
+
+    // Explicit written cap on a narrowed method typeparam is not overwritten
+    // when entity typeargs narrow the constraint.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Callee\n"
+    "  fun check[T: Any #any]() =>\n"
+    "    iftype T <: R val then None else Ping.ping() end\n"
+    "class Helper[A: Any #any]\n"
+    "  fun f[B: Any #any]() =>\n"
+    "    iftype B <: A then Callee.check[B tag]() end\n"
+    "class H[X: Any #any]\n"
+    "  fun _final() => Helper[R val].f[X]()\n",
+
+    // Entity typearg from an outer scope sharing the callee method typeparam's
+    // name is not captured by the method typearg.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Helper[A: Any val]\n"
+    "  fun f[B: Any val]() =>\n"
+    "    iftype A <: U8 then None else Ping.ping() end\n"
+    "class H[B: Any val]\n"
+    "  fun _final() => Helper[B].f[U8]()\n",
+
+    // Two distinct 3-hop `this->` chains in one call keep distinct collapsed
+    // placeholders.
+    "class R\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Leaf\n"
+    "  fun check[X: Any #any, Y: Any #any]() =>\n"
+    "    iftype X <: Y then None else Ping.ping() end\n"
+    "class F3\n"
+    "  fun box step[C: Any #any, D: Any #any]() =>\n"
+    "    Leaf.check[this->C, this->D]()\n"
+    "class F2\n"
+    "  fun box step[B: Any #any]() => F3.step[this->B, this->R ref]()\n"
+    "class F1\n"
+    "  fun box step[A: Any #any]() => F2.step[this->A]()\n"
+    "class H\n"
+    "  fun _final() => F1.step[this->R ref]()\n",
+
+    // Entity type-argument substitution must not capture a narrowed method
+    // type parameter from an outer recursive frame.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Box[T: Any val]\n"
+    "  fun box rec[A: Any val]() =>\n"
+    "    iftype T <: U8 then\n"
+    "      iftype A <: String val then Box[A].rec[U8]() end\n"
+    "    else\n"
+    "      iftype T <: A then None else Ping.ping() end\n"
+    "    end\n"
+    "class H\n"
+    "  fun _final() => Box[U8].rec[String val]()\n",
+
+    // Entity type-argument substitution must not capture an un-narrowed method
+    // type parameter from an outer recursive frame.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Box[T: Any val]\n"
+    "  fun box rec[A: Any val]() =>\n"
+    "    iftype T <: U8 then\n"
+    "      Box[A].rec[U8]()\n"
+    "    else\n"
+    "      iftype T <: A then None else Ping.ping() end\n"
+    "    end\n"
+    "class H\n"
+    "  fun _final() => Box[U8].rec[String val]()\n",
+
+    // Reified narrowing ASTs stay alive across sequential calls so visited
+    // keys cannot suffer ABA address reuse between safe and sending calls.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Helper[X: Any val]\n"
+    "  fun box go() =>\n"
+    "    iftype X <: U8 then None else Ping.ping() end\n"
+    "class Runner[T: Any val]\n"
+    "  fun box run1[A: Any val]() =>\n"
+    "    iftype A <: U8 then Helper[A].go() end\n"
+    "  fun box run2[A: Any val]() =>\n"
+    "    iftype A <: String val then Helper[A].go() end\n"
+    "class H[X: Any val]\n"
+    "  fun _final() =>\n"
+    "    Runner[U8].run1[X]()\n"
+    "    Runner[U8].run2[X]()\n",
+
+    // Caller's `this->` does not collide with callee's `or` specialization
+    // guard.
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Callee\n"
+    "  fun box f[A: Any #any]()\n"
+    "    iftype A <: U8 or A <: Wrap[this->R ref] ref => None\n"
+    "  fun box f[A: Any #any]() => Ping.ping()\n"
+    "class Step\n"
+    "  fun box step[X: Any #any]()\n"
+    "    iftype X <: U8 or X <: Wrap[this->R ref] ref => Callee.f[X]()\n"
+    "  fun box step[X: Any #any]() => None\n"
+    "class H[X: Any #any]\n"
+    "  fun _final() => Step.step[X]()\n",
+
+    // Type parameter narrowed to a 3-hop `this->` chain does not collide with
+    // callee's `this->`.
+    "class R\n"
+    "class Wrap[X: Any #any]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Leaf\n"
+    "  fun box check[A: Any #any]() =>\n"
+    "    iftype A <: Wrap[this->R ref] ref then None else Ping.ping() end\n"
+    "class F2[B: Any #any]\n"
+    "  fun box step[X: Any #any]() =>\n"
+    "    iftype X <: Wrap[this->B] ref then Leaf.check[X]() end\n"
+    "class F1[A: Any #any]\n"
+    "  fun box step[X: Any #any]() => F2[this->A].step[X]()\n"
+    "class H[X: Any #any]\n"
+    "  fun _final() => F1[this->R ref].step[X]()\n",
+
+    // Partial-application omitting body rejects sending omitted default.
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Helper\n"
+    "  fun m[A: Any val](\n"
+    "    x: U8 = iftype A <: U8 then 0 else Ping.ping(); 1 end,\n"
+    "    y: U8 = 0): U8 => x + y\n"
+    "class H\n"
+    "  fun _final() =>\n"
+    "    let pa = Helper~m[U16](where y = 0)\n"
+    "    pa()\n"
+  };
+
+  for(const char* src : rejected)
+  {
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src, "final",
+      "_final cannot create actors or send messages",
+      "a message can be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Calls passing type parameters whose constraints or narrowings mention
+  // `this->` fall back conservatively without substituting un-isolated
+  // caller `this` into callees.
+  const char* rejected_may_send[] =
+  {
+    // 2-frame `iftype`-narrowing `this->` collision must not skip Ping.ping().
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Callee\n"
+    "  fun box f[A: Any #any]() =>\n"
+    "    iftype A <: Wrap[this->R ref] ref then None else Ping.ping() end\n"
+    "class H[X: Any #any]\n"
+    "  fun _final() =>\n"
+    "    iftype X <: Wrap[this->R ref] ref then Callee.f[X]() end\n",
+
+    // 3-frame `iftype`-narrowing `this->` collision must not skip Ping.ping().
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Callee\n"
+    "  fun box f[A: Any #any, B: Any #any]() =>\n"
+    "    iftype A <: B then None else Ping.ping() end\n"
+    "class Step[A: Any #any]\n"
+    "  fun box step[Y: Any #any]() =>\n"
+    "    iftype Y <: Wrap[this->R ref] ref then Callee.f[A, Y]() end\n"
+    "class H[X: Any #any, Y: Any #any]\n"
+    "  fun _final() =>\n"
+    "    iftype X <: Wrap[this->R ref] ref then Step[X].step[Y]() end\n",
+
+    // Recursive call carrying a `this->`-narrowed type parameter falls back
+    // conservatively without substituting.
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class Rec[X: Any #any]\n"
+    "  fun box go() =>\n"
+    "    iftype X <: U8 then Ping.ping() else Rec[X].go() end\n"
+    "class H[X: Any #any]\n"
+    "  fun _final() =>\n"
+    "    iftype X <: Wrap[this->R ref] ref then Rec[X].go() end\n",
+
+    // Method group with a safe default and an unsafe `iftype` specialization
+    // is rejected when called with a `this->`-narrowed type parameter.
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive BadSpec\n"
+    "  fun run[T: Any #any]() => None\n"
+    "  fun run[T: Any #any]() iftype T <: Wrap[R val] ref => Ping.ping()\n"
+    "class H[X: Any #any]\n"
+    "  fun _final() =>\n"
+    "    iftype X <: Wrap[this->R ref] ref then BadSpec.run[X]() end\n",
+
+    // Narrowing whose own constraint is `this`-free still triggers
+    // conservative fallback when a sibling part of its tuple `iftype` owner
+    // mentions `this->`.
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive BadSpec\n"
+    "  fun run[T: Any #any]() => None\n"
+    "  fun run[T: Any #any]() iftype T <: U8 => Ping.ping()\n"
+    "class H[X: Any #any, Y: Any #any]\n"
+    "  fun _final() =>\n"
+    "    iftype (X, Y) <: (U8, Wrap[this->R ref] ref) then\n"
+    "      BadSpec.run[X]()\n"
+    "    end\n",
+
+    // Narrowing whose own constraint is `this`-free still triggers
+    // conservative fallback when a sibling `and` specialization-guard clause
+    // mentions `this->`.
+    "class R\n"
+    "class Wrap[X]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive BadSpec\n"
+    "  fun run[T: Any #any]() => None\n"
+    "  fun run[T: Any #any]() iftype T <: U8 => Ping.ping()\n"
+    "class H[X: Any #any, Y: Any #any]\n"
+    "  fun _final() iftype X <: U8 and Y <: Wrap[this->R ref] ref =>\n"
+    "    BadSpec.run[X]()\n"
+    "  fun _final() => None\n"
+  };
+
+  for(const char* src : rejected_may_send)
+  {
+    SCOPED_TRACE(src);
+    DO(test_expected_error_with_frame(src, "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Decided iftype in _final where both branches send reports only the live
+  // branch.
+  {
+    const char* src =
+      "actor Ping\n"
+      "  new create() => None\n"
+      "class H[X: U8]\n"
+      "  fun _final() =>\n"
+      "    iftype X <: U8 then Ping else Ping end\n";
+    TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0, "a message can be sent here", 5, 25));
+    TearDown();
+    SetUp();
+  }
+  {
+    const char* src =
+      "actor Ping\n"
+      "  new create() => None\n"
+      "class H[X: U16]\n"
+      "  fun _final() =>\n"
+      "    iftype X <: U8 then Ping else Ping end\n";
+    TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0, "a message can be sent here", 5, 35));
+  }
+}
+
+TEST_F(FinalisersTest, IndeterminateIftypeExpressionInFinalRejected)
+{
+  const char* prefix =
+    "use @cb[None](...)\n"
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "primitive Safe\n"
+    "  fun noop() => None\n"
+    "interface AnyI\n"
+    "  fun m()\n"
+    "primitive BadEq\n"
+    "  fun eq(that: BadEq): Bool => Ping.ping(); true\n";
+
+  struct
+  {
+    const char* name;
+    const char* body;
+  } const might_send_cases[] = {
+    {"callee_unconditional",
+      "primitive Helper\n"
+      "  fun m[G: GrowBare[P1] val]() =>\n"
+      "    iftype G <: LoopI val then None else None end\n"
+      "class H\n"
+      "  fun _final() => Helper.m[GrowBare[P1] val]()\n"},
+    // Generic callee whose unsubstituted check fails on another statement is
+    // rejected when the substituted check hits an indeterminate iftype.
+    {"callee_substitution_induced",
+      "primitive Helper\n"
+      "  fun m[T: Any val]() =>\n"
+      "    iftype T <: LoopI val then None else None end\n"
+      "    iftype T <: U8 then Ping.ping() end\n"
+      "class H\n"
+      "  fun _final() => Helper.m[GrowBare[P1] val]()\n"},
+    {"callee_nested_open_arg_preserves_indeterminate",
+      "primitive Helper\n"
+      "  fun m[T: Any val]() =>\n"
+      "    iftype T <: GrowBare[P1] val then\n"
+      "      iftype T <: LoopI val then None else None end\n"
+      "    end\n"
+      "class H[Z: Any val]\n"
+      "  fun _final() => Helper.m[Z]()\n"},
+    {"copied_default_nested_open_arg_preserves_indeterminate",
+      "primitive Helper\n"
+      "  fun m[T: Any val](x: U8 = iftype T <: GrowBare[P1] val then\n"
+      "    iftype T <: LoopI val then 0 else 0 end else 0 end): U8 => x\n"
+      "class H[Z: Any val]\n"
+      "  fun _final() => Helper.m[Z]()\n"},
+    {"provided_trait_method_indeterminate_iftype",
+      "trait Tr[A: Any val]\n"
+      "  fun tag f() =>\n"
+      "    iftype A <: LoopI val then None else None end\n"
+      "class H[G: GrowBare[P1] val] is Tr[G]\n"
+      "  fun _final() => f()\n"}
+  };
+
+  for(const auto& c : might_send_cases)
+  {
+    SCOPED_TRACE(c.name);
+    std::string src = std::string(prefix) + c.body;
+    DO(test_expected_error_with_frame(src.c_str(), "final",
+      "_final cannot create actors or send messages",
+      "a message might be sent here"));
+    TearDown();
+    SetUp();
+  }
+
+  // Copied default that fails unsubstituted on Ping.ping() and fails
+  // substituted on the indeterminate iftype names the default argument.
+  {
+    std::string src = std::string(prefix) +
+      "primitive Helper\n"
+      "  fun m[T: Any val](x: U8 = (iftype T <: U8 then Ping.ping()\n"
+      "    else None end; iftype T <: LoopI val then 0 else 0 end)): U8 => x\n"
+      "class H\n"
+      "  fun _final() => Helper.m[GrowBare[P1] val]()\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0,
+      "a message might be sent here, or in a default argument that this call "
+      "runs", 20, 45));
+    TearDown();
+    SetUp();
+  }
+
+  // Direct indeterminate iftype with None branches emits a single frame on
+  // the iftype.
+  {
+    std::string src = std::string(prefix) +
+      "class H[G: GrowBare[P1] val]\n"
+      "  fun _final() =>\n"
+      "    iftype G <: LoopI val then None else None end\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0,
+      "the compiler can't tell which branch of this iftype runs", 18, 5));
+    TearDown();
+    SetUp();
+  }
+
+  // Direct indeterminate iftype with a non-sending call still emits a single
+  // frame on the iftype rather than the call.
+  {
+    std::string src = std::string(prefix) +
+      "class H[G: GrowBare[P1] val]\n"
+      "  fun _final() =>\n"
+      "    iftype G <: LoopI val then Safe.noop() else None end\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0,
+      "the compiler can't tell which branch of this iftype runs", 18, 5));
+    TearDown();
+    SetUp();
+  }
+
+  // Direct indeterminate iftype with a sending branch reports only can-send.
+  {
+    std::string src = std::string(prefix) +
+      "class H[G: GrowBare[P1] val]\n"
+      "  fun _final() =>\n"
+      "    iftype G <: LoopI val then None else Ping end\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0, "a message can be sent here", 18, 42));
+    TearDown();
+    SetUp();
+  }
+
+  // Direct indeterminate iftype with a might-send interface call reports only
+  // the call frame, not an extra fallback frame on the iftype.
+  {
+    std::string src = std::string(prefix) +
+      "class H[G: GrowBare[P1] val]\n"
+      "  fun f(i: AnyI) => None\n"
+      "  fun _final() =>\n"
+      "    iftype G <: LoopI val then\n"
+      "      let a: (AnyI | None) = None\n"
+      "      match a | let i: AnyI => i.m() end\n"
+      "    else\n"
+      "      None\n"
+      "    end\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0, "a message might be sent here", 21, 35));
+    TearDown();
+    SetUp();
+  }
+
+  // Direct indeterminate iftype with a match case whose eq sends emits only
+  // the pattern eq frame, not an extra fallback frame on the iftype.
+  {
+    std::string src = std::string(prefix) +
+      "class H[G: GrowBare[P1] val]\n"
+      "  fun _final() =>\n"
+      "    iftype G <: LoopI val then\n"
+      "      match BadEq | BadEq => None end\n"
+      "    else\n"
+      "      None\n"
+      "    end\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    DO(check_info_count(0, 1));
+    DO(check_nth_info(0, 0,
+      "a message can be sent here, in the eq method of this pattern", 19, 21));
+    TearDown();
+    SetUp();
+  }
+
+  // Bare-lambda FFI argument inside an indeterminate iftype reports frames on
+  // the iftype and the FFI call.
+  {
+    std::string src = std::string(prefix) +
+      "class H[G: GrowBare[P1] val]\n"
+      "  fun _final() =>\n"
+      "    @cb(iftype G <: LoopI val then @{() => None}\n"
+      "      else @{() => None} end)\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+    DO(check_info_count(0, 2));
+    DO(check_nth_info(0, 0,
+      "the compiler can't tell which branch of this iftype runs", 18, 9));
+    DO(check_nth_info(0, 1, "a message might be sent here", 18, 5));
+  }
 }

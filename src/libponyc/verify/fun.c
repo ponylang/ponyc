@@ -6,6 +6,7 @@
 #include "../pass/expr.h"
 #include "../pass/traits.h"
 #include "../pkg/program.h"
+#include "../reach/reach.h"
 #include "../type/alias.h"
 #include "../type/typealias.h"
 #include "../type/cap.h"
@@ -20,14 +21,117 @@
 #include "ponyassert.h"
 #include <string.h>
 
+// Maximum substituted instances checked in one runtime_override_defaults walk.
+// Non-generic instances and instances with only program-declared type
+// parameters do not count toward this limit.
+#define MAX_RUNTIME_OVERRIDE_INSTANCES 500
+
+typedef struct runtime_override_instance_t
+{
+  ast_t* method;
+  deferred_reification_t* reify;
+  struct runtime_override_instance_t* next;
+} runtime_override_instance_t;
+
+typedef struct runtime_override_ctx_t
+{
+  astlist_t* open_safe;
+  astlist_t* open_failed;
+  astlist_t* open_visited;
+  runtime_override_instance_t* instances;
+  size_t instance_count;
+  guard_this_pool_t this_pool;
+  bool in_open_check;
+  bool report_errors;
+} runtime_override_ctx_t;
+
 static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
-  astlist_t** visited);
+  deferred_reification_t* reify, runtime_override_ctx_t* ctx);
+
+static bool find_runtime_override_instance(
+  const runtime_override_ctx_t* ctx, ast_t* method,
+  const deferred_reification_t* reify)
+{
+  for(runtime_override_instance_t* i = ctx->instances; i != NULL; i = i->next)
+  {
+    if((i->method == method) &&
+      guard_typeargs_same(i->reify->type_typeargs, reify->type_typeargs) &&
+      guard_typeargs_same(i->reify->method_typeargs, reify->method_typeargs))
+      return true;
+  }
+
+  return false;
+}
+
+static bool check_open_runtime_override(pass_opt_t* opt, ast_t* method,
+  runtime_override_ctx_t* ctx)
+{
+  astlist_t* saved_visited = ctx->open_visited;
+  bool saved_open = ctx->in_open_check;
+  bool saved_report = ctx->report_errors;
+  ctx->open_visited = astlist_push(NULL, method);
+  ctx->in_open_check = true;
+  ctx->report_errors = false;
+
+  bool ok = verify_calls_runtime_override(opt, method, NULL, ctx);
+
+  astlist_free(ctx->open_visited);
+  ctx->open_visited = saved_visited;
+  ctx->in_open_check = saved_open;
+  ctx->report_errors = saved_report;
+  return ok;
+}
+
+static void rollback_runtime_override_instances(runtime_override_ctx_t* ctx,
+  runtime_override_instance_t* saved_instances, size_t saved_count)
+{
+  while(ctx->instances != saved_instances)
+  {
+    runtime_override_instance_t* next = ctx->instances->next;
+    deferred_reify_free(ctx->instances->reify);
+    POOL_FREE(runtime_override_instance_t, ctx->instances);
+    ctx->instances = next;
+  }
+
+  ctx->instance_count = saved_count;
+}
+
+static void rollback_open_visited(runtime_override_ctx_t* ctx,
+  astlist_t* saved_visited)
+{
+  while(ctx->open_visited != saved_visited)
+  {
+    ast_t* unused;
+    ctx->open_visited = astlist_pop(ctx->open_visited, &unused);
+  }
+}
+
+static void runtime_override_ctx_destroy(runtime_override_ctx_t* ctx)
+{
+  astlist_free(ctx->open_safe);
+  astlist_free(ctx->open_failed);
+  astlist_free(ctx->open_visited);
+
+  runtime_override_instance_t* i = ctx->instances;
+
+  while(i != NULL)
+  {
+    runtime_override_instance_t* next = i->next;
+    deferred_reify_free(i->reify);
+    POOL_FREE(runtime_override_instance_t, i);
+    i = next;
+  }
+
+  guard_this_pool_destroy(&ctx->this_pool);
+}
 
 // Checks every method a call on a receiver of `type` can run: each member of a
-// union, and each iftype specialization the call can select along with the
-// default when the call can reach it.
+// union, at least one safe member of an intersection, and each iftype
+// specialization the call can select along with the default when the call can
+// reach it.
 static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* type, const char* name, ast_t* typeargs, astlist_t** visited)
+  ast_t* type, const char* name, ast_t* typeargs,
+  deferred_reification_t* reify, runtime_override_ctx_t* ctx)
 {
   switch(ast_id(type))
   {
@@ -37,16 +141,68 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
         member = ast_sibling(member))
       {
         if(!verify_runtime_override_receiver(opt, ast, member, name, typeargs,
-          visited))
+          reify, ctx))
           return false;
       }
 
       return true;
     }
 
+    case TK_ISECTTYPE:
+    {
+      // Any runtime receiver of an intersection satisfies every member, so one
+      // safe member suffices. Roll back speculative state on failure so later
+      // members are not affected.
+      ast_t* first_member = NULL;
+      bool saved_report = ctx->report_errors;
+
+      for(ast_t* member = ast_child(type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!lookup_has_method(member, name))
+          continue;
+
+        if(first_member == NULL)
+          first_member = member;
+
+        runtime_override_instance_t* saved_instances = ctx->instances;
+        size_t saved_count = ctx->instance_count;
+        astlist_t* saved_visited = ctx->open_visited;
+        ctx->report_errors = false;
+
+        bool ok = verify_runtime_override_receiver(opt, ast, member, name,
+          typeargs, reify, ctx);
+        ctx->report_errors = saved_report;
+
+        if(ok)
+          return true;
+
+        rollback_runtime_override_instances(ctx, saved_instances, saved_count);
+
+        if(ctx->in_open_check)
+          rollback_open_visited(ctx, saved_visited);
+      }
+
+      if(first_member != NULL)
+      {
+        if(ctx->report_errors)
+          return verify_runtime_override_receiver(opt, ast, first_member, name,
+            typeargs, reify, ctx);
+
+        return false;
+      }
+
+      if(ctx->report_errors)
+        ast_error(opt->check.errors, ast,
+          "internal error: the method '%s' referred to here does not resolve "
+          "on its receiver", name);
+
+      return false;
+    }
+
     case TK_ARROW:
       return verify_runtime_override_receiver(opt, ast, ast_childidx(type, 1),
-        name, typeargs, visited);
+        name, typeargs, reify, ctx);
 
     case TK_TYPEALIASREF:
     {
@@ -55,7 +211,7 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
       if(unfolded != NULL)
       {
         bool ok = verify_runtime_override_receiver(opt, ast, unfolded, name,
-          typeargs, visited);
+          typeargs, reify, ctx);
         ast_free_unattached(unfolded);
         return ok;
       }
@@ -69,7 +225,7 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
 
       if(constraint != NULL)
         return verify_runtime_override_receiver(opt, ast, constraint, name,
-          typeargs, visited);
+          typeargs, reify, ctx);
 
       break;
     }
@@ -77,38 +233,49 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
     default: {}
   }
 
+  ast_t* r_type = ((reify != NULL) && (ast_id(type) == TK_NOMINAL) &&
+    (ast_id(ast_childidx(type, 2)) == TK_TYPEARGS)) ?
+    deferred_reify_keep_isects(reify, type, opt) : ast_dup(type);
+  ast_t* r_typeargs = (typeargs != NULL) ?
+    ((reify != NULL) ? deferred_reify_keep_isects(reify, typeargs, opt) :
+      ast_dup(typeargs)) :
+    NULL;
+  bool isolated = guard_this_pool_isolate(&ctx->this_pool, &r_type,
+    &r_typeargs, opt);
+
+  if(!isolated)
+    r_type = ast_dup(type);
+
   // Allow private access. The privacy check compares against Main's
   // package, but this walk follows calls into other packages' bodies, and
   // each body already passed the privacy check in its own package during
   // type checking.
-  deferred_reification_t* method_def = lookup_try(opt, ast, type, name, true);
+  deferred_reification_t* method_def = lookup_try_default(opt, ast, r_type,
+    name, true);
 
   if(method_def == NULL)
   {
-    // lookup_try finds nothing when the method is on a union whose members
-    // don't agree on its signature. Check the member of the intersection that
-    // has the method. For a union, that checks each of the union's members.
-    if(ast_id(type) == TK_ISECTTYPE)
-    {
-      for(ast_t* member = ast_child(type); member != NULL;
-        member = ast_sibling(member))
-      {
-        if(lookup_has_method(member, name))
-          return verify_runtime_override_receiver(opt, ast, member, name,
-            typeargs, visited);
-      }
-    }
+    ast_free_unattached(r_type);
+    ast_free_unattached(r_typeargs);
 
-    ast_error(opt->check.errors, ast,
-      "internal error: the method '%s' referred to here does not resolve "
-      "on its receiver", name);
+    if(ctx->report_errors)
+      ast_error(opt->check.errors, ast,
+        "internal error: the method '%s' referred to here does not resolve "
+        "on its receiver", name);
+
     return false;
   }
 
   bool indeterminate = false;
-  astlist_t* methods = lookup_reachable_methods_ex(opt, method_def, typeargs,
-    true, &indeterminate);
-  deferred_reify_free(method_def);
+  astlist_t* methods = isolated ?
+    lookup_reachable_methods_ex(opt, method_def, r_typeargs, false,
+      &indeterminate) :
+    lookup_all_group_methods(method_def->ast);
+
+  // Keep `this->` open inside fun box callees so distinct receiver
+  // capabilities cannot alias one cached instance.
+  ast_free_unattached(method_def->thistype);
+  method_def->thistype = NULL;
   bool ok = true;
 
   for(astlist_t* p = methods; ok && (p != NULL); p = astlist_next(p))
@@ -122,56 +289,177 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
 
     if(ast_id(method_entity) != TK_PRIMITIVE)
     {
-      ast_error(opt->check.errors, ast,
-        "the runtime_override_defaults method of the Main actor can only "
-        "call functions on primitives");
+      if(ctx->report_errors)
+        ast_error(opt->check.errors, ast,
+          "the runtime_override_defaults method of the Main actor can only "
+          "call functions on primitives");
+
       ok = false;
     }
-    else if(astlist_find(*visited, method_ast) == NULL)
+    else if(ctx->in_open_check)
     {
-      // Calls can form a cycle: the body of the builtin `eq` is `this == y`,
-      // which calls `eq`. Walk each method body only once, or the recursion
-      // overflows the stack.
-      *visited = astlist_push(*visited, method_ast);
-      ok = verify_calls_runtime_override(opt, method_ast, visited);
+      if(astlist_find(ctx->open_safe, method_ast) != NULL)
+        continue;
+
+      if(astlist_find(ctx->open_failed, method_ast) != NULL)
+      {
+        ok = false;
+      }
+      else if(astlist_find(ctx->open_visited, method_ast) == NULL)
+      {
+        // Calls can form a cycle: the body of the builtin `eq` is `this == y`,
+        // which calls `eq`. Walk each method body only once, or the recursion
+        // overflows the stack.
+        ctx->open_visited = astlist_push(ctx->open_visited, method_ast);
+        ok = verify_calls_runtime_override(opt, method_ast, NULL, ctx);
+      }
+    }
+    else
+    {
+      if(astlist_find(ctx->open_safe, method_ast) != NULL)
+        continue;
+
+      if(astlist_find(ctx->open_failed, method_ast) == NULL)
+      {
+        if(check_open_runtime_override(opt, method_ast, ctx))
+        {
+          ctx->open_safe = astlist_push(ctx->open_safe, method_ast);
+          continue;
+        }
+
+        ctx->open_failed = astlist_push(ctx->open_failed, method_ast);
+      }
+
+      if(!isolated)
+      {
+        if(ctx->report_errors)
+          ast_error(opt->check.errors, ast,
+            "could not verify call to '%s' in runtime_override_defaults", name);
+
+        ok = false;
+        break;
+      }
+
+      deferred_reification_t* child_reify = deferred_reify_dup_for(method_def,
+        ast_childidx(method_ast, 2), r_typeargs, opt);
+
+      if(find_runtime_override_instance(ctx, method_ast, child_reify))
+      {
+        deferred_reify_free(child_reify);
+        continue;
+      }
+
+      bool limited =
+        guard_this_pool_typeargs_limited(&ctx->this_pool,
+          child_reify->type_typeargs) ||
+        guard_this_pool_typeargs_limited(&ctx->this_pool,
+          child_reify->method_typeargs);
+
+      if(limited &&
+        (((child_reify->type_typeargs != NULL) &&
+          reach_typeargs_over_limit(child_reify->type_typeargs)) ||
+        ((child_reify->method_typeargs != NULL) &&
+          reach_typeargs_over_limit(child_reify->method_typeargs)) ||
+        (ctx->instance_count >= MAX_RUNTIME_OVERRIDE_INSTANCES)))
+      {
+        deferred_reify_free(child_reify);
+
+        if(ctx->report_errors)
+          ast_error(opt->check.errors, ast,
+            "could not verify call to '%s' in runtime_override_defaults", name);
+
+        ok = false;
+        break;
+      }
+
+      if(limited)
+        ctx->instance_count++;
+
+      runtime_override_instance_t* inst =
+        POOL_ALLOC(runtime_override_instance_t);
+      inst->method = method_ast;
+      inst->reify = child_reify;
+      inst->next = ctx->instances;
+      ctx->instances = inst;
+      ok = verify_calls_runtime_override(opt, method_ast, child_reify, ctx);
     }
   }
 
   if(ok && indeterminate)
   {
-    ast_error(opt->check.errors, ast,
-      "could not determine which specialization of '%s' runs in "
-      "runtime_override_defaults", name);
+    if(ctx->report_errors)
+      ast_error(opt->check.errors, ast,
+        "could not determine which specialization of '%s' runs in "
+        "runtime_override_defaults", name);
+
     ok = false;
   }
 
   astlist_free(methods);
+  deferred_reify_free(method_def);
+  ast_free_unattached(r_type);
+  ast_free_unattached(r_typeargs);
   return ok;
 }
 
 typedef struct override_eq_ctx_t
 {
   pass_opt_t* opt;
-  astlist_t** visited;
+  deferred_reification_t* reify;
+  runtime_override_ctx_t* ctx;
 } override_eq_ctx_t;
 
 static bool verify_runtime_override_eq(ast_t* pattern, void* arg)
 {
   override_eq_ctx_t* c = (override_eq_ctx_t*)arg;
   return verify_runtime_override_receiver(c->opt, pattern, ast_type(pattern),
-    stringtab(c->opt->strtab, "eq"), NULL, c->visited);
+    stringtab(c->opt->strtab, "eq"), NULL, c->reify, c->ctx);
 }
 
 static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
-  astlist_t** visited)
+  deferred_reification_t* reify, runtime_override_ctx_t* ctx)
 {
+  // Copied default arguments are checked on the callee's own TK_PARAMS,
+  // unsubstituted first and substituted with the call's type arguments.
+  if(ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, opt->strtab))
+    return true;
+
   token_id tk = ast_id(ast);
+
+  if(tk == TK_IFTYPE_SET)
+  {
+    AST_GET_CHILDREN(ast, left_control, right);
+    ast_t* left = ast_childidx(left_control, 2);
+    iftype_eval_t eval = guard_eval_iftype_reified(left_control, reify, opt);
+
+    if(eval == IFTYPE_TRUE)
+      return verify_calls_runtime_override(opt, left, reify, ctx);
+
+    if(eval == IFTYPE_FALSE)
+      return verify_calls_runtime_override(opt, right, reify, ctx);
+
+    bool ok = verify_calls_runtime_override(opt, left, reify, ctx) &&
+      verify_calls_runtime_override(opt, right, reify, ctx);
+
+    if(ok && (eval == IFTYPE_INDETERMINATE))
+    {
+      if(ctx->report_errors)
+        ast_error(opt->check.errors, left_control,
+          "could not determine which branch of this iftype runs in "
+          "runtime_override_defaults");
+
+      return false;
+    }
+
+    return ok;
+  }
 
   if(tk == TK_CASE)
   {
-    override_eq_ctx_t ctx = {opt, visited};
+    override_eq_ctx_t eq_ctx = {opt, reify, ctx};
 
-    if(!visit_value_patterns(ast_child(ast), verify_runtime_override_eq, &ctx))
+    if(!visit_value_patterns(ast_child(ast), verify_runtime_override_eq,
+      &eq_ctx))
       return false;
   }
 
@@ -200,7 +488,7 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
     ast_t* recv_type = ast_type(receiver);
     ast_t* effective_recv_type = called_receiver_type(opt, ast, recv_type);
     bool ok = verify_runtime_override_receiver(opt, ast, effective_recv_type,
-      ast_name(method), typeargs, visited);
+      ast_name(method), typeargs, reify, ctx);
 
     // A bare lambda is a pointer to a C function. As with addressof, check the
     // method here, wherever the pointer goes.
@@ -209,7 +497,7 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
 
     if(lambda_method != NULL)
       ok = verify_runtime_override_receiver(opt, ast, effective_recv_type,
-        lambda_method, NULL, visited);
+        lambda_method, NULL, reify, ctx);
 
     if(effective_recv_type != recv_type)
       ast_free_unattached(effective_recv_type);
@@ -223,7 +511,7 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
   while(child != NULL)
   {
     if(!repeat_in_unreached_cond(ast, child) &&
-      !verify_calls_runtime_override(opt, child, visited))
+      !verify_calls_runtime_override(opt, child, reify, ctx))
       return false;
 
     child = ast_sibling(child);
@@ -310,15 +598,16 @@ static bool verify_main_runtime_override_defaults(pass_opt_t* opt, ast_t* ast)
     ok = false;
   }
 
-  astlist_t* visited = NULL;
+  runtime_override_ctx_t ctx = { .report_errors = true };
+  guard_this_pool_init(&ctx.this_pool, ast);
 
   // check to make sure no function calls on non-primitives
-  if(!verify_calls_runtime_override(opt, body, &visited))
+  if(!verify_calls_runtime_override(opt, body, NULL, &ctx))
   {
     ok = false;
   }
 
-  astlist_free(visited);
+  runtime_override_ctx_destroy(&ctx);
 
   return ok;
 }

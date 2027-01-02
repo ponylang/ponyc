@@ -4,6 +4,7 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/compattype.h"
+#include "../type/guard.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../verify/verify_call.h"
@@ -458,13 +459,12 @@ ast_result_t pass_pre_verify(ast_t** astp, pass_opt_t* options)
   // do.
   if(options->verify_flags_only && (ast_id(*astp) == TK_IFTYPE_SET))
   {
-    ast_t* taken = iftype_decided_branch(options, *astp);
+    AST_GET_CHILDREN(*astp, left_control, right);
+    iftype_eval_t eval = guard_eval_iftype(left_control, options);
 
-    if(taken != NULL)
+    if((eval == IFTYPE_TRUE) || (eval == IFTYPE_FALSE))
     {
-      ast_t* left_control = ast_child(*astp);
-      ast_t* visited = (taken == ast_childidx(left_control, 2)) ?
-        left_control : taken;
+      ast_t* visited = (eval == IFTYPE_TRUE) ? left_control : right;
       ast_visit(&visited, pass_pre_verify, pass_verify, options, PASS_VERIFY);
       ast_inheritflags(*astp);
       return AST_IGNORE;
@@ -528,6 +528,12 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
                           r = verify_disposing_block(ast); break;
     case TK_REPEAT:       verify_repeat(ast); break;
     case TK_CASE:         verify_case(options, ast); break;
+    case TK_IFTYPE_SET:
+                          ast_inheritflags(ast);
+                          // Mark might-send so pass_finalisers still inspects
+                          // indeterminate iftypes whose branches do not send.
+                          ast_setmightsend(ast);
+                          break;
     case TK_ERROR:        ast_seterror(ast); break;
     case TK_IS:
     case TK_ISNT:         r = verify_is(options, ast); break;

@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix false errors from `iftype` in `_final`, consumed-field, and `runtime_override_defaults` checks ([PR #9895](https://github.com/ponylang/ponyc/pull/9895))
 - Reject `addressof` of a bare lambda that can have another signature ([PR #9343](https://github.com/ponylang/ponyc/pull/9343))
 - Write a null terminator in `String.unshift` ([PR #9819](https://github.com/ponylang/ponyc/pull/9819))
 - Accept an argument that all members of a union take when the union is in an intersection ([PR #9824](https://github.com/ponylang/ponyc/pull/9824))
@@ -969,6 +970,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject undecidable `iftype` expressions and guards in `_final`, consumed-field, and `runtime_override_defaults` checks ([PR #9895](https://github.com/ponylang/ponyc/pull/9895))
 - Require a type for more arguments of calls on an intersection with a union in it ([PR #9824](https://github.com/ponylang/ponyc/pull/9824))
 - Require a `Bool` from `has_next` in a `for` with more than one iterator ([PR #9680](https://github.com/ponylang/ponyc/pull/9680))
 - Keep all members of a union that you write ([PR #9661](https://github.com/ponylang/ponyc/pull/9661))

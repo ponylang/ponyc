@@ -29,12 +29,9 @@
 typedef struct instance_t
 {
   ast_t* method;
-  // NULL for the code that the second run starts in. Its type arguments have no
-  // viewpoints, and its `thistype` is NULL (check_method_instances).
+  // NULL for the code that the second run starts in; otherwise `thistype` is
+  // NULL.
   deferred_reification_t* reify;
-  // Whether a type argument has lost a viewpoint (drop_viewpoints), or can
-  // have, because one of the caller did.
-  bool lost_viewpoint;
   // Whether the type arguments can have open type parameters of the calling
   // code: they are as written there, without the caller's own type arguments,
   // or the caller's instance has this set. A result then has to hold for all
@@ -49,18 +46,12 @@ static size_t instance_hash(instance_t* i)
   return ponyint_hash_ptr(i->method);
 }
 
-static bool typeargs_same(ast_t* a, ast_t* b)
-{
-  return (a == b) || ((a != NULL) && (b != NULL) && type_written_same(a, b));
-}
-
 static bool instance_cmp(instance_t* a, instance_t* b)
 {
   return (a->method == b->method) &&
-    (a->lost_viewpoint == b->lost_viewpoint) &&
     (a->as_written == b->as_written) &&
-    typeargs_same(a->reify->type_typeargs, b->reify->type_typeargs) &&
-    typeargs_same(a->reify->method_typeargs, b->reify->method_typeargs);
+    guard_typeargs_same(a->reify->type_typeargs, b->reify->type_typeargs) &&
+    guard_typeargs_same(a->reify->method_typeargs, b->reify->method_typeargs);
 }
 
 static void instance_free(instance_t* i)
@@ -75,8 +66,8 @@ DEFINE_HASHMAP(instance_map, instance_map_t, instance_t, instance_hash,
   instance_cmp, instance_free);
 
 // The most instances that one second run reads. This doesn't count those that
-// have only type parameters as type arguments, or none. A program has a limited
-// number of those, however its methods call each other.
+// have only program-declared type parameters as type arguments, or none. A
+// program has a limited number of those, however its methods call each other.
 #define MAX_INSTANCES 500
 
 typedef enum checked_status_t
@@ -92,8 +83,7 @@ typedef enum checked_status_t
 
 // The result for a method, a method reference, a default argument, an argument
 // that a call omits, the argument that the call in a partial application's
-// lambda gets from a parameter of the lambda, an argument of an FFI call, or an
-// iftype.
+// lambda gets from a parameter of the lambda, or an argument of an FFI call.
 typedef struct checked_t
 {
   ast_t* ast;
@@ -151,8 +141,8 @@ struct consumed_field_t
   checked_map_t checked_instances;
   instance_map_t instances;
   instance_t start;
-  // How the code that's being checked can end: one body, default argument or
-  // iftype, with one set of type arguments.
+  // How the code that's being checked can end: one body or default argument,
+  // with one set of type arguments.
   exits_memo_t* exits;
   // How many of the instances count for MAX_INSTANCES.
   size_t instance_count;
@@ -162,6 +152,7 @@ struct consumed_field_t
   bool wrong_assumption;
   // The error that the current pass stopped at.
   consumed_field_error_t error;
+  guard_this_pool_t this_pool;
 };
 
 static const char* field_ref_name(ast_t* ref)
@@ -368,26 +359,12 @@ static bool typeargs_over_limit(ast_t* typeargs)
   return false;
 }
 
-static bool is_limited(ast_t* typeargs)
-{
-  if((typeargs == NULL) || (ast_id(typeargs) != TK_TYPEARGS))
-    return false;
-
-  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
-  {
-    if(ast_id(arg) != TK_TYPEPARAMREF)
-      return true;
-  }
-
-  return false;
-}
-
 // The instance of `method` with the type arguments in `reify`, which this takes
 // over. Returns NULL at a limit.
 static instance_t* get_instance(consumed_field_t* f, ast_t* method,
-  deferred_reification_t* reify, bool lost_viewpoint, bool as_written)
+  deferred_reification_t* reify, bool as_written)
 {
-  instance_t key = {method, reify, lost_viewpoint, as_written};
+  instance_t key = {method, reify, as_written};
   size_t index = HASHMAP_UNKNOWN;
   instance_t* i = instance_map_get(&f->instances, &key, &index);
 
@@ -397,7 +374,8 @@ static instance_t* get_instance(consumed_field_t* f, ast_t* method,
     return i;
   }
 
-  if((is_limited(reify->type_typeargs) || is_limited(reify->method_typeargs)) &&
+  if((guard_this_pool_typeargs_limited(&f->this_pool, reify->type_typeargs) ||
+    guard_this_pool_typeargs_limited(&f->this_pool, reify->method_typeargs)) &&
     (typeargs_over_limit(reify->type_typeargs) ||
     typeargs_over_limit(reify->method_typeargs) ||
     (++f->instance_count > MAX_INSTANCES)))
@@ -412,275 +390,73 @@ static instance_t* get_instance(consumed_field_t* f, ast_t* method,
   return i;
 }
 
-// Whether `sub` can't fit `super` as the two sides of an iftype condition,
-// whatever their type arguments and capabilities are.
-//
-// This only compares which types they are, and not their capabilities, type
-// arguments or methods.
-static bool never_fits(ast_t* sub, ast_t* super)
-{
-  if((ast_id(sub) == TK_TYPEALIASREF) || (ast_id(super) == TK_TYPEALIASREF))
-  {
-    bool is_sub = ast_id(sub) == TK_TYPEALIASREF;
-    ast_t* unfolded = typealias_unfold(is_sub ? sub : super);
-
-    if(unfolded == NULL)
-      return false;
-
-    bool r = is_sub ? never_fits(unfolded, super) : never_fits(sub, unfolded);
-    ast_free_unattached(unfolded);
-    return r;
-  }
-
-  if(ast_id(sub) == TK_UNIONTYPE)
-  {
-    for(ast_t* m = ast_child(sub); m != NULL; m = ast_sibling(m))
-    {
-      if(never_fits(m, super))
-        return true;
-    }
-
-    return false;
-  }
-
-  if(ast_id(super) == TK_UNIONTYPE)
-  {
-    for(ast_t* m = ast_child(super); m != NULL; m = ast_sibling(m))
-    {
-      if(!never_fits(sub, m))
-        return false;
-    }
-
-    return true;
-  }
-
-  if((ast_id(sub) == TK_TUPLETYPE) && (ast_id(super) == TK_TUPLETYPE) &&
-    (ast_childcount(sub) == ast_childcount(super)))
-  {
-    ast_t* b = ast_child(super);
-
-    for(ast_t* a = ast_child(sub); a != NULL;
-      a = ast_sibling(a), b = ast_sibling(b))
-    {
-      if(never_fits(a, b))
-        return true;
-    }
-
-    return false;
-  }
-
-  return (ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL) &&
-    (ast_data(sub) != ast_data(super)) && is_known(super);
-}
-
-// never_fits for the two sides of a condition as they're written, with the type
-// arguments in `reify`, if any.
-static bool condition_never_holds(pass_opt_t* opt,
-  deferred_reification_t* reify, ast_t* sub, ast_t* super)
-{
-  if(reify == NULL)
-    return never_fits(sub, super);
-
-  ast_t* r_sub = deferred_reify_keep_isects(reify, sub, opt);
-  ast_t* r_super = deferred_reify_keep_isects(reify, super, opt);
-  bool r = never_fits(r_sub, r_super);
-  ast_free_unattached(r_sub);
-  ast_free_unattached(r_super);
-  return r;
-}
-
-static bool all_exact(instance_t* in, ast_t* types, alias_memo_t** seen);
-
-// Whether a condition with `type` on one side has the same result for each type
-// that `type` can stand for in `in`. A lost viewpoint can have changed any
-// capability other than `val` and `tag`.
-//
-// `seen` has the aliases that this search has already looked into, because an
-// alias can mention itself in a type argument. The result for a repeat is true:
-// the search ends at the first part that isn't exact.
-static bool is_exact_rec(instance_t* in, ast_t* type, alias_memo_t** seen)
-{
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    {
-      AST_GET_CHILDREN(type, package, id, typeargs, cap, eph);
-
-      if((ast_id(eph) != TK_NONE) && (ast_id(eph) != TK_EPHEMERAL))
-        return false;
-
-      switch(ast_id(cap))
-      {
-        case TK_VAL:
-        case TK_TAG:
-          break;
-
-        case TK_ISO:
-        case TK_TRN:
-        case TK_REF:
-        case TK_BOX:
-        case TK_CAP_READ:
-        case TK_CAP_SEND:
-        case TK_CAP_SHARE:
-        case TK_CAP_ALIAS:
-        case TK_CAP_ANY:
-          if(in->lost_viewpoint)
-            return false;
-          break;
-
-        default:
-          return false;
-      }
-
-      type = typeargs;
-      break;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      break;
-
-    case TK_TYPEALIASREF:
-    {
-      const void* ignored;
-
-      if(alias_memo_get(*seen, type, &ignored))
-        return true;
-
-      alias_memo_add(seen, type, NULL);
-      ast_t* unfolded = typealias_unfold(type);
-      bool ok = (unfolded != NULL) && is_exact_rec(in, unfolded, seen);
-      ast_free_unattached(unfolded);
-      return ok;
-    }
-
-    default:
-      return false;
-  }
-
-  return all_exact(in, type, seen);
-}
-
-static bool all_exact(instance_t* in, ast_t* types, alias_memo_t** seen)
-{
-  for(ast_t* t = ast_child(types); t != NULL; t = ast_sibling(t))
-  {
-    if(!is_exact_rec(in, t, seen))
-      return false;
-  }
-
-  return true;
-}
-
-static bool is_exact(instance_t* in, ast_t* type)
-{
-  alias_memo_t* seen = NULL;
-  bool ok = is_exact_rec(in, type, &seen);
-  alias_memo_free(seen);
-  return ok;
-}
-
-// Whether the condition with the sides `sub` and `super` holds with the type
-// arguments of `in`. False if the type arguments aren't exact enough to tell.
-static bool condition_always_holds(pass_opt_t* opt, instance_t* in, ast_t* sub,
-  ast_t* super)
-{
-  if(in->reify == NULL)
-    return false;
-
-  ast_t* r_sub = deferred_reify_keep_isects(in->reify, sub, opt);
-  ast_t* r_super = deferred_reify_keep_isects(in->reify, super, opt);
-  bool r = false;
-
-  // Without type parameters and viewpoints, `super` is the same for all type
-  // arguments, so it doesn't have to be exact.
-  if((!type_mentions_typeparam(super) && !type_contains_thistype(super)) ||
-    is_exact(in, r_super))
-  {
-    bool stopped = false;
-    r = is_exact(in, r_sub) &&
-      iftype_condition_holds(opt, r_sub, r_super, &stopped);
-  }
-
-  ast_free_unattached(r_sub);
-  ast_free_unattached(r_super);
-  return r;
-}
-
-static bool specialization_never_runs(pass_opt_t* opt,
-  deferred_reification_t* reify, ast_t* guard)
-{
-  switch(ast_id(guard))
-  {
-    case TK_IFTYPEGUARD:
-    {
-      AST_GET_CHILDREN(guard, sub, super);
-      return condition_never_holds(opt, reify, sub, super);
-    }
-
-    case TK_IFTYPEGUARD_AND:
-      for(ast_t* g = ast_child(guard); g != NULL; g = ast_sibling(g))
-      {
-        if(specialization_never_runs(opt, reify, g))
-          return true;
-      }
-      return false;
-
-    case TK_IFTYPEGUARD_OR:
-      for(ast_t* g = ast_child(guard); g != NULL; g = ast_sibling(g))
-      {
-        if(!specialization_never_runs(opt, reify, g))
-          return false;
-      }
-      return true;
-
-    default:
-      return false;
-  }
-}
-
 // What code is checked for. Also the argument of the callbacks.
 typedef struct callee_ctx_t
 {
   consumed_field_t* f;
   pass_opt_t* opt;
   instance_t* in;
+  ast_t* indeterminate_iftype;
 } callee_ctx_t;
 
-// Selects the branches of `iftype_set` that can run.
-static void pick_iftype_branches(ast_t* iftype_set, ast_t** first,
-  ast_t** second, void* arg)
+// Selects the branches of `iftype_set` that can run. Pass false for
+// `record_indeterminate` when probing branches without reporting an
+// indeterminate iftype.
+static void select_iftype_branches(callee_ctx_t* c, ast_t* iftype_set,
+  ast_t** first, ast_t** second, bool record_indeterminate)
 {
-  callee_ctx_t* c = (callee_ctx_t*)arg;
-
-  // With type arguments in place of the type parameters, only one branch runs.
-  // The types in the other one can make no sense.
-  *first = iftype_decided_branch(c->opt, iftype_set);
-  *second = NULL;
-
-  if(*first != NULL)
-    return;
-
   AST_GET_CHILDREN(iftype_set, left_control, right);
-  AST_GET_CHILDREN(left_control, sub, super, left);
+  ast_t* left = ast_childidx(left_control, 2);
+  bool has_reify = (c->in != NULL) && (c->in->reify != NULL);
+  iftype_eval_t eval = guard_eval_iftype_reified(left_control,
+    has_reify ? c->in->reify : NULL, c->opt);
 
-  if((c->in != NULL) && condition_never_holds(c->opt, c->in->reify, sub,
-    super))
+  if(eval == IFTYPE_TRUE)
   {
-    *first = right;
+    *first = left;
+    *second = NULL;
     return;
   }
 
-  *first = left;
+  if(eval == IFTYPE_FALSE)
+  {
+    *first = right;
+    *second = NULL;
+    return;
+  }
 
-  if((c->in == NULL) || !condition_always_holds(c->opt, c->in, sub, super))
-    *second = right;
+  if(record_indeterminate && (eval == IFTYPE_INDETERMINATE) &&
+    (c->indeterminate_iftype == NULL))
+    c->indeterminate_iftype = iftype_set;
+
+  *first = left;
+  *second = right;
+}
+
+static void pick_iftype_branches(ast_t* iftype_set, ast_t** first,
+  ast_t** second, void* arg)
+{
+  select_iftype_branches((callee_ctx_t*)arg, iftype_set, first, second, true);
+}
+
+static void pick_exits_iftype_branches(ast_t* iftype_set, ast_t** first,
+  ast_t** second, void* arg)
+{
+  select_iftype_branches((callee_ctx_t*)arg, iftype_set, first, second, false);
+}
+
+static void pick_all_iftype_branches(ast_t* iftype_set, ast_t** first,
+  ast_t** second, void* arg)
+{
+  (void)arg;
+  AST_GET_CHILDREN(iftype_set, left_control, right);
+  *first = ast_childidx(left_control, 2);
+  *second = right;
 }
 
 static exits_ctx_t exits_context(callee_ctx_t* c)
 {
-  exits_ctx_t ctx = {c->opt, &c->f->exits, pick_iftype_branches, c};
+  exits_ctx_t ctx = {c->opt, &c->f->exits, pick_exits_iftype_branches, c};
   return ctx;
 }
 
@@ -812,7 +588,7 @@ static bool check_body(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
     return true;
 
   // The default arguments that a call uses are checked at the call
-  // (check_default_arg), so this checks only the body.
+  // (check_omitted_arg), so this checks only the body.
   return check_once(f, opt, in, method, check_callee_code,
     ast_childidx(method, 7));
 }
@@ -921,97 +697,25 @@ static bool mentions_typeparam_that_can_be_bare(ast_t* type)
   return false;
 }
 
-// check_method for `method`, which has the guard `guard` or NULL, with the type
-// arguments of the type in `found` and the method type arguments `typeargs`.
-// `lost_viewpoint` is as in instance_t. `as_written` is too, but before the
-// check for a type parameter that typeparam_can_be_bare accepts.
+// check_method for `method` with the type arguments of the type in `found` and
+// the method type arguments `typeargs`. `as_written` is as in instance_t, but
+// before the check for a type parameter that typeparam_can_be_bare accepts.
 static bool check_method_instance(consumed_field_t* f, pass_opt_t* opt,
   ast_t* method_ref, deferred_reification_t* found, ast_t* method,
-  ast_t* guard, ast_t* typeargs, bool lost_viewpoint, bool as_written,
-  size_t param)
+  ast_t* typeargs, bool as_written, size_t param)
 {
   deferred_reification_t* reify = deferred_reify_dup_for(found,
     ast_childidx(method, 2), typeargs, opt);
 
-  if((guard != NULL) && specialization_never_runs(opt, reify, guard))
-  {
-    deferred_reify_free(reify);
-    return true;
-  }
-
   as_written = as_written &&
     (mentions_typeparam_that_can_be_bare(reify->type_typeargs) ||
     mentions_typeparam_that_can_be_bare(reify->method_typeargs));
-  instance_t* in = get_instance(f, method, reify, lost_viewpoint, as_written);
+  instance_t* in = get_instance(f, method, reify, as_written);
 
   if(in == NULL)
     return unresolved_method(f, method_ref);
 
   return check_method(f, opt, in, method_ref, method, param);
-}
-
-// Replaces each viewpoint in `*astp` by its right side. In a recursive method,
-// a viewpoint in a type argument could keep growing. A viewpoint only changes
-// capabilities, and only guard_check_possible_types and condition_always_holds
-// compare those. Dropping a viewpoint is safe in the first one, because the
-// language allows only traits and interfaces with the same capability in an
-// intersection that isn't a constraint, and those don't rule each other out. A
-// constraint is compared as it's written. For the second one, this returns
-// whether there was a viewpoint, and the instance records it (lost_viewpoint).
-static bool drop_viewpoints(ast_t** astp)
-{
-  bool dropped = false;
-
-  while(ast_id(*astp) == TK_ARROW)
-  {
-    ast_replace(astp, ast_childidx(*astp, 1));
-    dropped = true;
-  }
-
-  for(ast_t* child = ast_child(*astp); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(drop_viewpoints(&child))
-      dropped = true;
-  }
-
-  return dropped;
-}
-
-// check_method for each method that a call can run, if `found` is what a lookup
-// gives for it. This doesn't use lookup_reachable_methods, which decides more
-// guards than never_fits does. `lost_viewpoint` is whether `typeargs` or the
-// types that `found` comes from have lost a viewpoint. `as_written` is as for
-// check_method_instance.
-static bool check_method_instances(consumed_field_t* f, pass_opt_t* opt,
-  ast_t* method_ref, deferred_reification_t* found, ast_t* typeargs,
-  bool lost_viewpoint, bool as_written, size_t param)
-{
-  ast_free_unattached(found->thistype);
-  found->thistype = NULL;
-
-  if((found->type_typeargs != NULL) && drop_viewpoints(&found->type_typeargs))
-    lost_viewpoint = true;
-
-  ast_t* group = ast_parent(found->ast);
-
-  if((group == NULL) || (ast_id(group) != TK_METHODGROUP))
-    return check_method_instance(f, opt, method_ref, found, found->ast, NULL,
-      typeargs, lost_viewpoint, as_written, param);
-
-  ast_t* default_method = ast_child(group);
-
-  for(ast_t* spec = ast_sibling(default_method); spec != NULL;
-    spec = ast_sibling(spec))
-  {
-    if(!check_method_instance(f, opt, method_ref, found, spec,
-      ast_childidx(spec, 5), typeargs, lost_viewpoint, as_written, param))
-      return false;
-  }
-
-  return ast_checkflag(default_method, AST_FLAG_OVERRIDDEN_DEFAULT) ||
-    check_method_instance(f, opt, method_ref, found, default_method, NULL,
-      typeargs, lost_viewpoint, as_written, param);
 }
 
 // Checks the methods that a call of `name` on `type` can run, with the method
@@ -1098,50 +802,61 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
 
     default:
     {
+      ast_t* r_type = ast_dup(type);
+      ast_t* r_typeargs = (typeargs != NULL) ? ast_dup(typeargs) : NULL;
+      bool isolated = guard_this_pool_isolate(&f->this_pool, &r_type,
+        &r_typeargs, opt);
+
+      if(!isolated)
+        r_type = ast_dup(type);
+
       // `type` can have a field with this name instead, in an iftype branch
       // that can't run: a type argument that fails the condition replaces the
       // type parameter there too.
-      deferred_reification_t* method = lookup_has_method(type, name) ?
-        lookup_try(opt, method_ref, type, name, true) : NULL;
+      deferred_reification_t* method = lookup_has_method(r_type, name) ?
+        lookup_try_default(opt, method_ref, r_type, name, true) : NULL;
 
       if(method == NULL)
-        return unresolved_method(f, method_ref);
-
-      if(in != NULL)
       {
-        bool indeterminate = false;
-        ast_t* group = ast_parent(method->ast);
-
-        if((group != NULL) && (ast_id(group) == TK_METHODGROUP))
-          astlist_free(lookup_reachable_methods_ex(opt, method, typeargs, true,
-            &indeterminate));
-        ast_t* r_typeargs = ast_dup(typeargs);
-        bool lost_viewpoint = in->lost_viewpoint;
-
-        if((r_typeargs != NULL) && drop_viewpoints(&r_typeargs))
-          lost_viewpoint = true;
-
-        bool ok = check_method_instances(f, opt, method_ref, method, r_typeargs,
-          lost_viewpoint, as_written || in->as_written, param);
+        ast_free_unattached(r_type);
         ast_free_unattached(r_typeargs);
-        deferred_reify_free(method);
-
-        if(ok && indeterminate)
-          ok = found_error(f, method_ref, CONSUMED_FIELD_UNKNOWN_METHOD);
-
-        return ok;
+        return unresolved_method(f, method_ref);
       }
 
       bool indeterminate = false;
-      astlist_t* methods = lookup_reachable_methods_ex(opt, method, typeargs,
-        false, &indeterminate);
-      deferred_reify_free(method);
       bool ok = true;
 
-      for(astlist_t* p = methods; ok && (p != NULL); p = astlist_next(p))
-        ok = check_method(f, opt, NULL, method_ref, astlist_data(p), param);
+      if(!isolated)
+      {
+        astlist_t* methods = lookup_all_group_methods(method->ast);
 
-      astlist_free(methods);
+        for(astlist_t* p = methods; ok && (p != NULL); p = astlist_next(p))
+          ok = check_method(f, opt, NULL, method_ref, astlist_data(p), param);
+
+        astlist_free(methods);
+      } else {
+        astlist_t* methods = lookup_reachable_methods_ex(opt, method,
+          r_typeargs, false, &indeterminate);
+
+        if(in != NULL)
+        {
+          ast_free_unattached(method->thistype);
+          method->thistype = NULL;
+
+          for(astlist_t* p = methods; ok && (p != NULL); p = astlist_next(p))
+            ok = check_method_instance(f, opt, method_ref, method,
+              astlist_data(p), r_typeargs, as_written || in->as_written, param);
+        } else {
+          for(astlist_t* p = methods; ok && (p != NULL); p = astlist_next(p))
+            ok = check_method(f, opt, NULL, method_ref, astlist_data(p), param);
+        }
+
+        astlist_free(methods);
+      }
+
+      deferred_reify_free(method);
+      ast_free_unattached(r_type);
+      ast_free_unattached(r_typeargs);
 
       if(ok && indeterminate)
         ok = found_error(f, method_ref, CONSUMED_FIELD_UNKNOWN_METHOD);
@@ -1239,10 +954,10 @@ static bool check_call_as_written(consumed_field_t* f, pass_opt_t* opt,
 
   if(has_typeargs)
   {
-    r_type = deferred_reify(in->reify, type, opt);
+    r_type = deferred_reify_keep_isects(in->reify, type, opt);
 
     if(typeargs != NULL)
-      r_typeargs = deferred_reify(in->reify, typeargs, opt);
+      r_typeargs = deferred_reify_keep_isects(in->reify, typeargs, opt);
 
     ok = check_call_on_type(f, opt, in, method_ref, receiver, r_type, name,
       r_typeargs, false, param);
@@ -1352,10 +1067,39 @@ static bool check_consumed_ffi_open_value(ast_t* expr, ast_t* type, void* ctx)
 static bool check_ffi_arg(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* arg)
 {
-  callee_ctx_t ctx = {f, opt, in};
+  callee_ctx_t ctx = {f, opt, in, NULL};
   ffi_arg_visitor_t visitor = {(in != NULL) ? in->reify : NULL,
-    pick_iftype_branches, check_consumed_ffi_lambda,
+    pick_exits_iftype_branches, check_consumed_ffi_lambda,
     check_consumed_ffi_open_value, part_runs, can_complete, &ctx};
+
+  return control_visit_ffi_arg_bare_lambdas(opt, arg, &visitor);
+}
+
+static bool top_level_part_runs(ast_t* part, void* arg)
+{
+  callee_ctx_t* c = (callee_ctx_t*)arg;
+  exits_ctx_t ctx = {c->opt, &c->f->exits, pick_all_iftype_branches, c};
+  return exits_part_runs(&ctx, part);
+}
+
+static bool top_level_can_complete(ast_t* expr, void* arg)
+{
+  callee_ctx_t* c = (callee_ctx_t*)arg;
+  exits_ctx_t ctx = {c->opt, &c->f->exits, pick_all_iftype_branches, c};
+  return (exits_of(&ctx, expr) & EXIT_COMPLETES) != 0;
+}
+
+// Checks a top-level FFI call argument in the consuming method, where both
+// branches of every iftype expression are checked.
+static bool check_top_level_ffi_arg(consumed_field_t* f, pass_opt_t* opt,
+  instance_t* in, ast_t* arg)
+{
+  callee_ctx_t ctx = {f, opt, in, NULL};
+  ffi_arg_visitor_t visitor = {(in != NULL) ? in->reify : NULL,
+    pick_all_iftype_branches, check_consumed_ffi_lambda,
+    check_consumed_ffi_open_value, top_level_part_runs,
+    top_level_can_complete, &ctx};
+
   return control_visit_ffi_arg_bare_lambdas(opt, arg, &visitor);
 }
 
@@ -1369,32 +1113,21 @@ static bool check_ffi_arg(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
 static bool check_omitted_arg(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* arg)
 {
-  // The default that runs is the copy, which check_default_arg checked. As it
-  // is written, it can have an iftype branch that the type arguments of this
-  // call exclude.
+  // In the first run, check the original uncopied default unsubstituted so
+  // copied defaults match method bodies and cannot mix substituted and
+  // unsubstituted branches.
   if((in == NULL) && ast_checkflag(arg, AST_FLAG_ONLY_DEFAULT))
-    return true;
+  {
+    ast_t* method = (ast_t*)ast_data(arg);
+    pony_assert(method != NULL);
+    return check_param_default(f, opt, NULL, method, ast_index(arg));
+  }
 
   ast_t* positional = ast_parent(arg);
   pony_assert(ast_id(positional) == TK_POSITIONALARGS);
   pony_assert(ast_id(ast_parent(positional)) == TK_CALL);
   return check_method_ref(f, opt, in, ast_child(ast_parent(positional)),
     ast_index(arg));
-}
-
-// Checks the default arguments that run for `arg`: a default argument copied
-// into a call, or a TK_OMITTEDARG.
-static bool check_default_arg(consumed_field_t* f, pass_opt_t* opt,
-  instance_t* in, ast_t* arg)
-{
-  // In the second run, a copy is checked as it's written, for the method that's
-  // called. The copy has lost the types that an iftype narrows its expressions
-  // to.
-  if((ast_id(arg) != TK_OMITTEDARG) && (in == NULL) &&
-    !check_callee_code(f, opt, in, arg))
-    return false;
-
-  return check_omitted_arg(f, opt, in, arg);
 }
 
 static bool is_omitted_arg(pass_opt_t* opt, ast_t* ast)
@@ -1404,91 +1137,26 @@ static bool is_omitted_arg(pass_opt_t* opt, ast_t* ast)
     arg_is_omitted(ast, opt->strtab);
 }
 
-// The iftype in `ast` that is written at the same place as `iftype`, or NULL.
-// Doesn't look in the default arguments copied into the calls in `ast`: an
-// iftype there is written in another method's default argument.
-static ast_t* find_iftype_at(pass_opt_t* opt, ast_t* ast, ast_t* iftype)
-{
-  if((ast_id(ast) == TK_IFTYPE_SET) &&
-    (ast_source(ast) == ast_source(iftype)) &&
-    (ast_line(ast) == ast_line(iftype)) && (ast_pos(ast) == ast_pos(iftype)))
-    return ast;
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(is_omitted_arg(opt, child))
-      continue;
-
-    ast_t* found = find_iftype_at(opt, child, iftype);
-
-    if(found != NULL)
-      return found;
-  }
-
-  return NULL;
-}
-
-// The iftype that `iftype` is a copy of, or `iftype` itself if it isn't in a
-// copied default argument. A default argument is copied into a call that omits
-// the argument and can run only one method. The copy has type arguments in
-// place of the type parameters, and its expressions no longer have the types
-// that an iftype narrows them to. Returns NULL if the default argument that was
-// copied has no iftype at that place.
-static ast_t* written_iftype(pass_opt_t* opt, ast_t* iftype)
-{
-  ast_t* arg = iftype;
-
-  while(!is_omitted_arg(opt, arg))
-  {
-    arg = ast_parent(arg);
-
-    // A method that a type takes from a trait is a copy too, but there is no
-    // link to the trait's method. Where the type arguments don't decide the
-    // iftype, the copy keeps the narrowed types (reify_provides_type), but a
-    // type parameter behind a viewpoint or an alias can lose its narrowed type.
-    // It then has the constraint of its type argument, which
-    // typeparam_nominal_def allows for.
-    if((ast_id(arg) == TK_FUN) || (ast_id(arg) == TK_BE) ||
-      (ast_id(arg) == TK_NEW))
-      return iftype;
-  }
-
-  // The method that the default is from. A lookup here can find another one,
-  // because type arguments can have replaced the receiver's type.
-  ast_t* method = (ast_t*)ast_data(arg);
-  pony_assert(method != NULL);
-  ast_t* param = ast_childidx(ast_childidx(method, 3), ast_index(arg));
-  return find_iftype_at(opt, ast_childidx(param, 2), iftype);
-}
-
 // Checks an iftype in a called method or in a default argument.
 static bool check_iftype(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* iftype)
 {
-  callee_ctx_t ctx = {f, opt, in};
+  callee_ctx_t ctx = {f, opt, in, NULL};
   ast_t* first;
   ast_t* second;
   pick_iftype_branches(iftype, &first, &second, &ctx);
 
-  if((in != NULL) || (second == NULL))
-    return check_callee_code(f, opt, in, first) &&
-      ((second == NULL) || check_callee_code(f, opt, in, second));
+  if(!check_callee_code(f, opt, in, first))
+    return false;
 
-  ast_t* written = written_iftype(opt, iftype);
+  if((second != NULL) && !check_callee_code(f, opt, in, second))
+    return false;
 
-  if(written == NULL)
-    return found_error(f, iftype, CONSUMED_FIELD_IFTYPE_SOURCE);
+  if(ctx.indeterminate_iftype != NULL)
+    return found_error(f, ctx.indeterminate_iftype,
+      CONSUMED_FIELD_INDETERMINATE_IFTYPE);
 
-  // Check only the written iftype. The code that runs is that iftype with a
-  // type argument for each type parameter. Each argument meets the parameter's
-  // constraint, and in the then branch also the condition. The check relies on
-  // nothing else, so it holds for the code that runs. The copy can have a more
-  // exact type for a type parameter. Only the second run uses that type.
-  if(written != iftype)
-    return check_once(f, opt, NULL, written, check_iftype, written);
-
-  return check_callee_code(f, opt, NULL, first) &&
-    check_callee_code(f, opt, NULL, second);
+  return true;
 }
 
 // Checks the target or the tuple of targets `target`, in a called method. An
@@ -1547,7 +1215,7 @@ static bool reference_is_used(callee_ctx_t* ctx, ast_t* ref)
 static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
   instance_t* in, ast_t* ast)
 {
-  callee_ctx_t ctx = {f, opt, in};
+  callee_ctx_t ctx = {f, opt, in, NULL};
 
   // The rest of a method reference is names and types.
   if(is_method_ref(ast))
@@ -1584,6 +1252,41 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
       break;
     }
 
+    case TK_FFICALL:
+    {
+      consumed_field_error_t indet = {NULL, CONSUMED_FIELD_NO_ERROR};
+      ast_t* args = ast_childidx(ast, 2);
+
+      for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg))
+      {
+        if(!part_runs(arg, &ctx))
+          continue;
+
+        if(!check_callee_code(f, opt, in, arg))
+        {
+          if(f->error.kind != CONSUMED_FIELD_INDETERMINATE_IFTYPE)
+            return false;
+
+          if(indet.at == NULL)
+            indet = f->error;
+        }
+      }
+
+      if(can_complete(ast, &ctx))
+      {
+        for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg))
+        {
+          if(!check_ffi_arg(f, opt, in, arg))
+            return false;
+        }
+      }
+
+      if(indet.at != NULL)
+        return found_error(f, indet.at, indet.kind);
+
+      return true;
+    }
+
     default: {}
   }
 
@@ -1592,7 +1295,7 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
     if(repeat_in_unreached_cond(ast, child) || !part_runs(child, &ctx))
       continue;
 
-    if(is_omitted_arg(opt, child) ? !check_default_arg(f, opt, in, child) :
+    if(is_omitted_arg(opt, child) ? !check_omitted_arg(f, opt, in, child) :
       !check_callee_code(f, opt, in, child))
       return false;
   }
@@ -1605,16 +1308,6 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
   if(ast_id(ast) == TK_ASSIGN)
     return check_callee_targets(&ctx, ast_child(ast));
 
-  if((ast_id(ast) == TK_FFICALL) && can_complete(ast, &ctx))
-  {
-    for(ast_t* arg = ast_child(ast_childidx(ast, 2)); arg != NULL;
-      arg = ast_sibling(arg))
-    {
-      if(!check_ffi_arg(f, opt, in, arg))
-        return false;
-    }
-  }
-
   return true;
 }
 
@@ -1625,8 +1318,8 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt,
 // one, because an intersection type needs only one safe member, or because no
 // type satisfies the member with the error together with another member. Then
 // the assumption can have hidden an error, so another pass runs, which starts
-// with that error known. The number of methods, default arguments and iftypes,
-// and of their instances in the second run, limits the number of passes.
+// with that error known. The number of methods and default arguments, and of
+// their instances in the second run, limits the number of passes.
 static bool check_run(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
   ast_t* ast, check_fn_t check)
 {
@@ -1668,13 +1361,19 @@ static bool check_run(consumed_field_t* f, pass_opt_t* opt, instance_t* in,
 // Whether both runs of `check` find an error in `ast`. Sets `error` to the
 // second run's, because the first run's can be in code that the type arguments
 // exclude. If the second run couldn't read a method, it's the first run's. That
-// happens at a limit, or in a copied default argument whose types make no sense
-// with the type arguments.
+// happens at a limit, or in a dead iftype branch where the substituted receiver
+// has no such method.
 static bool both_runs_have_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* ast, check_fn_t check, consumed_field_error_t* error)
 {
+  guard_this_pool_init(&f->this_pool, ast);
+
   if(check_run(f, opt, NULL, ast, check))
+  {
+    free_instances(f);
+    guard_this_pool_destroy(&f->this_pool);
     return false;
+  }
 
   *error = f->error;
 
@@ -1682,11 +1381,16 @@ static bool both_runs_have_error(consumed_field_t* f, pass_opt_t* opt,
   // call doesn't depend on the calls before it.
   free_instances(f);
 
-  if(check_run(f, opt, &f->start, ast, check))
+  bool ok = check_run(f, opt, &f->start, ast, check);
+  consumed_field_error_t second_error = f->error;
+  free_instances(f);
+  guard_this_pool_destroy(&f->this_pool);
+
+  if(ok)
     return false;
 
-  if(f->error.kind != CONSUMED_FIELD_UNRESOLVED_METHOD)
-    *error = f->error;
+  if(second_error.kind != CONSUMED_FIELD_UNRESOLVED_METHOD)
+    *error = second_error;
 
   return true;
 }
@@ -1726,11 +1430,11 @@ bool consumed_field_pattern_error(consumed_field_t* f, pass_opt_t* opt,
 bool consumed_field_default_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error)
 {
-  return has_error(f, opt, arg, check_default_arg, error);
+  return has_error(f, opt, arg, check_omitted_arg, error);
 }
 
 bool consumed_field_ffi_arg_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* arg, consumed_field_error_t* error)
 {
-  return has_error(f, opt, arg, check_ffi_arg, error);
+  return has_error(f, opt, arg, check_top_level_ffi_arg, error);
 }

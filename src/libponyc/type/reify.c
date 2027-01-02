@@ -2242,6 +2242,34 @@ static bool is_written_capset_ref(ast_t* ref)
       is_cap_set(type_start_cap(ref)));
 }
 
+static void set_typeparam_cap_with_fallback(ast_t* ref, bool* missing_cap_out)
+{
+  typeparam_set_cap(ref);
+
+  if(type_start_cap(ref) == TK_NONE)
+  {
+    ast_t* def = (ast_t*)ast_data(ref);
+
+    // A narrowed constraint in an iftype or guard branch can be legally
+    // uninhabited; walk up wider narrowings to find the tightest valid
+    // enclosing capability before falling back to the declared parameter.
+    for(ast_t* cur = (def != NULL) ? next_wider_typeparam(def) : NULL;
+      cur != NULL; cur = next_wider_typeparam(cur))
+    {
+      ast_setdata(ref, cur);
+      typeparam_set_cap(ref);
+
+      if(type_start_cap(ref) != TK_NONE)
+        break;
+    }
+
+    ast_setdata(ref, def);
+
+    if((missing_cap_out != NULL) && (type_start_cap(ref) == TK_NONE))
+      *missing_cap_out = true;
+  }
+}
+
 static void populate_typeparam_caps_in_tree(ast_t* tree,
   ast_t* skip_typeparams, bool refresh, bool* missing_cap_out)
 {
@@ -2258,30 +2286,7 @@ static void populate_typeparam_caps_in_tree(ast_t* tree,
         if(refresh)
           type_set_start_cap(tree, TK_NONE);
 
-        typeparam_set_cap(tree);
-
-        if(type_start_cap(tree) == TK_NONE)
-        {
-          ast_t* def = (ast_t*)ast_data(tree);
-
-          // A narrowed constraint in an iftype or guard branch can be legally
-          // uninhabited; walk up wider narrowings to find the tightest valid
-          // enclosing capability before falling back to the declared parameter.
-          for(ast_t* cur = (def != NULL) ? next_wider_typeparam(def) : NULL;
-            cur != NULL; cur = next_wider_typeparam(cur))
-          {
-            ast_setdata(tree, cur);
-            typeparam_set_cap(tree);
-
-            if(type_start_cap(tree) != TK_NONE)
-              break;
-          }
-
-          ast_setdata(tree, def);
-
-          if((missing_cap_out != NULL) && (type_start_cap(tree) == TK_NONE))
-            *missing_cap_out = true;
-        }
+        set_typeparam_cap_with_fallback(tree, missing_cap_out);
       }
     }
   }
@@ -2289,6 +2294,46 @@ static void populate_typeparam_caps_in_tree(ast_t* tree,
   for(ast_t* c = ast_child(tree); c != NULL; c = ast_sibling(c))
     populate_typeparam_caps_in_tree(c, skip_typeparams, refresh,
       missing_cap_out);
+}
+
+static void refresh_narrowed_typeparam_caps_cb(ast_t** typep, void* env)
+{
+  (void)env;
+  reify_refresh_narrowed_typeparam_caps(*typep);
+}
+
+void reify_refresh_narrowed_typeparam_caps(ast_t* ast)
+{
+  if(ast == NULL)
+    return;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if((def != NULL) && (typeparam_parent(def) != NULL) &&
+      !type_starts_with_pending_capset(ast) &&
+      !ast_checkflag(ast_childidx(ast, 1), AST_FLAG_WRITTEN_CAP) &&
+      (cap_series_empty(ast) || cap_series_eph_only(ast)))
+    {
+      type_set_start_cap(ast, TK_NONE);
+      set_typeparam_cap_with_fallback(ast, NULL);
+    }
+  }
+
+  if(ast_id(ast) == TK_ARROW)
+    viewpoint_ctx_each_type(ast, refresh_narrowed_typeparam_caps_cb, NULL);
+
+  if(ast_id(ast) != TK_TYPEPARAM)
+    reify_refresh_narrowed_typeparam_caps(ast_type(ast));
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(ast_id(c) == TK_VIEWCTX)
+      continue;
+
+    reify_refresh_narrowed_typeparam_caps(c);
+  }
 }
 
 typedef enum
