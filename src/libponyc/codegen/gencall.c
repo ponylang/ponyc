@@ -271,23 +271,41 @@ bool gencall_creates_primitive(pass_opt_t* opt, ast_t* call)
   return (ast_childcount(body) == 1) && (ast_id(ast_child(body)) == TK_TRUE);
 }
 
+// Calls m on a receiver of type t, with a collecting call if gengc_call makes
+// one. The arguments are those of gengc_call.
+static LLVMValueRef call_method(compile_t* c, ast_t* site, reach_type_t* t,
+  reach_method_t* m, const char* method_name, LLVMValueRef* args, unsigned n)
+{
+  LLVMValueRef r = gengc_call(c, site, t, m, method_name, args, n);
+  return (r != NULL) ? r : gencall_ordinary(c, t, m, method_name, args, n);
+}
+
 LLVMValueRef gencall_default_arg(compile_t* c, reach_type_t* t,
   reach_method_t* m, size_t index)
 {
   pony_assert((m->default_args != NULL) && (m->default_args[index] != NULL));
-  compile_method_t* c_m = (compile_method_t*)m->default_args[index]->c_method;
+  reach_method_t* default_arg = m->default_args[index];
 
   // A default argument can't read the receiver. A constructor has no receiver
   // yet, and a bare method never has one.
   LLVMValueRef receiver = LLVMConstNull(((compile_type_t*)t->c_type)->use_type);
-  return codegen_call(c, c_m->func_type,
-    codegen_resolve_function(c, c_m->func), &receiver, 1, true);
+  LLVMValueRef value = call_method(c, NULL, t, default_arg, default_arg->name,
+    &receiver, 1);
+  // Another default argument can collect before the call gets this value.
+  return gengc_owned_value(c, value, m->params[index].ast);
 }
 
 bool gencall_gc_routable(reach_type_t* t, reach_method_t* m)
 {
-  if((m == NULL) || (m->fun == NULL) || (m->cap == TK_AT) ||
-    (ast_id(m->fun->ast) != TK_FUN))
+  // gen_call traps if the members of a type have conflicting methods.
+  if((m == NULL) || (m->fun == NULL) || (m->cap == TK_AT) || m->conflict)
+    return false;
+
+  // A behavior has no collecting copy, because its call only sends a message.
+  // But the sender evaluates its default arguments, and those can collect. And
+  // the method that runs for an interface's behavior can be a function.
+  token_id kind = ast_id(m->fun->ast);
+  if((kind != TK_FUN) && (kind != TK_BE))
     return false;
 
   switch(t->underlying)
@@ -665,7 +683,7 @@ static bool is_boxed_mismatch(reach_type_t* param, reach_type_t* sub_param)
 static bool has_boxed_param_mismatch(reach_method_t* m,
   reach_method_t* m_sub)
 {
-  // The forwarding method evaluates the arguments that m doesn't have.
+  // A direct call only passes the arguments that m has.
   if(m->param_count != m_sub->param_count)
     return true;
 
@@ -780,13 +798,14 @@ bool gencall_is_concrete(reach_type_t* t)
     (t->underlying == TK_PRIMITIVE);
 }
 
-// Whether a function with m's signature, which omits arguments, can call
-// `target`, which reach_runs_for gave for it, without converting an argument or
-// the result.
+// Whether a function with m's signature can call `target`, which reach_runs_for
+// gave for m and which can have more parameters, without converting an argument
+// or the result.
 static bool same_present_types(reach_method_t* m, reach_method_t* target)
 {
   compile_method_t* c_m = (compile_method_t*)m->c_method;
   compile_method_t* c_target = (compile_method_t*)target->c_method;
+  pony_assert(target->param_count >= m->param_count);
 
   if((c_m->is_partial != c_target->is_partial) ||
     (LLVMGetReturnType(c_m->func_type) !=
@@ -806,6 +825,13 @@ static bool same_present_types(reach_method_t* m, reach_method_t* target)
   return true;
 }
 
+reach_method_t* gencall_gc_default(reach_method_t* m, reach_method_t* target,
+  size_t index)
+{
+  return (reach_source_index(m, target, index) == REACH_OMITTED) ?
+    target->default_args[index] : NULL;
+}
+
 reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
   reach_method_t* m)
 {
@@ -813,68 +839,137 @@ reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
     return NULL;
   const char* method_name = ast_name(ast_childidx(m->fun->ast, 1));
 
-  if(m->omits)
-  {
-    reach_method_t* target = sub->can_be_boxed ? NULL : reach_runs_for(
-      reach_method(sub, m->cap, method_name, m->typeargs, c->opt), m, c->opt);
-    return ((target != NULL) && same_present_types(m, target)) ? target : NULL;
-  }
+  reach_method_t* own = sub->can_be_boxed ? NULL :
+    reach_method(sub, m->cap, method_name, m->typeargs, c->opt);
+  reach_method_t* target = reach_runs_for(own, m, c->opt);
 
-  reach_method_t* concrete = devirt_candidate_method(c, sub, m, method_name);
-  if(concrete == NULL ||
-    ((compile_method_t*)concrete->c_method)->func_type !=
-      ((compile_method_t*)m->c_method)->func_type)
+  if((target == NULL) || (target->fun == NULL) ||
+    !same_present_types(m, target))
     return NULL;
-  return concrete;
+  return target;
 }
 
 static void mark_virtual_call(compile_t* c, reach_type_t* t,
   reach_method_t* m, const char* method_name, LLVMValueRef func,
   LLVMValueRef call);
 
-// Calls `target`, the collecting copy of `own`, sub's own method or its
-// omitting version, from a function with m's signature, which omits arguments,
-// and a last parameter for the parent frame. `args` is that function's
-// parameters. Nothing collects between here and the copy, which keeps its
-// arguments alive itself.
+// Whether a default argument that a dispatch for m evaluates to call target, a
+// method of sub, has a collecting copy.
+static bool has_collecting_default(compile_t* c, reach_type_t* sub,
+  reach_method_t* m, reach_method_t* target)
+{
+  for(size_t i = 0; i < target->param_count; i++)
+  {
+    reach_method_t* default_arg = gencall_gc_default(m, target, i);
+    if((default_arg != NULL) && gengc_method_has_copy(c, sub, default_arg))
+      return true;
+  }
+  return false;
+}
+
+// What a collecting dispatch does for one type.
+typedef struct dispatch_arm_t
+{
+  // What gencall_gc_concrete gives.
+  reach_method_t* target;
+  // Whether the arm calls the collecting copy of target.
+  bool calls_copy;
+  // Whether the actor can collect in target or in a default argument.
+  bool collects;
+} dispatch_arm_t;
+
+static dispatch_arm_t dispatch_arm(compile_t* c, reach_type_t* sub,
+  reach_method_t* m)
+{
+  dispatch_arm_t arm = {gencall_gc_concrete(c, sub, m), false, false};
+  if(arm.target != NULL)
+  {
+    arm.calls_copy = gengc_arm_copy(c, sub, m) != NULL;
+    arm.collects = arm.calls_copy ||
+      has_collecting_default(c, sub, m, arm.target);
+  }
+  return arm;
+}
+
+// Calls fun, which is what arm calls, from a collecting dispatch for m. Fills
+// in the parameters that m doesn't have with their default arguments. `args` is
+// the dispatch's parameters. The last one is the parent frame, which only a
+// collecting copy takes.
 static LLVMValueRef call_with_defaults(compile_t* c, reach_type_t* sub,
-  reach_method_t* own, reach_method_t* m, LLVMTypeRef type, LLVMValueRef target,
+  dispatch_arm_t* arm, reach_method_t* m, LLVMValueRef fun,
   LLVMValueRef* args)
 {
-  size_t count = own->param_count + 2;
-  pony_assert(count == LLVMCountParamTypes(type));
+  reach_method_t* own = arm->target;
+  size_t count = own->param_count + (arm->calls_copy ? 2 : 1);
   size_t size = count * sizeof(LLVMValueRef);
   LLVMValueRef* values = (LLVMValueRef*)ponyint_pool_alloc_size(size);
-  values[0] = args[0];
 
+  // The caller of this dispatch roots the receiver and an argument only if it
+  // uses them after the call. So this dispatch has to root them while a default
+  // argument runs. They get the types that `own` declares and not those of m,
+  // because the methods of several types can share m and declare different
+  // types.
+  values[0] = gengc_owned_receiver(c, args[0], sub, own);
   for(size_t i = 0; i < own->param_count; i++)
   {
     size_t index = reach_source_index(m, own, i);
-    values[i + 1] = (index != REACH_OMITTED) ? args[index + 1] :
-      gencall_default_arg(c, sub, own, i);
+    values[i + 1] = (index == REACH_OMITTED) ? NULL :
+      gengc_owned_value(c, args[index + 1], own->params[i].ast);
   }
 
-  values[count - 1] = args[m->param_count + 1];
-  LLVMValueRef call = codegen_call(c, type, target, values, count, true);
+  for(size_t i = 0; i < own->param_count; i++)
+  {
+    if(values[i + 1] == NULL)
+      values[i + 1] = gencall_default_arg(c, sub, own, i);
+  }
+
+  if(arm->calls_copy)
+    values[count - 1] = args[m->param_count + 1];
+
+  LLVMValueRef call = codegen_call(c, LLVMGlobalGetValueType(fun), fun, values,
+    count, true);
   ponyint_pool_free_size(size, values);
   return call;
 }
 
-reach_method_t* gencall_gc_target(compile_t* c, reach_type_t* sub,
-  reach_method_t* m)
+// Calls arm's target, which isn't NULL, from a collecting dispatch for m.
+// `args` is the dispatch's parameters.
+static LLVMValueRef call_target(compile_t* c, reach_type_t* sub,
+  dispatch_arm_t* arm, reach_method_t* m, LLVMValueRef* args)
 {
-  reach_method_t* concrete = gencall_gc_concrete(c, sub, m);
-  return ((concrete != NULL) && gengc_method_has_copy(c, sub, concrete)) ?
-    concrete : NULL;
+  LLVMValueRef fun = arm->calls_copy ? genfun_gc_target(c, sub, arm->target) :
+    codegen_resolve_function(c,
+      ((compile_method_t*)arm->target->c_method)->func);
+  LLVMTypeRef type = LLVMGlobalGetValueType(fun);
+  size_t count = arm->target->param_count + (arm->calls_copy ? 2 : 1);
+  pony_assert(count == LLVMCountParamTypes(type));
+  if(reach_fills_defaults(m, arm->target))
+    return call_with_defaults(c, sub, arm, m, fun, args);
+
+  return codegen_call(c, type, fun, args, count, true);
 }
 
-// Ends an arm of a collecting dispatch that made an ordinary call.
-static void return_ordinary_call(compile_t* c, LLVMValueRef call,
-  LLVMValueRef parent, reach_method_t* m, bool tail)
+// Ends an arm of a collecting dispatch for m with call's result. polls is true
+// if the arm has to poll first.
+static void return_arm(compile_t* c, LLVMValueRef call, reach_method_t* m,
+  bool polls)
 {
-  if(tail)
-    gengc_dispatch_poll(c, parent, call, m);
+  if(polls)
+    call = gengc_dispatch_poll(c, call, m);
   return_call(c, call);
+}
+
+// Whether the actor can collect in an arm of a collecting dispatch for (t, m).
+static bool dispatch_collects(compile_t* c, reach_type_t* t, reach_method_t* m)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    if(dispatch_arm(c, sub, m).collects)
+      return true;
+  }
+  return false;
 }
 
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
@@ -891,118 +986,101 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   LLVMValueRef fun = LLVMGetNamedFunction(c->module, name);
   if(fun != NULL)
     return fun;
+  if(!dispatch_collects(c, t, m))
+    return NULL;
 
   LLVMTypeRef ordinary = ((compile_method_t*)m->c_method)->func_type;
   unsigned n = LLVMCountParamTypes(ordinary);
   size_t bytes = (n + 1) * sizeof(LLVMValueRef);
-  LLVMValueRef* args = NULL;
-  LLVMValueRef dispatch = NULL;
-  LLVMValueRef desc = NULL;
-  LLVMBasicBlockRef fallback = NULL;
+  LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(bytes);
   LLVMBasicBlockRef caller = LLVMGetInsertBlock(c->builder);
   LLVMMetadataRef location = LLVMGetCurrentDebugLocation2(c->builder);
+
+  LLVMTypeRef* params = (LLVMTypeRef*)args;
+  LLVMGetParamTypes(ordinary, params);
+  params[n] = c->ptr;
+  LLVMTypeRef result = genfun_gc_returns_nothing(m) ? c->void_type :
+    LLVMGetReturnType(ordinary);
+  fun = codegen_addfun(c, name,
+    LLVMFunctionType(result, params, n + 1, false), true);
+  LLVMSetLinkage(fun, LLVMPrivateLinkage);
+  LLVMAttributeRef collecting = LLVMCreateStringAttribute(c->context,
+    PONY_ATTR_GC_COLLECTING, sizeof(PONY_ATTR_GC_COLLECTING) - 1, "", 0);
+  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, collecting);
+  if(tail)
+  {
+    LLVMAttributeRef tail_dispatch = LLVMCreateStringAttribute(c->context,
+      PONY_ATTR_GC_TAIL_DISPATCH, sizeof(PONY_ATTR_GC_TAIL_DISPATCH) - 1,
+      "", 0);
+    LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, tail_dispatch);
+  }
+  LLVMSetCurrentDebugLocation2(c->builder, NULL);
+  codegen_startfun(c, fun, NULL, NULL, NULL, false);
+  LLVMGetParams(fun, args);
+  gengc_start_dispatch(c, args[n]);
+  LLVMValueRef desc = gentagged_fetch_desc_or_heap(c, args[0], t,
+    "gc_dispatch");
+  LLVMBasicBlockRef fallback = codegen_block(c, "ordinary");
+  LLVMValueRef dispatch = LLVMBuildSwitch(c->builder, gendesc_typeid(c, desc),
+    fallback, 0);
+
+  // A direct call names the function that it runs, so LLVM can use that
+  // function's attributes. A call through the vtable doesn't name it. If this
+  // dispatch has a vtable call, RemoveIdlePolls (src/libponylto/idle_polls.cc)
+  // keeps the polls of every copy that calls the dispatch.
+  const char* method_name = ast_name(ast_childidx(m->fun->ast, 1));
+  // With few subtypes, no type outside t->subtypes can get here.
+  // gen_guarded_devirt_call relies on that too. With more, ordinary calls use
+  // the vtable, so here it stays the default.
+  bool needs_vtable = !few;
   size_t i = HASHMAP_BEGIN;
   reach_type_t* sub;
   while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
   {
-    reach_method_t* concrete = gencall_gc_target(c, sub, m);
-    if(concrete == NULL)
+    if(!gencall_is_concrete(sub))
       continue;
-    LLVMValueRef target = genfun_gc_target(c, sub, concrete);
-    LLVMTypeRef type = LLVMGlobalGetValueType(target);
-    pony_assert(m->omits || (LLVMCountParamTypes(type) == n + 1));
-    if(fun == NULL)
+    dispatch_arm_t arm = dispatch_arm(c, sub, m);
+    if(!few && !arm.collects)
+      continue;
+    // If gencall_gc_concrete gives no method, the type's forwarding method for
+    // m can still have a function to call directly.
+    LLVMValueRef slot = (arm.target == NULL) ?
+      devirt_candidate_func(c, sub, m, method_name) : NULL;
+    if((arm.target == NULL) && (slot == NULL))
     {
-      args = (LLVMValueRef*)ponyint_pool_alloc_size(bytes);
-      LLVMTypeRef* params = (LLVMTypeRef*)args;
-      LLVMGetParamTypes(ordinary, params);
-      params[n] = c->ptr;
-      LLVMTypeRef result = genfun_gc_returns_nothing(m) ? c->void_type :
-        LLVMGetReturnType(ordinary);
-      fun = codegen_addfun(c, name,
-        LLVMFunctionType(result, params, n + 1, false), true);
-      LLVMSetLinkage(fun, LLVMPrivateLinkage);
-      LLVMAttributeRef collecting = LLVMCreateStringAttribute(c->context,
-        PONY_ATTR_GC_COLLECTING, sizeof(PONY_ATTR_GC_COLLECTING) - 1, "", 0);
-      LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, collecting);
-      if(tail)
-      {
-        LLVMAttributeRef tail_dispatch = LLVMCreateStringAttribute(c->context,
-          PONY_ATTR_GC_TAIL_DISPATCH, sizeof(PONY_ATTR_GC_TAIL_DISPATCH) - 1,
-          "", 0);
-        LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, tail_dispatch);
-      }
-      LLVMSetCurrentDebugLocation2(c->builder, NULL);
-      codegen_startfun(c, fun, NULL, NULL, NULL, false);
-      LLVMGetParams(fun, args);
-      desc = gentagged_fetch_desc_or_heap(c, args[0], t, "gc_dispatch");
-      fallback = codegen_block(c, "ordinary");
-      dispatch = LLVMBuildSwitch(c->builder, gendesc_typeid(c, desc),
-        fallback, 0);
-    }
-    LLVMBasicBlockRef branch = codegen_block(c, "collecting");
-    LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
-    LLVMPositionBuilderAtEnd(c->builder, branch);
-    LLVMValueRef call = m->omits ?
-      call_with_defaults(c, sub, concrete, m, type, target, args) :
-      codegen_call(c, type, target, args, n + 1, true);
-    if(tail && gengc_method_recursive(concrete))
-    {
-      // If the dispatch is inlined, this becomes the caller's tail call.
-      if(c->opt->release)
-        LLVMSetTailCall(call, true);
-    } else if(tail) {
-      gengc_dispatch_poll(c, args[n], (LLVMTypeOf(call) == c->void_type) ?
-        codegen_resolve_global(c, c->none_instance) : call, m);
-    }
-    return_call(c, call);
-  }
-  if(fun != NULL)
-  {
-    // A direct call names the function that it runs, so LLVM can use that
-    // function's attributes. A call through the vtable doesn't name it. If this
-    // dispatch has a vtable call, RemoveIdlePolls
-    // (src/libponylto/idle_polls.cc) keeps the polls of every copy that calls
-    // the dispatch.
-    const char* method_name = ast_name(ast_childidx(m->fun->ast, 1));
-    // With few subtypes, no type outside t->subtypes can get here.
-    // gen_guarded_devirt_call relies on that too. With more, ordinary calls use
-    // the vtable, so here it stays the default.
-    bool needs_vtable = !few;
-    i = HASHMAP_BEGIN;
-    while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
-    {
-      if(!gencall_is_concrete(sub) || (gencall_gc_target(c, sub, m) != NULL))
-        continue;
-      LLVMValueRef target = few ?
-        devirt_candidate_func(c, sub, m, method_name) : NULL;
-      if(target == NULL)
-      {
-        needs_vtable = true;
-        continue;
-      }
-      LLVMBasicBlockRef branch = codegen_block(c, "direct");
-      LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
-      LLVMPositionBuilderAtEnd(c->builder, branch);
-      return_ordinary_call(c, codegen_call(c, ordinary, target, args, n, true),
-        args[n], m, tail);
+      needs_vtable = true;
+      continue;
     }
 
-    LLVMPositionBuilderAtEnd(c->builder, fallback);
-    if(needs_vtable)
-    {
-      LLVMValueRef fn = gendesc_vtable(c, desc, m->vtable_index);
-      LLVMValueRef call = codegen_call(c, ordinary, fn, args, n, true);
-      mark_virtual_call(c, t, m, method_name, fn, call);
-      return_ordinary_call(c, call, args[n], m, tail);
-    } else {
-      LLVMBuildUnreachable(c->builder);
-    }
-    codegen_finishfun(c);
-    ponyint_pool_free_size(bytes, args);
-    LLVMPositionBuilderAtEnd(c->builder, caller);
-    LLVMSetCurrentDebugLocation2(c->builder, location);
+    LLVMBasicBlockRef branch = codegen_block(c, arm.collects ? "collecting" :
+      "direct");
+    LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
+    LLVMPositionBuilderAtEnd(c->builder, branch);
+    LLVMValueRef call = (arm.target != NULL) ?
+      call_target(c, sub, &arm, m, args) :
+      codegen_call(c, ordinary, slot, args, n, true);
+    // A recursive copy polls before it returns.
+    bool polled = arm.calls_copy && gengc_method_recursive(arm.target);
+    // If the dispatch is inlined, this becomes the caller's tail call.
+    if(tail && polled && c->opt->release)
+      LLVMSetTailCall(call, true);
+    return_arm(c, call, m, tail && !polled);
   }
+
+  LLVMPositionBuilderAtEnd(c->builder, fallback);
+  if(needs_vtable)
+  {
+    LLVMValueRef fn = gendesc_vtable(c, desc, m->vtable_index);
+    LLVMValueRef call = codegen_call(c, ordinary, fn, args, n, true);
+    mark_virtual_call(c, t, m, method_name, fn, call);
+    return_arm(c, call, m, tail);
+  } else {
+    LLVMBuildUnreachable(c->builder);
+  }
+  codegen_finishfun(c);
+  ponyint_pool_free_size(bytes, args);
+  LLVMPositionBuilderAtEnd(c->builder, caller);
+  LLVMSetCurrentDebugLocation2(c->builder, location);
   return fun;
 }
 
@@ -2332,8 +2410,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
     if((arg_nodes[idx] == NULL) || (ast_id(arg_nodes[idx]) == TK_OMITTEDARG))
     {
-      // If `m` omits the argument too, the method that has the default argument
-      // evaluates it.
+      // If `m` omits the argument too, this call doesn't evaluate it. See
+      // `omits` in reach.h.
       if(!m->omits)
       {
         codegen_debugloc(c, ast);
@@ -2407,7 +2485,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   // function that provides the behavior. That happens in a generic body, in a
   // default body from an interface or a trait, or when another member of a
   // union or an intersection has the behavior. A function has no message.
-  // A call that omits arguments has the sender in the vtable fill them in.
+  // A call that omits arguments has the sender in the vtable or a collecting
+  // dispatch fill them in.
   if(!m->omits && ((ast_id(postfix) == TK_NEWBEREF) ||
     (((ast_id(postfix) == TK_BEREF) || (ast_id(postfix) == TK_BECHAIN)) &&
       (ast_id(m->fun->ast) == TK_BE))))
@@ -2468,7 +2547,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     {
       if(ast_id(arg) == TK_OMITTEDARG)
       {
-        // Its value has the parameter's type, or the method that runs makes it.
+        // Its value has the parameter's type, or this call doesn't evaluate it.
         arg = ast_sibling(arg);
         i += m->omits ? 0 : 1;
         continue;
@@ -2507,11 +2586,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       mark_virtual_call(c, t, m, method_name, func, r);
       extend_bare_args(c, r, m);
     } else {
-      pony_assert(!gencall_gc_routable(t, m) || gengc_call_recorded(c, t, m));
-      r = gengc_call(c, ast, t, m, method_name, args, (unsigned)i);
-
-      if(r == NULL)
-        r = gencall_ordinary(c, t, m, method_name, args, (unsigned)i);
+      r = call_method(c, ast, t, m, method_name, args, (unsigned)i);
 
       if(is_new_call)
       {
@@ -2676,18 +2751,7 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
     return LLVMConstNull(c->i1);
   }
 
-  LLVMValueRef func = dispatch_function(c, t, m, l_value, c->str_eq);
-
   ast_free_unattached(pattern_type);
-
-  if(func == NULL)
-    return NULL;
-
-  // Call the function. `eq` is non-partial. We pull the call type from
-  // c_m->func_type rather than `func`, since `func` is a loaded pointer
-  // (opaque under LLVM's new pointer model) for interface/trait dispatch and
-  // LLVMGlobalGetValueType only returns a meaningful type for globals.
-  LLVMTypeRef func_type = ((compile_method_t*)m->c_method)->func_type;
 
   size_t args_size = (m->param_count + 1) * sizeof(LLVMValueRef);
   LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(args_size);
@@ -2705,17 +2769,24 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   for(size_t i = 1; i < m->param_count; i++)
     args[i + 1] = gencall_default_arg(c, t, m, i);
 
-  unsigned int count = (unsigned int)m->param_count + (bare ? 0 : 1);
-  LLVMValueRef result = codegen_call(c, func_type, func,
-    bare ? &args[1] : args, count, !bare);
-  ponyint_pool_free_size(args_size, args);
-  mark_virtual_call(c, t, m, c->str_eq, func, result);
+  unsigned int count = (unsigned int)m->param_count;
+  LLVMValueRef result;
 
   if(bare)
+  {
+    LLVMValueRef func = dispatch_function(c, t, m, l_value, c->str_eq);
+    result = codegen_call(c, ((compile_method_t*)m->c_method)->func_type, func,
+      &args[1], count, false);
+    mark_virtual_call(c, t, m, c->str_eq, func, result);
     extend_bare_args(c, result, m);
+  } else {
+    result = call_method(c, NULL, t, m, c->str_eq, args, count + 1);
+  }
 
+  ponyint_pool_free_size(args_size, args);
   codegen_debugloc(c, NULL);
 
+  // `eq` can't raise an error, so the result needs no check.
   return result;
 }
 

@@ -56,6 +56,11 @@ For a call in the middle of a larger expression or statement: that the actor
 collects during the call, and that what the rest of the expression and the
 behavior still use stays as it is.
 
+For a default argument that the receiver's class has, the `eq` of a value
+pattern, and the expression of such a pattern: that the actor collects while
+that code runs, and that what the calls and the behavior still use stays as it
+is.
+
 For an object that the actor sends away: that no collection reads the object
 after that, whether a consumed field or a tuple still refers to it, and that
 the actor collects while it still owns the object.

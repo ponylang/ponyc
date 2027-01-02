@@ -68,6 +68,8 @@ actor \nodoc\ Main
         .> return_this_often(200_000)
         .> return_this_or_another(200_000)
         .> return_pointer(1_000_000)
+        .> fewer_parameters(1_000_000)
+        .> collecting_default(1_000_000)
     | "wide-recursion" => _WideRecurser
     | "unwind" => _Unwinder
     | "result" => _Returner
@@ -104,6 +106,7 @@ actor \nodoc\ Main
     | "array-empty-clone" => _EmptyArrayClone
     | "fun-tag" => _FunTag
     | "call-positions" => _CallPositions
+    | "called-by-codegen" => _CalledByCodegen(100_000)
     | "replaced-local" => _ReplacedLocal
     | "consumed-field" => _ConsumedField
     | "dropped-finalizer" => _DroppedFinalizer()

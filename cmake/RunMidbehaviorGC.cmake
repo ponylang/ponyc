@@ -43,29 +43,32 @@ function(check_behavior_sweeps trace actor behaviors)
     endif()
 endfunction()
 
-# Checks that the heap is swept at most limit times during behavior, which runs
-# once.
-function(check_sweep_limit trace actor behavior limit)
+# Checks that the actor swept its heap `min` to `max` times during the first run
+# of each behavior.
+function(check_sweep_count trace actor behaviors min max)
     file(STRINGS "${trace}" events REGEX
         "\"name\":\"(actor_gc_heap_sweep|actor_behavior_run)\".*\"cat\":\"ACTOR: ${actor}\"")
-    set(active FALSE)
-    set(sweeps 0)
+    set(active "")
     foreach(event IN LISTS events)
-        if(event MATCHES "\"ph\":\"([be])\".*\"behavior_name\":\"${actor}[.]${behavior}\"")
-            if(CMAKE_MATCH_1 STREQUAL "b")
-                set(active TRUE)
-            else()
-                break()
+        if(event MATCHES "\"ph\":\"([be])\".*\"behavior_name\":\"${actor}[.]([^\"]+)\"")
+            if(CMAKE_MATCH_1 STREQUAL "e")
+                set(active "")
+            elseif(NOT DEFINED sweeps_${CMAKE_MATCH_2})
+                set(active "${CMAKE_MATCH_2}")
+                set(sweeps_${active} 0)
             endif()
         elseif(active AND event MATCHES
             "\"name\":\"actor_gc_heap_sweep\".*\"ph\":\"e\"")
-            math(EXPR sweeps "${sweeps} + 1")
+            math(EXPR sweeps_${active} "${sweeps_${active}} + 1")
         endif()
     endforeach()
-    if(NOT active OR sweeps GREATER limit)
-        message(FATAL_ERROR
-            "Expected at most ${limit} sweeps in ${actor}.${behavior}, found ${sweeps}")
-    endif()
+    foreach(behavior IN LISTS behaviors)
+        set(sweeps "${sweeps_${behavior}}")
+        if(sweeps STREQUAL "" OR sweeps LESS min OR sweeps GREATER max)
+            message(FATAL_ERROR
+                "Expected ${min} to ${max} sweeps in ${actor}.${behavior}, found ${sweeps}")
+        endif()
+    endforeach()
 endfunction()
 
 # An optional fifth argument names a variable that receives the matched
@@ -442,11 +445,11 @@ foreach(mode debug release)
             pass_on_chosen pass_on_converted pass_on_matched_bool
             pass_on_guarded pass_on_counted_in_turns pass_on_matched_in_turns
             return_this_in_turns return_this_often return_this_or_another
-            return_pointer)
+            return_pointer fewer_parameters collecting_default)
         check_behavior_sweeps("${trace}" _DeepRecursion "${behaviors}" TRUE)
         # Each collection walks all frames of the recursion. If the next one
         # didn't wait longer because of that, there would be hundreds.
-        check_sweep_limit("${trace}" _DeepRecursion return_this_in_turns 100)
+        check_sweep_count("${trace}" _DeepRecursion return_this_in_turns 1 100)
         file(REMOVE "${trace}")
     endif()
     # Cloning an empty array copies zero elements to a null pointer.
@@ -486,6 +489,29 @@ foreach(mode debug release)
         _chain_of_an_iso _recursion_with_a_struct)
     check_behavior_sweeps("${trace}" _CallPositions "${call_positions}" TRUE)
     check_behavior_sweeps("${trace}" _CallPositions _untraceable_argument FALSE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            called-by-codegen --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    # The loop in _Filled.sum can also collect, but only a few times. The
+    # minimum is higher, so that the code under test has to collect. In
+    # recursive_default_and_method, the recursive method alone reaches the
+    # minimum, so the count doesn't show that the default argument collects.
+    set(behaviors default_argument later_default parameter_types
+        fewer_parameters many_classes_default many_classes_method
+        many_classes_fewer_parameters tag_receiver wide_recursion pattern
+        pattern_operand pattern_default pattern_expression tuple_pattern
+        pattern_fewer_parameters boxed_tuple_pattern boxed_tuple_expression
+        whole_tuple union_operand union_operand_default union_pattern
+        recursive_default recursive_default_and_method recursive_eq
+        inherited_default constructor_default partial_method iso_receiver
+        weaker_parameter sent_default function_for_a_behavior)
+    check_sweep_count("${trace}" _CalledByCodegen "${behaviors}" 20 1000000)
+    set(behaviors many_classes untraceable_argument)
+    check_sweep_count("${trace}" _CalledByCodegen "${behaviors}" 0 10)
     file(REMOVE "${trace}")
     execute_process(
         COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"

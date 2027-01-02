@@ -16,6 +16,7 @@
 #include <string.h>
 #include "../expr/control.h"
 #include "../pass/sugar.h"
+#include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -782,10 +783,29 @@ static gc_site_t* add_site(compile_t* c, LLVMValueRef call)
   return site;
 }
 
+// Whether f is a collecting dispatch, if f can collect. Of the functions that
+// collect, only a dispatch has no method.
+static bool is_dispatch(compile_frame_t* f)
+{
+  return f->reach_method == NULL;
+}
+
+// The actor that a poll here needs. A collecting dispatch looks it up at each
+// poll and not in the entry block, because an arm of a .gc.tail_dispatch that
+// calls a recursive copy usually doesn't poll.
+static LLVMValueRef poll_actor(compile_t* c)
+{
+  if(!is_dispatch(c->frame->function))
+    return gc_actor(c);
+
+  LLVMValueRef ctx = codegen_ctx(c);
+  return gencall_runtime(c, PONY_GC_ACTOR_NAME, &ctx, 1, "");
+}
+
 static void add_poll(compile_t* c)
 {
   LLVMBasicBlockRef resume;
-  LLVMValueRef call = start_poll(c, gc_actor(c), &resume);
+  LLVMValueRef call = start_poll(c, poll_actor(c), &resume);
   LLVMBuildBr(c->builder, resume);
   LLVMPositionBuilderAtEnd(c->builder, resume);
   add_site(c, call);
@@ -855,6 +875,50 @@ LLVMValueRef gengc_reified_value(compile_t* c, LLVMValueRef value, ast_t* type)
   return gcroots_set_type(roots, c->builder, value, stored, NULL, NULL, true);
 }
 
+LLVMValueRef gengc_new_value(compile_t* c, LLVMValueRef value, ast_t* type)
+{
+  gcroots_t* roots = c->frame->function->gc_roots;
+  if((roots == NULL) || !is_value(value))
+    return value;
+
+  value = gcroots_new_name(roots, c->builder, value);
+  return gengc_reified_value(c, value, type);
+}
+
+LLVMValueRef gengc_owned_value(compile_t* c, LLVMValueRef value, ast_t* type)
+{
+  if((c->frame->function->gc_roots == NULL) || !is_value(value) ||
+    !gengc_contains_pointer(LLVMTypeOf(value)))
+    return value;
+
+  value = gcroots_new_name(c->frame->function->gc_roots, c->builder, value);
+  ast_t* owned = consume_type(type, TK_NONE, true, NULL, c->opt);
+  // Without a type, gengc_finish refuses each site where value is live.
+  if(owned == NULL)
+    return value;
+
+  value = gengc_reified_value(c, value, owned);
+  ast_free_unattached(owned);
+  return value;
+}
+
+// The static type of `this` in the body of m, a function of t. In a `fun tag`,
+// it can be another actor's object, also if m->cap isn't `tag`.
+static ast_t* this_type(reach_type_t* t, reach_method_t* m)
+{
+  bool is_tag = ast_id(ast_child(m->fun->ast)) == TK_TAG;
+  return replace_cap_and_ephemeral(t->ast, is_tag ? TK_TAG : m->cap, TK_NONE);
+}
+
+LLVMValueRef gengc_owned_receiver(compile_t* c, LLVMValueRef value,
+  reach_type_t* t, reach_method_t* m)
+{
+  ast_t* type = this_type(t, m);
+  value = gengc_owned_value(c, value, type);
+  ast_free_unattached(type);
+  return value;
+}
+
 void gengc_not_root(compile_t* c, LLVMValueRef value)
 {
   gcroots_t* roots = c->frame->function->gc_roots;
@@ -903,7 +967,7 @@ void gengc_start_function(compile_t* c, reach_type_t* t, reach_method_t* m)
 
   f->gc_roots = gcroots_new();
   gcroots_add_slot(f->gc_roots, codegen_getlocal(c, c->str_this, NULL),
-    replace_cap_and_ephemeral(t->ast, m->cap, TK_NONE), NULL, true);
+    this_type(t, m), NULL, true);
 
   for(ast_t* param = ast_child(ast_childidx(f->reify->ast, 3)); param != NULL;
     param = ast_sibling(param))
@@ -913,6 +977,14 @@ void gengc_start_function(compile_t* c, reach_type_t* t, reach_method_t* m)
     gcroots_add_slot(f->gc_roots, slot, ast_childidx(param, 1), f->reify,
       false);
   }
+}
+
+void gengc_start_dispatch(compile_t* c, LLVMValueRef parent)
+{
+  compile_frame_t* f = c->frame;
+  pony_assert(f->is_function && is_dispatch(f));
+  f->gc_roots = gcroots_new();
+  f->gc_parent = parent;
 }
 
 // False if the current function doesn't collect, or if a field is consumed and
@@ -1442,8 +1514,10 @@ static bool branches_polled(compile_t* c, ast_t* expr)
   return false;
 }
 
-// Adds the attribute that name names to call. In a collecting dispatch, the
-// calls to recursive collecting copies get it too.
+// Adds the attribute that name names to call. If it calls a collecting
+// dispatch, the calls in there to recursive collecting copies get the attribute
+// too, if they end an arm. Those come directly before a return, which LLVM
+// needs for a jump. A call that evaluates a default argument doesn't.
 static void mark_call(compile_t* c, LLVMValueRef call, bool dispatch,
   const char* name)
 {
@@ -1453,8 +1527,11 @@ static void mark_call(compile_t* c, LLVMValueRef call, bool dispatch,
   if(!dispatch)
     return;
 
-  // The other copies don't poll before they return, so calls to them can go to
-  // an ordinary method. They aren't in the caller's cycle either.
+  // A copy that isn't recursive doesn't poll before it returns, so a call to it
+  // can go to an ordinary method. It isn't in the caller's cycle either. A
+  // recursive copy that evaluates a default argument can be in that cycle. The
+  // call to it gets no attribute: it can't be a jump, because the dispatch
+  // still has to call the target, and the rest of the arm polls.
   LLVMValueRef fun = LLVMGetCalledValue(call);
   for(LLVMBasicBlockRef block = LLVMGetFirstBasicBlock(fun); block != NULL;
     block = LLVMGetNextBasicBlock(block))
@@ -1463,6 +1540,7 @@ static void mark_call(compile_t* c, LLVMValueRef call, bool dispatch,
       inst = LLVMGetNextInstruction(inst))
     {
       if((LLVMIsACallInst(inst) != NULL) &&
+        (LLVMIsAReturnInst(LLVMGetNextInstruction(inst)) != NULL) &&
         (LLVMIsAFunction(LLVMGetCalledValue(inst)) != NULL) &&
         (LLVMGetStringAttributeAtIndex(LLVMGetCalledValue(inst),
           LLVMAttributeFunctionIndex, PONY_ATTR_GC_NEEDS_POLL,
@@ -1472,32 +1550,14 @@ static void mark_call(compile_t* c, LLVMValueRef call, bool dispatch,
   }
 }
 
-void gengc_dispatch_poll(compile_t* c, LLVMValueRef parent, LLVMValueRef value,
+LLVMValueRef gengc_dispatch_poll(compile_t* c, LLVMValueRef value,
   reach_method_t* m)
 {
   ast_t* type = result_type(c, m);
-  root_need_t need = root_need(c, type);
-  if(need == ROOT_UNTRACEABLE)
-  {
-    ast_free_unattached(type);
-    return;
-  }
-
-  gc_root_t* roots = (need == ROOT_NEEDED) ?
-    push_root(NULL, value, false, type) : NULL;
-
-  // The recursive arms of a .gc.tail_dispatch don't poll, so the actor is
-  // looked up here and not in the entry block.
-  c->frame->function->gc_parent = parent;
-  LLVMValueRef ctx = codegen_ctx(c);
-  LLVMBasicBlockRef resume;
-  LLVMValueRef trace_ctx = start_poll(c,
-    gencall_runtime(c, PONY_GC_ACTOR_NAME, &ctx, 1, ""), &resume);
-  finish_with_roots(c, trace_ctx, roots);
-  LLVMBuildBr(c->builder, resume);
-  LLVMPositionBuilderAtEnd(c->builder, resume);
-  free_roots(roots);
+  value = gengc_owned_value(c, value, type);
   ast_free_unattached(type);
+  add_poll(c);
+  return value;
 }
 
 // value is the result of a cast to `type`, a type in the current method. If the
@@ -1713,10 +1773,14 @@ static bool is_owned(compile_t* c, gc_site_t* site, size_t index,
   if(gcroots_used_before(c->frame->gc_roots, site->index, index))
     return false;
 
+  // This is always so in a collecting dispatch, which has no reify.
+  if(live->expr == NULL)
+    return true;
+
   // The result of a behavior or a constructor has a consumed type, but the
   // compiler doesn't consume the variables in it.
   ast_t* method = c->frame->reify->ast;
-  if((ast_id(method) == TK_FUN) || (live->expr == NULL))
+  if(ast_id(method) == TK_FUN)
     return true;
 
   return !is_method_result(ast_childidx(method, 7), live->expr);
@@ -1773,11 +1837,15 @@ static void remove_poll(LLVMValueRef call, compile_t* c)
   LLVMValueRef test = LLVMGetCondition(branch);
   LLVMBasicBlockRef marking = LLVMGetSuccessor(branch, 0);
   LLVMBasicBlockRef resume = LLVMGetSuccessor(branch, 1);
+  LLVMValueRef actor = LLVMGetOperand(call, 2);
   LLVMPositionBuilderBefore(c->builder, branch);
   LLVMBuildBr(c->builder, resume);
   LLVMInstructionEraseFromParent(branch);
   LLVMInstructionEraseFromParent(test);
   LLVMInstructionEraseFromParent(call);
+  // In a collecting dispatch, each poll has its own call that gets the actor.
+  if(is_dispatch(c->frame))
+    LLVMInstructionEraseFromParent(actor);
   LLVMDeleteBasicBlock(marking);
 }
 
@@ -1965,34 +2033,6 @@ static bool only_computes(pass_opt_t* opt, deferred_reification_t* reify,
   return true;
 }
 
-static bool allocating_expr(ast_t* expr)
-{
-  switch(ast_id(expr))
-  {
-    case TK_CALL:
-    {
-      token_id ref = ast_id(ast_child(expr));
-      if(ref != TK_BEREF && ref != TK_BECHAIN)
-        return true;
-      // A send allocates its message from the pool. Its arguments and
-      // receiver may still allocate on the sending actor's heap.
-      break;
-    }
-    case TK_WHILE:
-    case TK_REPEAT:
-    // Its default argument can be any expression.
-    case TK_OMITTEDARG:
-      return true;
-    default: {}
-  }
-  for(ast_t* child = ast_child(expr); child != NULL; child = ast_sibling(child))
-  {
-    if(allocating_expr(child))
-      return true;
-  }
-  return false;
-}
-
 static bool method_eligible(compile_t* c, reach_type_t* t, reach_method_t* m)
 {
   // Only a function (TK_FUN) gets a collecting copy. Only behavior handlers, a
@@ -2015,8 +2055,7 @@ static bool method_eligible(compile_t* c, reach_type_t* t, reach_method_t* m)
   // A method that only computes doesn't need to collect, even if it loops.
   ast_t* body = ast_childidx(m->fun->ast, 7);
   ast_t* result = m->result->ast;
-  return allocating_expr(body) &&
-    !((is_machine_word(result) || is_none(result)) &&
+  return !((is_machine_word(result) || is_none(result)) &&
     only_computes(c->opt, m->fun, body));
 }
 
@@ -2065,8 +2104,9 @@ static void free_nodes(gc_node_t* list)
 
 // The concrete methods that base_eligible accepts and that m's recorded calls
 // reach, directly or through a collecting dispatch. This includes every target
-// gengc_call and gencall_gc_dispatch can choose, and also targets of calls that
-// end up as ordinary calls, such as calls whose roots can't be traced.
+// gengc_call and gencall_gc_dispatch can choose, and the methods that evaluate
+// default arguments in a dispatch. It also includes targets of calls that end
+// up as ordinary calls, such as calls whose roots can't be traced.
 static gc_node_t* successors(compile_t* c, reach_method_t* m)
 {
   gc_node_t* list = NULL;
@@ -2084,9 +2124,20 @@ static gc_node_t* successors(compile_t* c, reach_method_t* m)
     reach_type_t* sub;
     while((sub = reach_type_cache_next(&e->type->subtypes, &i)) != NULL)
     {
-      reach_method_t* concrete = reach_method_canonical(
-        gencall_gc_concrete(c, sub, e->method));
-      if(concrete != NULL && base_eligible(c, sub, concrete))
+      reach_method_t* concrete = gencall_gc_concrete(c, sub, e->method);
+      if(concrete == NULL)
+        continue;
+
+      for(size_t p = 0; p < concrete->param_count; p++)
+      {
+        reach_method_t* default_arg = gencall_gc_default(e->method, concrete,
+          p);
+        if((default_arg != NULL) && base_eligible(c, sub, default_arg))
+          list = push_node(list, sub, default_arg);
+      }
+
+      concrete = reach_method_canonical(concrete);
+      if(base_eligible(c, sub, concrete))
         list = push_node(list, sub, concrete);
     }
   }
@@ -2282,32 +2333,6 @@ static bool is_in_cycle(compile_t* c, reach_method_t* m)
     current_method(c)->gc_cycle;
 }
 
-// True if m can call the current method, directly or not, and its collecting
-// copy returns nothing.
-static bool is_in_cycle_and_returns_nothing(compile_t* c, reach_method_t* m)
-{
-  return is_in_cycle(c, m) && genfun_gc_returns_nothing(m);
-}
-
-// True if a collecting call to (t, m) can run a collecting copy that passes
-// test.
-static bool can_run(compile_t* c, reach_type_t* t, reach_method_t* m,
-  bool (*test)(compile_t* c, reach_method_t* m))
-{
-  if(gencall_is_concrete(t))
-    return test(c, reach_method_canonical(m));
-
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* sub;
-  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
-  {
-    reach_method_t* target = gencall_gc_target(c, sub, m);
-    if((target != NULL) && test(c, reach_method_canonical(target)))
-      return true;
-  }
-  return false;
-}
-
 // True if the current method returns the result of call as it is. If it returns
 // anything else after the call, even a constant, it needs a stack frame. Also
 // false if a local holds the result, because the method can return something
@@ -2406,30 +2431,88 @@ static bool arguments_allow_jump(compile_t* c, LLVMValueRef* args, unsigned n)
   return fits || (registers + 1 <= register_count(c));
 }
 
-// `m` omits arguments. True if every collecting copy that a call to m can run
-// gets all its arguments in registers. A copy can take more arguments than the
-// dispatch that calls it. So on every target, it can need more space on the
-// stack than its caller has, and then LLVM makes no jump. In that case, the
-// recursion only collects while enough of the stack is left. With more subtypes
-// than GUARDED_DEVIRT_MAX, each level of an ordinary recursion also keeps a
-// frame.
-static bool defaults_fit_registers(compile_t* c, reach_type_t* t,
+// True if the arguments of m's collecting copy are all in registers. False if
+// that's not known.
+static bool fits_registers(compile_t* c, reach_method_t* m)
+{
+  // The receiver and the parent frame.
+  size_t registers = 2;
+  for(size_t i = 0; i < m->param_count; i++)
+    registers += argument_registers(c,
+      ((compile_type_t*)m->params[i].type->c_type)->use_type);
+  return registers <= register_count(c);
+}
+
+// True if a collecting dispatch for m can end with a jump to target's
+// collecting copy, if its caller's call can be a jump.
+static bool arm_can_jump(compile_t* c, reach_method_t* m,
+  reach_method_t* target)
+{
+  // A copy with more parameters than the dispatch can need more stack space for
+  // its arguments than the dispatch's caller has. On every platform, LLVM makes
+  // no jump then.
+  if(reach_fills_defaults(m, target) && !fits_registers(c, target))
+    return false;
+
+  // After a copy that returns nothing, a dispatch that returns a value would
+  // have to return `None`.
+  return genfun_gc_returns_nothing(m) || !genfun_gc_returns_nothing(target);
+}
+
+reach_method_t* gengc_arm_copy(compile_t* c, reach_type_t* sub,
   reach_method_t* m)
 {
+  reach_method_t* target = gencall_gc_concrete(c, sub, m);
+  if((target == NULL) || !gengc_method_has_copy(c, sub, target))
+    return NULL;
+
+  // If the call to a recursive copy isn't a jump, each level of the recursion
+  // keeps a stack frame, and no recursion through the dispatch can be a jump:
+  // can_jump is false, and the callers check the stack. That usually costs
+  // nothing if target has only the parameters of the whole abstract method. The
+  // other targets have them too, so none of them can be a jump. If target has
+  // more, the others can still be jumps. So this arm calls the ordinary method.
+  if((target->param_count > m->whole_count) && gengc_method_recursive(target) &&
+    !arm_can_jump(c, m, target))
+    return NULL;
+  return target;
+}
+
+// True if a collecting call to (t, m) can run a collecting copy that passes
+// test.
+static bool can_run(compile_t* c, reach_type_t* t, reach_method_t* m,
+  bool (*test)(compile_t* c, reach_method_t* m))
+{
+  if(gencall_is_concrete(t))
+    return test(c, reach_method_canonical(m));
+
   size_t i = HASHMAP_BEGIN;
   reach_type_t* sub;
   while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
   {
-    reach_method_t* own = gencall_gc_concrete(c, sub, m);
-    if(own == NULL)
-      continue;
+    reach_method_t* target = gengc_arm_copy(c, sub, m);
+    if((target != NULL) && test(c, reach_method_canonical(target)))
+      return true;
+  }
+  return false;
+}
 
-    // The receiver and the parent frame.
-    size_t registers = 2;
-    for(size_t p = 0; p < own->param_count; p++)
-      registers += argument_registers(c,
-        ((compile_type_t*)own->params[p].type->c_type)->use_type);
-    if(registers > register_count(c))
+// True if t is concrete, or if a collecting dispatch for (t, m) can jump to
+// each copy that can call the current method. If it can't, a recursion only
+// collects while enough of the stack is left. With more subtypes than
+// GUARDED_DEVIRT_MAX, each level of an ordinary recursion also keeps a frame.
+static bool arms_can_jump(compile_t* c, reach_type_t* t, reach_method_t* m)
+{
+  if(gencall_is_concrete(t))
+    return true;
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    reach_method_t* target = gengc_arm_copy(c, sub, m);
+    if((target != NULL) && is_in_cycle(c, target) &&
+      !arm_can_jump(c, m, target))
       return false;
   }
   return true;
@@ -2457,13 +2540,7 @@ static bool can_jump(compile_t* c, ast_t* site, reach_type_t* t,
   if((result != c->void_type) && (argument_registers(c, result) > limit))
     return false;
 
-  if(m->omits && !defaults_fit_registers(c, t, m))
-    return false;
-
-  // After a copy that returns nothing, a dispatch that returns a value would
-  // have to return `None`.
-  if(!genfun_gc_returns_nothing(m) &&
-    can_run(c, t, m, is_in_cycle_and_returns_nothing))
+  if(!arms_can_jump(c, t, m))
     return false;
 
   return (genfun_gc_returns_nothing(f->reach_method) ||
@@ -2473,6 +2550,12 @@ static bool can_jump(compile_t* c, ast_t* site, reach_type_t* t,
 LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
   reach_method_t* m, const char* method_name, LLVMValueRef* args, unsigned n)
 {
+  compile_frame_t* f = c->frame->function;
+  // Reach records the calls that a method's body makes. It records none for a
+  // forwarding method or a collecting dispatch. Their frames have no
+  // reach_method.
+  pony_assert((f->reach_method == NULL) || !gencall_gc_routable(t, m) ||
+    gengc_call_recorded(c, t, m));
   if(!can_collect_here(c) || !gencall_gc_routable(t, m))
     return NULL;
   reach_method_t* called = m;
@@ -2482,12 +2565,17 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
     if(!gengc_method_has_copy(c, t, m))
       return NULL;
   }
-  compile_frame_t* f = c->frame->function;
   bool tail = false;
-  bool recursive = f->gc_recursive_copy && can_run(c, t, m, is_in_cycle);
+  // In a collecting dispatch, this call evaluates a default argument. If the
+  // method that does so is recursive, the recursion can come back to the
+  // dispatch, whose stack frame stays.
+  pony_assert(!is_dispatch(f) || gencall_is_concrete(t));
+  bool recursive = is_dispatch(f) ? gengc_method_recursive(m) :
+    (f->gc_recursive_copy && can_run(c, t, m, is_in_cycle));
   const char* kept = NULL;
   // A partial call checks for an error after it, so it can't be a jump.
-  if(f->gc_recursive_copy && !((compile_method_t*)m->c_method)->is_partial)
+  if((site != NULL) && f->gc_recursive_copy &&
+    !((compile_method_t*)m->c_method)->is_partial)
   {
     reach_method_t* current = f->reach_method;
     const char* returned = returned_name(c);
@@ -2545,7 +2633,7 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
     if(!((compile_method_t*)called->c_method)->is_partial)
     {
       ast_t* type = result_type(c, called);
-      results[0] = gengc_reified_value(c, results[0], type);
+      results[0] = gengc_owned_value(c, results[0], type);
       ast_free_unattached(type);
     }
     add_poll(c);

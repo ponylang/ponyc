@@ -148,8 +148,7 @@ typedef struct compile_frame_t
   // Facts about the method's AST that gengc.c uses. NULL until it is needed.
   struct gc_method_facts_t* gc_facts;
   // The static types of the function's values, and the places where the
-  // collector can run. NULL if the function can't collect, and in a collecting
-  // dispatch, which gives its polls their roots itself.
+  // collector can run. NULL if the function can't collect.
   struct gcroots_t* gc_roots;
   struct gc_site_t* gc_sites;
   // The code being generated runs after a `consume` of a field and before the
