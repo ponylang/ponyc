@@ -226,12 +226,14 @@ ast_t* recovered_newref_type_try_at(ast_t* dest_type, ast_t* target_pos,
   ast_t* value, pass_opt_t* opt);
 
 /**
- * Whether `recovered` fits `target`, or `resolved`, which is the resolved
- * target from recovered_newref_type_cached or NULL. `bare_arg` and `errorf` are
- * as for value_type_fits.
+ * Whether `recovered`, the type of `value` after a recovery, fits `target`. It
+ * also does if it fits `resolved`, which is the resolved target from
+ * recovered_newref_type_cached or NULL, or if the constraints of the type
+ * parameters at `value` make it fit. `bare_arg` and `errorf` are as for
+ * value_type_fits.
  */
-bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
-  bool bare_arg, errorframe_t* errorf, pass_opt_t* opt);
+bool newref_recovered_fits(ast_t* value, ast_t* recovered, ast_t* target,
+  ast_t* resolved, bool bare_arg, errorframe_t* errorf, pass_opt_t* opt);
 
 /**
  * Whether the constructor call `value` can fit `target` if the call recovers

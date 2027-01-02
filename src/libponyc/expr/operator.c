@@ -1668,8 +1668,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   bool fits = false;
 
   if((recovered_left_type != NULL) &&
-    newref_recovered_fits(recovered_left_type, wl_type, resolved_left_type,
-      false, NULL, opt))
+    newref_recovered_fits(right, recovered_left_type, wl_type,
+      resolved_left_type, false, NULL, opt))
   {
     r_type = recovered_left_type;
     fits = true;

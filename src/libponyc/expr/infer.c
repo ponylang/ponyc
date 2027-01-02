@@ -3405,7 +3405,8 @@ static bool newref_fits_trial(infer_call_t* call, ast_t* typeparam,
     trial, param_type, expr, f->recovered, outer, narrow_from, narrow_stop,
     opt);
 
-  // Like newref_recovered_fits, passing call->questions to subtype checking.
+  // Like newref_recovered_fits without the constraints, passing
+  // call->questions to subtype checking.
   if(!fits && (f->recovered != NULL) && (f->resolved != NULL))
   {
     ast_t* outside = type_at_outer(opt, f->recovered, expr, outer);

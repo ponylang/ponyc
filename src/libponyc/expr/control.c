@@ -1341,7 +1341,8 @@ static bool branch_value_fits(pass_opt_t* opt, ast_t* value, ast_t* type,
   {
     ast_t* rec_outside = type_at_outer(opt, recovered, value, outer);
     fits = (rec_outside != NULL) &&
-      newref_recovered_fits(rec_outside, target, resolved, bare, NULL, opt);
+      newref_recovered_fits(value, rec_outside, target, resolved, bare, NULL,
+        opt);
 
     if(rec_outside != recovered)
       ast_free_unattached(rec_outside);
@@ -2105,7 +2106,8 @@ control_value_fit_t control_or_newref_fits_cached(pass_opt_t* opt,
   }
 
   if((recovered != NULL) &&
-    newref_recovered_fits(recovered, target, resolved, false, NULL, opt))
+    newref_recovered_fits(value, recovered, target, resolved, false, NULL,
+      opt))
   {
     ast_free_unattached(recovered);
     ast_free_unattached(resolved);
@@ -3363,7 +3365,7 @@ bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
         // from before a control expression in it was recovered.
         type = post;
       }
-      else if(newref_recovered_fits(post, target, resolved,
+      else if(newref_recovered_fits(control, post, target, resolved,
         fit == CONTROL_FIT_BARE, &why, opt))
       {
         ast_settype(control, post);

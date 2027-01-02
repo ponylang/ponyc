@@ -1366,8 +1366,8 @@ static arg_fit_t arg_fits_param_impl(pass_opt_t* opt, ast_t* arg,
   if(!no_own_type)
   {
     if((*recovered != NULL) &&
-      newref_recovered_fits(*recovered, *required, resolved, is_bare, NULL,
-        opt))
+      newref_recovered_fits(arg, *recovered, *required, resolved, is_bare,
+        NULL, opt))
     {
       direct_fits = true;
     } else {
@@ -3849,8 +3849,8 @@ ast_t* recovered_newref_type_try_at(ast_t* dest_type, ast_t* target_pos,
     NULL, NULL, NULL, NULL, opt);
 }
 
-bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
-  bool bare_arg, errorframe_t* errorf, pass_opt_t* opt)
+bool newref_recovered_fits(ast_t* value, ast_t* recovered, ast_t* target,
+  ast_t* resolved, bool bare_arg, errorframe_t* errorf, pass_opt_t* opt)
 {
   errorframe_t frame = NULL;
 
@@ -3858,8 +3858,10 @@ bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
     (errorf != NULL) ? &frame : NULL, opt))
     return true;
 
-  if((resolved != NULL) &&
-    value_type_fits(recovered, resolved, bare_arg, NULL, opt))
+  if(((resolved != NULL) &&
+    value_type_fits(recovered, resolved, bare_arg, NULL, opt)) ||
+    (fits_by_constraints(recovered, target, value, NULL, opt) ==
+      GUARD_REL_YES))
   {
     errorframe_discard(&frame);
     return true;
