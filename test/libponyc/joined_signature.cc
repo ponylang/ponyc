@@ -3755,8 +3755,6 @@ TEST_F(JoinedSignatureTest, RecursiveAliasInTheTuplesThatItsBodyJoins)
   {
     "type R is ((Array[(R | U8)], W) | (Array[(R | U8)], H) | None)\n"
     "type Q is R\n",
-    "type R is ((Array[(R | U8)], W) | (Array[(Q | U8)], H) | None)\n"
-    "type Q is ((Array[(Q | U8)], W) | (Array[(R | U8)], H) | None)\n",
     "type R is ((W, Array[(R | U8)], W) | (W, Array[(U8 | R)], H) | None)\n"
     "type Q is (U8 | R)\n",
     "type R is ((W, Array[(R! | U8)] iso, W) | (W, Array[(U8 | R!)] iso, H) |\n"
@@ -3771,6 +3769,221 @@ TEST_F(JoinedSignatureTest, RecursiveAliasInTheTuplesThatItsBodyJoins)
       "  fun f(x: Cell[(R | U8)]): Cell[(U8 | R)] => x\n"
       "  fun g(x: Cell[(Q | U8)], y: Cell[(U8 | Q)]) => Same.same(x, y)\n",
       NULL));
+  }
+}
+
+// Whether the tuples in a union are equivalent can depend on the union itself:
+// one of them has an interface with a method that returns it, or an alias for
+// it. Then both answers are consistent, so there isn't one.
+TEST_F(JoinedSignatureTest, TuplesThatAreEquivalentIfTheirUnionSaysSo)
+{
+  static const char* const no_answer = "can't tell whether the tuples in";
+  static const char* const both = "((I1, U8) | (I2, U8))";
+  static const char* const joined = "((I1 | I2), U8)";
+  static const struct { const char* first; const char* second;
+    const char* error; } methods[] =
+  {
+    {both, joined, no_answer},
+    {both, both, no_answer},
+    {both, "((I2, U8) | (I1, U8))", no_answer},
+    {both, "Both", no_answer},
+    {"Both", "Both", no_answer},
+    {"(Cell[Both] | None)", "(None | Cell[Both])", no_answer},
+    {"(Tree[Both] | None)", "(Tree[Both] | None)", no_answer},
+    {both, "(I2, U8)", no_answer},
+    // The other type shows that the two differ, or doesn't need the union.
+    {both, "U8", NULL},
+    {both, "(String, String)", NULL},
+    {both, "(U8, U8, U8)", NULL},
+    {both, "((I1, U8) | (I2, U8) | None)", NULL},
+    {both, "Any val", NULL},
+    {joined, joined, NULL}
+  };
+
+  for(const auto& m : methods)
+  {
+    for(const char* in : {"", "Array["})
+    {
+      std::string end = (*in == '\0') ? "" : "] val";
+
+      for(bool swap : {false, true})
+      {
+        std::string first = std::string(in) + (swap ? m.second : m.first) + end;
+        std::string second = std::string(in) + (swap ? m.first : m.second) +
+          end;
+        DO(check("class val Cell[X]\n"
+          "type Tree[X] is (X | Array[Tree[X]] val)\n"
+          "type Both is ((I1, U8) | (I2, U8))\n"
+          "interface val I1\n"
+          "  fun f(): " + first + "\n"
+          "interface val I2\n"
+          "  fun f(): " + second + "\n", m.error));
+        DO(check("class val Cell[X]\n"
+          "type Tree[X] is (X | Array[Tree[X]] val)\n"
+          "type Both is ((I1, U8) | (I2, U8))\n"
+          "interface val I1\n"
+          "  fun f(x: " + first + ")\n"
+          "interface val I2\n"
+          "  fun f(x: " + second + ")\n", m.error));
+      }
+    }
+  }
+
+  static const struct { const char* decls; const char* error; } aliases[] =
+  {
+    {"type R is (None | ((W, S[R] val) | (H, S[Q] val)))\n"
+      "type Q is (None | ((W, S[Q] val) | (H, S[R] val)))\n", no_answer},
+    {"type R is ((Array[(R | U8)], W) | (Array[(Q | U8)], H) | None)\n"
+      "type Q is ((Array[(Q | U8)], W) | (Array[(R | U8)], H) | None)\n",
+      no_answer},
+    // One alias is the same type as itself, whatever its tuples become.
+    {"type R is ((W, (None | Array[R])) | (H, (None | Array[R])))\n", NULL},
+    {"type R is (None | (W, Array[R]) | (H, Array[Q]))\n"
+      "type Q is R\n", NULL},
+    {"type R is (None | (W, Array[R] iso) | (H, Array[R] iso))\n", NULL},
+    {"type R[X] is (None | (W, X, Array[R[X]]) | (H, X, Array[R[X]]))\n"
+      "type Q is R[U8]\n", NULL},
+    // The methods have the alias, and W2 and H2 are equivalent.
+    {"interface W2\n"
+      "  fun ref f(x: R): (R | W)\n"
+      "interface H2\n"
+      "  fun ref f(x: R): (W | R)\n"
+      "type R is (None | (W2, Array[R]) | (H2, Array[R]))\n", NULL},
+    {"interface W2\n"
+      "  fun ref f(x: R)\n"
+      "interface H2\n"
+      "  fun ref f(x: R)\n"
+      "type R is (None | (W2, Array[R] iso) | (H2, Array[R] iso))\n", NULL},
+    {"interface W2\n"
+      "  fun ref f(x: R)\n"
+      "interface H2\n"
+      "  fun ref f(x: R)\n"
+      "type R is (None | (W2, Array[R] trn) | (H2, Array[R] trn))\n", NULL},
+    // W and H are equivalent, so the two type arguments make no difference.
+    {"type R[X] is (None | (X, Array[R[W]]) | (X, Array[R[H]]))\n"
+      "type Q is R[W]\n"
+      "primitive Use\n"
+      "  fun f(x: Q, y: R[H]) => None\n", NULL}
+  };
+
+  for(const auto& a : aliases)
+  {
+    DO(check(std::string(prelude) + tuple_class_decls + a.decls,
+      a.error));
+  }
+}
+
+// A type parameter can fit a union without fitting one of its members. So X
+// doesn't show that the results of G1 and G2 differ.
+TEST_F(JoinedSignatureTest, TuplesWithoutAnAnswerNextToATypeParameter)
+{
+  DO(check("primitive P1\n"
+    "primitive P2\n"
+    "interface val G1[X: (P1 | P2)]\n"
+    "  fun f(): (((I1 | I2), U8) | X)\n"
+    "interface val G2\n"
+    "  fun f(): ((I1, U8) | (I2, U8) | P1 | P2)\n"
+    "interface val I1\n"
+    "  fun m[X: (P1 | P2)](): (G1[X] | G2)\n"
+    "interface val I2\n"
+    "  fun m[X: (P1 | P2)](): G2\n", "can't tell whether the tuples in"));
+}
+
+// The comparison of each pair of interfaces leads to all the others. With
+// `differ`, the second element shows that no two tuples are equivalent.
+TEST_F(JoinedSignatureTest, ManyInterfacesWithOneUnionInBoundedTime)
+{
+  const int count = 14;
+
+  for(bool differ : {false, true})
+  {
+    std::string src;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string n = std::to_string(i);
+      src += "primitive P" + n + "\ninterface val Shape" + n + "\n  fun f(): (";
+
+      for(int j = 0; j < count; j++)
+      {
+        std::string m = std::to_string((i + j) % count);
+        src += std::string(j > 0 ? " | " : "") + "(Shape" + m + ", " +
+          (differ ? ("P" + m) : "U8") + ")";
+      }
+
+      src += ")\n";
+    }
+
+    DO(check(src, differ ? NULL : "can't tell whether the tuples in"));
+  }
+}
+
+// The result of `f` has no answer, but `z` shows that the two interfaces
+// differ. The comparison of `h` needs a lot of work if it comes between them.
+TEST_F(JoinedSignatureTest, MethodThatDiffersAfterTuplesWithoutAnAnswer)
+{
+  const int count = 15;
+  std::string families;
+
+  for(const char* family : {"Left", "Right"})
+  {
+    for(int i = 0; i < count; i++)
+    {
+      std::string n = std::to_string(i);
+      families += std::string("interface val ") + family + n + "\n  fun k" + n +
+        "(): U8\n";
+
+      for(int j = 0; j < count; j++)
+      {
+        std::string m = std::to_string(j);
+        families += "  fun m" + m + "(): " + family + m + "\n";
+      }
+    }
+  }
+
+  const std::string first[] = {"  fun f(): Both\n", "  fun h(): Left0\n",
+    "  fun z(): String\n"};
+  const std::string second[] = {"  fun f(): Both\n", "  fun h(): Right0\n",
+    "  fun z(): U8\n"};
+  const int orders[][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {2, 0, 1}};
+
+  for(const auto& o : orders)
+  {
+    DO(check(families + "type Both is ((I1, U8) | (I2, U8))\n"
+      "interface val I1\n" + first[o[0]] + first[o[1]] + first[o[2]] +
+      "interface val I2\n" + second[o[0]] + second[o[1]] + second[o[2]],
+      NULL));
+  }
+}
+
+// I3 and I4 are only equivalent if the three tuples in U are. The method `a`
+// compares them as U and V first, and that doesn't settle it for `b`.
+TEST_F(JoinedSignatureTest, TuplesWithoutAnAnswerInEachOrderOfMethods)
+{
+  for(const char* v : {"U", "V"})
+  {
+    for(bool swap : {false, true})
+    {
+      std::string src =
+        "type U is ((X1, U8) | (X2, U8) | (X3, U8))\n"
+        "type V is U\n"
+        "interface val I3\n"
+        "  fun g(): U\n"
+        "interface val I4\n"
+        "  fun g(): ((X1 | X2 | X3), U8)\n";
+
+      for(int i = 1; i <= 3; i++)
+      {
+        std::string a = std::string("  fun a(): ") + ((i == 2) ? v : "U") +
+          "\n";
+        std::string b = (i == 1) ? "  fun b(x: I3): I3\n" :
+          "  fun b(x: I4): I4\n";
+        src += "interface val X" + std::to_string(i) + "\n" +
+          (swap ? (b + a) : (a + b));
+      }
+
+      DO(check(src, "can't tell whether the tuples in"));
+    }
   }
 }
 
