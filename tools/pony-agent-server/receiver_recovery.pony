@@ -156,7 +156,9 @@ primitive ReceiverRecovery
   =>
     """
     What a call needs, or `None` if each valid call works. A union has a
-    receiver for each member. The compiler recovers all members or none.
+    receiver for each member. If one of them has to recover, this gives what
+    works when all of them do. The compiler checks each member by itself, so it
+    can also accept other calls.
     """
     if all_call_directly(receivers, method_cap) then return None end
     for receiver in receivers.values() do

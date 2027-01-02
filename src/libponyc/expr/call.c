@@ -5329,30 +5329,33 @@ static bool sendable_values_recover(pass_opt_t* opt, ast_t* ast, ast_t* r_type)
   return ok;
 }
 
+static bool receiver_accepted(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* r_type, token_id cap, ast_t* positional);
+
 // Whether the call would be valid with a receiver of type `r_type`. When
 // `all_sendable` holds, the arguments and the result count as sendable.
 static bool receiver_change_works(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   ast_t* r_type, token_id cap, ast_t* positional, bool all_sendable)
 {
-  bool can_recover;
-
-  if(all_sendable)
-  {
-    can_recover = sendable_values_recover(opt, ast, r_type);
-  } else {
-    if((positional != NULL) &&
-      (nonsendable_recover_allows(opt, ast, NULL) != GUARD_REL_YES))
-      return false;
-
-    // A partial application's arguments count as any values of the parameter
-    // types, including the ones that it takes later.
-    can_recover = receiver_can_recover(opt, lhs, r_type,
-      (ast_id(lhs) == TK_FUNAPP) ? NULL : positional, NULL) == GUARD_REL_YES;
-  }
+  if(!all_sendable && (positional != NULL) &&
+    (nonsendable_recover_allows(opt, ast, NULL) != GUARD_REL_YES))
+    return false;
 
   ast_t* called = captured_receiver_type(opt, lhs, r_type);
-  bool ok = (called != NULL) &&
-    receiver_type_may_call(opt, ast, lhs, called, cap, can_recover);
+  bool ok = false;
+
+  if(called == NULL)
+  {
+    return false;
+  } else if(all_sendable) {
+    ok = receiver_type_may_call(opt, ast, lhs, called, cap,
+      sendable_values_recover(opt, ast, r_type));
+  } else {
+    // A partial application's arguments count as any values of the parameter
+    // types, including the ones that it takes later.
+    ok = receiver_accepted(opt, ast, lhs, called, cap,
+      (ast_id(lhs) == TK_FUNAPP) ? NULL : positional);
+  }
 
   if(called != r_type)
     ast_free_unattached(called);
@@ -5617,13 +5620,17 @@ bool check_members_decided(pass_opt_t* opt, ast_t* user, ast_t* lhs,
 }
 
 // Whether a receiver of type `r_type` can call the method that `lhs` refers to.
+// For an addressof, check_method_ref_receiver only checks the whole type, so a
+// hint for it can't depend on what each member accepts.
+// TODO(#9558): check each member for an addressof too.
 static bool receiver_accepted(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* r_type, ast_t* cap, ast_t* positional)
+  ast_t* r_type, token_id cap, ast_t* positional)
 {
-  return receiver_type_may_call(opt, ast, lhs, r_type, ast_id(cap),
+  return receiver_type_may_call(opt, ast, lhs, r_type, cap,
     receiver_can_recover(opt, lhs, r_type, positional, NULL) ==
       GUARD_REL_YES) ||
-    (members_accept_receiver(opt, ast, lhs, r_type, r_type, NULL,
+    ((ast_id(ast) != TK_ADDRESS) &&
+    members_accept_receiver(opt, ast, lhs, r_type, r_type, NULL,
       positional) == MEMBER_CALL_ACCEPTED);
 }
 
@@ -5670,7 +5677,7 @@ static void suggest_consume_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     method_ref_effective_receiver_type(lhs, called, opt) : NULL;
 
   if((r_type != NULL) &&
-    receiver_accepted(opt, ast, lhs, r_type, cap, positional))
+    receiver_accepted(opt, ast, lhs, r_type, ast_id(cap), positional))
     ast_error_frame(errorf, receiver, EPHEMERAL_CAP_HINT);
 
   if(r_type != called)
@@ -5772,11 +5779,8 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     if(unaliased_r_type != NULL)
     {
-      bool unaliased_recover = receiver_can_recover(opt, lhs, unaliased_r_type,
-        positional, NULL) == GUARD_REL_YES;
-
-      if(receiver_type_may_call(opt, ast, lhs, unaliased_r_type, ast_id(cap),
-        unaliased_recover))
+      if(receiver_accepted(opt, ast, lhs, unaliased_r_type, ast_id(cap),
+        positional))
       {
         ast_error_frame(&frame, ast,
           "an infix operator aliases its receiver before evaluating the "
@@ -5797,10 +5801,35 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   return ok;
 }
 
-// Whether a method that needs a `cap` accepts a receiver of the type `type`
-// with each capability of `type` that a type argument for `param` can have.
+// Whether an object of type `type`, a member of the receiver's type, can run
+// its method `fun`. If it has to recover, the arguments have to be safe to move
+// into it, and its own result or the result of the whole call has to be safe to
+// move out of it. The result of the whole call is enough because the caller
+// gets nothing else. If only its own result is safe, this doesn't check the
+// arguments of a partial application inside an iftype. The call in its lambda
+// checks them. `positional` is as in receiver_can_recover.
+static bool member_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* type, ast_t* fun, ast_t* positional)
+{
+  if(receiver_type_may_call(opt, ast, lhs, type, ast_id(ast_child(fun)),
+    receiver_can_recover(opt, lhs, type, positional, NULL) == GUARD_REL_YES))
+    return true;
+
+  // Code can call the function with any values, like the one of an addressof.
+  if(positional == NULL)
+    return addressof_may_use_method(opt, lhs, type, fun,
+      method_ref_typeargs(lhs), NULL) == GUARD_REL_YES;
+
+  pony_assert(ast_id(ast) == TK_CALL);
+  return call_may_use_method(opt, ast, type, fun, method_ref_typeargs(lhs),
+    true, NULL) == GUARD_REL_YES;
+}
+
+// Whether member_may_call holds for `type` with every one of its capabilities
+// that a type argument for `param` can have. False if it can't have any of
+// them.
 static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* type, ast_t* param, token_id cap, ast_t* positional)
+  ast_t* type, ast_t* param, ast_t* fun, ast_t* positional)
 {
   cap_member_t caps[CAP_MEMBERS_MAX];
   int count = cap_members(type_cap(type), type_eph(type), caps);
@@ -5816,8 +5845,7 @@ static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     if(typeparam_can_be(param, one, opt))
     {
       any = true;
-      ok = receiver_type_may_call(opt, ast, lhs, one, cap,
-        receiver_can_recover(opt, lhs, one, positional, NULL) == GUARD_REL_YES);
+      ok = member_may_call(opt, ast, lhs, one, fun, positional);
     }
 
     ast_free_unattached(one);
@@ -5826,14 +5854,16 @@ static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   return any && ok;
 }
 
-// Whether the method that `type`, a type without members, has accepts a
-// receiver of that type. `param` is as in members_accept_receiver.
+// Whether the method of `type` accepts a receiver of that type. `type` isn't a
+// union, an intersection or a type that leads to one. `receiver` is the type of
+// the whole receiver, which decides what `this` is in the method (see
+// lookup_call_member). `param` is as in members_accept_receiver.
 static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* lhs, ast_t* type, ast_t* param, ast_t* positional)
+  ast_t* lhs, ast_t* type, ast_t* receiver, ast_t* param, ast_t* positional)
 {
   ast_t* method = method_ref_unqualified(lhs);
-  deferred_reification_t* def = lookup_call(opt, method, type,
-    ast_name(ast_childidx(method, 1)), method_ref_typeargs(lhs), false, true);
+  deferred_reification_t* def = lookup_call_member(opt, method, receiver, type,
+    ast_name(ast_childidx(method, 1)), method_ref_typeargs(lhs));
 
   if(def == NULL)
     return MEMBER_CALL_NO_METHOD;
@@ -5844,15 +5874,10 @@ static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
   {
     ast_t* fun = deferred_reify_method_def(def, def->ast, opt);
 
-    // The result that the call gives has the result of each member, so it can
-    // only leave the receiver if theirs can.
-    token_id cap = ast_id(ast_child(fun));
-    ok = receiver_type_may_call(opt, ast, lhs, type, cap,
-      receiver_can_recover(opt, lhs, type, positional, NULL) ==
-        GUARD_REL_YES) ||
+    ok = member_may_call(opt, ast, lhs, type, fun, positional) ||
       ((param != NULL) && (ast_id(type) == TK_NOMINAL) &&
       cap_series_empty(type) && is_cap_set(type_cap(type)) &&
-      capabilities_may_call(opt, ast, lhs, type, param, cap, positional));
+      capabilities_may_call(opt, ast, lhs, type, param, fun, positional));
     ast_free_unattached(fun);
   }
 
@@ -5931,7 +5956,8 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
       break;
 
     default:
-      return type_accepts_receiver(opt, ast, lhs, r_type, param, positional);
+      return type_accepts_receiver(opt, ast, lhs, r_type, receiver, param,
+        positional);
   }
 
   member_call_t result = (members == NULL) ? MEMBER_CALL_REJECTED :
@@ -5975,7 +6001,8 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
 
   set_this_type(opt, lhs, effective_r);
   ast_t* unaliased_r = (effective_r != r_type) ? r_type : NULL;
-  bool ok = receiver_accepted(opt, ast, lhs, effective_r, cap, positional) ||
+  bool ok = receiver_accepted(opt, ast, lhs, effective_r, ast_id(cap),
+    positional) ||
     check_receiver_subtype(opt, ast, lhs, effective_r, cap, positional,
       unaliased_r);
 

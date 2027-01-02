@@ -93,3 +93,52 @@ primitive IG46Run
   fun p(out: _SyncOut, name: String, a: U32, b: U32, c: U32, d: U32) =>
     out.push("type-parameter-with-a-capability-per-member", name + " " +
       a.string() + " " + b.string() + " " + c.string() + " " + d.string())
+
+// A call on a union can run the method of an iso member if that method gives
+// something that is safe to move out of the iso. The other member gives a ref.
+class IG50Name
+  let size: U8 = 7
+
+class IG50Counter
+  var n: U8 = 0
+  fun ref next(): U8 => n = n + 1; n
+  fun ref add(x: U8): U8 => n = n + x; n
+
+class IG50Names
+  fun ref next(): (U8 | IG50Name ref) => IG50Name
+  fun ref add(x: U8): (U8 | IG50Name ref) => IG50Name
+
+type IG50Either is (IG50Counter iso | IG50Names ref)
+
+primitive IG50Run
+  fun apply(out: _SyncOut) =>
+    p(out, "iso", next(recover IG50Counter end))
+    p(out, "ref", next(IG50Names))
+    p(out, "generic", generic[IG50Either](recover IG50Counter end))
+    p(out, "set", set[IG50Either](recover IG50Counter end))
+
+    // The iso can still be consumed as an iso after the calls.
+    let c: IG50Either = recover IG50Counter end
+    p(out, "add", c + 4)
+    p(out, "after", c.next())
+    match consume c
+    | let i: IG50Counter iso => p(out, "val", val_of(consume i).n)
+    end
+
+  fun next(x: (IG50Names ref | IG50Counter iso)): (U8 | IG50Name ref) =>
+    x.next()
+
+  fun generic[A: IG50Either](x: A): (U8 | IG50Name ref) => x.next()
+
+  fun set[A: (IG50Counter #any | IG50Names ref)](x: A): (U8 | IG50Name ref) =>
+    iftype A <: IG50Either then x.next() else 0 end
+
+  fun val_of(x: IG50Counter val): IG50Counter val => x
+
+  fun p(out: _SyncOut, name: String, x: (U8 | IG50Name ref)) =>
+    let text: String =
+      match \exhaustive\ x
+      | let n: U8 => "number " + n.string()
+      | let n: IG50Name ref => "name " + n.size.string()
+      end
+    out.push("union-member-that-recovers", name + " " + text)
