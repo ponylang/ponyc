@@ -7455,6 +7455,34 @@ static bool takes_arg_count(ast_t* params, size_t count)
   return true;
 }
 
+// The types to store the arguments in `positional` with, for a partial
+// application of `method`. Has a child for each of `positional`: what
+// deferred_reify_needed_param gives if the joined signature has no type for
+// that parameter. It's a TK_NONE if there is no argument or no such type. The
+// caller owns the result.
+static ast_t* combined_param_types(pass_opt_t* opt,
+  deferred_reification_t* method, ast_t* positional)
+{
+  ast_t* types = ast_from(positional, TK_NONE);
+  size_t index = 0;
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    size_t i = index++;
+    join_conflict_t conflict;
+    ast_t* type = NULL;
+
+    if((ast_id(arg) != TK_NONE) &&
+      (deferred_reify_param_conflict(method, i, opt) != JOIN_OK))
+      type = deferred_reify_needed_param(method, i, ISECT_OF_PARAMS, &conflict,
+        opt);
+
+    ast_append(types, (type != NULL) ? type : ast_from(arg, TK_NONE));
+  }
+
+  return types;
+}
+
 // The signature of the method `name` for a receiver of type `r_type`.
 // `type_args` are the method type arguments, or NULL. Defaults fill in any that
 // are missing. Returns NULL if no method is found, or if it can't take those
@@ -7462,10 +7490,12 @@ static bool takes_arg_count(ast_t* params, size_t count)
 // a parameter that has a TK_NONE there can't be combined. That last one sets
 // `*failed` after reporting an error about the partial application `ast`,
 // unless `ast` is NULL. `can_error` is set to the method's `?` or TK_NONE, and
-// is unchanged if no method is found. The caller owns the type.
+// is unchanged if no method is found. If `stored` isn't NULL and this doesn't
+// return NULL, it's set to combined_param_types. The caller owns the types.
 static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
   const char* name, ast_t* type_args, ast_t* positional,
-  partial_this_t* receivers, token_id* can_error, ast_t* ast, bool* failed)
+  partial_this_t* receivers, token_id* can_error, ast_t* ast, bool* failed,
+  ast_t** stored)
 {
   // partial_application already looked up the method from its reference, and
   // that checks the default arguments that it needs.
@@ -7516,10 +7546,19 @@ static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
     *failed = true;
   }
 
+  ok = ok && (unfit == NULL);
+
+  if(ok && (stored != NULL))
+  {
+    *stored = combined_param_types(opt, def, positional);
+    mark_enclosing_this(*stored);
+    name_enclosing_this(opt, *stored, receivers->outer);
+  }
+
   ast_free_unattached(args);
   deferred_reify_free(def);
 
-  if(!ok || (unfit != NULL))
+  if(!ok)
   {
     ast_free_unattached(sig);
     return NULL;
@@ -7596,7 +7635,7 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 
   token_id call_can_error = TK_NONE;
   ast_t* call_sig = partial_signature(opt, outside_iftypes(ast), read, name,
-    type_args, positional, receivers, &call_can_error, NULL, NULL);
+    type_args, positional, receivers, &call_can_error, NULL, NULL, NULL);
 
   if(call_sig != NULL)
   {
@@ -7628,19 +7667,21 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 // Choose the type of the field that holds the bound argument `arg`, and widen
 // the argument if it is a tuple literal. `inside` is the type of its parameter
 // at the partial application, and `written` is that type in the lambda's class.
-// Returns whether a box apply method can pass the argument to a parameter of
-// type `need`, which is NULL if apply can't be box.
+// `stored` is the type that combines those of a union's members, or a TK_NONE
+// (see combined_param_types). Returns whether a box apply method can pass the
+// argument to a parameter of type `need`, which is NULL if apply can't be box.
 //
-// If field_takes_param_type, the field has the type `written`, and `field_type`
-// is set to a copy of it. It is set to TK_NONE otherwise, and the capture gets
-// its type from the argument, or reports that the type isn't known.
+// If field_takes_param_type, the field has the type `stored`, or else
+// `written`, and `field_type` is set to a copy of it. It is set to TK_NONE
+// otherwise, and the capture gets its type from the argument, or reports that
+// the type isn't known.
 //
 // Reports an error and sets `failed` if the field needs the type `written`, and
 // `written` isn't valid because the types that a union's members take can't be
 // combined.
 static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
-  ast_t* inside, ast_t* written, ast_t* need, partial_this_t* receivers,
-  ast_t** field_type, bool* failed)
+  ast_t* inside, ast_t* written, ast_t* stored, ast_t* need,
+  partial_this_t* receivers, ast_t** field_type, bool* failed)
 {
   leaving_fault_t fault = LEAVING_FAULT_NONE;
   ast_t* own = partial_field_type(opt, ast_type(arg), ast, receivers,
@@ -7648,6 +7689,10 @@ static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
   bool narrowed = typeparam_names_enclosing_narrowing(inside, ast);
   bool takes_param_type = field_takes_param_type(opt, arg, ast_type(arg), own,
     inside, written, narrowed && !leaving_type_unknown(&fault));
+
+  if(takes_param_type && (ast_id(stored) != TK_NONE))
+    written = stored;
+
   ast_t* field = takes_param_type ? written : own;
   bool fits_box = (need != NULL) && (field != NULL) &&
     box_apply_read_fits(opt, field, need, receivers);
@@ -7683,12 +7728,12 @@ static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
 // lambda's apply method. It is box if apply type checks as a box method, and
 // ref if not. `inside` are the parameters of the method at the partial
 // application, and `sig` is apply's signature. `box_sig` is the signature of
-// the method that a box apply calls, or NULL if apply can't be box.
-// `field_types` gets a child for each parameter, from plan_partial_capture, or
-// TK_NONE if apply takes the argument. `failed` is set if an argument has an
-// error.
+// the method that a box apply calls, or NULL if apply can't be box. `stored` is
+// from combined_param_types. `field_types` gets a child for each parameter,
+// from plan_partial_capture, or TK_NONE if apply takes the argument. `failed`
+// is set if an argument has an error.
 static token_id plan_partial_captures(pass_opt_t* opt, ast_t* ast,
-  ast_t* inside, ast_t* sig, ast_t* box_sig, ast_t* positional,
+  ast_t* inside, ast_t* sig, ast_t* box_sig, ast_t* stored, ast_t* positional,
   partial_this_t* receivers, ast_t* field_types, bool* failed)
 {
   ast_t* in_param = ast_child(inside);
@@ -7696,6 +7741,7 @@ static token_id plan_partial_captures(pass_opt_t* opt, ast_t* ast,
   ast_t* box_param = (box_sig != NULL) ?
     ast_child(ast_childidx(box_sig, 2)) : NULL;
   bool box = box_sig != NULL;
+  ast_t* combined = ast_child(stored);
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
@@ -7710,13 +7756,14 @@ static token_id plan_partial_captures(pass_opt_t* opt, ast_t* ast,
       fits_box = (need != NULL) && is_subtype(written, need, NULL, opt);
     } else {
       fits_box = plan_partial_capture(opt, ast, arg, ast_childidx(in_param, 1),
-        written, need, receivers, &field_type, failed);
+        written, combined, need, receivers, &field_type, failed);
     }
 
     ast_append(field_types, field_type);
     box = box && fits_box;
     in_param = ast_sibling(in_param);
     param = ast_sibling(param);
+    combined = ast_sibling(combined);
 
     if(box_param != NULL)
       box_param = ast_sibling(box_param);
@@ -8302,10 +8349,12 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       write_for_partial(opt, receiver_type, ast, &receivers) :
       partial_field_type(opt, receiver_type, ast, &receivers, NULL);
 
+    ast_t* stored = NULL;
+
     if(r_field != NULL)
       sig = partial_signature(opt, outside_iftypes(ast), r_field,
         ast_name(method), written_args, positional, &receivers, &can_error,
-        ast, &failed);
+        ast, &failed, &stored);
 
     ast_t* box_sig = NULL;
 
@@ -8324,6 +8373,10 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
         &conflict);
       sig = write_for_partial(opt, inside, ast, &receivers);
       ast_free_unattached(inside);
+
+      ast_t* combined = combined_param_types(opt, method_def, positional);
+      stored = write_for_partial(opt, combined, ast, &receivers);
+      ast_free_unattached(combined);
     } else {
       ast_t* made = is_new ? typeparam_constructor_result(opt, r_field,
         ast_id(ast_child(sig)), ast, &failed) : NULL;
@@ -8353,9 +8406,10 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
           TK_NONE : TK_QUESTION;
 
       apply_cap = plan_partial_captures(opt, ast, target_params, sig, box_sig,
-        positional, &receivers, field_types, &failed);
+        stored, positional, &receivers, field_types, &failed);
     }
 
+    ast_free_unattached(stored);
     ast_free_unattached(box_sig);
     ast_free_unattached(r_field);
   }

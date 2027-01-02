@@ -22569,6 +22569,111 @@ TEST_F(IftypeTest, InvalidIntersectionTakesBranchesWithoutCombinedType)
 }
 
 
+TEST_F(IftypeTest, UnionPartialApplicationStoresCombinedParam)
+{
+  // The lambda can't store the argument with its own type, because a Box1[X]
+  // isn't valid outside the iftype. It uses the type that fits both methods.
+  const char* const decls =
+    "interface H1\n  fun h1()\n"
+    "interface H2\n  fun h2()\n"
+    "interface Named\n  fun name()\n"
+    "class Foo\n"
+    "  new create() => None\n"
+    "  fun h1() => None\n  fun h2() => None\n"
+    "class Box1[Z: Named val]\n"
+    "  new create() => None\n"
+    "  fun h1() => None\n  fun h2() => None\n";
+  const char* const val_arg = "iftype X <: Named val then "
+    "recover val Box1[X] end else recover val Foo end end";
+  const char* const ref_arg =
+    "iftype X <: Named val then Box1[X] else Foo end";
+
+  // `apply` is the type of the lambda.
+  static const struct
+  {
+    const char* a;
+    const char* b;
+    bool is_val;
+    const char* apply;
+    const char* error;
+  } cases[] =
+  {
+    {"H1 val", "H2 box", true, "{box(U8)}", NULL},
+    {"(H1 val | U8)", "(H2 box | U8)", true, "{box(U8)}", NULL},
+
+    // A box lambda can't pass on a ref that it stores.
+    {"H1 ref", "H2 box", false, "{ref(U8)}", NULL},
+    {"H1 ref", "H2 box", false, "{box(U8)}",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* type : {"(A | B)", "(B | A)"})
+    {
+      for(bool generic : {false, true})
+      {
+        std::string method = std::string("  fun f") +
+          (generic ? "[T: Any val]" : "");
+        std::string src = std::string(decls) +
+          "class A\n" + method + "(x: " + c.a + ", n: U8) => None\n"
+          "class B\n" + method + "(x: " + c.b + ", n: U8) => None\n"
+          "primitive Q\n"
+          "  fun q[X: Any #any](x: " + type + ") =>\n"
+          "    let g: " + c.apply + " = x~f" + (generic ? "[U16]" : "") + "(" +
+          (c.is_val ? val_arg : ref_arg) + ")\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(c.error == NULL)
+        {
+          DO(test_compile(src.c_str(), "verify"));
+        } else {
+          const char* errs[] = {c.error, NULL};
+          DO(test_expected_errors(src.c_str(), "verify", errs));
+        }
+      }
+    }
+  }
+
+  // The stored type names the `this` of the method around the lambda.
+  TearDown();
+  SetUp();
+  std::string src = std::string(decls) +
+    "class A[T]\n  fun f(x: (H1 val, Array[T] box), n: U8) => None\n"
+    "class B[T]\n  fun f(x: (H2 box, Array[T] box), n: U8) => None\n"
+    "class W\n"
+    "  let foo: Foo = Foo\n"
+    "  fun go[X: Any #any](x: (A[this->Foo ref] | B[this->Foo ref])) =>\n"
+    "    let g: {box(U8)} = x~f(iftype X <: Named val then\n"
+    "      (recover val Box1[X] end, [foo])\n"
+    "    else\n"
+    "      (recover val Foo end, [foo])\n"
+    "    end)\n";
+  DO(test_compile(src.c_str(), "verify"));
+
+  // The lambda's class can't name A[X]. That's the only error.
+  TearDown();
+  SetUp();
+  src = std::string(decls) +
+    "class A[Z: Named val]\n"
+    "  new create() => None\n"
+    "  fun f(x: H1 val, n: U8) => None\n"
+    "class B\n"
+    "  new create() => None\n"
+    "  fun f(x: H2 box, n: U8) => None\n"
+    "primitive Q\n"
+    "  fun q[X: Any val, Y: Any val]() =>\n"
+    "    iftype X <: Named val then\n"
+    "      let x: (A[X] | B) = B\n"
+    "      let g = x~f(iftype Y <: Named val then\n"
+    "        recover val Box1[Y] end else recover val Foo end end)\n"
+    "    end\n";
+  const char* errs[] = {"this value can't be captured", NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
 TEST_F(IftypeTest, UnionPartialApplicationCantStoreUncombinableParam)
 {
   // The value needs a field with the type of the parameter, and the types that

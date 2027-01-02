@@ -1468,14 +1468,25 @@ class CI37C
   fun i0(): String => "i0"
   fun i1(): String => "i1"
 
+class val CI37D[X: Stringable val]
+  new val create() => None
+  fun i0(): String => "d0"
+  fun i1(): String => "d1"
+class val CI37E
+  new val create() => None
+  fun i0(): String => "e0"
+  fun i1(): String => "e1"
+
 class CI37A
   new create() => None
+  fun k(x: CI37I0 val, n: U8): String => "A " + x.i0() + " " + n.string()
   fun f(x: CI37I0 ref, n: U8 = 1): String => "A " + x.i0() + " " + n.string()
   fun g(x: (CI37I0 ref, U8)): String => "A " + x._1.i0() + " " + x._2.string()
   fun h[T: Stringable val](x: (CI37I0 ref, T)): String =>
     "A " + x._1.i0() + " " + x._2.string()
 class CI37B
   new create() => None
+  fun k(x: CI37I1 box, n: U8): String => "B " + x.i1() + " " + n.string()
   fun f(x: CI37I1 box, n: U8 = 2): String => "B " + x.i1() + " " + n.string()
   fun g(x: (CI37I1 box, U8)): String => "B " + x._1.i1() + " " + x._2.string()
   fun h[U: Stringable val](x: (CI37I1 box, U)): String =>
@@ -1497,6 +1508,14 @@ primitive CI37Run
     out.push("partial-application-of-a-union", g((CI37C, 5)))
     let h = x~h[U16]()
     out.push("partial-application-of-a-union", h((CI37C, 600)))
+    bound[String](x, out)
+    bound[CI37E](x, out)
+
+  // The lambda stores the argument as a (CI37I0 val & CI37I1 val).
+  fun bound[X: Any val](x: (CI37A | CI37B), out: _SyncOut) =>
+    let k = x~k(iftype X <: Stringable val then CI37D[X] else CI37E end)
+    out.push("partial-application-of-a-union", k(6))
+    out.push("partial-application-of-a-union", k(7))
 
 interface tag CI35M0
   be f(p: (U16 | String), out: OutStream)

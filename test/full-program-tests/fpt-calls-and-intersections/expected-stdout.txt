@@ -125,10 +125,18 @@ partial-application-of-a-union: A i0 3
 partial-application-of-a-union: A i0 4
 partial-application-of-a-union: A i0 5
 partial-application-of-a-union: A i0 600
+partial-application-of-a-union: A d0 6
+partial-application-of-a-union: A d0 7
+partial-application-of-a-union: A e0 6
+partial-application-of-a-union: A e0 7
 partial-application-of-a-union: B i1 2
 partial-application-of-a-union: B i1 3
 partial-application-of-a-union: B i1 4
 partial-application-of-a-union: B i1 5
 partial-application-of-a-union: B i1 600
+partial-application-of-a-union: B d1 6
+partial-application-of-a-union: B d1 7
+partial-application-of-a-union: B e1 6
+partial-application-of-a-union: B e1 7
 behavior-of-a-common-member: 300
 behavior-of-a-common-member: 7
