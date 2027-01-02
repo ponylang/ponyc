@@ -382,6 +382,14 @@ typedef struct subtype_work_limit_t
 subtype_work_limit_t subtype_limit_work(size_t work);
 
 /**
+ * The limit now, for subtype_unlimit_work. A check can set a limit itself, when
+ * it gets to a pair that depends on a join of tuples (type_join_decides). Then
+ * the check can only find a definite no, or have no answer, and a definite no
+ * isn't worth much time. So a join needs this around each comparison.
+ */
+subtype_work_limit_t subtype_work_limit(void);
+
+/**
  * `outer` is what subtype_limit_work gave. Returns whether the work ran out.
  */
 bool subtype_unlimit_work(subtype_work_limit_t outer);

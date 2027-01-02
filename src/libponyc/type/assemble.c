@@ -4,6 +4,7 @@
 #include "guard.h"
 #include "overlap.h"
 #include "subtype.h"
+#include "type_assume.h"
 #include "viewpoint.h"
 #include "cap.h"
 #include "../ast/token.h"
@@ -701,6 +702,20 @@ static guard_rel_t check_rel(subtype_check_t* check, ast_t* sub, ast_t* super,
   return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
 }
 
+// The unions whose tuples are being joined, the innermost one first.
+typedef struct running_join_t
+{
+  ast_t* type;
+
+  // What type_has_running_join gave for the aliases that it has seen, and
+  // join_of for the types.
+  alias_memo_t* aliases;
+  alias_memo_t* types;
+  struct running_join_t* outer;
+} running_join_t;
+
+static __pony_thread_local running_join_t* running_joins = NULL;
+
 // A tuple in a union whose tuples are joined.
 typedef struct joined_tuple_t
 {
@@ -724,7 +739,7 @@ typedef struct joined_tuple_t
 
 // Whether two tuples are equivalent. For JOIN_EXACT, each of them also has to
 // admit the same types as a constraint.
-static guard_rel_t tuples_equivalent(pass_opt_t* opt, join_use_t use,
+static guard_rel_t compare_tuples(pass_opt_t* opt, join_use_t use,
   joined_tuple_t* a_tuple, joined_tuple_t* b_tuple)
 {
   ast_t* a = a_tuple->type;
@@ -760,6 +775,15 @@ static guard_rel_t tuples_equivalent(pass_opt_t* opt, join_use_t use,
     return GUARD_REL_INDETERMINATE;
 
   return result;
+}
+
+
+static guard_rel_t tuples_equivalent(pass_opt_t* opt, join_use_t use,
+  joined_tuple_t* a_tuple, joined_tuple_t* b_tuple)
+{
+  subtype_work_limit_t limit = subtype_work_limit();
+  guard_rel_t result = compare_tuples(opt, use, a_tuple, b_tuple);
+  return subtype_unlimit_work(limit) ? GUARD_REL_INDETERMINATE : result;
 }
 
 // Sets `first` for each of the tuples. All tuples with the same `first` are
@@ -1161,6 +1185,103 @@ static bool waits_for_alias(ast_t* type)
   return typealias_has_typearg(whole) || type_names_alias_typeparam(whole);
 }
 
+// Whether each member of the union `a` is one of the union `b`, apart from
+// capabilities. A check of a parameter's type has a `^` on each part of it.
+static bool has_members_of(ast_t* a, ast_t* b)
+{
+  // Two unions that are the same are nearly always in the same order.
+  ast_t* next = ast_child(b);
+
+  for(ast_t* m = ast_child(a); m != NULL; m = ast_sibling(m))
+  {
+    bool found = (next != NULL) && type_assume_same(m, next, false);
+    next = (next != NULL) ? ast_sibling(next) : NULL;
+
+    for(ast_t* o = ast_child(b); !found && (o != NULL); o = ast_sibling(o))
+      found = type_assume_same(m, o, false);
+
+    if(!found)
+      return false;
+  }
+
+  return true;
+}
+
+// The running join of `type`, a union or an alias. NULL if there is none.
+static const running_join_t* join_of(ast_t* type)
+{
+  const void* known = NULL;
+
+  if(alias_memo_get(running_joins->types, type, &known))
+    return (const running_join_t*)known;
+
+  ast_t* opened = (ast_id(type) == TK_TYPEALIASREF) ? typealias_unfold(type) :
+    NULL;
+  ast_t* whole = (opened != NULL) ? opened : type;
+  running_join_t* r = (ast_id(whole) == TK_UNIONTYPE) ? running_joins : NULL;
+
+  while((r != NULL) && (!has_members_of(whole, r->type) ||
+    !has_members_of(r->type, whole)))
+    r = r->outer;
+
+  ast_free_unattached(opened);
+  alias_memo_add(&running_joins->types, type, r);
+  return r;
+}
+
+bool type_join_decides(ast_t* sub, ast_t* super)
+{
+  return (running_joins != NULL) && can_have_tuple(sub) &&
+    can_have_tuple(super) && ((join_of(sub) != NULL) ||
+    (join_of(super) != NULL));
+}
+
+bool type_join_is_of_both(ast_t* sub, ast_t* super)
+{
+  const running_join_t* join = join_of(sub);
+  return (join != NULL) && (join == join_of(super));
+}
+
+bool type_join_is_running(void)
+{
+  return running_joins != NULL;
+}
+
+bool type_has_running_join(ast_t* type)
+{
+  if(running_joins == NULL)
+    return false;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    const void* known = NULL;
+
+    if(alias_memo_get(running_joins->aliases, type, &known))
+      return known != NULL;
+
+    // A recursive alias is the same type as itself, whatever becomes of the
+    // tuples in its body.
+    ast_t* opened = typealias_is_recursive((ast_t*)ast_data(type)) ? NULL :
+      typealias_unfold_keep_recursive(type);
+    bool found = type_has_running_join((opened != NULL) ? opened :
+      ast_childidx(type, 1));
+    ast_free_unattached(opened);
+    alias_memo_add(&running_joins->aliases, type, found ? type : NULL);
+    return found;
+  }
+
+  if((ast_id(type) == TK_UNIONTYPE) && (join_of(type) != NULL))
+    return true;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(type_has_running_join(c))
+      return true;
+  }
+
+  return false;
+}
+
 guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, join_use_t use,
   bool keep_aliases, ast_t* type, ast_t** result)
 {
@@ -1249,7 +1370,10 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, join_use_t use,
   // would say nothing.
   bool can_join = (count > 1) && (copies || (direct < count) ||
     (count == children) || children_can_join(opt, type, tuples, count));
+  running_join_t running = {type, NULL, NULL, running_joins};
+  running_joins = &running;
   bool undecided = can_join && !find_tuple_classes(opt, use, tuples, count);
+  subtype_work_limit_t limit = subtype_work_limit();
   bool joins = false;
 
   can_join = can_join && !waits_for_alias(type);
@@ -1257,13 +1381,21 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, join_use_t use,
   for(size_t i = 0; can_join && (i < count); i++)
   {
     if((tuples[i].first != i) || class_is_held(tuples, count, i) ||
-      !class_is_split(tuples, count, i) ||
-      (tuples_agree(opt, tuples, count, i, ast_childcount(tuples[i].type)) ==
-        GUARD_REL_YES))
+      !class_is_split(tuples, count, i))
       continue;
 
-    tuples[i].joined = join_tuple_class(opt, use, tuples, count, i,
-      &undecided);
+    bool agree = tuples_agree(opt, tuples, count, i,
+      ast_childcount(tuples[i].type)) == GUARD_REL_YES;
+
+    if(!agree)
+      tuples[i].joined = join_tuple_class(opt, use, tuples, count, i,
+        &undecided);
+
+    if(subtype_unlimit_work(limit))
+      undecided = true;
+
+    if(agree)
+      continue;
 
     // If these tuples stay, an alias can't stay for two of them, because its
     // folded body has those joined.
@@ -1274,6 +1406,9 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, join_use_t use,
       bind_domains(domains, tuples[i].joined, false);
   }
 
+  running_joins = running.outer;
+  alias_memo_free(running.aliases);
+  alias_memo_free(running.types);
   free_domains(domains);
 
   if(joins && !undecided)

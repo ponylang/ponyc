@@ -175,6 +175,34 @@ ast_t* type_join_own_tuples(pass_opt_t* opt, join_use_t use, ast_t* type,
   bool* undecided);
 
 /**
+ * Whether a subtype check of `sub` against `super` can depend on a join that is
+ * being made now: one of them is the union that type_join_equivalent_tuples
+ * joins, or an alias for it, and the other one can have a tuple. The check came
+ * from the comparison of two tuples in the union, such as one of two interfaces
+ * with a method that returns the union.
+ */
+bool type_join_decides(ast_t* sub, ast_t* super);
+
+/**
+ * Whether the union whose tuples are being joined is both `sub` and `super`,
+ * perhaps in another order. type_join_decides has to hold for the two.
+ */
+bool type_join_is_of_both(ast_t* sub, ast_t* super);
+
+/**
+ * Whether type_join_equivalent_tuples is joining the tuples of a union now. An
+ * answer that a check gives until then can be another one after the join.
+ */
+bool type_join_is_running(void);
+
+/**
+ * Whether the union that type_join_equivalent_tuples joins now is a part of
+ * `type`. This doesn't look into a recursive alias, which is the same type as
+ * itself, whatever its tuples become.
+ */
+bool type_has_running_join(ast_t* type);
+
+/**
  * The tuples that an argument of type `type`, a union, gives to a parameter
  * that is a tuple with `elements` elements. `*result` is a union of them, which
  * the caller frees: the one that they join to, or all of them if they can't be

@@ -27399,6 +27399,16 @@ can't tell whether the tuples in ((Grow1[U8 val] val, U8 val) | (Grow2[U8 val] v
 
 You also get it if you don't write the union, but an alias or a trait with type arguments gives you one.
 
+You also get it if whether two tuples are equivalent depends on the union that they're in. Here, `Left` and `Right` are subtypes of each other if `f` has the same result in both. That depends on whether `ponyc` makes one tuple of the two in `Left`, and it only does if `Left` and `Right` are subtypes of each other:
+
+```pony
+interface val Left
+  fun f(): ((Left, U8) | (Right, U8))
+
+interface val Right
+  fun f(): ((Left | Right), U8)
+```
+
 To fix it, use the same interface in both tuples. If you need to know which of the two a value is, give the tuples another element that tells them apart:
 
 ```pony

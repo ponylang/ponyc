@@ -150,6 +150,7 @@ static void free_member_names(const char** names, size_t alloc_size)
 }
 
 static void subtype_record_guard_stop(void);
+static void subtype_record_join_stop(void);
 static void subtype_record_expansive_stop(void);
 static void subtype_record_no_answer(bool expansive);
 static void subtype_record_refutation_stop(void);
@@ -912,6 +913,17 @@ static bool is_exact_sub(ast_t* sub, ast_t* super, errorframe_t* errorf,
   return ok;
 }
 
+// A type is a subtype of itself. But two signatures or type arguments that have
+// the union whose tuples are being joined now aren't known yet.
+static bool type_fits_itself(ast_t* type)
+{
+  if(!type_has_running_join(type))
+    return true;
+
+  subtype_record_join_stop();
+  return false;
+}
+
 // Whether `sub`, the type of a result, is a subtype of `super`. With `exact`,
 // this is one direction of whether they are statically equivalent. A type is a
 // subtype of itself, and a check of that can compare the methods of recursive
@@ -920,7 +932,7 @@ static bool is_result_subtype(ast_t* sub, ast_t* super, bool exact,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   if(type_same_tree(sub, super))
-    return true;
+    return type_fits_itself(sub);
 
   if(!exact)
     return is_subtype_inline(sub, super, errorf, opt);
@@ -1085,8 +1097,9 @@ static PONY_NOINLINE bool check_fun_constraints(ast_t* sub, ast_t* orig_sub,
     // covariant-result branch of check_fun_result about divergence on recursive
     // generic interfaces and the divergence guard.
     if(any ? ((typeparam_capset(super_typeparam) & ~CAPSET_ANY) != 0) :
-      (!type_same_tree(super_constraint, sub_constraint) &&
-      !is_x_sub_x(super_constraint, sub_constraint, CHECK_CAP_EQ, errorf, opt)))
+      !(type_same_tree(super_constraint, sub_constraint) ?
+      type_fits_itself(sub_constraint) :
+      is_x_sub_x(super_constraint, sub_constraint, CHECK_CAP_EQ, errorf, opt)))
     {
       if(errorf != NULL)
       {
@@ -1153,8 +1166,12 @@ static PONY_NOINLINE bool check_fun_params(ast_t* sub, ast_t* super,
     // See the coupling note on the TK_FUN/TK_BE covariant-result branch of
     // check_fun_result about divergence on recursive generic interfaces and the
     // divergence guard.
-    if(!type_same_tree(super_type, sub_type) &&
-      !(exact ? is_exact_sub(super_type, sub_type, errorf, opt) :
+    // consume_type opens a recursive alias with an `iso`, so type_fits_itself
+    // needs the types as they're written.
+    if(!(type_same_tree(super_type, sub_type) ?
+      (type_fits_itself(ast_childidx(sub_param, 1)) &&
+      type_fits_itself(ast_childidx(super_param, 1))) :
+      exact ? is_exact_sub(super_type, sub_type, errorf, opt) :
         is_x_sub_x(super_type, sub_type, CHECK_CAP_SUB, errorf, opt)))
     {
       if(errorf != NULL)
@@ -11999,6 +12016,19 @@ static void subtype_record_guard_stop(void)
   subtype_record_no_answer(false);
 }
 
+// The work that a comparison of two tuples can still do after it got to a pair
+// that depends on the join of the tuples. Programs with a few hundred
+// interfaces, where a method after that pair shows that the tuples differ, need
+// less than a tenth of this.
+#define JOIN_STOP_WORK_LIMIT 1000000
+
+// For a check that depends on a join of tuples (type_join_decides).
+static void subtype_record_join_stop(void)
+{
+  subtype_limit_work(JOIN_STOP_WORK_LIMIT);
+  subtype_record_guard_stop();
+}
+
 static void subtype_record_expansive_stop(void)
 {
   context_stops++;
@@ -13362,7 +13392,7 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
   bool can_keep = subtype_kept_active() && (errorf == NULL) &&
-    (check_depth == 0) && (super != NULL);
+    (check_depth == 0) && (super != NULL) && !type_join_is_running();
   int tag = (get_cache_mode(check_cap) & ~CACHE_MODE_SOUND_REFUTATION) |
     (short_checks ? KEPT_TAG_SHORT : 0);
   int long_run_tag = tag | ((work_end == SIZE_MAX) ? KEPT_TAG_UNLIMITED :
@@ -13659,6 +13689,217 @@ static PONY_NOINLINE bool run_whole_check_with_guards(ast_t* sub, ast_t* super,
   return ok;
 }
 
+// The recursive alias that `type` names, or NULL. An alias that is only another
+// name for an alias, such as `type Other is Tree`, counts as that one, also if
+// it's recursive because `Tree` names it. The caller frees the result if it
+// isn't `type`.
+static ast_t* named_recursive_alias(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* alias = type;
+
+  while(ast_id(alias) == TK_TYPEALIASREF)
+  {
+    AST_GET_CHILDREN(alias, id, typeargs, cap, eph);
+    ast_t* def = (ast_t*)ast_data(alias);
+    ast_t* body = ast_child(ast_childidx(def, 3));
+
+    if((ast_id(body) != TK_TYPEALIASREF) || (ast_id(cap) != TK_NONE) ||
+      (ast_id(eph) != TK_NONE))
+      break;
+
+    ast_t* next = reify(body, ast_childidx(def, 1), typeargs, opt, true);
+
+    if(alias != type)
+      ast_free_unattached(alias);
+
+    alias = next;
+  }
+
+  if((ast_id(alias) == TK_TYPEALIASREF) &&
+    typealias_is_recursive((ast_t*)ast_data(alias)))
+    return alias;
+
+  if(alias != type)
+    ast_free_unattached(alias);
+
+  return NULL;
+}
+
+// A pair of recursive aliases whose type arguments are being compared.
+typedef struct alias_args_pair_t
+{
+  ast_t* sub;
+  ast_t* super;
+  struct alias_args_pair_t* outer;
+} alias_args_pair_t;
+
+static __pony_thread_local alias_args_pair_t* alias_args_pairs = NULL;
+
+// is_same_recursive_alias for two references that aren't written the same.
+static bool has_equivalent_typeargs(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  // The type arguments can lead back to the pair, and then this can't show that
+  // they are equivalent.
+  for(alias_args_pair_t* p = alias_args_pairs; p != NULL; p = p->outer)
+  {
+    if(type_assume_same(p->sub, sub, false) &&
+      type_assume_same(p->super, super, false))
+      return false;
+  }
+
+  if((ast_id(ast_childidx(sub, 2)) != ast_id(ast_childidx(super, 2))) ||
+    (ast_id(ast_childidx(sub, 3)) != ast_id(ast_childidx(super, 3))) ||
+    !guard_same_constructable(sub, super))
+    return false;
+
+  alias_args_pair_t pair = {sub, super, alias_args_pairs};
+  alias_args_pairs = &pair;
+  subtype_non_monotone_state_t saved = subtype_non_monotone_begin();
+
+  // A `^` in a type argument can select another specialization.
+  bool saved_ignore = set_ignore_eph(false);
+  stops_t before = stops_now();
+  bool same = true;
+
+  for(ast_t* a = ast_child(ast_childidx(sub, 1)),
+    *b = ast_child(ast_childidx(super, 1)); same && (a != NULL) && (b != NULL);
+    a = ast_sibling(a), b = ast_sibling(b))
+    same = is_x_eq_x(a, b, CHECK_CAP_EQ, NULL, opt);
+
+  stops_restore(before);
+  set_ignore_eph(saved_ignore);
+  subtype_non_monotone_end(saved);
+  alias_args_pairs = pair.outer;
+  return same;
+}
+
+// Whether `sub` and `super` name the same recursive alias. Then `sub` is a
+// subtype of `super`, whatever is in the alias. With `compare_args`, the type
+// arguments can also be different types that are equivalent.
+static bool is_same_recursive_alias(ast_t* sub, ast_t* super,
+  bool compare_args, pass_opt_t* opt)
+{
+  ast_t* a = named_recursive_alias(sub, opt);
+  ast_t* b = (a != NULL) ? named_recursive_alias(super, opt) : NULL;
+  bool same = (b != NULL) && (ast_data(a) == ast_data(b)) &&
+    (type_assume_same(a, b, true) ||
+    (compare_args && has_equivalent_typeargs(a, b, opt)));
+
+  if(a != sub)
+    ast_free_unattached(a);
+
+  if(b != super)
+    ast_free_unattached(b);
+
+  return same;
+}
+
+// is_same_recursive_alias for `super`, or for a member of it if it's a union. A
+// union that is only written with other members next to the alias still has all
+// that is in the alias.
+static bool has_same_recursive_alias(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  if(ast_id(super) != TK_UNIONTYPE)
+    return is_same_recursive_alias(sub, super, true, opt);
+
+  for(ast_t* m = ast_child(super); m != NULL; m = ast_sibling(m))
+  {
+    if(has_same_recursive_alias(sub, m, opt))
+      return true;
+  }
+
+  return false;
+}
+
+// Set while fails_with_any_join compares parts of two types. Such a check that
+// gets to another pair without an answer stops there. Otherwise, the number of
+// checks would grow exponentially with the number of tuples.
+static __pony_thread_local bool finding_definite_no = false;
+
+static bool surely_not_sub(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  pass_opt_t* opt)
+{
+  stops_t before = stops_now();
+  bool fails = !is_x_sub_x(sub, super, check_cap, NULL, opt) &&
+    !stopped_since(before);
+  stops_restore(before);
+  return fails;
+}
+
+// Whether the tuple `sub` can't be a subtype of the tuple `super`, because one
+// element surely doesn't fit.
+static bool tuple_surely_not_sub(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, pass_opt_t* opt)
+{
+  if(ast_childcount(sub) != ast_childcount(super))
+    return true;
+
+  // Two classes are quicker to compare than two interfaces.
+  for(int interfaces = 0; interfaces <= 1; interfaces++)
+  {
+    for(ast_t* a = ast_child(sub), *b = ast_child(super); a != NULL;
+      a = ast_sibling(a), b = ast_sibling(b))
+    {
+      bool quick = has_only_entities(a) && has_only_entities(b);
+
+      if((quick != (interfaces == 1)) && surely_not_sub(a, b, check_cap, opt))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+// Whether `sub` can't be a subtype of `super`, whatever becomes of the tuples
+// in them: a member of `sub` doesn't fit `super`. A tuple doesn't fit if there
+// is no member that each of its elements can fit. A join of equivalent tuples
+// makes no difference for that.
+static bool fails_with_any_join(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, pass_opt_t* opt)
+{
+  // If it's the same union, each member has one that it can fit.
+  if(finding_definite_no || type_join_is_of_both(sub, super))
+    return false;
+
+  finding_definite_no = true;
+  astlist_t* subs = NULL;
+  astlist_t* supers = NULL;
+  astlist_t* owned = NULL;
+  type_unfold_members(TK_UNIONTYPE, sub, &subs, &owned);
+  type_unfold_members(TK_UNIONTYPE, super, &supers, &owned);
+  bool fails = false;
+
+  for(astlist_t* s = subs; !fails && (s != NULL); s = astlist_next(s))
+  {
+    ast_t* a = astlist_data(s);
+
+    if(ast_id(a) != TK_TUPLETYPE)
+    {
+      fails = surely_not_sub(a, super, check_cap, opt);
+      continue;
+    }
+
+    fails = true;
+
+    for(astlist_t* t = supers; fails && (t != NULL); t = astlist_next(t))
+    {
+      ast_t* b = astlist_data(t);
+      fails = (ast_id(b) == TK_TUPLETYPE) ?
+        tuple_surely_not_sub(a, b, check_cap, opt) :
+        surely_not_sub(a, b, check_cap, opt);
+    }
+  }
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(subs);
+  astlist_free(supers);
+  astlist_free(owned);
+  finding_definite_no = false;
+  return fails;
+}
+
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -13838,6 +14079,34 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     type_assume_same(ast_childidx(sub, 2), ast_childidx(super, 2), true) &&
     alias_lambda_constructable_sub(sub, super, opt))
     return true;
+
+  // The same for a recursive alias. Opening it can lead back to a join of the
+  // tuples in it, which has no answer.
+  if(is_same_recursive_alias(sub, super, false, opt))
+    return true;
+
+  // While the tuples in a union are being joined, the comparison of two of them
+  // can't use what the union becomes.
+  if(type_join_decides(sub, super))
+  {
+    if(has_same_recursive_alias(sub, super, opt))
+      return true;
+
+    bool fails = fails_with_any_join(sub, super, check_cap, opt);
+
+    if(errorf != NULL)
+    {
+      ast_error_frame(errorf, sub, fails ? "%s is not a subtype of %s" :
+        "%s is not a subtype of %s: the check depends on whether the tuples in "
+        "one of them are equivalent, and that depends on this check",
+        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+    }
+
+    if(!fails)
+      subtype_record_join_stop();
+
+    return false;
+  }
 
   // A nominal type is in a capability set without a type when its capability is
   // in the set. That includes a nosupertype type, and a struct in a tuple.
@@ -14066,6 +14335,9 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   size_t proven_mark = type_assume_proven_mark(TYPE_ASSUME_SUBTYPE);
   bool result = is_x_sub_x_impl(sub, super, check_cap, errorf, opt);
+
+  if(!result && (non_monotone_guard_stops != saved_nm))
+    result = is_same_recursive_alias(sub, super, true, opt);
 
   if(result)
   {
@@ -14354,6 +14626,12 @@ subtype_work_limit_t subtype_limit_work(size_t work)
   return outer;
 }
 
+subtype_work_limit_t subtype_work_limit(void)
+{
+  subtype_work_limit_t limit = {work_end, counting_work};
+  return limit;
+}
+
 bool subtype_unlimit_work(subtype_work_limit_t outer)
 {
   bool spent = subtype_work_spent();
@@ -14606,7 +14884,7 @@ static bool is_x_eq_x(ast_t* a, ast_t* b, check_cap_t check_cap,
   // arguments level by level, and the recursion-divergence guard can stop them
   // before they find that.
   if(type_assume_same(a, b, true))
-    return true;
+    return type_fits_itself(a);
 
   // A viewpoint of a recursive alias is the same type as what it gives.
   ast_t* a_opened = count_built(viewpoint_open(a, opt));

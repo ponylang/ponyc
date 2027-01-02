@@ -20371,8 +20371,10 @@ static guard_rel_t constraint_unsatisfiable_kept(ast_t* constraint,
   else if(limit ? required_members_undecided(constraint, opt) : indet)
     rel = GUARD_REL_INDETERMINATE;
 
-  // A check that has no work left stops too, and that isn't an answer.
-  if(!subtype_work_spent())
+  // A check that has no work left stops too, and that isn't an answer. During a
+  // join, a check can stop only until the join is done.
+  if(!subtype_work_spent() && ((rel != GUARD_REL_INDETERMINATE) ||
+    !type_join_is_running()))
     program_set_constraint_answer(constraint, (unsigned)rel);
 
   return rel;
