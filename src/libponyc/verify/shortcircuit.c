@@ -5794,10 +5794,10 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   bool ok = true;
 
   // Call evaluation order must match codegen/gencall.c (gen_call_maybe_narrow
-  // and special_case_operator): infix binary operators evaluate the receiver
-  // before the right operand; all other calls evaluate arguments in written
-  // order before the receiver. If these disagree, codegen can read a variable
-  // before it is assigned or after it is consumed.
+  // and special_case_operator) and verify/exits.c (exits_call): infix binary
+  // operators evaluate the receiver before the right operand; all other calls
+  // evaluate arguments in written order before the receiver. If these disagree,
+  // codegen can read a variable before it is assigned or after it is consumed.
   if(is_short_circuit)
   {
     // The method is Bool's, so the call can't use a consumed field. In a query

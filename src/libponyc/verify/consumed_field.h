@@ -84,8 +84,9 @@ bool consumed_field_consume_error(const consumed_field_t* f, ast_t* consume,
 
 // Returns true and sets `error` if the method that consumed the field can't
 // call `method_ref`, a reference to a method with its type arguments, if any.
-// Everything that a method does happens after the consume, so the order of the
-// code in it doesn't matter.
+// Everything that a method does happens after the consume, so any use of the
+// field in code that can run is an error. Code that can't run for the type
+// arguments of the call doesn't count.
 bool consumed_field_call_error(consumed_field_t* f, pass_opt_t* opt,
   ast_t* method_ref, consumed_field_error_t* error);
 

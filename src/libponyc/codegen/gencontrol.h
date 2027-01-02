@@ -17,6 +17,11 @@ LLVMValueRef gen_phi_cast(compile_t* c, LLVMTypeRef phi_type, ast_t* branch,
 
 LLVMValueRef gen_if(compile_t* c, ast_t* ast);
 
+// The branch of `ast`, a TK_IFTYPE_SET, that runs in the method instance that's
+// being generated. Returns NULL if the condition has no answer. That happens only
+// in code that isn't generated, because reach reports an error for the rest.
+ast_t* gen_iftype_branch(compile_t* c, ast_t* ast);
+
 LLVMValueRef gen_iftype(compile_t* c, ast_t* ast);
 
 LLVMValueRef gen_while(compile_t* c, ast_t* ast);

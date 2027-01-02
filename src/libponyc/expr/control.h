@@ -685,6 +685,12 @@ typedef bool (*ffi_bare_lambda_fn_t)(ast_t* expr, ast_t* type,
  */
 typedef bool (*ffi_open_value_fn_t)(ast_t* expr, ast_t* type, void* ctx);
 
+/**
+ * Callback that returns whether something holds for `ast`, a part of an
+ * argument of an FFI call. See `runs` and `completes` in ffi_arg_visitor_t.
+ */
+typedef bool (*ffi_part_fn_t)(ast_t* ast, void* ctx);
+
 typedef struct ffi_arg_visitor_t
 {
   // The type arguments to apply to the types in the argument, or NULL to use
@@ -693,6 +699,11 @@ typedef struct ffi_arg_visitor_t
   iftype_branches_fn_t pick_branches;
   ffi_bare_lambda_fn_t on_lambda;
   ffi_open_value_fn_t on_open;
+  // `runs` returns whether a part can run if the expression around it does.
+  // `completes` returns whether an expression can complete. Set both to NULL to
+  // use only what the definition says for all type arguments.
+  ffi_part_fn_t runs;
+  ffi_part_fn_t completes;
   void* ctx;
 } ffi_arg_visitor_t;
 
@@ -714,9 +725,10 @@ bool typeparam_can_be_bare(ast_t* type);
  * their types are bare or can be for some type arguments. Goes into sequences,
  * `iftype`, `recover`, `with`, `if`, `ifdef`, `try`, `match`, `while`,
  * `repeat`, and loop `break` values. `pick_branches` selects the branches of an
- * `iftype`. Calls `on_lambda` or `on_open` for any other expression, once for
- * each part of its type that it applies to. Returns false if a callback returns
- * false.
+ * `iftype`. Leaves out a value if `runs` or `completes` returns false for an
+ * expression that has to run or complete before C gets it. Calls `on_lambda` or
+ * `on_open` for any other expression, once for each part of its type that it
+ * applies to. Returns false if one of those two returns false.
  */
 bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
   const ffi_arg_visitor_t* visitor);

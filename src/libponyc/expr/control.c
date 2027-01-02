@@ -5071,10 +5071,20 @@ static bool visit_ffi_value_type(ast_t* type, bool substituted, void* arg)
     visitor->on_lambda(value->expr, type, method, substituted, visitor->ctx);
 }
 
+static bool ffi_part_runs(const ffi_arg_visitor_t* visitor, ast_t* part)
+{
+  return (visitor->runs == NULL) || visitor->runs(part, visitor->ctx);
+}
+
+static bool ffi_part_completes(const ffi_arg_visitor_t* visitor, ast_t* expr)
+{
+  return (visitor->completes == NULL) || visitor->completes(expr, visitor->ctx);
+}
+
 static bool visit_loop_breaks(pass_opt_t* opt, ast_t* loop, ast_t* ast,
   const ffi_arg_visitor_t* visitor)
 {
-  if(ast == NULL)
+  if((ast == NULL) || !ffi_part_runs(visitor, ast))
     return true;
 
   switch(ast_id(ast))
@@ -5106,6 +5116,20 @@ static bool visit_loop_breaks(pass_opt_t* opt, ast_t* loop, ast_t* ast,
     case TK_FUN:
       return true;
 
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    {
+      // A then clause that doesn't complete replaces a break out of the rest.
+      AST_GET_CHILDREN(ast, body, else_clause, then_clause);
+
+      if(!ffi_part_completes(visitor, then_clause))
+        return visit_loop_breaks(opt, loop, then_clause, visitor);
+
+      return visit_loop_breaks(opt, loop, body, visitor) &&
+        visit_loop_breaks(opt, loop, else_clause, visitor) &&
+        visit_loop_breaks(opt, loop, then_clause, visitor);
+    }
+
     default:
       for(ast_t* child = ast_child(ast); child != NULL;
         child = ast_sibling(child))
@@ -5121,7 +5145,8 @@ bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
   const ffi_arg_visitor_t* visitor)
 {
   if((arg == NULL) || (ast_id(arg) == TK_NONE) ||
-    ast_checkflag(arg, AST_FLAG_JUMPS_AWAY))
+    ast_checkflag(arg, AST_FLAG_JUMPS_AWAY) ||
+    !ffi_part_runs(visitor, arg) || !ffi_part_completes(visitor, arg))
     return true;
 
   ast_t* type = ast_type(arg);
@@ -5181,8 +5206,9 @@ bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
       {
         for(ast_t* c = ast_child(cases); c != NULL; c = ast_sibling(c))
         {
-          if(!control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(c, 2),
-            visitor))
+          if(ffi_part_runs(visitor, c) &&
+            !control_visit_ffi_arg_bare_lambdas(opt, ast_childidx(c, 2),
+              visitor))
             return false;
         }
       }
@@ -5205,7 +5231,8 @@ bool control_visit_ffi_arg_bare_lambdas(pass_opt_t* opt, ast_t* arg,
       AST_GET_CHILDREN(inner, body, cond, else_clause);
       return visit_loop_breaks(opt, inner, body, visitor) &&
         visit_loop_breaks(opt, inner, cond, visitor) &&
-        control_visit_ffi_arg_bare_lambdas(opt, body, visitor) &&
+        (!ffi_part_completes(visitor, cond) ||
+          control_visit_ffi_arg_bare_lambdas(opt, body, visitor)) &&
         control_visit_ffi_arg_bare_lambdas(opt, else_clause, visitor);
     }
 

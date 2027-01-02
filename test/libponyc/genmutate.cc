@@ -7795,6 +7795,91 @@ TEST_F(GenMutateCodegenTest, VcrWithJumpingIftypeArgument)
   EXPECT_GT(count_category_at_file("", 4, "vcr"), 0u);
 }
 
+TEST_F(GenMutateCodegenTest, VcrSkipsCallThatCannotComplete)
+{
+  // For U32, the code after the call never runs. Without the call it would, and
+  // ponyc doesn't check that it's safe.
+  const char* src =
+    "actor Main\n"
+    "  fun sink(x: U32) => None\n"
+    "  fun arg[A]() =>\n"
+    "    sink(iftype A <: U32 then return else U32(1) end)\n"
+    "  fun receiver[A]() =>\n"
+    "    (iftype A <: U32 then return else this end).sink(1)\n"
+    "  fun nested[A]() =>\n"
+    "    sink((iftype A <: U32 then return else None end; U32(1)))\n"
+    "  new create(env: Env) =>\n"
+    "    arg[U32]()\n"
+    "    receiver[U32]()\n"
+    "    nested[U32]()\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_VCR;
+  DO(test_compile(src, "ir"));
+
+  for(size_t line : {4u, 6u, 8u})
+  {
+    SCOPED_TRACE(line);
+    EXPECT_EQ(count_category_at_file("", line, "vcr"), 0u);
+  }
+
+  for(size_t line : {10u, 11u, 12u})
+  {
+    SCOPED_TRACE(line);
+    EXPECT_GT(count_category_at_file("", line, "vcr"), 0u);
+  }
+}
+
+TEST_F(GenMutateCodegenTest, VcrWithUndecidedIftypeInCodeThatIsNotGenerated)
+{
+  // Whether GrowBare[U8] is a LoopI has no answer. That's an error only in code
+  // that's generated.
+  const char* src =
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    m[GrowBare[U8]]()\n"
+    "  fun sink(x: U32) => None\n"
+    "  fun m[A]() =>\n"
+    "    sink(if false then\n"
+    "      iftype A <: LoopI then U32(1) else U32(2) end\n"
+    "    else U32(3) end)\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_VCR;
+  DO(test_compile(src, "ir"));
+
+  EXPECT_GT(count_category_at_file("", 11, "vcr"), 0u);
+}
+
+TEST_F(GenMutateCodegenTest, VcrWithArgumentThatJumpsForConstantCondition)
+{
+  // The checks count both branches of the `if` and the skipped side of the
+  // `and`, so the code after these calls is checked and the mutants are safe.
+  const char* src =
+    "actor Main\n"
+    "  fun sink(x: U32) => None\n"
+    "  fun sink_bool(x: Bool) => None\n"
+    "  fun constant_if() =>\n"
+    "    sink(if true then return else U32(1) end)\n"
+    "  fun constant_and[A]() =>\n"
+    "    sink_bool(true and (iftype A <: U32 then return else false end))\n"
+    "  new create(env: Env) =>\n"
+    "    constant_if()\n"
+    "    constant_and[U32]()\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_VCR;
+  DO(test_compile(src, "ir"));
+
+  EXPECT_GT(count_category_at_file("", 5, "vcr"), 0u);
+  EXPECT_GT(count_category_at_file("", 7, "vcr"), 0u);
+}
+
 TEST_F(GenMutateCodegenTest, BorWithJumpingIftypeOperand)
 {
   const char* src =
