@@ -10824,12 +10824,11 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   }
 
   // When Z's capability is a set, this says no for Y: Z, even if Y's type
-  // argument can only be Z's. That rejects a valid D[Y, Z] for class D[X, W: X]
-  // (ponylang/ponyc#7983). A value still fits, such as a Get[Z] for a Get[Y]
-  // with an interface Get that has a method that returns its type parameter
-  // (fits_by_constraints in alias.h). Saying yes for every Z isn't safe: if Z's
-  // type argument can be a union, such as (C ref | C val), Y's can be a part of
-  // it. A comparison of iftype guards can treat the two as one
+  // argument can only be Z's. fits_by_constraints and
+  // typearg_fits_by_constraints in alias.h find out that a value or a type
+  // argument still fits. Saying yes for every Z isn't safe: if Z's type
+  // argument can be a union, such as (C ref | C val), Y's can be a part of it.
+  // A comparison of iftype guards can treat the two as one
   // (guard_set_shadows_3val in guard.h).
   //
   // Under sound_refutation, stop when `super` has a lower bound (for example

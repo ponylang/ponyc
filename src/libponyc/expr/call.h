@@ -197,10 +197,9 @@ void newref_target_cache_free(newref_target_cache_t* cache);
  * like that counts as one that can't be written. When `cache` is non-NULL,
  * caches the normalized target and indeterminacy outcome across calls sharing
  * `(dest_type, target_pos)`. When `out_resolved` is non-NULL, initializes
- * `*out_resolved` to NULL and, when returning non-NULL for a resolved
- * TK_TYPEPARAMREF target, stores a caller-owned copy of that resolved target
- * in `*out_resolved`. The caller frees both the result and `*out_resolved`
- * with ast_free_unattached.
+ * `*out_resolved` to NULL and, when returning non-NULL for a resolved target,
+ * stores a caller-owned copy of that resolved target in `*out_resolved`. The
+ * caller frees both the result and `*out_resolved` with ast_free_unattached.
  */
 ast_t* recovered_newref_type_cached(ast_t* dest_type, ast_t* target_pos,
   ast_t* value, bool report_indet, bool* had_error, bool* undecided,
@@ -227,9 +226,9 @@ ast_t* recovered_newref_type_try_at(ast_t* dest_type, ast_t* target_pos,
   ast_t* value, pass_opt_t* opt);
 
 /**
- * Whether `recovered` fits `target` (or `resolved`, when `resolved` is a
- * TK_TYPEPARAMREF whose effective capability was resolved for `target`).
- * `bare_arg` and `errorf` are as for value_type_fits.
+ * Whether `recovered` fits `target`, or `resolved`, which is the resolved
+ * target from recovered_newref_type_cached or NULL. `bare_arg` and `errorf` are
+ * as for value_type_fits.
  */
 bool newref_recovered_fits(ast_t* recovered, ast_t* target, ast_t* resolved,
   bool bare_arg, errorframe_t* errorf, pass_opt_t* opt);

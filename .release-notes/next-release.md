@@ -26235,9 +26235,8 @@ This is only about where a value can go. These are still errors, although the ty
 - You can't call a method of `U8` on `a`. If `A` has to be a tuple, you can't take it apart with an assignment or `_1`. Assign it to a variable of the type that it has to be first.
 - In a lambda or an object literal, `a` isn't a `U8` because of an `iftype` around the literal, or because of a type parameter that the literal doesn't name. Assign it to a `U8` outside the literal first.
 - If the argument of a partial application is an `iftype`, its branches don't use this. Assign the `iftype` to a variable first.
-- You can't use `A` as the type argument for a type parameter that has to be a `U8`.
 - A new object doesn't become an `iso` or a `val` because the type parameter has to be one, unless the constraint of the type parameter names the class of the object. Write a `recover`.
-- If a union in a constraint has a member that isn't a class, an actor, a primitive or a struct, or an intersection with one of these, `ponyc` doesn't go through its members. The same is true if the union is in the constraint of a type parameter that can be a union itself, and the value, the type that it goes to, or a constraint names that type parameter.
+- If a union in a constraint has a member that isn't a class, an actor, a primitive or a struct, or an intersection with one of these, `ponyc` doesn't go through its members. A member that no type can fit doesn't count, unless an `iftype` around the value narrows a type parameter that is connected to it. The same is true if the union is in the constraint of a type parameter that can be a union itself, and the value, the type that it goes to, or a constraint names that type parameter.
 
 If `ponyc` can't tell whether any type argument fits, or there are too many combinations of union members to look at, a value that needs that is an error, and the error says so.
 

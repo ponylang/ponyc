@@ -5367,8 +5367,8 @@ TEST_F(AliasTest, LowerBoundWithAliasesNamesTheElementThatDoesntFit)
     { "S1", "val D", "D val^ is not a subtype of A val: it isn't a subtype of "
       "C val, an element of (C val | D val)" },
 
-    { "(Y0 & (Y0 | D val))", "val D", "D val^ is not a subtype of A val: it "
-      "isn't a subtype of C val, an element of (Y0 | D val)" },
+    // No type is a C and a D, so A can only be a C.
+    { "(Y0 & (Y0 | D val))", "val D", "D val^ is not a subtype of C val" },
 
     { "(S0 & T val)", "val C", "C val^ is not a subtype of A val: it isn't a "
       "subtype of D val, an element of (C val | D val)" },
@@ -5396,7 +5396,7 @@ TEST_F(AliasTest, LowerBoundWithAliasesNamesTheElementThatDoesntFit)
       "trait T\n"
       "class C is T\n"
       "class D is T\n"
-      "class E\n"
+      "class E is T\n"
       "class F\n"
       "class G\n"
       "type R0 is (C val | C iso)\n"

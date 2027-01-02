@@ -736,10 +736,9 @@ bool guard_conj_find_typeargs(guard_conj_t* conj, guard_conj_t** earlier,
   void* context, pass_opt_t* opt);
 
 /**
- * Whether `guard`, written with `tps`, holds for every type that satisfies
- * the clauses as written (without joining type parameters that share a
- * concrete type argument; tracked in ponylang/ponyc#7983). Establishes no
- * boundary.
+ * Whether `guard`, written with `tps`, holds for every type that satisfies the
+ * clauses. Type parameters that must have the same type argument count as one.
+ * Establishes no boundary.
  */
 guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
   ast_t* tps, ast_t* dst_tps, pass_opt_t* opt);

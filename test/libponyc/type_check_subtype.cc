@@ -6214,10 +6214,8 @@ TEST_F(SubTypeTest, ProvidedMethodGuardsWithSwappedTypeArguments)
   TEST_ERRORS_1(src, "type does not implement its provides list");
 }
 
-// This program is valid, because Y's type argument has to be Z's. Cross-method
-// guard coverage (guard_conj_covered_by) doesn't use that yet
-// (ponylang/ponyc#7983).
-TEST_F(SubTypeTest, ProvidedMethodGuardOnTypeParamAndItsBoundIsRejected)
+// Y's type argument has to be Z's, so the two guards say the same.
+TEST_F(SubTypeTest, ProvidedMethodGuardOnTypeParamAndItsBound)
 {
   const char* src =
     "class C\n"
@@ -6230,12 +6228,11 @@ TEST_F(SubTypeTest, ProvidedMethodGuardOnTypeParamAndItsBoundIsRejected)
     "  fun box f(): C box => c\n"
     "  fun box f(): C ref iftype A <: Y => C\n";
 
-  TEST_ERRORS_1(src, "type does not implement its provides list");
+  TEST_COMPILE(src);
 }
 
-// This program is valid: A and B are C #read, so A <: B and B <: A each hold
-// only when A and B have the same type argument. ponylang/ponyc#7983 tracks
-// the same rejection for type arguments.
+// A and B are C #read, so A <: B and B <: A each hold only when A and B have
+// the same type argument.
 TEST_F(SubTypeTest, InterfaceMethodGuardsInOppositeDirections)
 {
   const char* src =
@@ -6249,7 +6246,7 @@ TEST_F(SubTypeTest, InterfaceMethodGuardsInOppositeDirections)
     "primitive P\n"
     "  fun up[A: C #read, B: C #read](k: K[A, B] box): I[A, B] box => k\n";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  TEST_COMPILE(src);
 }
 
 // With N = OnlyHasG val and M = C val, both of K's guards hold, so K's method
@@ -6293,9 +6290,8 @@ TEST_F(SubTypeTest, InterfaceMethodGuardsRelatedThroughATypeParam)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// This program is valid, because Y's type argument has to be Z's.
-// ponylang/ponyc#7983 tracks accepting it.
-TEST_F(SubTypeTest, TypeArgumentThatBoundsItsConstraintIsRejected)
+// Y's type argument has to be Z's.
+TEST_F(SubTypeTest, TypeArgumentThatBoundsItsConstraint)
 {
   const char* src =
     "class C\n"
@@ -6303,7 +6299,7 @@ TEST_F(SubTypeTest, TypeArgumentThatBoundsItsConstraintIsRejected)
     "primitive P\n"
     "  fun m[Z: C #any, Y: Z]() => D[Y, Z]\n";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_COMPILE(src);
 }
 
 // `C[C[...C[inner]...]]` with `depth` times C.

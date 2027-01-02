@@ -12630,7 +12630,7 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "  fun f[A: Impl #any*, B1: Box[A], B2: Box[A], B3: Box[A], B4: Box[A],\n"
       "    B5: Box[A], B6: Box[A], B7: Box[A], B8: Box[A], B9: Box[A],\n"
       "    B10: Box[A], B11: Box[A], B12: Box[A],\n"
-      "    C: (Box[A] & (Box[Impl val] | TBox[Impl val]))](): A\n"
+      "    C: (Box[A] & K), K: (Box[Impl val] | TBox[Impl val])](): A\n"
       "  =>\n"
       "    A.create()\n",
     };
@@ -13287,6 +13287,9 @@ TEST_F(RecoverTest, TargetFromConstraintsTogether)
       TK_VAL, TK_NONE},
     {"X, Y: (X & Impl #any), A: (Y & Impl #any), B: (Box[Y] & Box[Impl ref])",
       TK_NONE, TK_NONE},
+    // No type is both a Box and a TB, so only the first choice is left.
+    {"A: Impl #read, B: (Box[A] & (Box[Impl val] | TB[Impl ref]))", TK_VAL,
+      TK_NONE},
     // `A` is a val in each choice, but `C` rules out all of them.
     {"A: Impl #read, K, B: (Pair[A, K] & (Pair[Impl val, U8] |\n"
       "    Pair[Impl val, U16])), C: (Box[K] & (Box[U32] | Box[U64]))", TK_NONE,
@@ -13363,6 +13366,54 @@ TEST_F(RecoverTest, TargetFromConstraintsTogether)
   ASSERT_NE((void*)NULL, target);
   EXPECT_EQ(TK_VAL, type_cap(target));
   ast_free_unattached(target);
+}
+
+// What a type parameter has to be also decides what a viewpoint through it is.
+TEST_F(RecoverTest, ViewpointTargetFromConstraintsTogether)
+{
+  struct { const char* method; bool recovers; } cases[] =
+  {
+    // D has to be an Impl val.
+    {"f[D: Impl #read, B: (Box[D] & Box[Impl val])](): D->Impl ref => Impl",
+      true},
+    {"f[D: Impl #read, E: D, B: (Box[E] & Box[Impl val])](): E->Impl ref =>\n"
+      "    Impl", true},
+    {"f[D: Impl #read, B: Box[D]]() =>\n"
+      "    iftype B <: Box[Impl val] then let x: D->Impl ref = Impl end", true},
+    {"f[D: Impl #read, K, B: (Pair[D, K] & (Pair[Impl val, U8] |\n"
+      "    Pair[Impl ref, U16])), C: (Box[K] & (Box[U8] | Box[U32]))]():\n"
+      "    D->Impl ref => Impl", true},
+    {"f[D: Impl #read, B: (Box[D] & Box[Impl val])](c: Bool, v: Impl val):\n"
+      "    D->Impl ref => if c then Impl else v end", true},
+
+    // The type argument of take is inferred.
+    {"f[D: Impl #read, B: (Box[D] & Box[Impl val])](d: D) => take(d, Impl)",
+      true},
+
+    // The viewpoint is an Impl val or an Impl box.
+    {"f[D: Impl #read, B: (Box[D] & (Box[Impl val] | Box[Impl box]))]():\n"
+      "    D->Impl ref => Impl", false},
+    {"f[D: Impl #read, B: Box[D]](): D->Impl ref => Impl", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class Impl\n"
+      "  new ref create() => None\n"
+      "class Box[T]\n"
+      "class Pair[T, U]\n"
+      "primitive P\n"
+      "  fun take[T: Impl #read](a: T, b: T->Impl ref) => None\n"
+      "  fun ") + c.method + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.recovers)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
 }
 
 // Each of the unions in `B1`, `B2` and so on has two choices that say nothing

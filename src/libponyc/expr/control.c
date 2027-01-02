@@ -3031,11 +3031,11 @@ static bool collect_post_recovery_branch(pass_opt_t* opt, ast_t* branch,
 // indeterminate target, reports a compile error, sets `*had_error` (when
 // non-NULL) to true, and returns NULL. When `out_resolved` is non-NULL,
 // initializes `*out_resolved` to NULL and, if returning non-NULL after
-// recovering at least one leaf for a resolved TK_TYPEPARAMREF target and
-// every non-recovered value-producing branch already fits `target` (under
-// `bare_arg`), stores that resolved target in `*out_resolved`. Returns NULL
-// if no branch produces a value or if any other branch has no such type. The
-// caller frees the result and `*out_resolved` with ast_free_unattached.
+// recovering at least one leaf for a resolved target and every non-recovered
+// value-producing branch already fits `target` (under `bare_arg`), stores that
+// resolved target in `*out_resolved`. Returns NULL if no branch produces a
+// value or if any other branch has no such type. The caller frees the result
+// and `*out_resolved` with ast_free_unattached.
 static ast_t* post_recovery_type(pass_opt_t* opt, ast_t* control,
   ast_t* outer, ast_t* target, bool bare_arg, bool try_only,
   bool* recovered_any, bool* had_error, ast_t** out_resolved)
@@ -3550,8 +3550,12 @@ static ast_t* write_as_declared(pass_opt_t* opt, ast_t* type, ast_t* owner,
   ast_t* narrowed = branch_target(target, typeparam_narrowing_store(owner),
     NULL);
 
+  // A part of the value has no expression of its own, so the branch is where
+  // the constraints have to make it fit.
   if(branch_value_fits(opt, value, type, narrowed, fit, NULL, try_only,
-    had_error, NULL, errorf))
+    had_error, NULL, errorf) || ((value == NULL) &&
+    (fits_by_constraints(type, narrowed, ast_childidx(owner, 2), NULL, opt) ==
+      GUARD_REL_YES)))
     written = ast_dup(target);
 
   if(narrowed != target)

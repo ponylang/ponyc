@@ -13772,8 +13772,8 @@ static const char* const undecided_boxes =
   "type Same is (Box[Nested[None]] | Box[Nested[None]])\n"
   "type Differ is (Box[U8] | Box[U16])\n";
 
-// Each B and each C is an A, so a union of them with A is one concrete type. A
-// B isn't a C.
+// A needs a concrete type argument, so B and C have the same one. So a union of
+// them is one concrete type. D can have another one.
 TEST_F(TypeArgInferenceTest, WrittenTypeArg_UnionWithASubtypeIsConcrete)
 {
   const struct { const char* type; const char* error; } rows[] =
@@ -13783,7 +13783,8 @@ TEST_F(TypeArgInferenceTest, WrittenTypeArg_UnionWithASubtypeIsConcrete)
     {"(A | B | C)", NULL},
     {"(B | C | A)", NULL},
     {"(C | A | B)", NULL},
-    {"(B | C)", "a constructable constraint can only be fulfilled by a "
+    {"(B | C)", NULL},
+    {"(B | D)", "a constructable constraint can only be fulfilled by a "
       "concrete type argument"}
   };
 
@@ -13795,7 +13796,8 @@ TEST_F(TypeArgInferenceTest, WrittenTypeArg_UnionWithASubtypeIsConcrete)
       "class val Need[T: Make val]\n"
       "  new val create() => None\n"
       "primitive P\n"
-      "  fun f[A: Make val, B: A, C: A](x: Need[") + row.type + "]) => None\n";
+      "  fun f[A: Make val, B: A, C: A, D: Make val](x: Need[") + row.type +
+      "]) => None\n";
     SCOPED_TRACE(src);
     DO(check_default_row(src, row.error));
   }

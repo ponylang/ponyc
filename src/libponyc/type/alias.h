@@ -311,8 +311,10 @@ guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
  * find. Then the answer isn't yes. It's GUARD_REL_INDETERMINATE if there are
  * too many cases. A union in the constraint of a type parameter that `type`
  * names leaves a choice only if the type argument has to be concrete.
- * fits_by_constraints looks at the constraints in the same way, also for the
- * type parameters that its target names.
+ * A member that no type can fit still counts if an `iftype` around `pos`
+ * narrows a connected type parameter. fits_by_constraints looks at the
+ * constraints in the same way, also for the type parameters that its target
+ * names.
  *
  * `pos` can be NULL only if `type` has no type parameters.
  */
@@ -348,6 +350,33 @@ guard_rel_t satisfies_ignore_cap(ast_t* type, ast_t* super, ast_t* pos,
  */
 guard_rel_t fits_by_constraints(ast_t* type, ast_t* target, ast_t* pos,
   errorframe_t* errorf, pass_opt_t* opt);
+
+/**
+ * Whether `typearg` can be the type argument for `typeparam` at `pos` because
+ * of what the constraints of the type parameters in `typearg` and `constraint`
+ * say together. `constraint` is the one of `typeparam`, with the type arguments
+ * in it. Call this after typearg_fault finds a fault. `pos` can't be NULL.
+ *
+ * With `D: (Box[A] & Box[C ref])` and a class `Box`, a `C ref` is in the
+ * constraint `A`. This looks at the constraints like fits_by_constraints, with
+ * two differences. The condition of an `iftype` around `pos` can also rule out
+ * a member of a union in a constraint. If no type arguments satisfy the
+ * constraints, the answer is no.
+ */
+guard_rel_t typearg_fits_by_constraints(ast_t* typeparam, ast_t* typearg,
+  ast_t* constraint, ast_t* pos, pass_opt_t* opt);
+
+/**
+ * The type that `type` is at `pos` for all type arguments, because of what the
+ * constraints of the type parameters in it say together. With
+ * `B: (Box[D] & Box[C val])` and a class `Box`, `D->C ref` is a `val->C ref`.
+ * The result has no type parameters, and the caller frees it.
+ *
+ * Returns NULL if this doesn't find one type: there are more, there are no type
+ * arguments, or ponyc can't tell. Also returns NULL if `type` names a type
+ * parameter that isn't connected to the first one in it.
+ */
+ast_t* type_in_each_case(ast_t* type, ast_t* pos, pass_opt_t* opt);
 
 /**
  * Adds to `frame` that satisfies_ignore_cap can't tell whether every value of
@@ -387,7 +416,8 @@ void add_undecided_value_note(pass_opt_t* opt, errorframe_t* frame, ast_t* ast,
  * - It depends on a type argument of a trait or an interface, or on a member of
  *   a union that is a type argument, as in `Box[(A | None)]`.
  * - It depends on a union with a member that isn't a class, an actor, a
- *   primitive or a struct, or an intersection with one of these.
+ *   primitive or a struct, or an intersection with one of these. A member that
+ *   no type can fit doesn't count.
  * - It depends on a union in the constraint of a type parameter that doesn't
  *   need a concrete type argument and that a constraint names.
  * - A type that a type parameter has to be has `this->` in it.
