@@ -861,8 +861,8 @@ pony_static_assert(TK_TEST_EXTRA < 0x10000, "token ids must fit in 16 bits");
 
 static const char* const cap_entry_kind_names[] =
 {
-  "consume", "recover", "chain", "recover-outer", "constructor",
-  "unisolated", "alias", "lookup-receiver", "need", "view-upper",
+  "consume", "recover", "recover-view", "chain", "recover-outer",
+  "constructor", "unisolated", "alias", "lookup-receiver", "need", "view-upper",
   "view-lower", "eph", "start"
 };
 
@@ -963,9 +963,48 @@ static ast_t* cap_first_change(ast_t* type)
   return first;
 }
 
-// Whether the changes of a type start with a capability that was written on an
-// alias or type parameter. It replaces everything before it, so it's always the
-// first.
+// Whether a change of this kind replaces the earlier changes and the
+// ephemerality. Any other conversion to iso or trn keeps the `^` or the `!`
+// that the type has. So a change that records the result for a whole viewpoint
+// on its target must be of a kind that replaces, unless that result is never an
+// iso or trn without a `^`.
+static bool kind_replaces_changes(capentry_kind_t kind)
+{
+  switch(kind)
+  {
+    case CAPENTRY_RECOVER_VIEW:
+    case CAPENTRY_ALIAS:
+    case CAPENTRY_NEED:
+      return true;
+
+    case CAPENTRY_CONSUME:
+    case CAPENTRY_RECOVER:
+    case CAPENTRY_CHAIN:
+    case CAPENTRY_RECOVER_OUTER:
+    case CAPENTRY_CONSTRUCTOR:
+    case CAPENTRY_UNISOLATED:
+    case CAPENTRY_LOOKUP_RECEIVER:
+    case CAPENTRY_VIEW_UPPER:
+    case CAPENTRY_VIEW_LOWER:
+    case CAPENTRY_EPH:
+    case CAPENTRY_START:
+      return false;
+  }
+
+  pony_assert(0);
+  return false;
+}
+
+// Whether the first change of a type is of a kind that replaces, see
+// kind_replaces_changes. Recording one removes the earlier changes, so it's
+// always the first.
+static bool cap_series_starts_with_replacement(ast_t* type)
+{
+  ast_t* first = cap_first_change(type);
+  return (first != NULL) && kind_replaces_changes(cap_entry_kind(first));
+}
+
+// Whether the changes of a type start with a CAPENTRY_ALIAS.
 static bool cap_series_is_written(ast_t* type)
 {
   ast_t* first = cap_first_change(type);
@@ -1577,7 +1616,7 @@ bool cap_series_has_conversion(ast_t* type)
 
 bool cap_series_conversion_keeps_eph(ast_t* type)
 {
-  if(cap_series_is_written(type))
+  if(cap_series_starts_with_replacement(type))
     return false;
 
   for(ast_t* entry = cap_first_change(type); entry != NULL;
@@ -1865,11 +1904,10 @@ static bool cap_recompute(ast_t* type)
   token_id start_cap = cap_entry_token(start, CAP_ENTRY_RESULT);
   token_id start_eph = cap_entry_token(start, CAP_ENTRY_RESULT_EPH);
 
-  // A capability that was written on an alias or type parameter replaces the
-  // changes before it, see cap_series_is_written.
+  // A change that replaces is always the first.
   for(ast_t* entry = ast_sibling(ast_sibling(start)); entry != NULL;
     entry = ast_sibling(entry))
-    pony_assert(cap_entry_kind(entry) != CAPENTRY_ALIAS);
+    pony_assert(!kind_replaces_changes(cap_entry_kind(entry)));
 
   // While the start isn't known, as sanitise leaves it until the passes set
   // it again, the capability isn't known either.
@@ -2351,16 +2389,22 @@ static void append_eph_step(ast_t* dst, cap_eph_op_t op, ast_t* pos,
     *eph = cap_apply_eph(type_cap(dst), *eph, op);
 }
 
-// Removes the recorded changes of `type`, and its ephemerality, because a
-// capability that was written on an alias or type parameter replaces them.
-static void cap_replace_changes(ast_t* type)
+// Removes the recorded changes of `type` and its ephemerality before a change
+// of kind `kind` that replaces them. The start capability stays, and so does
+// whether it's a pending set. The type_is_instance mark stays too, unless a
+// written capability replaces it.
+static void cap_replace_changes(ast_t* type, capentry_kind_t kind)
 {
   bool pending = type_starts_with_pending_capset(type);
+  bool instance = (kind != CAPENTRY_ALIAS) && type_is_instance(type);
   type_clear_changes(type);
   type_set_eph_raw(type, TK_NONE);
 
   if(pending)
     ast_setflag(cap_node(type), AST_FLAG_WRITTEN_CAP);
+
+  if(instance)
+    ast_setflag(cap_node(type), AST_FLAG_CAP_INSTANCE);
 }
 
 bool cap_series_append(ast_t* dst, ast_t* src)
@@ -2370,8 +2414,8 @@ bool cap_series_append(ast_t* dst, ast_t* src)
   if(change == NULL)
     return true;
 
-  if(cap_series_is_written(src))
-    cap_replace_changes(dst);
+  if(cap_series_starts_with_replacement(src))
+    cap_replace_changes(dst, cap_entry_kind(change));
 
   bool after_conversion = !cap_series_empty(dst) && !cap_series_owns_eph(dst);
   token_id dst_eph = type_eph(dst);
@@ -2667,7 +2711,7 @@ bool cap_param_replay_split(ast_t* type, cap_member_t start, token_id* caps,
 
   token_id pre_conv_eph = TK_NONE;
 
-  if(cap_tracks_eph(start.cap) && !cap_series_is_written(type))
+  if(cap_tracks_eph(start.cap) && !cap_series_starts_with_replacement(type))
   {
     if(start.eph == TK_EPHEMERAL)
       pre_conv_eph = f_eph;
@@ -3247,11 +3291,20 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   pony_assert((kind != CAPENTRY_VIEW_UPPER) && (kind != CAPENTRY_VIEW_LOWER) &&
     (kind != CAPENTRY_EPH) && (kind != CAPENTRY_START));
 
+  // These can give the result for a whole type, but don't replace the `^`
+  // before it. That's safe only if the result can't have one.
+  pony_assert((ast_id(type) != TK_TYPEPARAMREF) || !cap_tracks_eph(result) ||
+    ((kind != CAPENTRY_CHAIN) && (kind != CAPENTRY_RECOVER_OUTER) &&
+    (kind != CAPENTRY_LOOKUP_RECEIVER)));
+
   if(type_normalize_bare_cap(type, result))
     return;
 
-  if(kind == CAPENTRY_ALIAS)
-    cap_replace_changes(type);
+  if(kind_replaces_changes(kind))
+  {
+    cap_replace_changes(type, kind);
+    in_eph = TK_NONE;
+  }
 
   // A change to the capability a type already has changes nothing when there
   // is no trailing view and either the type is concrete or the result is a
@@ -5329,6 +5382,11 @@ typedef bool cap_mutation(token_id* cap, token_id* eph);
 
 ast_t* type_unisolated(ast_t* type, token_id cap, token_id eph, ast_t* pos)
 {
+  // CAPENTRY_UNISOLATED doesn't replace the `^` before it. That's safe only
+  // because an iso or trn without a `^` becomes a ref.
+  pony_assert((ast_id(type) != TK_TYPEPARAMREF) || !cap_tracks_eph(cap) ||
+    (eph == TK_EPHEMERAL));
+
   ast_t* r_type = ast_dup(type);
   type_convert(r_type, CAPENTRY_UNISOLATED, cap, TK_NONE, TK_NONE,
     type_eph(type), pos);

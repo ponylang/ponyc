@@ -5854,8 +5854,9 @@ static ast_t* strip_and_apply_recover_cap_inner(ast_t* type, unsigned flags,
 
       ast_t* r_type = ast_dup(type);
       ast_t* use_pos = (ctx->pos != NULL) ? ctx->pos : type;
-      type_convert(r_type, CAPENTRY_RECOVER, ctx->out_cap, ctx->written_rcap,
-        in_tuple ? TK_TUPLETYPE : TK_NONE, type_eph(r_type), use_pos);
+      type_convert(r_type, CAPENTRY_RECOVER_VIEW, ctx->out_cap,
+        ctx->written_rcap, in_tuple ? TK_TUPLETYPE : TK_NONE, TK_NONE,
+        use_pos);
       type_set_eph(r_type,
         (is_bare_nominal(r_type) || !cap_tracks_eph(ctx->out_cap)) ? TK_NONE :
         ctx->out_eph);
@@ -5870,8 +5871,9 @@ static ast_t* strip_and_apply_recover_cap_inner(ast_t* type, unsigned flags,
 
       ast_t* r_type = ast_dup(type);
       ast_t* use_pos = (ctx->pos != NULL) ? ctx->pos : type;
-      type_convert(r_type, CAPENTRY_RECOVER, ctx->out_cap, ctx->written_rcap,
-        in_tuple ? TK_TUPLETYPE : TK_NONE, type_eph(r_type), use_pos);
+      type_convert(r_type, CAPENTRY_RECOVER_VIEW, ctx->out_cap,
+        ctx->written_rcap, in_tuple ? TK_TUPLETYPE : TK_NONE, TK_NONE,
+        use_pos);
       type_set_eph(r_type,
         cap_tracks_eph(ctx->out_cap) ? ctx->out_eph : TK_NONE);
       return finalize_converted_typeparamref(r_type, ctx->out_cap, use_pos,

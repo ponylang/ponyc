@@ -574,9 +574,10 @@ ast_t* type_for_fun(ast_t* method, ast_t* source);
  * the change is recorded as an entry of `kind`, positioned at `pos`, the
  * expression that makes it. `kind` is CAPENTRY_RECOVER_OUTER,
  * CAPENTRY_LOOKUP_RECEIVER, or CAPENTRY_NEED for the type a check requires,
- * such as a method's receiver type. Only CAPENTRY_NEED applies to a type alias
- * reference, where `cap` replaces the start capability. A capability of
- * TK_NONE leaves the capability as it is.
+ * such as a method's receiver type, or for the computed bound of a whole
+ * viewpoint. Only CAPENTRY_NEED applies to a type alias reference, where `cap`
+ * replaces the start capability. A capability of TK_NONE leaves the capability
+ * as it is.
  */
 ast_t* convert_cap_and_ephemeral(ast_t* type, token_id cap,
   token_id ephemeral, capentry_kind_t kind, ast_t* pos);

@@ -74,8 +74,7 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
     case TK_NOMINAL:
       // The alias's capability is a change to the type it names. It replaces a
       // `!` or a `^` in the body too.
-      type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE, type_eph(type),
-        pos);
+      type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE, TK_NONE, pos);
 
       if(!is_bare_nominal(type) || !cap_compatible_with_bare(tcap))
         type_set_eph(type, teph);

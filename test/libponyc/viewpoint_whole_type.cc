@@ -2621,3 +2621,256 @@ TEST_F(ViewpointWholeTypeTest, TrnViewOfEphemeralIsoParamInLocalRejected)
 
   DO(expect_errors_at(src, {{6, "Invalid type for field of assignment"}}));
 }
+
+// Each viewpoint gives an iso^ or a trn^, so its alias is an iso or a trn.
+class AliasOfNestedViewpointTest : public ViewpointWholeTypeTest,
+  public testing::WithParamInterface<const char*>
+{
+protected:
+  const std::vector<std::string> views = {
+    "View[View[X^, X^], X^]!",
+    "View[View[X^, X], X^]!",
+    "View[View[Y^, X^], X^]!"
+  };
+
+  // A program with one function for each {from, to} pair, which gives a value
+  // of type `from` as a `to`. The first function is on line 6.
+  static std::string conversions(
+    const std::vector<std::pair<std::string, std::string>>& pairs)
+  {
+    std::string cap = GetParam();
+    std::string src =
+      "class A\n"
+      "type View[L: A #any*, R: A #any*] is L->R\n"
+      "interface Source[R: A #any*]\n"
+      "  fun get(): R\n"
+      "primitive P\n";
+    size_t n = 0;
+
+    for(auto& p : pairs)
+    {
+      src += "  fun f" + std::to_string(n++) + "[X: A " + cap + ", Y: A " +
+        cap + "](s: Source[" + p.first + "] box): " + p.second +
+        " => s.get()\n";
+    }
+
+    return src;
+  }
+};
+
+TEST_P(AliasOfNestedViewpointTest, IsThePlainCapability)
+{
+  std::string plain = std::string("A ") + GetParam();
+  std::vector<std::pair<std::string, std::string>> pairs;
+
+  for(auto& view : views)
+  {
+    pairs.push_back({view, plain});
+    pairs.push_back({plain, view});
+  }
+
+  std::string src = conversions(pairs);
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_P(AliasOfNestedViewpointTest, IsNotEphemeral)
+{
+  std::vector<std::pair<std::string, std::string>> pairs;
+  std::vector<std::pair<size_t, const char*>> errors;
+
+  for(auto& view : views)
+  {
+    for(std::string to : {std::string(GetParam()) + "^", std::string("val"),
+      std::string("ref")})
+    {
+      errors.push_back(
+        {6 + pairs.size(), "function body isn't the result type"});
+      pairs.push_back({view, "A " + to});
+    }
+  }
+
+  std::string src = conversions(pairs);
+  DO(expect_errors_at(src.c_str(), errors));
+}
+
+TEST_P(AliasOfNestedViewpointTest, CaptureAsTheSameTypeRejected)
+{
+  // `y` is an alias of an iso or a trn, so it is only a tag or a box.
+  std::string src = std::string(
+    "class A\n"
+    "type View[L: A #any*, R: A #any*] is L->R\n"
+    "interface Source[R: A #any*]\n"
+    "  fun get(): R\n"
+    "primitive P\n"
+    "  fun f[X: A ") + GetParam() +
+    "](s: Source[View[View[X^, X^], X^]!] box) =>\n"
+    "    match s.get()\n"
+    "    | let y: View[View[X^, X^], X^]! => None\n"
+    "    end";
+
+  DO(expect_errors_at(src.c_str(),
+    {{8, "this capture violates capabilities"}}));
+}
+
+INSTANTIATE_TEST_SUITE_P(ViewpointWholeType, AliasOfNestedViewpointTest,
+  testing::Values("iso", "trn"));
+
+TEST_F(ViewpointWholeTypeTest, AliasOfNestedViewpointFitsAnyConstraint)
+{
+  // The alias is never an iso^ or a trn^, which #any doesn't allow.
+  const char* src =
+    "class A\n"
+    "type View[L: A #any*, R: A #any*] is L->R\n"
+    "interface Source[R: A #any]\n"
+    "  fun get(): R\n"
+    "primitive P\n"
+    "  fun a[X: A iso](s: Source[View[View[X^, X^], X^]!] box) => None\n"
+    "  fun b[X: A trn](s: Source[View[View[X^, X^], X^]!] box) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, ViewpointWithATypeParameterTwiceIsVal)
+{
+  // W->X^->W is a trn^ or a val, and a box seen through each is a val. W is the
+  // same capability in both places, so it can't be a box and then a ref.
+  const char* src =
+    "class A\n"
+    "class O\n"
+    "type View[L: Any #any*, R: Any #any*] is L->R\n"
+    "interface Source[R: Any #any*]\n"
+    "  fun get(): R\n"
+    "primitive P\n"
+    "  fun f[W: O #read, X: O trn](s: Source[View[W->X^->W, A box]] val):\n"
+    "    A val\n"
+    "  =>\n"
+    "    s.get()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, UnionFieldReadThroughAViewpointOfItsClass)
+{
+  // The result of `get` is a Holder[A] trn. A read through it is a trn, a val
+  // or a box, and each fits in the union.
+  const char* src =
+    "class C\n"
+    "class Holder[A: C #any]\n"
+    "  let c: (A | C trn)\n"
+    "  new create(c': (A | C trn)) => c = consume c'\n"
+    "interface Source[R: Any #any*]\n"
+    "  fun ref get(): R\n"
+    "primitive P\n"
+    "  fun f[A: C #read, B: C trn](s: Source[B->B^->Holder[A] trn] ref):\n"
+    "    (A | C trn)\n"
+    "  =>\n"
+    "    s.get().c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ViewpointWholeTypeTest, RecoverOfViewpointIsNotEphemeral)
+{
+  // iso->X^ is an iso for a trn X. Recovering an iso gives the same iso, so the
+  // `^` of X isn't part of the result.
+  const char* types =
+    "class A\n"
+    "interface Source[X: A trn]\n"
+    "  fun get(): iso->X^\n"
+    "  fun plain(): A iso\n"
+    "primitive P\n";
+
+  std::string valid = std::string(types) +
+    "  fun a[X: A trn](s: Source[X] box): A iso => recover iso s.get() end\n"
+    "  fun b[X: A trn](s: Source[X] box): A tag => recover iso s.get() end\n"
+    "  fun c[X: A trn](s: Source[X] box) =>\n"
+    "    var y = recover iso s.get() end\n"
+    "    y = s.plain()";
+  TEST_COMPILE(valid.c_str());
+
+  std::string rejected = std::string(types) +
+    "  fun a[X: A trn](s: Source[X] box): A iso^ => recover iso s.get() end\n"
+    "  fun b[X: A trn](s: Source[X] box): A val => recover iso s.get() end\n"
+    "  fun c[X: A trn](s: Source[X] box): A ref => recover iso s.get() end";
+  DO(expect_errors_at(rejected.c_str(), {
+    {6, "function body isn't the result type"},
+    {7, "function body isn't the result type"},
+    {8, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, RecoverOfMembersWithViewpointsIsNotEphemeral)
+{
+  // Each viewpoint is an iso, as in RecoverOfViewpointIsNotEphemeral.
+  const char* types =
+    "class A\n"
+    "class B\n"
+    "type W[X: A trn] is iso->X^\n"
+    "interface Source[X: A trn, Y: B trn]\n"
+    "  fun alias(): W[X]\n"
+    "  fun tuple(): (iso->X^, iso->Y^)\n"
+    "  fun union(): (iso->X^ | iso->Y^)\n"
+    "primitive P\n";
+
+  std::string valid = std::string(types) +
+    "  fun a[X: A trn, Y: B trn](s: Source[X, Y] box): A iso =>\n"
+    "    recover iso s.alias() end\n"
+    "  fun b[X: A trn, Y: B trn](s: Source[X, Y] box): (A iso, B iso) =>\n"
+    "    recover iso s.tuple() end\n"
+    "  fun c[X: A trn, Y: B trn](s: Source[X, Y] box): (A iso | B iso) =>\n"
+    "    recover iso s.union() end";
+  TEST_COMPILE(valid.c_str());
+
+  std::string rejected = std::string(types) +
+    "  fun a[X: A trn, Y: B trn](s: Source[X, Y] box): A iso^ =>\n"
+    "    recover iso s.alias() end\n"
+    "  fun b[X: A trn, Y: B trn](s: Source[X, Y] box): (A iso^, B iso^) =>\n"
+    "    recover iso s.tuple() end\n"
+    "  fun c[X: A trn, Y: B trn](s: Source[X, Y] box): (A iso^ | B iso^) =>\n"
+    "    recover iso s.union() end";
+  DO(expect_errors_at(rejected.c_str(), {
+    {10, "function body isn't the result type"},
+    {12, "function body isn't the result type"},
+    {14, "function body isn't the result type"}}));
+}
+
+TEST_F(ViewpointWholeTypeTest, RecoverOfViewpointCanGiveAnEphemeral)
+{
+  // ref->X^ is a trn^, and val->X^ is a val.
+  const char* src =
+    "class A\n"
+    "interface Source[X: A trn]\n"
+    "  fun by_ref(): ref->X^\n"
+    "  fun by_val(): val->X^\n"
+    "primitive P\n"
+    "  fun a[X: A trn](s: Source[X] val): A iso^ =>\n"
+    "    recover iso s.by_ref() end\n"
+    "  fun b[X: A trn](s: Source[X] val): A trn^ =>\n"
+    "    recover trn s.by_ref() end\n"
+    "  fun c[X: A trn](s: Source[X] val): A val =>\n"
+    "    recover val s.by_val() end";
+
+  TEST_COMPILE(src);
+}
+
+class RecoverOfViewpointToWrittenCapTest :
+  public ViewpointWholeTypeTest,
+  public testing::WithParamInterface<const char*>
+{};
+
+TEST_P(RecoverOfViewpointToWrittenCapTest, KeepsTheWrittenCap)
+{
+  // X has a capability set, but `X val` is always a val. So a val fits `y`.
+  std::string src = std::string(
+    "class A\n"
+    "interface S[R: A #any*]\n"
+    "  fun get(): R\n"
+    "primitive P\n"
+    "  fun f[X: A ") + GetParam() + "](s: S[box->X val] box) =>\n"
+    "    var y = recover val s.get() end\n"
+    "    y = recover val A end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+INSTANTIATE_TEST_SUITE_P(ViewpointWholeType,
+  RecoverOfViewpointToWrittenCapTest, testing::Values("#any", "#read"));
