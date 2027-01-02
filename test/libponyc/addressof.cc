@@ -1400,3 +1400,228 @@ TEST_F(AddressofTest, NotDirectlyAnFFIArgument)
   DO(fails(in_main("h.take(addressof v)"), PLACEMENT));
   DO(fails(in_main("addressof v; None"), PLACEMENT));
 }
+
+
+// A Pointer can't be to an iso^ or a trn^. The type of a field can be one of
+// those if the field is read through an ephemeral object.
+class AddressofFieldTest : public AddressofTest
+{
+protected:
+  std::string fields(const std::string& method)
+  {
+    return "use @sink[None](...)\n"
+      "class C\n"
+      "class Inner\n"
+      "  var c: C ref = C\n"
+      "struct S\n"
+      "  var c: C ref = C\n"
+      "  new iso create() => None\n"
+      "class G[T: Any #any]\n"
+      "  var t: T\n"
+      "  new create(t': T) => t = consume t'\n"
+      "class K[T: Any #any*]\n"
+      "  var x: T\n"
+      "  new create() ? => error\n"
+      "class Slot\n"
+      "  var c_iso: C iso = recover C end\n"
+      "  var c_trn: C trn = recover C end\n"
+      "  var c_ref: C ref = C\n"
+      "  var c_val: C val = C\n"
+      "  var c_box: C box = C\n"
+      "  var c_tag: C tag = C\n"
+      "  var num: U8 = 1\n"
+      "  var either: (C ref | U8) = 1\n"
+      "  var pair: (C ref, C ref) = (C, C)\n"
+      "  var mixed: (C iso, U8) = (recover C end, 1)\n"
+      "  var inner: Inner ref = Inner\n"
+      "  var nested: (Inner iso, U8) = (recover Inner end, 1)\n"
+      "  new iso create() => None\n"
+      "  new trn make_trn() => None\n"
+      "  new ref make_ref() => None\n"
+      "primitive P\n"
+      "  fun p" + method + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+  }
+
+  // `operand` is for addressof, in a method with the type parameters and the
+  // parameters in `signature`. `type` is what the error says about the field.
+  // The addressof is in an iftype with `condition`, if there is one.
+  void rejects(const std::string& signature, const std::string& operand,
+    const char* field, const char* type, const std::string& condition = "")
+  {
+    std::string body = "@sink(addressof " + operand + ")";
+
+    if(!condition.empty())
+      body = "iftype " + condition + " then " + body + " end";
+
+    std::string src = fields(signature + " => " + body);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    std::string error = std::string("can't take the address of field '") +
+      field + "' of an ephemeral object";
+    std::string info = std::string("read through this object, the type of the "
+      "field is ") + type;
+    const char* errs[] = {error.c_str(), NULL};
+    const char* frame[] = {info.c_str(),
+      "the constraint of Pointer's type parameter is #any, which doesn't allow "
+      "an ephemeral type",
+      "assign the object to a local first, and take the address of the local's "
+      "field", NULL};
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+  }
+
+  // `x` has an ephemeral type because of its declaration.
+  void rejects_declared(const std::string& signature, const std::string& body,
+    const char* type)
+  {
+    std::string src = fields(signature + " => " + body);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "can't take the address of 'x', because its type can be ephemeral", NULL};
+    const char* frame[] = {type,
+      "the constraint of Pointer's type parameter is #any, which doesn't allow "
+      "an ephemeral type", NULL};
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+  }
+
+  void accepts(const std::string& signature, const std::string& body)
+  {
+    DO(compiles(fields(signature + " => " + body)));
+  }
+};
+
+
+TEST_F(AddressofFieldTest, IsoObject)
+{
+  DO(rejects("()", "Slot.c_iso", "c_iso", "C iso^, which is ephemeral"));
+  DO(rejects("()", "Slot.c_trn", "c_trn", "C iso^, which is ephemeral"));
+  DO(rejects("()", "Slot.c_ref", "c_ref", "C iso^, which is ephemeral"));
+  DO(rejects("()", "Slot.either", "either",
+    "(C iso^ | U8 val), which can be iso^"));
+  DO(rejects("()", "Slot.mixed", "mixed",
+    "(C iso^, U8 val), which can be iso^"));
+  DO(accepts("()", "@sink(addressof Slot.c_val, addressof Slot.c_box, "
+    "addressof Slot.c_tag, addressof Slot.num, addressof Slot.pair)"));
+}
+
+
+TEST_F(AddressofFieldTest, TrnObject)
+{
+  DO(rejects("()", "Slot.make_trn().c_iso", "c_iso",
+    "C iso^, which is ephemeral"));
+  DO(rejects("()", "Slot.make_trn().c_trn", "c_trn",
+    "C trn^, which is ephemeral"));
+  DO(rejects("()", "Slot.make_trn().c_ref", "c_ref",
+    "C trn^, which is ephemeral"));
+  DO(rejects("()", "Slot.make_trn().either", "either",
+    "(C trn^ | U8 val), which can be trn^"));
+  DO(accepts("()", "@sink(addressof Slot.make_trn().c_val, "
+    "addressof Slot.make_trn().c_box, addressof Slot.make_trn().c_tag, "
+    "addressof Slot.make_trn().num, addressof Slot.make_trn().pair)"));
+}
+
+
+TEST_F(AddressofFieldTest, OtherWaysToGetAnEphemeralObject)
+{
+  const char* is_iso = "C iso^, which is ephemeral";
+
+  DO(rejects("(s: Slot iso)", "(consume s).c_ref", "c_ref", is_iso));
+  DO(rejects("()", "(recover Slot end).c_ref", "c_ref", is_iso));
+  DO(rejects("()", "Slot.inner.c", "c", is_iso));
+  DO(rejects("()", "S.c", "c", is_iso));
+}
+
+
+TEST_F(AddressofFieldTest, ObjectThatIsNotEphemeral)
+{
+  const char* all = "@sink(addressof s.c_iso, addressof s.c_trn, "
+    "addressof s.c_ref, addressof s.c_val, addressof s.c_box, "
+    "addressof s.c_tag, addressof s.num, addressof s.either, addressof s.pair)";
+
+  for(const char* cap : {"iso", "trn", "ref", "val", "box"})
+    DO(accepts(std::string("(s: Slot ") + cap + ")", all));
+
+  DO(accepts("()", "let s: Slot iso = Slot; @sink(addressof s.c_ref)"));
+  DO(accepts("()", "@sink(addressof Slot.make_ref().c_ref)"));
+  DO(accepts("(s: Slot val)", "@sink(addressof (consume s).c_ref)"));
+}
+
+
+TEST_F(AddressofFieldTest, TypeParameter)
+{
+  const char* is_iso = "C iso^, which is ephemeral";
+
+  DO(rejects("[A: Slot iso](a: A)", "(consume a).c_ref", "c_ref", is_iso));
+  DO(rejects("[A: Slot iso]()", "A.c_ref", "c_ref", is_iso));
+  DO(accepts("[A: Slot iso](a: A)", "@sink(addressof (consume a).num)"));
+  DO(accepts("[A: Slot iso]()", "@sink(addressof A.num, addressof A.pair)"));
+  DO(accepts("[A: Slot iso](a: A)", "@sink(addressof a.c_ref)"));
+  DO(accepts("[A: Slot #read](a: A)", "@sink(addressof (consume a).c_ref)"));
+
+  // The type of the field is the type parameter.
+  DO(rejects("[T: Any #any](g: G[T] iso)", "(consume g).t", "t",
+    "iso^->T #any, which can be iso^"));
+  DO(rejects("[T: Any #any](g: G[T] trn)", "(consume g).t", "t",
+    "trn^->T #any, which can be iso^ or trn^"));
+  DO(accepts("[T: Any val](g: G[T] iso)", "@sink(addressof (consume g).t)"));
+  DO(accepts("[T: Any #any](g: G[T] iso)", "@sink(addressof g.t)"));
+}
+
+
+TEST_F(AddressofFieldTest, BranchThatNeverRuns)
+{
+  DO(accepts("[T: Any val](g: G[T] iso)", "iftype T <: Any iso then "
+    "@sink(addressof (consume g).t) end"));
+  DO(rejects("[T: Any #any](g: G[T] iso)", "(consume g).t", "t",
+    "iso^->T iso, which can be iso^", "T <: Any iso"));
+
+  // The type of the field doesn't name the type parameter.
+  DO(accepts("[A: Slot val]()", "iftype A <: Slot iso then "
+    "@sink(addressof A.c_ref, addressof A.inner.c, "
+    "addressof A.nested._1.c) end"));
+  DO(rejects("[A: Slot #any]()", "A.c_ref", "c_ref",
+    "C iso^, which is ephemeral", "A <: Slot iso"));
+}
+
+
+// The object isn't ephemeral, but the declared type of the field or the local
+// is. Nothing else has to report that before the expr pass ends.
+TEST_F(AddressofFieldTest, DeclaredTypeIsEphemeral)
+{
+  const char* local = "can't take the address of 'x', because its type can be "
+    "ephemeral";
+
+  DO(rejects_declared("()", "var x: C iso^; @sink(addressof x)",
+    "the type is C iso^, which is ephemeral"));
+  DO(rejects_declared("[A: Any #any*]()", "var x: A; @sink(addressof x)",
+    "the type is A #any*, which can be iso^ or trn^"));
+  DO(rejects_declared("[A: Any #any]()", "var x: (A^ | None); "
+    "@sink(addressof x)",
+    "the type is (A #any ^ | None val), which can be iso^ or trn^"));
+  DO(rejects_declared("()", "repeat return until var x: C iso^; "
+    "@sink(addressof x); true end", "the type is C iso^, which is ephemeral"));
+  DO(rejects_declared("(k: K[C iso^] ref)", "@sink(addressof k.x)",
+    "the type is C iso^, which is ephemeral"));
+
+  // The assignments have errors too.
+  std::string src = fields("[A: Any #any*](a: A) => var x: A = consume a; "
+    "@sink(addressof x)");
+  const char* before[] = {"can't consume to this capability", local, NULL};
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(src.c_str(), "expr", before));
+
+  src = fields("() => var x: C iso^; @sink(addressof x); x = C");
+  const char* after[] = {local,
+    "Invalid type for field of assignment: C iso^", NULL};
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(src.c_str(), "expr", after));
+}

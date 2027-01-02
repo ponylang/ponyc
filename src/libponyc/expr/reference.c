@@ -2040,6 +2040,73 @@ static bool check_addressof_members(addressof_check_t* c, ast_t* type)
   return false;
 }
 
+// Reports an error if C would get a Pointer to an ephemeral type. `expr` is the
+// local or the field that `ast`, an addressof, is for. The type of a field can
+// be ephemeral because the field is read through an ephemeral object. If not,
+// the field or the local is declared with such a type, which isn't valid. An
+// assignment to it has an error, but there doesn't have to be an assignment.
+static bool check_address_not_ephemeral(pass_opt_t* opt, ast_t* ast,
+  ast_t* expr)
+{
+  ast_t* object = NULL;
+  ast_t* origin = NULL;
+
+  if(ast_id(expr) == TK_FVARREF)
+  {
+    object = ast_child(expr);
+    ast_t* root = object;
+
+    // The type of the first object names each type parameter that the types of
+    // the fields and of the tuple elements can name.
+    while((ast_id(root) == TK_FVARREF) || (ast_id(root) == TK_FLETREF) ||
+      (ast_id(root) == TK_EMBEDREF) || (ast_id(root) == TK_TUPLEELEMREF))
+      root = ast_child(root);
+
+    origin = ast_type(root);
+  }
+
+  ast_t* type = ast_type(expr);
+  const char* caps = pointer_disallowed_caps(type, origin, ast, opt);
+
+  if(caps == NULL)
+    return true;
+
+  const char* name = ast_name((object != NULL) ? ast_sibling(object) :
+    ast_child(expr));
+  const char* type_name = ast_print_type(type, opt->strtab);
+  bool plain = ast_id(type) == TK_NOMINAL;
+  const char* verb = plain ? "is" : "can be";
+  const char* what = plain ? "ephemeral" : caps;
+  bool by_object = (object != NULL) &&
+    (pointer_disallowed_caps(ast_type(object), origin, ast, opt) != NULL);
+
+  if(by_object)
+  {
+    ast_error(opt->check.errors, ast,
+      "can't take the address of field '%s' of an ephemeral object", name);
+    ast_error_continue(opt->check.errors, object,
+      "read through this object, the type of the field is %s, which %s %s",
+      type_name, verb, what);
+  } else {
+    ast_error(opt->check.errors, ast,
+      "can't take the address of '%s', because its type can be ephemeral",
+      name);
+    ast_error_continue(opt->check.errors, expr,
+      "the type is %s, which %s %s", type_name, verb, what);
+  }
+
+  ast_error_continue(opt->check.errors, ast,
+    "the constraint of Pointer's type parameter is #any, which doesn't allow "
+    "an ephemeral type");
+
+  if(by_object)
+    ast_error_continue(opt->check.errors, object,
+      "assign the object to a local first, and take the address of the local's "
+      "field");
+
+  return false;
+}
+
 bool expr_addressof(pass_opt_t* opt, ast_t* ast)
 {
   // Check that this is the value of an FFI argument.
@@ -2268,6 +2335,9 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
     }
 
     default:
+      if(!check_address_not_ephemeral(opt, ast, expr))
+        return false;
+
       // Set the type to Pointer[ast_type(expr)].
       type = type_pointer_to(opt, ast_type(expr));
       break;
