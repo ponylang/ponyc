@@ -66,6 +66,22 @@
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 
 
+// The number of calls to `callee` in `fn`.
+static size_t count_calls(llvm::Function& fn, llvm::StringRef callee)
+{
+  size_t count = 0;
+  for(auto& block : fn)
+  {
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call != nullptr && call->getCalledFunction() != nullptr)
+        count += call->getCalledFunction()->getName() == callee;
+    }
+  }
+  return count;
+}
+
 class CodegenOptimisationTest : public PassTest
 {
 protected:
@@ -2400,6 +2416,172 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentPromoted)
   EXPECT_TRUE(found_finish);
 }
 
+
+TEST_F(CodegenOptimisationTest, HeapToStackRecursiveConstructors)
+{
+  // Each constructor creates objects and keeps none of them, so each copy of a
+  // constructor that the pass inlines can bring more objects to move.
+  auto constructor = [](const std::string& name,
+    std::initializer_list<const char*> created)
+  {
+    std::string ir = "define void @" + name + "(ptr %this, i64 %n) {\n"
+      "  store i64 %n, ptr %this\n"
+      "  %more = icmp ugt i64 %n, 1\n"
+      "  br i1 %more, label %then, label %done\n"
+      "then:\n"
+      "  %ctx = call ptr @pony_ctx()\n"
+      "  %m = sub i64 %n, 1\n";
+    size_t count = 0;
+
+    for(const char* other : created)
+    {
+      std::string object = "%object" + std::to_string(count++);
+      ir += "  " + object + " = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+        "  call void @" + other + "(ptr " + object + ", i64 %m), "
+          "!pony.newcall !0\n";
+    }
+
+    return ir +
+      "  br label %done\n"
+      "done:\n"
+      "  ret void\n"
+      "}\n";
+  };
+
+  const std::string programs[] =
+  {
+    constructor("a", {"a", "a", "a", "a", "a", "a", "a", "a"}),
+    constructor("a", {"b", "b", "c", "c"}) +
+      constructor("b", {"a", "a", "c", "c"}) +
+      constructor("c", {"a", "a", "b", "b"})
+  };
+
+  for(const std::string& program : programs)
+  {
+    std::string ir =
+      "declare ptr @pony_ctx()\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n" + program +
+      "!0 = !{}\n";
+    SCOPED_TRACE(ir);
+    llvm::LLVMContext context;
+    llvm::SMDiagnostic err;
+    auto module = llvm::parseAssemblyString(ir, err, context);
+    ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+    run_heap_to_stack_on(*module);
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+    for(llvm::Function& ctor : *module)
+    {
+      if(ctor.isDeclaration())
+        continue;
+
+      EXPECT_EQ(0u, count_alloc_calls(ctor));
+      EXPECT_GT(100000u, ctor.getInstructionCount());
+    }
+  }
+}
+
+TEST_F(CodegenOptimisationTest, HeapToStackInlinesAWideRecursiveConstructor)
+{
+  // The argument of each inner constructor call is 0, which removes most of its
+  // copy. Only what is left counts against the limit, so all the copies fit.
+  std::string ir =
+    "declare ptr @pony_ctx()\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @ctor(ptr %this, i64 %n) {\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  %last = icmp eq i64 %n, 0\n"
+    "  %m = sub i64 %n, 1\n"
+    "  br label %field0\n";
+
+  const size_t fields = 32;
+
+  for(size_t i = 0; i < fields; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    ir += "field" + n + ":\n"
+      "  br i1 %last, label %none" + n + ", label %more" + n + "\n"
+      "more" + n + ":\n"
+      "  %object" + n + " = call ptr @pony_alloc_small(ptr %ctx, i32 3)\n"
+      "  call void @ctor(ptr %object" + n + ", i64 %m), !pony.newcall !0\n"
+      "  br label %none" + n + "\n"
+      "none" + n + ":\n"
+      "  %value" + n + " = phi ptr [ null, %field" + n + " ], "
+        "[ %object" + n + ", %more" + n + " ]\n"
+      "  %slot" + n + " = getelementptr ptr, ptr %this, i64 " + n + "\n"
+      "  store ptr %value" + n + ", ptr %slot" + n + "\n"
+      "  br label %field" + next + "\n";
+  }
+
+  ir += "field" + std::to_string(fields) + ":\n"
+    "  ret void\n"
+    "}\n"
+    "define void @caller() {\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  %object = call ptr @pony_alloc_small(ptr %ctx, i32 3)\n"
+    "  call void @ctor(ptr %object, i64 1), !pony.newcall !0\n"
+    "  ret void\n"
+    "}\n"
+    "!0 = !{}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  llvm::Function* caller = module->getFunction("caller");
+  EXPECT_EQ(0u, count_alloc_calls(*caller));
+  EXPECT_EQ(0u, count_calls(*caller, "ctor"));
+}
+
+TEST_F(CodegenOptimisationTest, HeapToStackInlinesAConstructorIntoItself)
+{
+  // The pass runs on @ctor first and moves %dropped to the stack there. So in
+  // @caller, %dropped is no longer an allocation, and the pass doesn't inline
+  // its constructor call. @caller has no constructor call left only if the pass
+  // already inlined @ctor into itself.
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define void @ctor(ptr %this, i64 %n) {\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  %kept = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store ptr %kept, ptr %this\n"
+    "  %more = icmp ugt i64 %n, 0\n"
+    "  br i1 %more, label %then, label %done\n"
+    "then:\n"
+    "  %dropped = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %m = sub i64 %n, 1\n"
+    "  call void @ctor(ptr %dropped, i64 %m), !pony.newcall !0\n"
+    "  br label %done\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @caller() {\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  %a = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @ctor(ptr %a, i64 1), !pony.newcall !0\n"
+    "  ret void\n"
+    "}\n"
+    "!0 = !{}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  llvm::Function* caller = module->getFunction("caller");
+  EXPECT_EQ(0u, count_alloc_calls(*caller));
+  EXPECT_EQ(0u, count_calls(*caller, "ctor"));
+}
 
 TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
 {
@@ -14878,22 +15060,6 @@ TEST_F(CodegenOptimisationTest,
     DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all,
       define_stand_in_poll));
   }
-}
-
-// The number of calls to `callee` in `fn`.
-static size_t count_calls(llvm::Function& fn, llvm::StringRef callee)
-{
-  size_t count = 0;
-  for(auto& block : fn)
-  {
-    for(auto& inst : block)
-    {
-      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
-      if(call != nullptr && call->getCalledFunction() != nullptr)
-        count += call->getCalledFunction()->getName() == callee;
-    }
-  }
-  return count;
 }
 
 // The number of polls and heap tests in `fn` outside the blocks in `skipped`:
