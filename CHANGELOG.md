@@ -927,6 +927,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false clashes between inherited methods whose types are written differently ([PR #9875](https://github.com/ponylang/ponyc/pull/9875))
 - Fix error details that name the wrong member of a union ([PR #9880](https://github.com/ponylang/ponyc/pull/9880))
 - Accept `\noalloc\` methods that pass a new object to a `\noalloc, noinline\` method in another package with `--thin-lto` ([PR #9881](https://github.com/ponylang/ponyc/pull/9881))
+- Fix type argument inference for unions of equivalent tuples ([PR #9883](https://github.com/ponylang/ponyc/pull/9883))
 
 ### Added
 
