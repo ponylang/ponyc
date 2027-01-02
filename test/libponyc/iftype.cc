@@ -1583,6 +1583,276 @@ TEST_F(IftypeTest, TupleConditionThroughAViewpoint)
 }
 
 
+// An element of a tuple behind a viewpoint has the `!` and the `^` that are
+// around the viewpoint. In `val->((iso->A)!)`, the `!` applies to what `iso->A`
+// gives, and then `val->` applies to that.
+TEST_F(IftypeTest, ElementOfAViewpointKeepsItsModifiers)
+{
+  const char* iso = "[A: Any #any](h: Cell[A] iso)";
+  const char* trn = "[A: Any #any](h: Cell[A] trn)";
+
+  const struct
+  {
+    const char* signature;
+    const char* condition;
+    const char* value;
+    const char* element;
+    const char* pattern;
+    const char* fits;
+    const char* stronger;
+  } cases[] =
+  {
+    // Reading `v` leaves the object in `v` too, so an iso^ is only a tag, and a
+    // trn^ is only a box.
+    {iso, "(C #read, U8)", "v", "_1", "(%s, _)", "tag", "val"},
+    {iso, "(C iso, U8)", "v", "_1", "(%s, _)", "tag", "box"},
+    {iso, "(C val, U8)", "v", "_1", "(%s, _)", "val", "ref"},
+    {iso, "(U8, C ref)", "v", "_2", "(_, %s)", "tag", "val"},
+    {iso, "((C ref, U8), U8)", "v", "_1._1", "((%s, _), _)", "tag", "val"},
+    {trn, "(C ref, U8)", "v", "_1", "(%s, _)", "box", "val"},
+    {"[A: Any #any, T: Cell[A] iso](h: T)", "(C ref, U8)", "v", "_1",
+      "(%s, _)", "tag", "val"},
+    // If the other element can be non-sendable too, this one can be a val.
+    // Otherwise, it's an iso^ or a trn^.
+    {iso, "(C ref, C #read)", "v", "_1", "(%s, _)", "tag", "val"},
+    {iso, "(C ref, (C ref | U8))", "v", "_1", "(%s, _)", "tag", "val"},
+    {trn, "(C ref, C #read)", "v", "_1", "(%s, _)", "box", "val"},
+    {"[B, A: Any #any](h: Cell[A] iso)", "(C ref, B)", "v", "_1", "(%s, _)",
+      "tag", "val"},
+    // The modifiers around a written viewpoint.
+    {"[A: Any #any](a: val->(IsoTo[A]!))", "(C ref, U8)", "a", "_1", "(%s, _)",
+      "tag", "val"},
+    {"[A](a: iso->A)", "(C ref, U8)", "(consume a)", "_1", "(%s, _)", "iso",
+      NULL},
+    {"[A](a: trn->A)", "(C trn, U8)", "(consume a)", "_1", "(%s, _)", "trn",
+      "iso"},
+    {"[A: Any #any](a: trn->(TrnTo[A]^))", "(C trn, U8)", "(consume a)", "_1",
+      "(%s, _)", "trn", "iso"}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* cap : {c.fits, c.stronger})
+    {
+      if(cap == NULL)
+        continue;
+
+      bool is_local = strcmp(c.value, "v") == 0;
+      std::string typed = std::string("let x: C ") + cap;
+      std::string pattern = c.pattern;
+      pattern.replace(pattern.find("%s"), 2, typed);
+      std::string untyped = c.pattern;
+      untyped.replace(untyped.find("%s"), 2, "let y");
+
+      for(const std::string& use : {typed + " = " + c.value + "." + c.element,
+        pattern + " = " + c.value, untyped + " = " + c.value + "; " + typed +
+        ((c.value[0] == '(') ? " = consume y" : " = y")})
+      {
+        std::string src = std::string(
+          "class C\n"
+          "class Cell[A]\n"
+          "  var f: A\n"
+          "  new create(a: A) => f = consume a\n"
+          "type IsoTo[A: Any #any] is iso->A\n"
+          "type TrnTo[A: Any #any] is trn->A\n"
+          "primitive P\n"
+          "  fun f") + c.signature + " =>\n"
+          "    iftype A <: " + c.condition + " then " +
+          (is_local ? "let v = (consume h).f; " : "") + use + " end\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        if(cap == c.fits)
+        {
+          DO(test_compile(src.c_str(), "expr"));
+        } else {
+          DO(test_error(src.c_str(), "expr"));
+          EXPECT_TRUE(errors_contain(opt.check.errors,
+            "right side must be a subtype of left side"));
+        }
+      }
+    }
+  }
+}
+
+
+// A type argument that fits `Any ref` can be a tuple of two objects, which can
+// refer to each other. So it depends on the type argument whether the element
+// is an iso^.
+TEST_F(IftypeTest, ElementOfAViewpointThatCanBeATuple)
+{
+  const struct
+  {
+    const char* condition;
+    const char* type;
+    bool valid;
+  } cases[] =
+  {
+    {"(C ref, U8)", "C iso", true},
+    {"(Any ref, U8)", "Any val", true},
+    {"(Any ref, U8)", "Any iso", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* element : {"let x: %s = (consume h).f._1",
+      "(let x: %s, _) = (consume h).f"})
+    {
+      std::string use = element;
+      use.replace(use.find("%s"), 2, c.type);
+      std::string src = std::string(
+        "class C\n"
+        "class Cell[A]\n"
+        "  var f: A\n"
+        "  new create(a: A) => f = consume a\n"
+        "primitive P\n"
+        "  fun f[A: Any #any](h: Cell[A] iso) =>\n"
+        "    iftype A <: ") + c.condition + " then " + use + " end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.valid)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        DO(test_error(src.c_str(), "expr"));
+        EXPECT_TRUE(errors_contain(opt.check.errors,
+          "right side must be a subtype of left side"));
+      }
+    }
+  }
+}
+
+
+// A C iso stays an iso^ also where two other elements aren't sendable.
+TEST_F(IftypeTest, SendableElementOfAViewpointStaysIsolated)
+{
+  for(const char* condition : {"(C iso, C ref, C ref)", "(C iso, Any ref)",
+    "(C iso, C ref, C #read)", "((C iso, C ref), C ref)"})
+  {
+    for(const char* cap : {"iso", "trn"})
+    {
+      const char* element = (condition[1] == '(') ? "_1._1" : "_1";
+      std::string src = std::string(
+        "class C\n"
+        "class Cell[A]\n"
+        "  var f: A\n"
+        "  new create(a: A) => f = consume a\n"
+        "primitive P\n"
+        "  fun f[A: Any #any](h: Cell[A] ") + cap + ") =>\n"
+        "    iftype A <: " + condition + " then\n"
+        "      let x: C iso = (consume h).f." + element + "\n"
+        "    end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+}
+
+
+// An element of a union of tuples is from each of them. `v._1` needs a single
+// tuple, and a C iso and a C val don't make one of these two.
+TEST_F(IftypeTest, ElementOfAViewpointOnAUnionOfTuples)
+{
+  const struct
+  {
+    const char* condition;
+    const char* use;
+    const char* error;
+  } cases[] =
+  {
+    {"((C ref, U8) | (C ref, C #read))", "(let y, _) = v; let x: C tag = y",
+      NULL},
+    {"((C ref, U8) | (C ref, C #read))", "(let y, _) = v; let x: C val = y",
+      "right side must be a subtype of left side"},
+    {"((U8, C ref) | (U8, C val))", "(let x: U8, _) = v", NULL},
+    {"((U8, C ref) | (U8, C val))", "let x: U8 = v._1", "couldn't find '_1'"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class Cell[A]\n"
+      "  var f: A\n"
+      "  new create(a: A) => f = consume a\n"
+      "primitive P\n"
+      "  fun f[A: Any #any](h: Cell[A] iso) =>\n"
+      "    iftype A <: ") + c.condition + " then\n"
+      "      let v = (consume h).f\n"
+      "      " + c.use + "\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors, c.error));
+    }
+  }
+}
+
+
+// An element that is written to a field keeps the `!` and the `^` too. A
+// consumed `trn->A` gives a C trn^, which can go into a field of a trn. Where
+// `v` still has the object, its element can't.
+TEST_F(IftypeTest, FieldWriteOfAnElementOfAViewpoint)
+{
+  const struct
+  {
+    const char* value;
+    const char* condition;
+    bool valid;
+  } cases[] =
+  {
+    {"(consume a)", "(C trn, U8)", true},
+    {"v", "(C val, U8)", true},
+    {"v", "(C #read, U8)", false},
+    {"v", "(C ref, C #read)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    bool is_local = strcmp(c.value, "v") == 0;
+
+    for(const std::string& use : {std::string("(o.f, _) = ") + c.value,
+      std::string("o.f = ") + c.value + "._1"})
+    {
+      std::string src = std::string(
+        "class C\n"
+        "class Cell[A]\n"
+        "  var f: A\n"
+        "  new create(a: A) => f = consume a\n"
+        "primitive P\n"
+        "  fun f[A: Any #any](o: Cell[C box] trn, ") +
+        (is_local ? "h: Cell[A] trn" : "a: trn->A") + ") =>\n"
+        "    iftype A <: " + c.condition + " then " +
+        (is_local ? "let v = (consume h).f; " : "") + use + " end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.valid)
+      {
+        DO(test_compile(src.c_str(), "expr"));
+      } else {
+        DO(test_error(src.c_str(), "expr"));
+        EXPECT_TRUE(errors_contain(opt.check.errors,
+          "not safe to write right side to left side"));
+      }
+    }
+  }
+}
+
+
 // A tuple condition allows each element to have another capability. So no
 // single capability of A says which cases are safe.
 TEST_F(IftypeTest, MatchOnATupleConditionChecksCapabilities)

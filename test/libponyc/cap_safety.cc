@@ -6699,6 +6699,157 @@ TEST_F(CapSafetyTest, EphemeralTypeParamCountsPartsOfAGuard)
     errs));
 }
 
+// A viewpoint on a narrowed type parameter can be the body of an alias. A part
+// that isn't sendable is an iso only if no other part can be non-sendable.
+TEST_F(CapSafetyTest, AliasedEphemeralTypeParamInACondition)
+{
+  const struct
+  {
+    const char* condition;
+    const char* type;
+    bool valid;
+  } cases[] =
+  {
+    {"C ref", "C iso", true},
+    {"(C ref, U8)", "(C iso, U8)", true},
+    {"(C ref, C ref)", "(C val, C val)", true},
+    {"(C ref, C ref)", "(C iso, C iso)", false},
+    {"Any ref", "Any iso", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "type View[T: C iso, A: Any #any] is T^->A\n"
+      "class C\n"
+      "interface Source[T: C iso, A: Any #any]\n"
+      "  fun get(): View[T, A]\n"
+      "primitive P\n"
+      "  fun f[T: C iso, A: Any #any](s: Source[T, A]) =>\n"
+      "    iftype A <: ") + c.condition + " then let y: " + c.type +
+      " = s.get() end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.valid)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* errs[] = {"right side must be a subtype of left side", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+// The flatten pass can adapt a viewpoint on a narrowed type parameter before
+// the types in the condition have their methods.
+TEST_F(CapSafetyTest, EphemeralTypeParamInAConditionBeforeTraits)
+{
+  const char* uses[] =
+  {
+    "  fun f[T: C iso, A: Any #any](): (T^->A | None) => None\n"
+    "  fun f[T: C iso, A: Any #any](): (T^->A | None)\n"
+    "    iftype A <: COND => None\n",
+    "  fun f[T: C iso, A: Any #any](): (View[T, A]! | None) => None\n"
+    "  fun f[T: C iso, A: Any #any](): (View[T, A]! | None)\n"
+    "    iftype A <: COND => None\n",
+    "  fun f[T: C iso, A: Any #any]() =>\n"
+    "    iftype A <: COND then let y: (View[T, A]! | None) = None end\n",
+    "  fun f[T: C iso, A: Any #any]() =>\n"
+    "    iftype A <: COND then\n"
+    "      let y: (Array[(View[T, A]! | None)] | None) = None\n"
+    "    end\n"
+  };
+
+  for(const char* use : uses)
+  {
+    for(const char* condition : {"C ref", "(C ref, U8)"})
+    {
+      std::string src = std::string(
+        "type View[T: C iso, A: Any #any] is T^->A\n"
+        "class C\n"
+        "primitive P\n") + use;
+      src.replace(src.find("COND"), 4, condition);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "expr"));
+    }
+  }
+
+  // The type isn't the one from before the traits pass.
+  const struct
+  {
+    const char* condition;
+    const char* type;
+    bool valid;
+  } cases[] =
+  {
+    {"C ref", "C iso", true},
+    {"(C ref, C ref)", "(C val, C val)", true},
+    {"(C ref, C ref)", "(C iso, C iso)", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "type View[T: C iso, A: Any #any] is T^->A\n"
+      "class C\n"
+      "primitive P\n"
+      "  fun f[T: C iso, A: Any #any](s: (View[T, A]! | None)) =>\n"
+      "    iftype A <: ") + c.condition + " then\n"
+      "      let y: (View[T, A]! | None) = consume s\n"
+      "      let z: (" + c.type + " | None) = consume y\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.valid)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+    }
+  }
+}
+
+// Each condition names every type parameter. Comparing the types in them again
+// for each one takes time exponential in their number.
+TEST_F(CapSafetyTest, EphemeralTypeParamsInEachOthersConditions)
+{
+  const char* names[] = {"A", "B", "D", "E", "F", "G"};
+  std::string params;
+  std::string condition;
+  std::string iftypes;
+  std::string ends;
+
+  for(const char* name : names)
+  {
+    params += std::string(", ") + name + ": Any #any";
+    condition += std::string(condition.empty() ? "" : " & ") +
+      "Source[View[T, " + name + "]!] ref";
+  }
+
+  for(const char* name : names)
+  {
+    iftypes += std::string("    iftype ") + name + " <: (" + condition +
+      ") then\n";
+    ends += " end";
+  }
+
+  std::string src =
+    "class C\n"
+    "type View[T: C iso, A: Any #any] is T^->A\n"
+    "interface Source[X: Any #any]\n"
+    "  fun get(): X\n"
+    "primitive P\n"
+    "  fun f[T: C iso" + params + "]() =>\n" + iftypes + "    None" + ends +
+    "\n";
+  DO(test_compile(src.c_str(), "expr"));
+}
+
 TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithTypeValid)
 {
   // A local with a written type takes the iso^ read.

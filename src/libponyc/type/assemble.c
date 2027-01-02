@@ -2580,15 +2580,43 @@ static bool can_be_only_tuples(ast_t* type, astlist_t** seen,
   }
 }
 
+// `elem`, an element of a tuple that the type parameter in `view` stands for,
+// seen through the viewpoint `view`. Each element of a tuple in it is seen on
+// its own, because only the ones that can be non-sendable can be a val where
+// two parts are non-sendable. NULL if it can't be seen through `view`.
+static ast_t* view_element(pass_opt_t* opt, ast_t* view, ast_t* elem)
+{
+  if(ast_id(elem) != TK_TUPLETYPE)
+    return viewpoint_view_as(view, elem, opt);
+
+  ast_t* viewed = ast_from(elem, TK_TUPLETYPE);
+
+  for(ast_t* child = ast_child(elem); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* v = view_element(opt, view, child);
+
+    if(v == NULL)
+    {
+      ast_free_unattached(viewed);
+      return NULL;
+    }
+
+    ast_append(viewed, v);
+  }
+
+  return viewed;
+}
+
 // The tuples that `type` stands for, as a union, or NULL if it can be something
-// else. In a viewpoint `T->A`, each element keeps the `T->`, unless that can't
-// go to the elements. Then they are from the upper bound of the viewpoint.
+// else. In a viewpoint `T->A`, each element keeps the `T->` and the `!` or `^`
+// around it, unless the `T->` can't go to the elements. Then they are from the
+// upper bound of the viewpoint.
 static ast_t* tuple_alts(pass_opt_t* opt, ast_t* type)
 {
   if(ast_id(type) == TK_ARROW)
   {
-    AST_GET_CHILDREN(type, left, right);
-    ast_t* alts = tuple_alts(opt, right);
+    ast_t* alts = tuple_alts(opt, viewpoint_right_end(type));
 
     if(alts == NULL)
       return NULL;
@@ -2599,13 +2627,11 @@ static ast_t* tuple_alts(pass_opt_t* opt, ast_t* type)
     for(ast_t* alt = ast_child(alts); ok && (alt != NULL);
       alt = ast_sibling(alt))
     {
-      ast_t* v = viewpoint_type(left, alt, opt);
-      ok = (v != NULL) && (ast_id(v) == TK_TUPLETYPE);
+      ast_t* v = view_element(opt, type, alt);
+      ok = (v != NULL);
 
       if(ok)
         ast_append(viewed, v);
-      else if(v != alt)
-        ast_free_unattached(v);
     }
 
     ast_free_unattached(alts);

@@ -2861,9 +2861,21 @@ static unsigned int narrowed_non_sendable_leaves(ast_t* def,
 {
   ast_t* constraint = ast_childidx(def, 1);
 
-  if((def == typeparam_root(def)) || is_own_constraint(constraint, def) ||
+  if(opt == NULL)
+    opt = pass_active_opt();
+
+  // Combining the conditions compares types, which needs the methods of each
+  // type.
+  if(!viewpoint_can_query_guard(opt) || (def == typeparam_root(def)) ||
+    is_own_constraint(constraint, def) ||
     (typeparam_modified_narrowing(def) != NULL))
     return 2;
+
+  // Only a tuple needs the conditions combined, to get the types of its
+  // elements. That compares types, which can need this count again for each type
+  // parameter in them.
+  if(!type_may_have_tuple(constraint))
+    return bound_non_sendable_leaves(constraint, visited, opt);
 
   ast_t* alts = type_condition_alts(opt, constraint, COND_PARAMS_CONSTRAINT,
     NULL);
