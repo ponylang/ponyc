@@ -26,7 +26,7 @@ typedef struct alias_node_t alias_node_t;
 
 struct alias_node_t
 {
-  ast_t* def;             // TK_TYPE definition
+  ast_t* def;             // TK_TYPE, or any definition in an isect_node_t
 
   // Adjacency in the alias-reference graph: every alias that 'def's body
   // refers to, with every alias in the body expanded (collect_edges). A
@@ -97,7 +97,7 @@ static size_t alias_node_hash(alias_node_t* n)
 }
 
 // Equality on the def pointer only. Sufficient because every
-// alias_node_t in the graph is keyed by a unique TK_TYPE def — the
+// alias_node_t in the graph is keyed by a unique def — the
 // graph is built one node per def. Probe lookups construct a stack
 // alias_node_t with only the def field set; any other field a future
 // reader might add must NOT be referenced from this comparator.
@@ -115,7 +115,7 @@ typedef struct alias_graph_t
 {
   alias_node_t* nodes;
   size_t count;
-  // Map from TK_TYPE def to its alias_node_t. Built once at graph
+  // Map from a def to its alias_node_t. Built once at graph
   // init in pass_typealias_recursion, queried throughout edge
   // collection and base-case scanning. Replaces a previous linear
   // scan that gave O(M*N) graph construction; a 100k illegal SCC
@@ -132,7 +132,17 @@ typedef struct alias_graph_t
 } alias_graph_t;
 
 
-// Find the alias_node_t for a given TK_TYPE def, or NULL if not found.
+static void alias_node_init(alias_node_t* node, ast_t* def)
+{
+  memset(node, 0, sizeof(alias_node_t));
+  node->def = def;
+  node->tarjan_index = -1;
+  node->tarjan_lowlink = -1;
+  node->scc_id = -1;
+  node->scc_pos = SIZE_MAX;
+}
+
+// Find the alias_node_t for a given def, or NULL if not found.
 // O(1) hashmap lookup against alias_graph_t::index, populated once at
 // graph init. The probe key is a stack alias_node_t with only its def
 // field set; alias_node_cmp reads only def. The index out-parameter
@@ -2107,6 +2117,757 @@ static void resolve_steps_in_bodies(pass_opt_t* opt, ast_t** alias_defs,
   ponyint_pool_free_size(size, bodies);
 }
 
+// What a definition does with one of its type parameters.
+enum
+{
+  // It's in the expanded definition.
+  PARAM_USED = 1 << 0,
+  // As PARAM_USED, or it's only in a type argument that a recursive alias
+  // doesn't use. Recursive aliases aren't expanded, so those stay in place.
+  PARAM_KEPT = 1 << 1,
+  // It's inside a value-type intersection, also if that's only in a type
+  // argument that another alias doesn't use.
+  PARAM_IN_ISECT = 1 << 2,
+  // As PARAM_IN_ISECT, where the reference to the alias is in the constraint
+  // of a type parameter. An intersection is a type constraint there, not a
+  // value type.
+  PARAM_IN_ISECT_AS_CONSTRAINT = 1 << 3
+};
+
+typedef struct isect_node_t isect_node_t;
+
+// Where a part of a definition is.
+typedef struct isect_place_t
+{
+  // Whether an intersection is a type constraint here.
+  bool constraint;
+  // Whether this is in the expanded definition (see PARAM_USED).
+  bool used;
+  // Whether this is in what surrounds a reference to the definition (see
+  // PARAM_KEPT).
+  bool kept;
+  // The value-type intersection that this is in, or the type argument that goes
+  // into one. NULL if there is none in the definition.
+  ast_t* at;
+} isect_place_t;
+
+// A reference from one definition to another one.
+typedef struct isect_ref_t
+{
+  isect_node_t* to;
+  isect_place_t place;
+  struct isect_ref_t* next;
+} isect_ref_t;
+
+// The definition of a type alias, the interface of a lambda type, or the
+// TK_TYPEPARAM of a type parameter with a default. The default is the
+// definition there, and its type parameters are the ones in the same list. A
+// type argument that the program leaves out is a reference to it. The check
+// doesn't use the copy in its place, because that can have fewer intersections.
+struct isect_node_t
+{
+  // `all_edges` has the references in the expanded definition, also those in
+  // the signatures of lambda types. The other lists of edges aren't used.
+  alias_node_t node;
+  uint8_t* params;
+  size_t param_count;
+
+  // All references, also those in a type argument that isn't used. The second
+  // list is for an alias in the constraint of a type parameter.
+  isect_ref_t* refs[2];
+  // The definitions that refer to this one.
+  astlist_t* users;
+  // Whether this is an alias whose expanded definition leads back to it.
+  // typealias_is_recursive also counts type arguments that an alias doesn't
+  // use.
+  bool recursive;
+
+  // The last group whose check got here, and a bit for each combination of
+  // `constraint` and whether `at` is set that it got here with.
+  ssize_t seen_group;
+  uint8_t seen;
+
+  bool queued;
+  isect_node_t* next_queued;
+
+  // For isect_enqueue_all: the users that it still has to look at, and the
+  // definition that it came from.
+  astlist_t* next_user;
+  isect_node_t* came_from;
+  isect_node_t* next;
+};
+
+// A definition that isect_check_group still has to look at. `constraint` and
+// `at` are as in isect_place_t, for the whole definition.
+typedef struct isect_visit_t
+{
+  isect_node_t* node;
+  bool constraint;
+  ast_t* at;
+  struct isect_visit_t* next;
+} isect_visit_t;
+
+typedef struct isect_search_t
+{
+  // Only `index`, `count` and `add_edge_gen` are used. The nodes are in the
+  // list.
+  alias_graph_t graph;
+  isect_node_t* first;
+  isect_node_t* last;
+  isect_node_t* queue;
+  isect_node_t** queue_end;
+
+  // The definition that the walk is in, and the flag for a type parameter that
+  // is inside an intersection there.
+  isect_node_t* from;
+  uint8_t in_isect;
+
+  // Whether the walk set a new flag in `params`.
+  bool changed;
+  // Where the walk adds to `refs`. It also adds to the edges then. NULL if it
+  // only looks at type parameters.
+  isect_ref_t** refs_end;
+} isect_search_t;
+
+static void isect_add_node(isect_search_t* s, ast_t* def);
+
+static ast_t* isect_typeparams(ast_t* def)
+{
+  return (ast_id(def) == TK_TYPEPARAM) ? ast_parent(def) : ast_childidx(def, 1);
+}
+
+// Whether the program leaves out `arg`, the type argument for `typeparam` in
+// the reference `ref`. It's NULL if its default isn't filled in yet.
+static bool isect_is_default(ast_t* ref, ast_t* typeparam, ast_t* arg)
+{
+  uint32_t flag = (ast_id(ref) == TK_TYPEALIASREF) ?
+    AST_FLAG_DEFAULT_TYPEARG : AST_FLAG_BUILT_TYPE;
+  return (ast_id(ast_childidx(typeparam, 2)) != TK_NONE) &&
+    ((arg == NULL) || ast_checkflag(arg, flag));
+}
+
+static ast_t* isect_typeargs(ast_t* ref)
+{
+  return ast_childidx(ref, (ast_id(ref) == TK_TYPEALIASREF) ? 1 : 2);
+}
+
+// Add `from` to the users of `def`, and add a node for `def` if it has none.
+static void isect_add_user(isect_search_t* s, ast_t* def, ast_t* from)
+{
+  isect_add_node(s, def);
+  isect_node_t* n = (isect_node_t*)node_for_def(&s->graph, def);
+
+  // All references in one definition come together, so if `from` is already in
+  // the list, it's the first one.
+  if((n->users == NULL) || (astlist_data(n->users) != from))
+    n->users = astlist_push(n->users, from);
+}
+
+// Add a node for each definition that `node`, a part of `from`, refers to.
+static void isect_add_nodes(isect_search_t* s, ast_t* node, ast_t* from)
+{
+  if(node == NULL)
+    return;
+
+  if((ast_id(node) == TK_TYPEALIASREF) || (ast_id(node) == TK_NOMINAL))
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+
+    if((ast_id(node) == TK_TYPEALIASREF) || is_lambda_type_def(def))
+      isect_add_user(s, def, from);
+
+    ast_t* arg = ast_child(isect_typeargs(node));
+
+    for(ast_t* tp = ast_child(ast_childidx(def, 1)); tp != NULL;
+      tp = ast_sibling(tp))
+    {
+      if(isect_is_default(node, tp, arg))
+        isect_add_user(s, tp, from);
+
+      if(arg != NULL)
+        arg = ast_sibling(arg);
+    }
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+    isect_add_nodes(s, child, from);
+}
+
+static void isect_add_node(isect_search_t* s, ast_t* def)
+{
+  if(node_for_def(&s->graph, def) != NULL)
+    return;
+
+  isect_node_t* n = POOL_ALLOC(isect_node_t);
+  memset(n, 0, sizeof(isect_node_t));
+  alias_node_init(&n->node, def);
+  n->param_count = ast_childcount(isect_typeparams(def));
+  n->seen_group = -1;
+
+  if(n->param_count > 0)
+  {
+    n->params = (uint8_t*)ponyint_pool_alloc_size(n->param_count);
+    memset(n->params, 0, n->param_count);
+  }
+
+  if(s->last != NULL)
+    s->last->next = n;
+  else
+    s->first = n;
+
+  s->last = n;
+  s->graph.count++;
+  alias_index_put(&s->graph.index, &n->node);
+}
+
+static void isect_enqueue(isect_search_t* s, isect_node_t* n)
+{
+  if(n->queued)
+    return;
+
+  n->queued = true;
+  n->next_queued = NULL;
+
+  if(s->queue == NULL)
+    s->queue_end = &s->queue;
+
+  *s->queue_end = n;
+  s->queue_end = &n->next_queued;
+}
+
+static isect_node_t* isect_dequeue(isect_search_t* s)
+{
+  isect_node_t* n = s->queue;
+  s->queue = n->next_queued;
+  n->queued = false;
+  return n;
+}
+
+static void isect_walk(isect_search_t* s, ast_t* node, isect_place_t place);
+
+static void isect_add_ref(isect_search_t* s, isect_node_t* to,
+  isect_place_t place)
+{
+  if(s->refs_end == NULL)
+    return;
+
+  alias_node_t* from = &s->from->node;
+
+  if(place.used)
+    add_edge(&from->all_edges, &from->all_edge_count, &from->all_edge_cap,
+      &to->node, &to->node.add_edge_gen_all, s->graph.add_edge_gen);
+
+  isect_ref_t* ref = POOL_ALLOC(isect_ref_t);
+  *ref = (isect_ref_t){to, place, NULL};
+  *s->refs_end = ref;
+  s->refs_end = &ref->next;
+}
+
+// The place of the type argument `arg` in a reference at `place`. `flags` are
+// those of its type parameter. If the type argument isn't filled in yet, `arg`
+// is the reference.
+static isect_place_t isect_arg_place(ast_t* arg, uint8_t flags,
+  isect_place_t place)
+{
+  bool kept = (flags & PARAM_KEPT) != 0;
+
+  // A type argument is a value type, also in a constraint.
+  place.constraint = false;
+  place.used = place.used && ((flags & PARAM_USED) != 0);
+  place.kept = place.kept && kept;
+
+  if(!kept)
+    place.at = NULL;
+
+  if((place.at == NULL) && ((flags & PARAM_IN_ISECT) != 0))
+    place.at = arg;
+
+  return place;
+}
+
+// Walk `ref`, a reference to an alias, a lambda type, or a class or the like.
+static void isect_walk_ref(isect_search_t* s, ast_t* ref, isect_place_t place)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  ast_t* typeargs = isect_typeargs(ref);
+  isect_node_t* to = NULL;
+
+  if(ast_id(ref) == TK_NOMINAL)
+    place.constraint = false;
+
+  if((ast_id(ref) == TK_TYPEALIASREF) || is_lambda_type_def(def))
+  {
+    to = (isect_node_t*)node_for_def(&s->graph, def);
+    pony_assert(to != NULL);
+    isect_add_ref(s, to, place);
+  }
+
+  ast_t* typeparams = ast_childidx(def, 1);
+  size_t count = ast_childcount(typeparams);
+
+  if(count == 0)
+    return;
+
+  uint8_t* flags = (uint8_t*)ponyint_pool_alloc_size(count);
+  memset(flags, PARAM_USED | PARAM_KEPT, count);
+
+  if(to != NULL)
+  {
+    // In the definition of a recursive alias, each intersection is a value
+    // type, wherever the reference to the alias is.
+    uint8_t in_isect = (place.constraint && !to->recursive) ?
+      PARAM_IN_ISECT_AS_CONSTRAINT : PARAM_IN_ISECT;
+
+    for(size_t i = 0; i < count; i++)
+    {
+      flags[i] = to->params[i] & (PARAM_USED | PARAM_KEPT);
+
+      if(to->recursive)
+        flags[i] |= PARAM_KEPT;
+
+      if((to->params[i] & in_isect) != 0)
+        flags[i] |= PARAM_IN_ISECT;
+    }
+  }
+
+  // A default can only have type parameters that come before it, so start with
+  // the last one. Add what it does with them to what `def` does with them.
+  for(size_t i = count; i-- > 0;)
+  {
+    ast_t* tp = ast_childidx(typeparams, i);
+    ast_t* arg = ast_childidx(typeargs, i);
+
+    if(!isect_is_default(ref, tp, arg))
+      continue;
+
+    isect_node_t* d = (isect_node_t*)node_for_def(&s->graph, tp);
+    pony_assert(d != NULL);
+    isect_add_ref(s, d, isect_arg_place((arg != NULL) ? arg : ref, flags[i],
+      place));
+
+    for(size_t j = 0; j < i; j++)
+    {
+      flags[j] |= flags[i] & d->params[j] & (PARAM_USED | PARAM_KEPT);
+
+      if(((d->params[j] & PARAM_IN_ISECT) != 0) ||
+        (((d->params[j] & PARAM_KEPT) != 0) &&
+        ((flags[i] & PARAM_IN_ISECT) != 0)))
+        flags[j] |= PARAM_IN_ISECT;
+    }
+  }
+
+  ast_t* tp = ast_child(typeparams);
+  size_t i = 0;
+
+  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(!isect_is_default(ref, tp, arg))
+      isect_walk(s, arg, isect_arg_place(arg, flags[i], place));
+
+    tp = ast_sibling(tp);
+    i++;
+  }
+
+  ponyint_pool_free_size(count, flags);
+}
+
+// Walk `node`, a part of the definition of `s->from`.
+static void isect_walk(isect_search_t* s, ast_t* node, isect_place_t place)
+{
+  if(node == NULL)
+    return;
+
+  isect_place_t value = place;
+  value.constraint = false;
+
+  switch(ast_id(node))
+  {
+    case TK_TYPEALIASREF:
+    case TK_NOMINAL:
+      isect_walk_ref(s, node, place);
+      return;
+
+    case TK_TYPEPARAMREF:
+    {
+      uint8_t flags = (place.used ? PARAM_USED : 0) |
+        (place.kept ? PARAM_KEPT : 0) |
+        ((place.at != NULL) ? s->in_isect : 0);
+      int i = typeparam_root_index(isect_typeparams(s->from->node.def),
+        typeparam_root((ast_t*)ast_data(node)));
+
+      // It can also be a type parameter of a lambda type's method.
+      if((i >= 0) && ((s->from->params[i] & flags) != flags))
+      {
+        s->from->params[i] |= flags;
+        s->changed = true;
+      }
+
+      return;
+    }
+
+    case TK_ISECTTYPE:
+      if(!place.constraint && (place.at == NULL))
+        place.at = node;
+      break;
+
+    case TK_UNIONTYPE:
+      break;
+
+    case TK_TYPEPARAM:
+    {
+      // Of the method of a lambda type.
+      isect_place_t constraint = place;
+      constraint.constraint = true;
+      isect_walk(s, ast_childidx(node, 1), constraint);
+      isect_walk(s, ast_childidx(node, 2), value);
+      return;
+    }
+
+    default:
+      place = value;
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+    isect_walk(s, child, place);
+}
+
+static ast_t* isect_body(ast_t* def)
+{
+  switch(ast_id(def))
+  {
+    case TK_TYPE:
+      return typealias_body(def);
+
+    case TK_TYPEPARAM:
+      return ast_childidx(def, 2);
+
+    default:
+      return ast_childidx(def, 4);
+  }
+}
+
+// Walk the whole definition of `n`. `constraint` is as in isect_place_t, and
+// must be false if `n` isn't an alias.
+static void isect_walk_def(isect_search_t* s, isect_node_t* n, bool constraint)
+{
+  isect_place_t place = {constraint, true, true, NULL};
+  s->from = n;
+  s->in_isect = constraint ? PARAM_IN_ISECT_AS_CONSTRAINT : PARAM_IN_ISECT;
+  isect_walk(s, isect_body(n->node.def), place);
+}
+
+static void isect_free_refs(isect_node_t* n)
+{
+  for(size_t i = 0; i < 2; i++)
+  {
+    while(n->refs[i] != NULL)
+    {
+      isect_ref_t* next = n->refs[i]->next;
+      POOL_FREE(isect_ref_t, n->refs[i]);
+      n->refs[i] = next;
+    }
+  }
+
+  n->node.all_edge_count = 0;
+}
+
+// Collect the references and the edges of each definition. They depend on
+// `params`.
+static void isect_collect(isect_search_t* s)
+{
+  for(isect_node_t* n = s->first; n != NULL; n = n->next)
+  {
+    isect_free_refs(n);
+    s->graph.add_edge_gen++;
+    s->refs_end = &n->refs[0];
+    isect_walk_def(s, n, false);
+
+    if(ast_id(n->node.def) == TK_TYPE)
+    {
+      s->refs_end = &n->refs[1];
+      isect_walk_def(s, n, true);
+    }
+  }
+
+  s->refs_end = NULL;
+}
+
+// Put all definitions in the empty queue, each one before its users, unless
+// they refer to each other.
+static void isect_enqueue_all(isect_search_t* s)
+{
+  for(isect_node_t* first = s->first; first != NULL; first = first->next)
+  {
+    if(first->queued)
+      continue;
+
+    isect_node_t* n = first;
+    n->queued = true;
+    n->next_user = n->users;
+    n->came_from = NULL;
+
+    while(n != NULL)
+    {
+      if(n->next_user != NULL)
+      {
+        isect_node_t* user = (isect_node_t*)node_for_def(&s->graph,
+          (ast_t*)astlist_data(n->next_user));
+        n->next_user = astlist_next(n->next_user);
+
+        if(!user->queued)
+        {
+          user->queued = true;
+          user->next_user = user->users;
+          user->came_from = n;
+          n = user;
+        }
+      } else {
+        // All of its users are in the queue.
+        n->next_queued = s->queue;
+
+        if(s->queue == NULL)
+          s->queue_end = &n->next_queued;
+
+        s->queue = n;
+        n = n->came_from;
+      }
+    }
+  }
+}
+
+// Set `params` of each definition. They can depend on the definitions that it
+// refers to, so a change puts its users back in the queue.
+static void isect_find_params(isect_search_t* s)
+{
+  isect_enqueue_all(s);
+
+  while(s->queue != NULL)
+  {
+    isect_node_t* n = isect_dequeue(s);
+
+    if(n->param_count == 0)
+      continue;
+
+    s->changed = false;
+    isect_walk_def(s, n, false);
+
+    if(ast_id(n->node.def) == TK_TYPE)
+      isect_walk_def(s, n, true);
+
+    for(astlist_t* u = n->users; s->changed && (u != NULL);
+      u = astlist_next(u))
+      isect_enqueue(s,
+        (isect_node_t*)node_for_def(&s->graph, (ast_t*)astlist_data(u)));
+  }
+}
+
+// Find the groups of definitions that lead to each other, and set `recursive`.
+// Returns the number of groups.
+static size_t isect_find_groups(isect_search_t* s)
+{
+  ssize_t index = 0;
+  ssize_t scc_top = 0;
+  ssize_t scc_count = 0;
+  size_t ptrs = s->graph.count * sizeof(alias_node_t*);
+  size_t sizes = s->graph.count * sizeof(size_t);
+  alias_node_t** scc_stack = (alias_node_t**)ponyint_pool_alloc_size(ptrs);
+  alias_node_t** work_node = (alias_node_t**)ponyint_pool_alloc_size(ptrs);
+  size_t* work_edge_idx = (size_t*)ponyint_pool_alloc_size(sizes);
+
+  for(isect_node_t* n = s->first; n != NULL; n = n->next)
+  {
+    if(n->node.tarjan_index == -1)
+      tarjan_strongconnect_iterative(&n->node, &index, scc_stack, &scc_top,
+        &scc_count, work_node, work_edge_idx);
+  }
+
+  ponyint_pool_free_size(ptrs, scc_stack);
+  ponyint_pool_free_size(ptrs, work_node);
+  ponyint_pool_free_size(sizes, work_edge_idx);
+
+  for(isect_node_t* n = s->first; n != NULL; n = n->next)
+  {
+    if(ast_id(n->node.def) != TK_TYPE)
+      continue;
+
+    // With more than one member, each one has an edge to another one.
+    for(size_t e = 0; !n->recursive && (e < n->node.all_edge_count); e++)
+      n->recursive = n->node.all_edges[e]->scc_id == n->node.scc_id;
+  }
+
+  return (size_t)scc_count;
+}
+
+static void isect_report(pass_opt_t* opt, isect_node_t* alias, ast_t* at)
+{
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, alias->node.def,
+    "type alias '%s' can't contain itself inside an intersection type",
+    ast_name(ast_child(alias->node.def)));
+
+  // The alias that has `at` in one of its type arguments, or the class if it's
+  // a type argument itself.
+  ast_t* user = ast_parent(at);
+
+  while((user != NULL) && (ast_id(user) != TK_TYPEALIASREF) &&
+    ((ast_id(user) != TK_NOMINAL) || (ast_id(at) == TK_ISECTTYPE)))
+    user = ast_parent(user);
+
+  const char* name = NULL;
+
+  if(user != NULL)
+    name = ast_name(ast_childidx(user, (ast_id(user) == TK_NOMINAL) ? 1 : 0));
+
+  if(ast_id(at) == TK_ISECTTYPE)
+  {
+    ast_error_frame(&frame, at, "this is the intersection type");
+
+    if(name != NULL)
+      ast_error_frame(&frame, user,
+        "it's in a type argument of '%s', so it counts even in a constraint, "
+        "and even if '%s' doesn't use the argument", name, name);
+  } else if(name != NULL) {
+    ast_error_frame(&frame, at,
+      "'%s' uses this type argument in an intersection type", name);
+  } else {
+    ast_error_frame(&frame, at,
+      "this type argument is used in an intersection type");
+  }
+
+  errorframe_report(&frame, opt->check.errors);
+}
+
+// Add a visit at `end`, if the check of `group` didn't come to `n` in this way
+// before. Returns the new end.
+static isect_visit_t** isect_visit(isect_visit_t** end, isect_node_t* n,
+  ssize_t group, bool constraint, ast_t* at)
+{
+  uint8_t way = constraint ? 2 : 1;
+
+  if(at != NULL)
+    way = (uint8_t)(way << 2);
+
+  if(n->seen_group != group)
+  {
+    n->seen_group = group;
+    n->seen = 0;
+  }
+
+  if((n->seen & way) != 0)
+    return end;
+
+  n->seen |= way;
+  isect_visit_t* v = POOL_ALLOC(isect_visit_t);
+  *v = (isect_visit_t){n, constraint, at, NULL};
+  *end = v;
+  return &v->next;
+}
+
+// Check the group of the recursive alias `alias`. A definition that isn't a
+// recursive alias is part of each one that refers to it. A recursive alias
+// isn't expanded. Reports an error and returns false if a
+// reference to an alias of the group is in an intersection.
+static bool isect_check_group(pass_opt_t* opt, isect_node_t* alias)
+{
+  ssize_t group = alias->node.scc_id;
+  isect_visit_t* first = NULL;
+  isect_visit_t** end = isect_visit(&first, alias, group, false, NULL);
+  bool ok = true;
+
+  while(first != NULL)
+  {
+    isect_visit_t* v = first;
+
+    for(isect_ref_t* ref = v->node->refs[v->constraint ? 1 : 0];
+      ok && (ref != NULL); ref = ref->next)
+    {
+      ast_t* at = ref->place.at;
+
+      if((at == NULL) && ref->place.kept)
+        at = v->at;
+
+      if(!ref->to->recursive)
+      {
+        end = isect_visit(end, ref->to, group, ref->place.constraint, at);
+      } else if(ref->to->node.scc_id == group) {
+        if(at != NULL)
+        {
+          isect_report(opt, alias, at);
+          ok = false;
+        } else {
+          end = isect_visit(end, ref->to, group, false, NULL);
+        }
+      }
+    }
+
+    first = v->next;
+    POOL_FREE(isect_visit_t, v);
+  }
+
+  return ok;
+}
+
+// Check that no recursive alias contains itself inside a value-type
+// intersection. Reports an error for each group of aliases that does.
+static bool check_isect_cycles(pass_opt_t* opt, ast_t** alias_defs,
+  size_t alias_count)
+{
+  isect_search_t s;
+  memset(&s, 0, sizeof(isect_search_t));
+  alias_index_init(&s.graph.index, alias_count);
+
+  for(size_t i = 0; i < alias_count; i++)
+    isect_add_node(&s, alias_defs[i]);
+
+  // This also gets to the nodes that it adds.
+  for(isect_node_t* n = s.first; n != NULL; n = n->next)
+    isect_add_nodes(&s, isect_body(n->node.def), n->node.def);
+
+  // The groups depend on which type arguments are used. Which ones are kept,
+  // and whether an intersection in a constraint is a value type, depends on the
+  // groups. So find the parameters again after the groups.
+  isect_find_params(&s);
+  isect_collect(&s);
+  size_t size = isect_find_groups(&s) * sizeof(bool);
+  isect_find_params(&s);
+  isect_collect(&s);
+
+  bool* checked = (bool*)ponyint_pool_alloc_size(size);
+  memset(checked, 0, size);
+  bool ok = true;
+
+  for(isect_node_t* n = s.first; n != NULL; n = n->next)
+  {
+    if(!n->recursive || checked[n->node.scc_id])
+      continue;
+
+    checked[n->node.scc_id] = true;
+    ok = isect_check_group(opt, n) && ok;
+  }
+
+  ponyint_pool_free_size(size, checked);
+  alias_index_destroy(&s.graph.index);
+
+  while(s.first != NULL)
+  {
+    isect_node_t* n = s.first;
+    s.first = n->next;
+    isect_free_refs(n);
+    astlist_free(n->users);
+
+    if(n->node.all_edges != NULL)
+      ponyint_pool_free_size(n->node.all_edge_cap * sizeof(alias_node_t*),
+        n->node.all_edges);
+
+    if(n->params != NULL)
+      ponyint_pool_free_size(n->param_count, n->params);
+
+    POOL_FREE(isect_node_t, n);
+  }
+
+  return ok;
+}
+
 // Check every recursive group of the aliases in `alias_defs`, which must have
 // each alias that one of them refers to.
 // `whole_program` is whether `alias_defs` has all aliases of the program.
@@ -2126,24 +2887,7 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
 
   for(size_t i = 0; i < alias_count; i++)
   {
-    g.nodes[i].def = alias_defs[i];
-    g.nodes[i].all_edges = NULL;
-    g.nodes[i].all_edge_count = 0;
-    g.nodes[i].all_edge_cap = 0;
-    g.nodes[i].constructive_edges = NULL;
-    g.nodes[i].constructive_edge_count = 0;
-    g.nodes[i].constructive_edge_cap = 0;
-    g.nodes[i].non_constructive_edges = NULL;
-    g.nodes[i].non_constructive_edge_count = 0;
-    g.nodes[i].non_constructive_edge_cap = 0;
-    g.nodes[i].tarjan_index = -1;
-    g.nodes[i].tarjan_lowlink = -1;
-    g.nodes[i].on_stack = false;
-    g.nodes[i].scc_id = -1;
-    g.nodes[i].scc_pos = SIZE_MAX;
-    g.nodes[i].add_edge_gen_all = 0;
-    g.nodes[i].add_edge_gen_cons = 0;
-    g.nodes[i].add_edge_gen_ncons = 0;
+    alias_node_init(&g.nodes[i], alias_defs[i]);
     alias_index_put(&g.index, &g.nodes[i]);
   }
   g.add_edge_gen = 0;
@@ -2227,16 +2971,17 @@ static bool check_aliases(pass_opt_t* opt, ast_t** alias_defs,
   ponyint_pool_free_size(g.count * sizeof(alias_node_t*), work_node);
   ponyint_pool_free_size(g.count * sizeof(size_t), work_edge_idx);
 
-  // Per-group checks: a class's type argument on every cycle, a base
-  // case, and no growing type arguments. The last one needs to know which aliases
-  // are renamings.
+  // Per-group checks: a class's type argument on every cycle, a base case, no
+  // growing type arguments, and no cycle through an intersection. The check for
+  // growing type arguments needs to know which aliases are renamings.
   for(size_t i = 0; i < g.count; i++)
     typealias_record_renames(g.nodes[i].def);
 
   if(resolve_steps)
     resolve_steps_in_bodies(opt, alias_defs, alias_count, has_deferred);
 
-  bool groups_ok = check_groups(opt, &g);
+  bool groups_ok = check_groups(opt, &g) && (!whole_program ||
+    check_isect_cycles(opt, alias_defs, alias_count));
 
   if(groups_ok && whole_program)
     record_growth(opt, &g);

@@ -12,11 +12,12 @@ PONY_EXTERN_C_BEGIN
  *
  * Walks the alias-reference graph across all modules, computes its
  * strongly-connected components, and rejects every recursive group
- * that doesn't meet three conditions. Each condition applies to the
+ * that doesn't meet four conditions. Each condition applies to the
  * group's bodies as if every alias outside the group were expanded, so
  * factoring part of an alias through a helper alias doesn't change
- * whether it is valid. A helper's type argument is in the expansion
- * only where the helper uses that type parameter (typealias_param_paths).
+ * whether it is valid, except as condition 4 says. A helper's type
+ * argument is in the expansion only where the helper uses that type
+ * parameter (typealias_param_paths).
  *
  * 1. Every cycle must pass through a type argument of a class, actor,
  *    primitive, struct, trait or interface (a constructive edge). A
@@ -35,6 +36,16 @@ PONY_EXTERN_C_BEGIN
  *    a capability or `^`/`!`, or an unmodified reference to a renaming
  *    alias of it, such as `Id[X]`. Otherwise the alias stands for
  *    infinitely many types.
+ *
+ * 4. No cycle may pass through an intersection type, or through a type
+ *    argument of one of its members. In `(A & T val)`, the members of `A`
+ *    decide which type that is, and `A` contains it. The rule also covers
+ *    `(Seq[A] val & ReadSeq[A] val)`, whose members are the same whatever
+ *    `A` is. An intersection that combines constraints for a lambda type's
+ *    own type parameter doesn't count. One inside a type argument there does,
+ *    and so does one in the definition of a recursive alias. One in a
+ *    helper's type argument counts even if the helper doesn't use that type
+ *    parameter.
  *
  * Tuple elements do not count as constructive even though a tuple is
  * a value constructor. Pony tuples are inline value types: a tuple's
@@ -77,6 +88,9 @@ PONY_EXTERN_C_BEGIN
  *   ILLEGAL — the type argument grows at each level:
  *     type L[X] is (None | X | Array[L[Array[X]]])
  *
+ *   ILLEGAL — a cycle through an intersection:
+ *     type A is (None | Array[(A & T val)])
+ *
  * Errors are reported via ast_error / ast_error_frame. Returns AST_OK
  * if legal, AST_FATAL otherwise — no later pass can run safely on an
  * AST containing an illegal recursive alias.
@@ -104,6 +118,7 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt);
  * Find a reference in `type` to an alias that this pass is going to reject, or
  * to one that refers to such an alias, before the pass runs. Unfolding such a
  * reference might never end. Reports no error. Returns NULL if there is none.
+ * It never finds an alias that only breaks condition 4.
  *
  * If the name resolution pass hasn't finished with all of the aliases, this
  * only finds an alias that contains itself without a class's type argument in

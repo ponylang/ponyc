@@ -6062,9 +6062,8 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "function body isn't the result type");
 
   // Same soundness boundary when an unnamed plain-bound ancestor enters
-  // alongside a recursive type-alias intersection constraint (so
-  // guard_flat_copy_within leaves the alias intact and
-  // case_constraint_members_expand unfolds it).
+  // alongside an intersection from a type alias in the constraint, and the type
+  // parameter is a type argument of that alias, as in `M: RecBoth[M]`.
   TearDown();
   SetUp();
   const char* alias_isect_plain_bound_bad =
@@ -6072,7 +6071,7 @@ TEST_F(SubTypeTest, RecursiveSharedTypeargSiblingNotUsedAcrossRenaming)
     "  fun box rec(): (RecIf[E] val | None)\n"
     "interface val Empty1\n"
     "type RecBoth[E: Any #any] is\n"
-    "  (RecIf[(RecBoth[E] | None)] val & Empty1 val)\n"
+    "  (RecIf[(E | None)] val & Empty1 val)\n"
     "interface val Base\n"
     "  new val create()\n"
     "  fun box rec(): None\n"
@@ -7588,7 +7587,7 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
     "interface val RecIf[E: Any #any]\n"
     "  fun box rec(): (RecIf[E] val | None)\n"
     "type RecDrop[E: Any #any, P: Any #any] is\n"
-    "  (RecIf[(RecDrop[E, U8] | None)] val & Empty val)\n"
+    "  (RecIf[(E | None)] val & Empty val)\n"
     "interface val Base\n"
     "  new val create()\n"
     "  fun box rec(): None\n"
@@ -7662,9 +7661,9 @@ TEST_F(SubTypeTest, GuardShadowingWorkLimitStopsAndPreservesCompletedYes)
   ASSERT_TRUE(spent_now);
   ASSERT_TRUE(spent);
 
-  // Sweeping work budgets across guard_parts_cover_by_case setup with a
-  // recursive intersection alias that drops an unused type argument stops
-  // cleanly without crashing.
+  // Sweeping work budgets across guard_parts_cover_by_case setup with an
+  // intersection alias that drops an unused type argument stops cleanly without
+  // crashing. The type parameter bounds itself through the alias.
   ASSERT_TRUE(is_subtype(type_of("ka"), type_of("ia"), NULL, &opt));
   before = subtype_work_count();
   lim = subtype_limit_work(100000);

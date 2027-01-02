@@ -1767,14 +1767,18 @@ TEST_F(RecursiveTypeAliasTest, UnionOfThreeInATypeArgument)
 
 TEST_F(RecursiveTypeAliasTest, IntersectionOfThreeInATypeArgument)
 {
-  TEST_COMPILE(
+  const char* src =
     "interface I\n"
     "interface I2\n"
     "interface G[T: Any #any]\n"
     "type J is (I & G[((J & I & I2) | None)])\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let j: (J | None) = None");
+    "    let j: (J | None) = None";
+
+  const char* errs[] =
+    {"type alias 'J' can't contain itself inside an intersection type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(RecursiveTypeAliasTest, StructInAUnionOfThreeInATypeArgument)
@@ -1856,13 +1860,13 @@ TEST_F(RecursiveTypeAliasTest, DifferentRecursiveAliasesInAUnion)
   EXPECT_TRUE(joins_to_one("one"));
 }
 
-TEST_F(RecursiveTypeAliasTest, EqualRecursiveIntersectionsInAUnion)
+TEST_F(RecursiveTypeAliasTest, IntersectionsOfEqualRecursiveAliasesInAUnion)
 {
   TEST_COMPILE(
     "interface I\n"
     "interface G[T: Any #any]\n"
-    "type L is (I & G[((L & I) | None)])\n"
-    "type M is (G[(None | (I & M))] & I)\n"
+    "type L is G[(L | None)]\n"
+    "type M is G[(None | M)]\n"
     "class val K[T: Any #any]\n"
     "class C\n"
     "  fun f(a: (box->K[(I & L)] | K[(I & M)])): K[(M & I)] => a\n"
@@ -2008,7 +2012,7 @@ TEST_F(RecursiveTypeAliasTest, InheritedGuardWithARecursiveAlias)
       "interface val G[X: Any #any]\n"
       "type J is (String | Array[(None | J)] val)\n"
       "type W[X: Any #any] is (Array[(X | W[X])] val | None)\n"
-      "type N is (I & G[((N & I) | None)])\n"
+      "type N is G[(N | None)]\n"
       "trait T\n"
       "  fun f[A: Any val](): U8 => 0\n"
       "  fun f[A: Any val](): U8 iftype A <: " + std::string(g) + " => 1\n"
@@ -4980,4 +4984,337 @@ TEST_F(RecursiveTypeAliasTest, IgnoredAliasArgStillChecksErrors)
     const char* errs[] = {"function body isn't the result type", NULL};
     DO(test_expected_errors(src, "verify", errs));
   }
+}
+
+static const char* const isect_cycle_defs =
+  "trait T1\n"
+  "interface val RecIface[X]\n"
+  "  fun r(): (X | None)\n"
+  "class NomDef[X, Y = (Seq[X] val & Any val)]\n"
+  "type Rec1[Q] is (None | Array[(Q & Any val)] val | Array[Rec1[Q]])\n"
+  "type RecDef[X, Y = (X & Any val)] is\n"
+  "  (None | Array[Y] | Array[RecDef[X, Y]])\n"
+  "type Wrap[X] is NomDef[X]\n"
+  "type Drop[X] is None\n"
+  "type Id[X] is X\n"
+  "type MyCon[X] is (X & Any val)\n"
+  "type AV[X, Z = Seq[X] val, Y = (Seq[X] val & Z)] is Array[Y]\n"
+  "type Lam[X] is {((X & Any val)): None} val\n"
+  "type ConSeq[X] is Seq[(X & Any val)] val\n";
+
+static const char* const isect_cycle_error =
+  "type alias 'R' can't contain itself inside an intersection type";
+
+TEST_F(RecursiveTypeAliasTest, CycleThroughAnIntersection)
+{
+  static const char* const aliases[] =
+  {
+    "type R is (None | Array[(R & Any val)] val)\n",
+    "type R is (None | Array[((T1 val | R) & Any val)] val)\n",
+    "type R is (T1 val & RecIface[((R & T1 val) | None)] val)\n",
+
+    // The recursion is inside a type argument, a lambda type or a tuple.
+    "type R is (None | (Seq[R] val & RecIface[R] val))\n",
+    "type R is (None | (T1 val & {(): R} val))\n",
+    "type R is (None | {((R & T1 val)): None} val)\n",
+    "type R is (None | {(): {((R & T1 val)): None} val} val)\n",
+    "type R is (None | Array[(T1 val, (R & Any val))])\n",
+
+    // Through type parameters of other aliases and their defaults.
+    "type R is (None | Array[Rec1[R]])\n",
+    "type R is (None | Array[RecDef[R]])\n",
+    "type R is (None | NomDef[R])\n",
+    "type R is (None | Wrap[R])\n",
+    "type R is (None | Wrap[Id[R]])\n",
+    "type R is (None | AV[R])\n",
+    "type R is (None | {(): AV[R]} val)\n",
+    "type R is (None | Array[R] | {[A: AV[R]](A): None} val)\n",
+    "type Other[X, Z = Seq[X] val, Y = (Seq[X] val & Z)] is Y\n"
+    "type R is (None | Array[R] | Array[{[A: Other[R]](A): None} val])\n",
+    "type Other[X, Z = Seq[X] val, Y = (Seq[X] val & Z)] is None\n"
+    "type R is (None | Array[R] | Other[R])\n",
+    "type Other[Q] is {[A: AV[Q]](A): None} val\n"
+    "type R is (None | Array[Other[R]])\n",
+    "type Other[X, Y = Seq[X] val] is Array[(Y & Any val)]\n"
+    "type R is (None | Other[R])\n",
+    "class C[X, Y = (Seq[X] val & Any val)]\n"
+    "type R is (None | C[R])\n",
+    "type Other is (String val | Array[Other])\n"
+    "type D[A: Any #any, B: Other = B->String val] is Array[(A & T1 val)]\n"
+    "type R is (None | Array[R] | D[R])\n",
+    "class C[X, Y = (X & X)]\n"
+    "type R is (None | C[R])\n",
+    "type R is (None | Lam[R])\n",
+    "type R[X = (R[U8] & Any val)] is (None | Array[R] | Array[X])\n",
+
+    // Drop doesn't use its type argument.
+    "type R is (None | Array[R] | Drop[(R & Any val)])\n",
+    "type R is (None | Array[Other])\n"
+    "type Other is (U8 | Array[R] | Drop[(Other & Any val)])\n",
+    "type R is (None | {(): R} val | Drop[(R & Any val)])\n",
+    "type R is (None | Array[Other] | Drop[(R & Any val)])\n"
+    "type Other is (None | Array[R])\n",
+    "type R is (None | Array[R] |\n"
+    "  {(Drop[(RecIface[R] val & T1 val)]): None} val)\n",
+
+    "type R is (None | Array[R] | Drop[(Other & Any val)])\n"
+    "type Other is Array[R]\n",
+    "type R is (None | Array[R] | Drop[{(): (R & Any val)} val])\n",
+    "type R is (None | Array[R] | Drop[Other] | Drop[(Other & Any val)])\n"
+    "type Other is Array[R]\n",
+    "type R is (None | Array[R] |\n"
+    "  Drop[{[A: Id[(R & Any val)]](A): None} val])\n",
+
+    // The intersection is in another alias, which isn't recursive.
+    "type R is (None | Array[R] | Drop[Other])\n"
+    "type Other is (RecIface[R] val & T1 val)\n",
+    "type R is (None | Array[R] | Array[Other])\n"
+    "type Other is Drop[(RecIface[R] val & T1 val)]\n",
+    "type R is (None | Array[R] | Other)\n"
+    "type Other is Drop[(R & Any val)]\n",
+
+    // Rec2 is recursive, so a type argument that it doesn't use stays in place.
+    "type Rec2[Q] is (T1 val | Array[Rec2[Q]] val)\n"
+    "type R is (None | Array[R] | Array[(Rec2[R] & RecIface[U8] val)])\n",
+    "type Rec2[Q] is (T1 val | Array[Rec2[Q]] val)\n"
+    "type Other[Q] is Rec2[Q]\n"
+    "type R is (None | Array[R] | Array[(Other[R] & RecIface[U8] val)])\n",
+    "type Rec2[Q] is (T1 val | Array[Rec2[Q]] val)\n"
+    "type Rec3[Q] is\n"
+    "  (None | Array[Rec3[Q]] | Array[(Rec2[Q] & RecIface[U8] val)])\n"
+    "type R is (None | Array[R] | Array[Rec3[R]])\n",
+
+    // The intersection is a value type in the definition of Rec2, wherever a
+    // reference to Rec2 is.
+    "type Rec2[Q] is (None | (RecIface[Q] val & Any val) | Array[Rec2[U8]])\n"
+    "type R is (None | Array[{[A: Rec2[R]](A): None} val])\n",
+    "type Rec2[Q] is (None | (RecIface[Q] val & Any val) | Array[Rec2[U8]])\n"
+    "type Other[X] is Array[{[A: Rec2[X]](A): None} val]\n"
+    "type R is (None | Other[R])\n",
+
+    // A type argument in a constraint isn't a type constraint, and neither is a
+    // default.
+    "type R is (None | Array[{[A: Id[(R & Any val)]](A): None} val])\n",
+    "type R is (None | Array[R] | Array[{[A: ConSeq[R]](A): None} val])\n",
+    "type R is (None | Array[R] |\n"
+    "  Array[{[A: T1 val = (R & T1 val)](A): None} val])\n"
+  };
+
+  for(const char* alias : aliases)
+  {
+    for(bool first : {false, true})
+    {
+      std::string src = std::string(first ? alias : "") + isect_cycle_defs +
+        (first ? "" : alias);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      const char* errs[] = {isect_cycle_error, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", errs));
+    }
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, CycleOfTwoAliasesThroughAnIntersection)
+{
+  const char* src =
+    "trait T\n"
+    "type R is (None | Array[S])\n"
+    "type S is (U8 | Array[(R & T val)])\n";
+
+  // The error is for the first alias, and it names the intersection in the
+  // other one.
+  const char* errs[] = {isect_cycle_error, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  errormsg_t* frame = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, frame);
+  EXPECT_STREQ("this is the intersection type", frame->msg);
+  EXPECT_EQ((size_t)3, frame->line);
+}
+
+TEST_F(RecursiveTypeAliasTest, PositionOfACycleThroughAnIntersection)
+{
+  // The error names the first intersection.
+  const char* two =
+    "trait T\n"
+    "type R is (None |\n"
+    "  Array[(R & T val)] |\n"
+    "  Array[(R & Any val)])\n";
+  const char* errs[] = {isect_cycle_error, NULL};
+  DO(test_expected_errors(two, "expr", errs));
+  errormsg_t* frame = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, frame);
+  EXPECT_EQ((size_t)3, frame->line);
+
+  // The outer one of two intersections, and the alias that has it in a type
+  // argument.
+  TearDown();
+  SetUp();
+  const char* outer =
+    "type Drop[X] is None\n"
+    "type R is (None | Array[R] |\n"
+    "  Drop[\n"
+    "    (Seq[(R & Any val)] val\n"
+    "      & Any val)])\n";
+  DO(test_expected_errors(outer, "expr", errs));
+  frame = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, frame);
+  EXPECT_STREQ("this is the intersection type", frame->msg);
+  EXPECT_EQ((size_t)5, frame->line);
+  ASSERT_NE((void*)NULL, frame->frame);
+  EXPECT_STREQ("it's in a type argument of 'Drop', so it counts even in a "
+    "constraint, and even if 'Drop' doesn't use the argument",
+    frame->frame->msg);
+  EXPECT_EQ((size_t)3, frame->frame->line);
+
+  // The intersection is in Rec1, and R is in the type argument.
+  TearDown();
+  SetUp();
+  const char* arg =
+    "type Rec1[Q] is (None | Array[(Q & Any val)] val)\n"
+    "type R is (None |\n"
+    "  Array[Rec1[R]])\n";
+  DO(test_expected_errors(arg, "expr", errs));
+  frame = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, frame);
+  EXPECT_STREQ("'Rec1' uses this type argument in an intersection type",
+    frame->msg);
+  EXPECT_EQ((size_t)3, frame->line);
+}
+
+TEST_F(RecursiveTypeAliasTest, EachCycleThroughAnIntersectionIsAnError)
+{
+  const char* src =
+    "trait T\n"
+    "type A is (None | Array[(A & T val)])\n"
+    "type B is (None | Array[(B & T val)] | Array[(B & Any val)])\n"
+    "type Good is (None | Array[Good])\n";
+
+  const char* errs[] = {
+    "type alias 'A' can't contain itself inside an intersection type",
+    "type alias 'B' can't contain itself inside an intersection type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, IntersectionInALongChainOfAliases)
+{
+  // The last alias has the intersection, and each other alias passes its type
+  // parameter to the next one. The steps declare the aliases in forward, mixed
+  // and backward order.
+  const char* errs[] = {isect_cycle_error, NULL};
+
+  for(int step : {1, 1009, 3999})
+  {
+    std::string src;
+
+    for(int i = 0; i < 4000; i++)
+    {
+      int n = (i * step) % 4000;
+      src += "type A" + std::to_string(n) + "[X] is A" +
+        std::to_string(n + 1) + "[X]\n";
+    }
+
+    src += "type A4000[X] is Array[(X & Any val)]\n"
+      "type R is (None | A0[R])\n";
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, IntersectionsThatNoCycleGoesThrough)
+{
+  static const char* const aliases[] =
+  {
+    "type R is (None | Array[R])\n",
+    "type R is (None | {(R): None} val)\n",
+
+    // Tree doesn't name R, so no cycle goes through the intersection.
+    "type Tree is (T1 val | RecIface[Tree] val)\ntype R is (Tree & Any val)\n",
+    "type Tree is (T1 val | RecIface[Tree] val)\n"
+    "type R is (None | Array[(Tree & Any val)] | Array[R])\n",
+
+    // Other is recursive, and the intersection is in its definition only.
+    "type Other[X] is (None | Array[Other[X]])\n"
+    "type R is (None | Array[R] | Array[(T1 val & RecIface[Other[U8]] val)])\n",
+
+    // Drop doesn't use its type argument, so Other doesn't lead back to R.
+    "type Other is (None | Array[Other] | Drop[(R & Any val)])\n"
+    "type R is (None | Array[R] | Array[Other])\n",
+
+    // DropT doesn't use R, so only a T1 is left in the intersection.
+    "type DropT[X] is T1 val\n"
+    "type Other is DropT[R]\n"
+    "type R is (None | Array[R] | Array[(Other & RecIface[U8] val)])\n",
+    "type DropT[X] is T1 val\n"
+    "type Other is DropT[Id[R]]\n"
+    "type R is (None | Array[R] | Array[(Other & RecIface[U8] val)])\n",
+    "type DropT[X] is T1 val\n"
+    "type Other[X, Y = DropT[X]] is Array[(Y & RecIface[U8] val)]\n"
+    "type R is (None | Array[R] | Other[R])\n",
+    "type DropT[X] is T1 val\n"
+    "type R is (None | Array[R] |\n"
+    "  Array[(RecIface[U8] val & {(DropT[R]): None} val)])\n",
+    "type DropT[X] is T1 val\n"
+    "type R is (None | Array[R] | Array[(DropT[R] & RecIface[U8] val)])\n",
+    "type DropT[X] is T1 val\n"
+    "type F[X] is Array[(X & Any val)]\n"
+    "type R is (None | Array[R] | F[DropT[R]])\n",
+
+    "type R is (None | Array[R] | {(): AV[U8]} val)\n",
+
+    // The check first runs before B's default is filled in.
+    "type Other is (String val | Array[Other])\n"
+    "type D[A: Any #any, B: Other = B->String val] is Array[A]\n"
+    "type R is (None | Array[R] | D[U8])\n",
+
+    // These are type constraints.
+    "type R is (None | Array[R] | Array[{[A: (R & Any val)](A): None} val])\n",
+    "type R is (None | Array[{[A: MyCon[R]](A): None} val])\n",
+    "type R is (None | Array[R] |\n"
+    "  Array[{[A: (T1 val | (R & Any val))](A): None} val])\n",
+
+    // Drop doesn't use Other, so Other isn't recursive, and its intersection is
+    // a type constraint there.
+    "type Other is (R & Any val)\n"
+    "type R is (None | Array[R] | Drop[{[A: Other](A): None} val])\n",
+
+    // Drop doesn't use its type argument, so R isn't recursive.
+    "type R is (None | Drop[(R & Any val)])\n",
+    "type R is (None | Drop[Id[(R & Any val)]])\n",
+
+    // R doesn't refer to Rec1 with itself as the type argument.
+    "type R is (None | Array[Rec1[T1 val]] | Array[R])\n",
+    "type R is (None | Array[R])\ntype S is (None | Array[Rec1[R]])\n"
+  };
+
+  for(const char* alias : aliases)
+  {
+    std::string src = std::string(isect_cycle_defs) + alias;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, CycleThroughAnIntersectionInBoundedTime)
+{
+  // Each level names the one below it twice. The check has to come before the
+  // passes that expand the aliases.
+  std::string src =
+    "class Box[X: Any #any*]\n"
+    "type W0[X, Y: Any #any*] is (X | Box[Y!])\n";
+
+  for(int i = 1; i <= 4; i++)
+  {
+    std::string below = "W" + std::to_string(i - 1) + "[";
+    src += "type W" + std::to_string(i) + "[X, Y: Any #any*] is " + below +
+      below + "X, Y], Y]\n";
+  }
+
+  src += "type R is W4[None, (R & Any tag)]\n"
+    "primitive P\n  fun f(x: R) => None\n";
+  const char* errs[] = {isect_cycle_error, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
 }
