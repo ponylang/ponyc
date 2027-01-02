@@ -611,10 +611,10 @@ TEST_F(RemoveCoveredPollsTest, BorrowOfARootKeepsTheCover)
   auto polls_left = [&](const std::string& mark)
   {
     run("define void @f(ptr %ctx, ptr %p) {\n" + poll("a") + borrow + mark +
-      "\n" + poll("b") + "ret void\n}\n!0 = !{}\n");
+      "\n" + poll("b") + "ret void\n}\n");
     return HasFatalFailure() ? 0 : polls();
   };
-  EXPECT_EQ(1u, polls_left(", !" PONY_MD_GC_BORROW " !0"));
+  EXPECT_EQ(1u, polls_left(" \"" PONY_ATTR_GC_BORROW "\""));
   EXPECT_EQ(2u, polls_left(""));
 }
 

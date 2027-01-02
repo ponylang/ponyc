@@ -2533,7 +2533,8 @@ static ArgOriginInfo classify_arg_pointer_origin(const Value* root)
       if(const Value* ret_arg = cb->getReturnedArgOperand())
         work.push_back(ret_arg);
 
-      if((cb->getMetadata(PONY_MD_NEWCALL) != nullptr) && (cb->arg_size() > 0))
+      if(cb->getAttributes().hasFnAttr(PONY_ATTR_NEWCALL) &&
+        (cb->arg_size() > 0))
         work.push_back(cb->getArgOperand(0));
     }
   }

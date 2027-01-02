@@ -31,8 +31,9 @@ namespace gc_redirect {
 
 inline bool is_gc_root_borrow(const llvm::CallBase& call)
 {
-  if(!call.getMetadata(PONY_MD_GC_BORROW) || call.arg_size() != 1 ||
-    call.hasOperandBundles() || !call.getType()->isPointerTy() ||
+  if(!call.getAttributes().hasFnAttr(PONY_ATTR_GC_BORROW) ||
+    call.arg_size() != 1 || call.hasOperandBundles() ||
+    !call.getType()->isPointerTy() ||
     call.getType() != call.getArgOperand(0)->getType())
     return false;
   auto* identity = llvm::dyn_cast<llvm::InlineAsm>(call.getCalledOperand());

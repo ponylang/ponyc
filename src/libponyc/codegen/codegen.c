@@ -2184,8 +2184,13 @@ void codegen_mark_noalloc_fun(compile_t* c, LLVMValueRef fun)
 
 void codegen_mark_noalloc_call(compile_t* c, LLVMValueRef call)
 {
-  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
-    PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1, "", 0);
+  codegen_mark_call(c, call, PONY_ATTR_NOALLOC);
+}
+
+void codegen_mark_call(compile_t* c, LLVMValueRef call, const char* name)
+{
+  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context, name,
+    (unsigned)strlen(name), "", 0);
   LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
 }
 

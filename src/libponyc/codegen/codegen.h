@@ -516,6 +516,9 @@ void codegen_mark_noalloc_fun(compile_t* c, LLVMValueRef fun);
  */
 void codegen_mark_noalloc_call(compile_t* c, LLVMValueRef call);
 
+// Adds the attribute that name names, without a value, to the call site.
+void codegen_mark_call(compile_t* c, LLVMValueRef call, const char* name);
+
 void codegen_startfun(compile_t* c, LLVMValueRef fun, LLVMMetadataRef file,
   LLVMMetadataRef scope, deferred_reification_t* reify, bool bare);
 

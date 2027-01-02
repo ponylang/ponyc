@@ -13,6 +13,7 @@
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
@@ -28,6 +29,7 @@
 #include <llvm/TargetParser/Host.h>
 #include <llvm/Transforms/IPO/DeadArgumentElimination.h>
 #include <llvm/Transforms/IPO/MergeFunctions.h>
+#include <llvm/Transforms/Scalar/SimplifyCFG.h>
 #include <llvm/Transforms/Utils/AssignGUID.h>
 #include "llvm_config_end.h"
 
@@ -910,23 +912,52 @@ TEST_F(GcCalls, FinalLinkReleasesThePrivateEntryTable)
     used->getInitializer()->getOperand(0));
 }
 
+TEST_F(GcCalls, BorrowCleanupRemovesABorrowThatLLVMMerged)
+{
+  const std::string borrow = "call ptr asm sideeffect \"\", \"=r,0\"(ptr %p) "
+    "\"" PONY_ATTR_GC_BORROW "\"\n";
+  ASSERT_NO_FATAL_FAILURE(parse(
+    "declare void @one(ptr)\ndeclare void @two(ptr)\n"
+    "define void @f(i1 %c, ptr %p) {\n"
+    "  br i1 %c, label %then, label %else\n"
+    "then:\n  %a = " + borrow + "  call void @one(ptr %a)\n  ret void\n"
+    "else:\n  %b = " + borrow + "  call void @two(ptr %b)\n  ret void\n}\n"
+    "!llvm.module.flags = !{!1}\n"
+    "!1 = !{i32 7, !\"" PONY_MODULE_FLAG_MIDBEHAVIOR_GC "\", i32 1}\n", ""));
+  auto borrows = [&]
+  {
+    size_t count = 0;
+    for(auto& inst : llvm::instructions(module->getFunction("f")))
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        count += call->isInlineAsm() ? 1 : 0;
+    return count;
+  };
+  ASSERT_EQ(2u, borrows());
+  Analyses analyses;
+  llvm::SimplifyCFGPass(llvm::SimplifyCFGOptions().hoistCommonInsts(true))
+    .run(*module->getFunction("f"), analyses.functions);
+  ASSERT_EQ(1u, borrows());
+  pony::OptimizeGcCalls(false).run(*module, analyses.modules);
+  EXPECT_EQ(0u, borrows());
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+}
+
 TEST_F(GcCalls, BorrowCleanupKeepsUntaggedInlineAssembly)
 {
   ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
     define ptr @work(ptr %p) {
-      %root = call ptr asm sideeffect "", "=r,0"(ptr %p), !)"
-        PONY_MD_GC_BORROW R"( !0
+      %root = call ptr asm sideeffect "", "=r,0"(ptr %p) ")"
+        PONY_ATTR_GC_BORROW R"("
       %frame = call ptr asm sideeffect "", "=r,0"(ptr %root)
       ret ptr %frame
     }
-    !0 = !{}
     !llvm.module.flags = !{!1}
     !1 = !{i32 7, !")" PONY_MODULE_FLAG_MIDBEHAVIOR_GC R"(", i32 1}
   )", false, ""));
   auto* work = module->getFunction("work");
   auto* call = llvm::dyn_cast<llvm::CallInst>(&work->getEntryBlock().front());
   ASSERT_NE(nullptr, call);
-  EXPECT_FALSE(call->hasMetadata(PONY_MD_GC_BORROW));
+  EXPECT_FALSE(call->getAttributes().hasFnAttr(PONY_ATTR_GC_BORROW));
   EXPECT_EQ(work->getArg(0), call->getArgOperand(0));
   EXPECT_EQ(work->getEntryBlock().getTerminator(), call->getNextNode());
 }
@@ -1025,8 +1056,8 @@ TEST_F(GcCalls, RedirectCleansUpDeadFrameRecordWithIdentityAsm)
         header_stores +
         "  %r = getelementptr %F, ptr %frame, i32 0, i32 2\n"
         "  %root = load ptr, ptr %slot\n"
-        "  %borrowed = call ptr asm sideeffect \"\", \"=r,0\"(ptr %root), !"
-          PONY_MD_GC_BORROW " !0\n"
+        "  %borrowed = call ptr asm sideeffect \"\", \"=r,0\"(ptr %root) \""
+          PONY_ATTR_GC_BORROW "\"\n"
         "  store ptr %borrowed, ptr %r\n"
         "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
           PONY_ATTR_GC_RECORD "\"\n"
@@ -1882,9 +1913,9 @@ TEST_F(GcCalls, DeadFrameCleanupHandlesLateUnusedBorrowAndRequeuesRejected)
     "  store ptr %tr, ptr %t\n"
     "  %dead_root = load ptr, ptr %slot\n"
     "  %unused_borrow = call ptr asm sideeffect \"\", \"=r,0\"("
-      "ptr %dead_root), !" PONY_MD_GC_BORROW " !0\n"
+      "ptr %dead_root) \"" PONY_ATTR_GC_BORROW "\"\n"
     "  %unused_frame_borrow = call ptr asm sideeffect \"\", \"=r,0\"("
-      "ptr %f), !" PONY_MD_GC_BORROW " !0\n"
+      "ptr %f) \"" PONY_ATTR_GC_BORROW "\"\n"
     "  ret void\n"
     "}\n"
     "!llvm.module.flags = !{!1}\n"
@@ -1950,7 +1981,7 @@ TEST_F(GcCalls, DeadFrameCleanupRespectsModuleBoundaryAndBundledCalls)
       PONY_ATTR_GC_RECORD "\" [ \"deopt\"() ]\n"
     "  call void @collect(ptr %brec)\n"
     "  %bborrow = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p) "
-      "[ \"deopt\"() ], !" PONY_MD_GC_BORROW " !0\n"
+      "\"" PONY_ATTR_GC_BORROW "\" [ \"deopt\"() ]\n"
     "  ret void\n"
     "}\n"
     "!llvm.module.flags = !{!1}\n"
@@ -2752,8 +2783,8 @@ TEST_F(GcCalls, CanCollectRedirectsNonCollectingCopiesAndRejectsCollectingPaths)
       "  call void @llvm.lifetime.start.p0(ptr %f)\n"
       "  %rec = call ptr asm \"\", \"=r,0\"(ptr %f) \"" PONY_ATTR_GC_RECORD
       "\"\n"
-      "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %ctx), !"
-      PONY_MD_GC_BORROW " !0\n"
+      "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %ctx) \""
+      PONY_ATTR_GC_BORROW "\"\n"
       "  %p = call ptr @pony_alloc_small(ptr %b, i32 0)\n"
       "  ret ptr %p\n"
       "}\n"
