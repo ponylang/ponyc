@@ -916,6 +916,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a field of a consumed object that couldn't be read as its type in an `iftype` ([PR #9829](https://github.com/ponylang/ponyc/pull/9829))
 - Fix local variables overwriting each other ([PR #9838](https://github.com/ponylang/ponyc/pull/9838))
 - Fix false errors for generic methods called while a field is consumed ([PR #9837](https://github.com/ponylang/ponyc/pull/9837))
+- Fix valid calls rejected on a union with an `iso` or a `trn` member ([PR #9839](https://github.com/ponylang/ponyc/pull/9839))
 
 ### Added
 
