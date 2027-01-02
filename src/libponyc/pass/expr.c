@@ -1319,15 +1319,14 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
 
   // Record that this parameter's default argument is being checked: a call
   // can't use the default until its check finishes.
-  if((ast_id(ast) == TK_PARAM) && (ast_id(ast_childidx(ast, 2)) != TK_NONE) &&
-    (options->check.frame->module != NULL))
-    program_default_check_begin(options->check.frame->module, ast);
+  if((ast_id(ast) == TK_PARAM) && (ast_id(ast_childidx(ast, 2)) != TK_NONE))
+    typecheck_default_check_begin(&options->check, ast);
 
   // A trait's check is recorded so that a class made from a literal in its
   // text, which provides the trait, doesn't start the trait's check again
   // (catch_up_provided).
   if((ast_id(ast) == TK_TRAIT) || (ast_id(ast) == TK_INTERFACE))
-    program_trait_check_begin(ast);
+    typecheck_trait_check_begin(&options->check, ast);
 
   switch(ast_id(ast))
   {
@@ -1672,16 +1671,15 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     case TK_TRAIT:
     case TK_INTERFACE:
       r = expr_provides(options, ast);
-      program_trait_check_end(ast);
+      typecheck_trait_check_end(&options->check, ast);
       break;
 
     case TK_PARAM:
-      if((options->check.frame->module != NULL) &&
-        program_default_check_end(options->check.frame->module, ast))
+      if(typecheck_default_check_end(&options->check, ast))
       {
         // Classes made while default arguments were checked wait for those
         // checks to finish.
-        if(!drain_deferred_classes(options, options->check.frame->module))
+        if(!drain_deferred_classes(options))
           return AST_FATAL;
       }
       r = expr_param(options, ast);

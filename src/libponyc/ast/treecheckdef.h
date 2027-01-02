@@ -24,7 +24,7 @@ RULE(file,
   HAS_DATA  // source_t
   OPTIONAL(string)
   ZERO_OR_MORE(use)
-  ZERO_OR_MORE(class_def),
+  ZERO_OR_MORE(class_def, trait_def),
   TK_FILE);
 
 RULE(use,
@@ -52,8 +52,19 @@ RULE(class_def,
   CHILD(members, none)
   CHILD(at, none)
   CHILD(string, none), // Doc
-  TK_TYPE, TK_INTERFACE, TK_TRAIT, TK_PRIMITIVE, TK_STRUCT, TK_CLASS,
-  TK_ACTOR);
+  TK_TYPE, TK_PRIMITIVE, TK_STRUCT, TK_CLASS, TK_ACTOR);
+
+RULE(trait_def,
+  IS_SCOPE  // name -> TYPEPARAM | FVAR | FVAL | EMBED | method
+  HAS_DATA  // template_map_t (owned by the node)
+  CHILD(id)
+  CHILD(type_params, none)
+  CHILD(cap, none)
+  CHILD(provides, none)
+  CHILD(members, none)
+  CHILD(at, none)
+  CHILD(string, none), // Doc
+  TK_INTERFACE, TK_TRAIT);
 
 RULE(provides, ONE_OR_MORE(type), TK_PROVIDES);
 

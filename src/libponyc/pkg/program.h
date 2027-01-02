@@ -86,35 +86,6 @@ const char* program_lib_at(ast_t* program, size_t index);
 
 void program_dump(ast_t* program);
 
-/** The traits and interfaces whose check (the expr pass on the entity) is
- * running. An anonymous class made from a literal in a trait's text doesn't
- * start the check of a trait it provides that is running already.
- */
-void program_trait_check_begin(ast_t* entity);
-void program_trait_check_end(ast_t* entity);
-
-/** Whether the check of this trait or interface has begun and not ended. */
-bool program_trait_check_in_progress(ast_t* entity);
-
-/** Default argument checks, innermost first. `anchor` is any node of the
- * program.
- */
-void program_default_check_begin(ast_t* anchor, ast_t* param);
-bool program_default_check_end(ast_t* anchor, ast_t* param);
-bool program_default_check_in_progress(ast_t* anchor, ast_t* param);
-bool program_any_default_check(ast_t* anchor);
-astlist_t* program_default_checks(ast_t* anchor);
-
-/** The queue of anonymous classes made while a default argument was checked,
- * waiting for that check to finish. program_next_deferred removes and returns
- * the first class waiting, or NULL when none is. The draining flag is set
- * while the waiting classes are being checked.
- */
-void program_defer_class(ast_t* entity);
-ast_t* program_next_deferred(ast_t* ast);
-bool program_draining(ast_t* ast);
-void program_set_draining(ast_t* ast, bool draining);
-
 /** A viewpoint as it was before the flatten pass reduced it. `def` is the alias
  * with the viewpoint in its definition, or the interface of a lambda type or
  * its method. The program owns `arrow`. For an alias, `in_params` is whether
@@ -179,8 +150,8 @@ typedef enum
   ATTACH_FAILED
 } attach_state_t;
 
-attach_state_t program_attach_state(ast_t* ast);
-void program_set_attach_state(ast_t* ast, attach_state_t state);
+attach_state_t program_attach_state(ast_t* program);
+void program_set_attach_state(ast_t* program, attach_state_t state);
 
 /** The last pass up to PASS_FINALISER that succeeded on the whole program, or
  * PASS_PARSE if there's none after it.
@@ -195,17 +166,6 @@ void program_set_last_pass_done(ast_t* ast, pass_id pass);
  */
 bool program_passes_failed(ast_t* ast);
 void program_set_passes_failed(ast_t* ast);
-
-/** Templates of trait and interface methods: bodyless closed copies (child 7
- * is `TK_NONE`, with `AST_FLAG_PROVIDED_BODY` recording body presence) taken
- * when a trait's methods are complete, before any check, with the names in
- * their default arguments bound where they are written.
- * The methods the traits pass copies into each providing type are made from
- * these templates.
- */
-void program_set_template(ast_t* anchor, ast_t* method, ast_t* copy);
-ast_t* program_template(ast_t* anchor, ast_t* method);
-void program_remove_template(ast_t* anchor, ast_t* method);
 
 /** Where a type takes an inherited method from: an entry in its provides list,
  * and the member of the entry's trait that the method is a copy of. `body` is

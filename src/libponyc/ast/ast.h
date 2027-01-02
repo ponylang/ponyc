@@ -467,8 +467,10 @@ ast_t* ast_from_bare_cap(ast_t* pos, token_id cap, token_id eph);
 
 /** Copy a subtree, keeping existing `ast_data` and symbol-table pointers into
  * the original tree except inside `TK_PARAM` default-argument expressions,
- * which are closed onto their own copies. Duplicating a default-argument
- * subtree directly (outside its `TK_PARAM`) still requires `ast_dup_closed`.
+ * which are closed onto their own copies, and on `TK_TRAIT`/`TK_INTERFACE`
+ * nodes, whose `ast_data` is cleared to `NULL` so copies do not alias the
+ * original's template map. Duplicating a default-argument subtree directly
+ * (outside its `TK_PARAM`) still requires `ast_dup_closed`.
  */
 ast_t* ast_dup(ast_t* ast);
 
@@ -476,8 +478,10 @@ ast_t* ast_dup(ast_t* ast);
  * and symbol table entry that points at a node of the original subtree points
  * at the corresponding node of the copy. Pointers that leave the subtree are
  * kept, and so is the data of a TK_SEQ, which can be the method that a default
- * argument was copied from. A plain ast_dup keeps them pointing into the
- * original, except inside TK_PARAM default-argument expressions.
+ * argument was copied from; `TK_TRAIT` and `TK_INTERFACE` copies have
+ * `ast_data` cleared to `NULL` so they do not alias the original's template
+ * map. A plain ast_dup keeps them pointing into the original, except inside
+ * TK_PARAM default-argument expressions.
  */
 ast_t* ast_dup_closed(ast_t* ast);
 

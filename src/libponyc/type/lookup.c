@@ -19,7 +19,6 @@
 #include "../pass/expr.h"
 #include "../pass/traits.h"
 #include "../pkg/package.h"
-#include "../pkg/program.h"
 #include "../ast/frame.h"
 #include "../expr/call.h"
 #include "../expr/infer.h"
@@ -1029,9 +1028,8 @@ static bool check_default_param(pass_opt_t* opt, ast_t* from, ast_t* method,
   ast_t* param)
 {
   typecheck_t* t = &opt->check;
-  ast_t* anchor = t->frame->module;
 
-  if((anchor != NULL) && program_default_check_in_progress(anchor, param))
+  if(typecheck_default_check_in_progress(t, param))
   {
     printbuf_t* owner = printbuf_new();
     print_param_owner(owner, param);
@@ -1042,7 +1040,7 @@ static bool check_default_param(pass_opt_t* opt, ast_t* from, ast_t* method,
 
     // The parameters on the cycle, from the one re-entered to the latest.
     astlist_t* cycle = NULL;
-    for(astlist_t* p = program_default_checks(anchor); p != NULL;
+    for(astlist_t* p = typecheck_default_checks(t); p != NULL;
       p = astlist_next(p))
     {
       cycle = astlist_push(cycle, astlist_data(p));
@@ -1071,8 +1069,12 @@ static bool check_default_param(pass_opt_t* opt, ast_t* from, ast_t* method,
   ast_t* module = (file != NULL) ? ast_parent(file) : NULL;
 
   if((file == NULL) || (module == NULL) || (entity == NULL))
-    return ast_visit_scope(&param, pass_pre_expr, pass_expr, opt, PASS_EXPR)
-      == AST_OK;
+  {
+    ast_result_t r = ast_visit_scope(&param, pass_pre_expr, pass_expr, opt,
+      PASS_EXPR);
+    typecheck_default_check_end(t, param);
+    return r == AST_OK;
+  }
 
   frame_push(t, NULL);
   frame_push(t, module);
@@ -1084,7 +1086,7 @@ static bool check_default_param(pass_opt_t* opt, ast_t* from, ast_t* method,
     PASS_EXPR);
 
   // A check that stopped early didn't end its mark.
-  program_default_check_end(anchor, param);
+  typecheck_default_check_end(t, param);
 
   frame_pop(t);
   frame_pop(t);

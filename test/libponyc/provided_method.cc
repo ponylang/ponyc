@@ -2,10 +2,11 @@
 #include <platform.h>
 
 #include <ast/error.h>
+#include <ast/frame.h>
+#include <ast/treecheck.h>
 #include <codegen/genopt.h>
 #include <pass/traits.h>
 #include <pkg/package.h>
-#include <pkg/program.h>
 
 #include <string.h>
 
@@ -1728,7 +1729,7 @@ TEST_F(ProvidedMethodTest,
   EXPECT_EQ(TK_TRN, ast_id(ast_childidx(mid_param_type, 1)));
   EXPECT_EQ(TK_ALIASED, ast_id(ast_childidx(mid_param_type, 2)));
 
-  ast_t* mid_tpl = program_template(mid_f, mid_f);
+  ast_t* mid_tpl = trait_template(lookup_type("Mid"), mid_f);
   ASSERT_NE((void*)NULL, mid_tpl);
   ast_t* mid_tpl_param_type =
     ast_childidx(ast_child(ast_childidx(mid_tpl, 3)), 1);
@@ -1759,4 +1760,170 @@ TEST_F(ProvidedMethodTest,
   EXPECT_EQ(TK_SEQ, ast_id(ast_childidx(leaf_f, 7)));
   EXPECT_FALSE(ast_checkflag(leaf_f, AST_FLAG_PROVIDED_BODY));
   EXPECT_NE((void*)NULL, symtab_find(ast_get_symtab(leaf_f), canon_local, NULL));
+}
+
+
+TEST_F(ProvidedMethodTest, TypecheckWalkStateResetsAcrossPrograms)
+{
+  // First compile hits AST_FATAL inside a trait's default argument after an
+  // earlier object literal in that same default queued a deferred class,
+  // leaving trait_checks, default_checks, deferred, and expr_fatal live when
+  // the expr walk aborts. ast_passes_program must reset them before returning.
+  const char* fatal_src =
+    "trait T\n"
+    "  fun f(a: U8 =\n"
+    "    (let o = object is T end\n"
+    "     let bad = object\n"
+    "       fun g(x: NoSuchType) => None\n"
+    "     end\n"
+    "     0)): U8 => a\n";
+
+  const char* ok_src =
+    "trait T\n"
+    "  fun f(x: T val = object is T end): U8 => 1\n"
+    "class C is T\n";
+
+  const char* expected_errs[] = {
+    "can't find definition of 'NoSuchType'",
+    NULL
+  };
+  DO(test_expected_errors(fatal_src, "expr", expected_errs));
+  ASSERT_EQ((void*)NULL, program);
+  EXPECT_EQ((void*)NULL, opt.check.trait_checks);
+  EXPECT_EQ((void*)NULL, opt.check.default_checks);
+  EXPECT_EQ((void*)NULL, opt.check.deferred);
+  EXPECT_FALSE(opt.check.draining);
+  EXPECT_FALSE(opt.check.expr_fatal);
+
+  // Reuse the same pass_opt_t without TearDown/SetUp to compile a valid
+  // program that exercises trait_checks, default_checks, and deferred classes.
+  errors_free(opt.check.errors);
+  opt.check.errors = errors_alloc();
+  module_clear_magic(&opt);
+  DO(test_compile(ok_src, "verify"));
+  ASSERT_NE((void*)NULL, program);
+  EXPECT_EQ((void*)NULL, opt.check.trait_checks);
+  EXPECT_EQ((void*)NULL, opt.check.default_checks);
+  EXPECT_EQ((void*)NULL, opt.check.deferred);
+  EXPECT_FALSE(opt.check.draining);
+  EXPECT_FALSE(opt.check.expr_fatal);
+
+  // Isolate program_load's reset (before ast_passes_program runs) by failing
+  // in module_load with all five walk-state fields pre-populated.
+  ast_t* dummy = ast_blank(TK_NONE);
+  typecheck_trait_check_begin(&opt.check, dummy);
+  typecheck_default_check_begin(&opt.check, dummy);
+  typecheck_defer_class(&opt.check, dummy);
+  typecheck_set_draining(&opt.check, true);
+  opt.check.expr_fatal = true;
+
+  ast_free(program);
+  program = NULL;
+  module = NULL;
+  file = NULL;
+  module_clear_magic(&opt);
+  ast_t* failed = program_load(
+    stringtab(opt.strtab, "nonexistent_package_for_reset_test"), &opt);
+  EXPECT_EQ((void*)NULL, failed);
+  EXPECT_EQ((void*)NULL, opt.check.trait_checks);
+  EXPECT_EQ((void*)NULL, opt.check.default_checks);
+  EXPECT_EQ((void*)NULL, opt.check.deferred);
+  EXPECT_FALSE(opt.check.draining);
+  EXPECT_FALSE(opt.check.expr_fatal);
+
+  // Verify pass_opt_done frees and resets any walk state left by direct walks.
+  pass_opt_t local_opt;
+  pass_opt_init(&local_opt);
+  typecheck_trait_check_begin(&local_opt.check, dummy);
+  typecheck_default_check_begin(&local_opt.check, dummy);
+  typecheck_defer_class(&local_opt.check, dummy);
+  typecheck_set_draining(&local_opt.check, true);
+  local_opt.check.expr_fatal = true;
+  pass_opt_done(&local_opt);
+  EXPECT_EQ((void*)NULL, local_opt.check.trait_checks);
+  EXPECT_EQ((void*)NULL, local_opt.check.default_checks);
+  EXPECT_EQ((void*)NULL, local_opt.check.deferred);
+  EXPECT_FALSE(local_opt.check.draining);
+  EXPECT_FALSE(local_opt.check.expr_fatal);
+
+  ast_free(dummy);
+}
+
+
+TEST_F(ProvidedMethodTest, TraitTemplatesDuplicateWithoutAliasing)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): U8 => 1\n"
+    "interface I\n"
+    "  fun g(): U8 => 2\n"
+    "class C is (T & I)\n";
+
+  DO(test_compile(src, "traits"));
+  check_tree(program, &opt);
+
+  struct Case
+  {
+    const char* entity_name;
+    const char* method_name;
+    const char* other_entity;
+    const char* other_method;
+  };
+  const Case cases[] = {
+    {"T", "f", "I", "g"},
+    {"I", "g", "T", "f"}
+  };
+
+  for(const Case& c : cases)
+  {
+    ast_t* entity = lookup_type(c.entity_name);
+    ast_t* method = lookup_member(c.entity_name, c.method_name);
+    ast_t* other_method = lookup_member(c.other_entity, c.other_method);
+    ASSERT_NE((void*)NULL, entity);
+    ASSERT_NE((void*)NULL, method);
+    ASSERT_NE((void*)NULL, other_method);
+    ASSERT_NE((void*)NULL, ast_data(entity));
+    ASSERT_NE((void*)NULL, trait_template(entity, method));
+    EXPECT_EQ((void*)NULL, trait_template(entity, other_method));
+
+    ast_t* dup = ast_dup(entity);
+    ASSERT_NE((void*)NULL, dup);
+    EXPECT_EQ((void*)NULL, ast_data(dup));
+    EXPECT_EQ((void*)NULL, trait_template(dup, method));
+
+    ast_t* dup_closed = ast_dup_closed(entity);
+    ASSERT_NE((void*)NULL, dup_closed);
+    EXPECT_EQ((void*)NULL, ast_data(dup_closed));
+    EXPECT_EQ((void*)NULL, trait_template(dup_closed, method));
+
+    ast_t* dup_without = ast_dup_closed_without_child(entity, 6);
+    ASSERT_NE((void*)NULL, dup_without);
+    EXPECT_EQ((void*)NULL, ast_data(dup_without));
+    EXPECT_EQ((void*)NULL, trait_template(dup_without, method));
+
+    bool dup_child[7] = {true, false, false, false, false, false, false};
+    ast_t* dup_partial = ast_dup_partial(entity, dup_child, false, false,
+      false);
+    ASSERT_NE((void*)NULL, dup_partial);
+    EXPECT_EQ((void*)NULL, ast_data(dup_partial));
+    EXPECT_EQ((void*)NULL, trait_template(dup_partial, method));
+
+    ast_free(dup);
+    ast_free(dup_closed);
+    ast_free(dup_without);
+    ast_free(dup_partial);
+
+    EXPECT_NE((void*)NULL, trait_template(entity, method));
+  }
+
+#if !defined(PONY_NDEBUG) && defined(GTEST_HAS_DEATH_TEST)
+  ast_t* cls = lookup_type("C");
+  ASSERT_NE((void*)NULL, cls);
+  EXPECT_DEATH(
+    {
+      ast_setdata(cls, cls);
+      check_tree(program, &opt);
+    },
+    "unexpected data");
+#endif
 }

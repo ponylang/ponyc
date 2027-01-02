@@ -101,8 +101,101 @@ typedef struct provided_copy_t
 
 static bool trait_entity(ast_t* entity, pass_opt_t* options);
 
+// A trait method and its bodyless closed template (stored in the owning
+// TK_TRAIT or TK_INTERFACE node's `data` slot).
+typedef struct template_t
+{
+  ast_t* method;
+  ast_t* copy;
+} template_t;
+
+static size_t template_hash(template_t* t)
+{
+  return ponyint_hash_ptr(t->method);
+}
+
+static bool template_cmp(template_t* a, template_t* b)
+{
+  return a->method == b->method;
+}
+
+static void template_free(template_t* t)
+{
+  ast_free(t->copy);
+  POOL_FREE(template_t, t);
+}
+
+DECLARE_HASHMAP(template_map, template_map_t, template_t);
+DEFINE_HASHMAP(template_map, template_map_t, template_t, template_hash,
+  template_cmp, template_free);
+
+static void trait_set_template(ast_t* trait, ast_t* method, ast_t* copy)
+{
+  pony_assert((ast_id(trait) == TK_TRAIT) || (ast_id(trait) == TK_INTERFACE));
+
+  template_map_t* map = (template_map_t*)ast_data(trait);
+
+  if(map == NULL)
+  {
+    map = POOL_ALLOC(template_map_t);
+    template_map_init(map, 4);
+    ast_setdata(trait, map);
+  }
+
+  template_t* t = POOL_ALLOC(template_t);
+  t->method = method;
+  t->copy = copy;
+  template_t* prev = template_map_put(map, t);
+
+  if(prev != NULL)
+    template_free(prev);
+}
+
+ast_t* trait_template(ast_t* trait, ast_t* method)
+{
+  pony_assert((ast_id(trait) == TK_TRAIT) || (ast_id(trait) == TK_INTERFACE));
+
+  template_map_t* map = (template_map_t*)ast_data(trait);
+
+  if(map == NULL)
+    return NULL;
+
+  template_t key;
+  key.method = method;
+  size_t index = HASHMAP_UNKNOWN;
+  template_t* t = template_map_get(map, &key, &index);
+  return (t == NULL) ? NULL : t->copy;
+}
+
+static void trait_remove_template(ast_t* trait, ast_t* method)
+{
+  pony_assert((ast_id(trait) == TK_TRAIT) || (ast_id(trait) == TK_INTERFACE));
+
+  template_map_t* map = (template_map_t*)ast_data(trait);
+
+  if(map == NULL)
+    return;
+
+  template_t key;
+  key.method = method;
+  template_t* prev = template_map_remove(map, &key);
+
+  if(prev != NULL)
+    template_free(prev);
+}
+
+void trait_templates_free(void* data)
+{
+  if(data == NULL)
+    return;
+
+  template_map_t* map = (template_map_t*)data;
+  template_map_destroy(map);
+  POOL_FREE(template_map_t, map);
+}
+
 static void local_types(ast_t* ast);
-static ast_t* provided_template(ast_t* member);
+static ast_t* provided_template(ast_t* trait, ast_t* member);
 static bool is_trait_literal_class(ast_t* entity, pass_opt_t* opt);
 static bool is_concrete_entity(ast_t* entity);
 static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
@@ -2748,8 +2841,8 @@ static bool provided_methods(ast_t* entity, pass_opt_t* opt)
         {
           pony_assert(is_method(method));
           ast_t* reified = reify_provides_type(entity,
-            provided_template(method), trait_ref, REIFY_METHOD_UNCHECKED_SIG,
-            opt);
+            provided_template(trait, method), trait_ref,
+            REIFY_METHOD_UNCHECKED_SIG, opt);
 
           if(reified == NULL)
           {
@@ -2784,8 +2877,8 @@ static bool provided_methods(ast_t* entity, pass_opt_t* opt)
         pony_assert(is_method(member));
 
         ast_t* reified = reify_provides_type(entity,
-          provided_template(member), trait_ref, REIFY_METHOD_UNCHECKED_SIG,
-          opt);
+          provided_template(trait, member), trait_ref,
+          REIFY_METHOD_UNCHECKED_SIG, opt);
 
         if(reified == NULL)
         {
@@ -4384,7 +4477,7 @@ static void make_member_templates(ast_t* entity, ast_t* p, pass_opt_t* opt)
       }
     }
 
-    program_set_template(entity, m, copy);
+    trait_set_template(entity, m, copy);
   }
 }
 
@@ -4404,9 +4497,9 @@ static void make_templates(ast_t* entity, pass_opt_t* opt)
 // The trait method a provided method is copied from: its template, taken
 // before any check of it, so every provider compares the same text. A trait
 // whose methods are not complete has no templates.
-static ast_t* provided_template(ast_t* member)
+static ast_t* provided_template(ast_t* trait, ast_t* member)
 {
-  ast_t* template_method = program_template(member, member);
+  ast_t* template_method = trait_template(trait, member);
   return (template_method != NULL) ? template_method : member;
 }
 
@@ -4818,8 +4911,9 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
   // holds loses its guard when it replaces the unguarded method.
   if(ast_id(member) != TK_METHODGROUP)
   {
-    ast_t* reified = reify_provides_type(entity, provided_template(member),
-      trait_ref, REIFY_METHOD_UNCHECKED_SIG, opt);
+    ast_t* reified = reify_provides_type(entity,
+      provided_template(trait, member), trait_ref, REIFY_METHOD_UNCHECKED_SIG,
+      opt);
 
     if(reified == NULL)
       return PER_TRAIT_ERROR;
@@ -4831,8 +4925,8 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
   ast_t* raw_default = ast_child(member);
   ast_t* r_default = reify_provides_type(entity,
-    provided_template(raw_default), trait_ref, REIFY_METHOD_UNCHECKED_SIG,
-    opt);
+    provided_template(trait, raw_default), trait_ref,
+    REIFY_METHOD_UNCHECKED_SIG, opt);
 
   if(r_default == NULL)
     return PER_TRAIT_ERROR;
@@ -4856,7 +4950,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
   for(ast_t* m = first_spec; m != NULL; m = ast_sibling(m))
   {
-    ast_t* r_spec = reify_provides_type(entity, provided_template(m),
+    ast_t* r_spec = reify_provides_type(entity, provided_template(trait, m),
       trait_ref, REIFY_METHOD_UNCHECKED_SIG, opt);
 
     if(r_spec == NULL)
@@ -5100,7 +5194,9 @@ static void stamp_pass_recursive(ast_t* node, pass_id pass)
 static void cleanup_old_inherited_method(ast_t* entity, ast_t* m)
 {
   program_remove_method_sources(entity, m);
-  program_remove_template(entity, m);
+
+  if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
+    trait_remove_template(entity, m);
 }
 
 static bool finish_rebuilt_member(ast_t* entity, ast_t* member,
@@ -5433,12 +5529,13 @@ static bool check_deferred_constructable_clash(ast_t* entity, ast_t* method,
   if((sources == NULL) || (sources->next == NULL))
     return true;
 
-  ast_t* first_tpl = provided_template(sources->member);
+  ast_t* first_tpl = provided_template((ast_t*)ast_data(sources->entry),
+    sources->member);
   ast_t* first_tps = ast_childidx(first_tpl, 2);
 
   for(method_source_t* s = sources->next; s != NULL; s = s->next)
   {
-    ast_t* s_tpl = provided_template(s->member);
+    ast_t* s_tpl = provided_template((ast_t*)ast_data(s->entry), s->member);
 
     if(!same_typeparams_constructable(first_tps, ast_childidx(s_tpl, 2)))
     {
@@ -5902,7 +5999,9 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 
   if(local_spec != NULL)
   {
-    program_remove_template(entity, local_spec);
+    if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
+      trait_remove_template(entity, local_spec);
+
     program_remove_local_method(entity, local_spec);
     ast_free_unattached(local_spec);
     local_spec = NULL;
@@ -6219,14 +6318,15 @@ static bool direct_sources_exact_agree(ast_t* entity, ast_t* method,
   program_push_suppress_cap_canon(entity);
 
   ast_t* first_r = reify_provides_type(entity,
-    provided_template(sources->member), sources->entry,
-    REIFY_METHOD_UNCHECKED_SIG, opt);
+    provided_template((ast_t*)ast_data(sources->entry), sources->member),
+    sources->entry, REIFY_METHOD_UNCHECKED_SIG, opt);
   bool agree = (first_r != NULL);
 
   for(method_source_t* s = sources->next; agree && (s != NULL); s = s->next)
   {
-    ast_t* r = reify_provides_type(entity, provided_template(s->member),
-      s->entry, REIFY_METHOD_UNCHECKED_SIG, opt);
+    ast_t* r = reify_provides_type(entity,
+      provided_template((ast_t*)ast_data(s->entry), s->member), s->entry,
+      REIFY_METHOD_UNCHECKED_SIG, opt);
 
     if((r == NULL) || !same_inherited_signature(first_r, r,
       COMPARE_EXACT_CAP_CHANGES, true, opt))
@@ -6674,8 +6774,9 @@ static bool check_multisource_agreement(ast_t* entity, ast_t* method,
   for(method_source_t* s = sources; s != NULL; s = s->next)
   {
     program_push_suppress_cap_canon(entity);
-    ast_t* r = reify_provides_type(entity, provided_template(s->member),
-      s->entry, REIFY_METHOD_UNCHECKED_SIG, opt);
+    ast_t* r = reify_provides_type(entity,
+      provided_template((ast_t*)ast_data(s->entry), s->member), s->entry,
+      REIFY_METHOD_UNCHECKED_SIG, opt);
     program_pop_suppress_cap_canon(entity);
 
     if(r == NULL)
@@ -6795,8 +6896,9 @@ static bool update_provided_method_in_place(ast_t* entity, ast_t* method,
   if(need_reify)
   {
     program_push_suppress_cap_canon(entity);
-    ast_t* reified = reify_provides_type(entity, provided_template(src->member),
-      src->entry, REIFY_METHOD_UNCHECKED_SIG, opt);
+    ast_t* reified = reify_provides_type(entity,
+      provided_template((ast_t*)ast_data(src->entry), src->member), src->entry,
+      REIFY_METHOD_UNCHECKED_SIG, opt);
     program_pop_suppress_cap_canon(entity);
 
     if(reified == NULL)
@@ -7063,7 +7165,7 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
         {
           if(is_trait_or_iface)
           {
-            program_set_template(entity, m, dup_method_without_body(m));
+            trait_set_template(entity, m, dup_method_without_body(m));
             canon_source_set_add(changed_sources, m);
           }
 
