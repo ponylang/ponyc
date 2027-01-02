@@ -387,7 +387,7 @@ TEST_F(UnionMemberTest, IftypeNarrowingToStructOrBareIsValid)
   const char* src =
     "struct S\n"
     "primitive P\n"
-    "  fun f[A: Any val](x: A): U8 =>\n"
+    "  fun f[A](x: A): U8 =>\n"
     "    iftype A <: S val then\n"
     "      let y: S val = x\n"
     "      let lambda = {(): S val => x}\n"

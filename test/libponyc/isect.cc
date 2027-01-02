@@ -767,10 +767,11 @@ TEST_F(IsectTest, IftypeExitOtherConditions)
     "    let r = iftype T <: (D val & T3 val) then x else error end\n"
     "    r\n"));
 
-  // The condition says nothing about the value.
+  // The condition says nothing about the value, so it has what the constraint
+  // says.
   VALID(IN_CLASS(
-    "  fun f[A, B, T: Any val](x: T): T ? =>\n"
-    "    let r = iftype T <: (A & B) then x else error end\n"
+    "  fun f[A, B, T: Any val](x: T): Array[Any val] ? =>\n"
+    "    let r = [iftype T <: (A & B) then x else error end]\n"
     "    r\n"));
 }
 

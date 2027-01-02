@@ -1213,7 +1213,7 @@ TEST_F(ViewpointDowngradeTest, ValueKeepsItsViewpointIfSiblingIsNarrowed)
     "    let x = (consume h).pair._2._1\n"
     "    let s = iftype A <: K #any then x else None end\n"
     "    s\n"
-    "  fun bare_set[A: Any #any](h: Holder[A] iso): (box->A | None) =>\n"
+    "  fun bare_set[A](h: Holder[A] iso): (box->A | None) =>\n"
     "    let x = (consume h).pair._1\n"
     "    let s = iftype A <: #any then x else None end\n"
     "    s\n"

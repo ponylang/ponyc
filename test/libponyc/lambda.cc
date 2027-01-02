@@ -7542,7 +7542,8 @@ TEST_F(LambdaTest, PartialApplicationOfTotalAndPartialIntersectionMembers)
   DO(test_compile(src, "verify"));
 }
 
-// Outside the iftype, x is a J ref, as it is in the lambda that captures it.
+// Outside the iftype, x is a J ref, as it is in the lambda that captures it. If
+// its constraint is an I, it's an I too, and the m of an I isn't partial.
 TEST_F(LambdaTest, PartialApplicationInIftypeIsPartialAsOutside)
 {
   const char* src =
@@ -7551,10 +7552,15 @@ TEST_F(LambdaTest, PartialApplicationInIftypeIsPartialAsOutside)
     "interface J\n"
     "  fun box m(x: U8): U8 ?\n"
     "primitive P\n"
-    "  fun f[X: I ref](x: X) ? =>\n"
+    "  fun f[X: Any ref](x: X) ? =>\n"
     "    iftype X <: J ref then\n"
     "      (x~m(1))()?\n"
     "      ({()(x)? => x.m(1)?})()?\n"
+    "    end\n"
+    "  fun g[X: I ref](x: X) =>\n"
+    "    iftype X <: J ref then\n"
+    "      (x~m(1))()\n"
+    "      ({()(x) => x.m(1)})()\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -7642,10 +7648,21 @@ TEST_F(LambdaTest, PartialApplicationInIftypeWithOtherParamCountOutside)
     "  fun f[X: I ref](x: X) =>\n"
     "    iftype X <: J ref then (x~m(1))() end";
 
-  const char* errs[] = {
-    "too many arguments",
-    NULL};
-  DO(test_errors_at(src, errs, 7, 33));
+  // Outside the iftype, x is an I and a J, so it also has the m of a J.
+  DO(test_compile(src, "expr"));
+}
+
+// The constraint says nothing about m, so only the m of a J is there outside.
+TEST_F(LambdaTest, PartialApplicationInIftypeWithTooManyArgumentsOutside)
+{
+  const char* src =
+    "interface J\n"
+    "  fun box m(x: U8): U8\n"
+    "primitive P\n"
+    "  fun f[X: Any ref](x: X) =>\n"
+    "    iftype X <: J ref then (x~m(1, 2))() end";
+
+  TEST_ERRORS_1(src, "too many arguments");
 }
 
 // A D[X] isn't valid outside the iftype, so the lambda stores the

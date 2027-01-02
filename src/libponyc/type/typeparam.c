@@ -6520,6 +6520,10 @@ typedef struct leaving_t
   // have all of them.
   bool use_starts;
 
+  // Whether values_of with `unfold` gives each type only the capabilities that
+  // it's written with.
+  bool written_caps;
+
   pass_opt_t* opt;
 } leaving_t;
 
@@ -7257,10 +7261,10 @@ static ast_t* write_narrowed_tuple(leaving_t* leaving, ast_t* tuple,
 // `leaving->ref` by write_narrowed_leaf, or for a tuple by
 // write_narrowed_tuple. A capability set without a type gives VALUES_ALL, so
 // the caller has to apply it (limit_starts). With `unfold`, a type parameter
-// stands for its constraint. The constraint's own capabilities, and a `!` or
-// `^` on the type parameter, don't matter then: each value can start from the
-// capabilities in `starts`. `unfolded` holds the type parameters that already
-// limit the values.
+// stands for its constraint, and a `!` or `^` on it doesn't matter. Each value
+// can then start from the capabilities in `starts`, or with
+// `leaving->written_caps` only from the ones that its type is written with.
+// `unfolded` holds the type parameters that already limit the values.
 static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
   capset_t starts, astlist_t* unfolded)
 {
@@ -7302,7 +7306,8 @@ static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
         // This has no effect with `unfold`, which leaves no type parameter.
         ast_t* leaf = (leaving->aliased && (ast_id(m) == TK_TYPEPARAMREF)) ?
           alias(m, leaving->opt) : m;
-        capset_t leaf_starts = (unfold || !leaving->use_starts) ? starts :
+        bool any_start = unfold ? !leaving->written_caps : !leaving->use_starts;
+        capset_t leaf_starts = any_start ? starts :
           (capset_t)(starts & starts_for(leaving, m, leaving->change));
         leaving_fault_t open = LEAVING_FAULT_NONE;
         ast_t* narrowed = (leaf_starts != CAPSET_NONE) ?
@@ -7887,16 +7892,299 @@ static void add_undecided_members(ast_t* type, leaving_fault_t* undecided,
   }
 }
 
-// `super`, the condition's supertype of an iftype, written as the type that a
-// value of `leaving->ref` has outside the then branch. An `&` in `super` can
-// combine constraints that no intersection type can, so it is applied to each
-// member of a union in it, a union member that no value can have is left out,
-// and a type parameter is replaced by its constraint where it can't be a
-// member. NULL if no value can have the type, if the condition doesn't
-// limit the values, if the result isn't a valid type, or if there are more than
-// VALUES_SIZE_MAX combinations. Sets `*too_large` in the last case. Adds to
-// `undecided` what ponyc can't decide about the result. That can also be why it
-// is NULL.
+// Whether the type parameter reference `ref` has a capability, a `!` or a `^`.
+// One that is written there isn't a recorded change.
+static bool is_changed_ref(ast_t* ref)
+{
+  return (type_eph(ref) != TK_NONE) || !cap_series_empty(ref);
+}
+
+// The most types that has_changed_typeparam or fits_constraint looks at. An
+// alias can name another one twice, and that one the next, and so on.
+#define CONSTRAINT_WORK_MAX 1000
+
+// Whether values_of with `unfold` gets to a type parameter with a capability, a
+// `!` or a `^` in `type`, also through aliases and constraints. What is written
+// behind one isn't the capability of the value. `unfolded` holds the type
+// parameters that this was in already. Also true if `work` runs out.
+static bool has_changed_typeparam(ast_t* type, astlist_t** unfolded,
+  size_t* work)
+{
+  if(*work == 0)
+    return true;
+
+  (*work)--;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(has_changed_typeparam(c, unfolded, work))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* body = typealias_unfold(type);
+
+      if(body == NULL)
+        return true;
+
+      bool changed = has_changed_typeparam(body, unfolded, work);
+      ast_free_unattached(body);
+      return changed;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if(is_changed_ref(type))
+        return true;
+
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* root = typeparam_root(def);
+
+      if(astlist_find(*unfolded, root) != NULL)
+        return false;
+
+      *unfolded = astlist_push(*unfolded, root);
+      ast_t* constraint = ast_childidx(def, 1);
+      return (ast_id(constraint) != TK_NONE) &&
+        has_changed_typeparam(constraint, unfolded, work);
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Like `leaving`, for `constraint`, the one that the narrowed type parameter
+// has outside the iftype. A `!` or `^` on the subject of the condition doesn't
+// apply to the types in the constraint.
+static leaving_t leaving_for_constraint(leaving_t* leaving, ast_t* constraint)
+{
+  leaving_t r = *leaving;
+  r.change = eph_map_identity();
+  r.aliased = false;
+  astlist_t* unfolded = NULL;
+  size_t work = CONSTRAINT_WORK_MAX;
+  r.written_caps = leaving->use_starts &&
+    !has_changed_typeparam(constraint, &unfolded, &work);
+  astlist_free(unfolded);
+  return r;
+}
+
+// Adds what each member of the union `constraint`, or `constraint` itself, says
+// about a value of the type `type`: `fits` gets the capabilities of the members
+// that it's a subtype of, and `open` the ones of the others that a value of it
+// can be in. Returns false if `work` runs out.
+static bool fitting_caps(leaving_t* leaving, ast_t* type, ast_t* constraint,
+  capset_t* fits, capset_t* open, size_t* work)
+{
+  pass_opt_t* opt = leaving->opt;
+
+  if(*work == 0)
+    return false;
+
+  (*work)--;
+
+  if(ast_id(constraint) == TK_TYPEALIASREF)
+  {
+    ast_t* body = typealias_unfold(constraint);
+
+    if(body != NULL)
+    {
+      bool ok = fitting_caps(leaving, type, body, fits, open, work);
+      ast_free_unattached(body);
+      return ok;
+    }
+  }
+
+  if(ast_id(constraint) == TK_UNIONTYPE)
+  {
+    for(ast_t* m = ast_child(constraint); m != NULL; m = ast_sibling(m))
+    {
+      if(!fitting_caps(leaving, type, m, fits, open, work))
+        return false;
+    }
+
+    return true;
+  }
+
+  capset_t caps = starts_for(leaving, constraint, eph_map_identity());
+
+  if(is_subtype_ignore_cap(type, constraint, NULL, opt))
+    *fits = (capset_t)(*fits | caps);
+  else if(could_overlap(type, constraint, opt) != OVERLAP_NO)
+    *open = (capset_t)(*open | caps);
+
+  return true;
+}
+
+// Whether `constraint` says nothing more about `value` than its type does.
+static bool fits_constraint(leaving_t* leaving, value_t* value,
+  ast_t* constraint)
+{
+  if(!is_subtype_ignore_cap(value->type, constraint, NULL, leaving->opt))
+    return false;
+
+  // A `Foo val` doesn't fit `(Foo ref | Bar val)`. With the capability that it
+  // has, it's a Bar.
+  capset_t fits = CAPSET_NONE;
+  capset_t open = CAPSET_NONE;
+  size_t work = CONSTRAINT_WORK_MAX;
+  return fitting_caps(leaving, value->type, constraint, &fits, &open, &work) &&
+    ((value->starts & open & ~fits) == 0);
+}
+
+// The values in `from` that `constraint`, the one that the narrowed type
+// parameter has outside the iftype, allows. A type that fits `constraint`
+// stays. So does a concrete type that can overlap with it. Any other type is
+// combined with each type in `constraint`, and a concrete one there takes its
+// place. Takes `from`.
+static values_t constrain_values(leaving_t* leaving, values_t from,
+  ast_t* constraint)
+{
+  pass_opt_t* opt = leaving->opt;
+  leaving_t for_own = leaving_for_constraint(leaving, constraint);
+  values_t result = {VALUES_NONE, NULL, 0};
+  values_t own = {VALUES_NONE, NULL, 0};
+  bool have_own = false;
+  size_t larger = from.size;
+  size_t combined = 0;
+
+  // The concrete types in the constraint that took the place of another type.
+  astlist_t* concrete = NULL;
+
+  bool too_many = false;
+
+  while((from.first != NULL) && !too_many)
+  {
+    value_t* v = from.first;
+    from.first = v->next;
+    v->next = NULL;
+
+    // combine_tuples puts the constraint into a tuple already, and values_of
+    // can't take a tuple out of a constraint.
+    bool keep = (ast_id(v->type) == TK_TUPLETYPE) ||
+      fits_constraint(leaving, v, constraint);
+
+    if(!keep && is_concrete_nominal(v->type))
+    {
+      overlap_t overlap = could_overlap(v->type, constraint, opt);
+
+      if(overlap == OVERLAP_NO)
+      {
+        value_free(v);
+        continue;
+      }
+
+      if(overlap == OVERLAP_INDETERMINATE)
+        fault_add_types(&v->undecided, LEAVING_OVERLAP,
+          ast_print_type(v->type, opt->strtab),
+          ast_print_type(constraint, opt->strtab));
+
+      keep = true;
+    }
+
+    keep = keep || type_may_have_tuple(constraint);
+
+    if(!keep && !have_own)
+    {
+      own = values_of(&for_own, constraint, true, leaving->starts, NULL);
+
+      if(own.kind == VALUES_OF)
+      {
+        // This applies a capability set in the constraint, which gives no type.
+        own.first = limit_starts(&for_own, own.first, constraint, NULL);
+        own.size = 0;
+
+        for(value_t* o = own.first; o != NULL; o = o->next)
+          own.size++;
+      }
+
+      have_own = true;
+      larger = (own.size > larger) ? own.size : larger;
+    }
+
+    if(keep || (own.kind == VALUES_ALL))
+    {
+      values_t stays = {VALUES_OF, v, 1};
+      result = values_either(result, stays);
+      continue;
+    }
+
+    too_many = own.kind == VALUES_TOO_MANY;
+
+    for(value_t* o = own.first; (o != NULL) && !too_many; o = o->next)
+    {
+      capset_t starts = (capset_t)(v->starts & o->starts);
+
+      if(starts == CAPSET_NONE)
+        continue;
+
+      overlap_t overlap = could_overlap(v->type, o->type, opt);
+
+      if(overlap == OVERLAP_NO)
+        continue;
+
+      ast_t* type = both_types(v->type, o->type, opt);
+      leaving_fault_t undecided = v->undecided;
+      fault_add(&undecided, &o->undecided);
+
+      if(overlap == OVERLAP_INDETERMINATE)
+        fault_add_types(&undecided, LEAVING_OVERLAP,
+          ast_print_type(v->type, opt->strtab),
+          ast_print_type(o->type, opt->strtab));
+
+      if(is_concrete_nominal(o->type))
+      {
+        // Whether a type parameter in `v` would stay can be undecided too.
+        add_undecided_members(type, &undecided, opt);
+        ast_free_unattached(type);
+        type = ast_dup(o->type);
+
+        if(astlist_find(concrete, o->type) == NULL)
+        {
+          concrete = astlist_push(concrete, o->type);
+          combined++;
+        }
+      } else {
+        combined++;
+      }
+
+      values_t both = values_one(type, starts);
+      both.first->undecided = undecided;
+      result = values_either(result, both);
+
+      // The limit is for unions that multiply each other.
+      too_many = (combined > VALUES_SIZE_MAX) && (combined > larger);
+    }
+
+    value_free(v);
+  }
+
+  astlist_free(concrete);
+  values_free(from.first);
+  values_free(own.first);
+  return too_many ? values_too_many(result) : result;
+}
+
+// The type that a value of `leaving->ref` has outside the then branch: what
+// both `super`, the condition's supertype of an iftype, and the constraint
+// outside the iftype say. An `&` in `super` can combine constraints that no
+// intersection type can, so it is applied to each member of a union in it, a
+// union member that no value can have is left out, and a type parameter is
+// replaced by its constraint where it can't be a member. NULL if no value can
+// have the type, if neither the condition nor the constraint gives a type, if
+// the result isn't a valid type, or if there are more than VALUES_SIZE_MAX
+// combinations. Sets `*too_large` in the last case. Adds to `undecided` what
+// ponyc can't decide about the result. That can also be why it is NULL.
 static ast_t* write_narrowed_value(leaving_t* leaving, ast_t* super,
   const char** too_large, leaving_fault_t* undecided)
 {
@@ -7904,6 +8192,21 @@ static ast_t* write_narrowed_value(leaving_t* leaving, ast_t* super,
   ast_t* constraint = leaving->constraint;
   values_t written = values_of(leaving, super, false, leaving->starts,
     NULL);
+
+  // What the constraint says still holds outside. A condition that is only a
+  // capability set gives no type, so then the types come from the constraint.
+  if((constraint != NULL) && !is_own_constraint(constraint, leaving->narrowed))
+  {
+    if(written.kind == VALUES_OF)
+      written = constrain_values(leaving, written, constraint);
+    else if((written.kind == VALUES_ALL) && !type_may_have_tuple(constraint))
+    {
+      leaving_t for_own = leaving_for_constraint(leaving, constraint);
+      written = values_of(&for_own, constraint,
+        !is_subtype_constraint(constraint, super, NULL, opt), leaving->starts,
+        NULL);
+    }
+  }
 
   if(written.kind == VALUES_TOO_MANY)
     *too_large = VALUES_TOO_LARGE;
@@ -8029,14 +8332,15 @@ typedef struct dependent_ctx_t
   // With a nested iftype, that constraint can lead back to one of them too.
   astlist_t* constrained;
 
+  // The narrowing of the value's type parameter if that is a dependent one, or
+  // NULL. With it in a union, the condition says nothing new about the value.
+  // So it stays there, and narrowing_written_type finds it.
+  ast_t* dependent_value;
+
   size_t work_left;
 
   // `work_left` wasn't enough. No result is valid then.
   bool gave_up;
-
-  // Whether the constraint of a type parameter goes into what takes its place,
-  // in addition to what the condition gives.
-  bool keep_constraints;
 
   pass_opt_t* opt;
 } dependent_ctx_t;
@@ -8299,10 +8603,10 @@ static bool undo_change(ast_t** astp, eph_map_t change, astlist_t* unfolded,
 }
 
 // What takes the place of the type parameter that `def`, a narrowing of
-// `ctx->owner`, narrows: the supertype that the condition gives it, and with
-// `keep_constraints` also its constraint outside of the iftype. NULL if the
-// condition gives no supertype, if `def` is already being worked out, or if
-// there isn't enough work left. The caller frees it.
+// `ctx->owner`, narrows: the supertype that the condition gives it, and its
+// constraint outside of the iftype. NULL if the condition gives no supertype,
+// if `def` is already being worked out, or if there isn't enough work left. The
+// caller frees it.
 // With `A! <: E`, E can have another capability than A: A can be a trn where E
 // is a box. So E can't take the place of A, and undo_change uses the constraint
 // of E.
@@ -8334,7 +8638,7 @@ static ast_t* member_super(ast_t* def, dependent_ctx_t* ctx)
   ast_t* parent = typeparam_parent(def);
   ast_t* constraint = ast_childidx(parent, 1);
 
-  if(ctx->keep_constraints && (ast_id(constraint) != TK_NONE) &&
+  if((ast_id(constraint) != TK_NONE) &&
     !is_own_constraint(constraint, parent))
   {
     constraint = dependent_copy(constraint, ctx);
@@ -8348,12 +8652,7 @@ static ast_t* member_super(ast_t* def, dependent_ctx_t* ctx)
     ast_append(holder, constraint);
   }
 
-  // The constraint of a type parameter that the condition names counts, also if
-  // `def` is only here because of the constraint of another one.
-  bool keep_constraints = ctx->keep_constraints;
-  ctx->keep_constraints = true;
   replace_members(&holder, def, ctx);
-  ctx->keep_constraints = keep_constraints;
 
   ast_t* result = NULL;
 
@@ -8437,8 +8736,9 @@ static void unwrap_isect(ast_t** astp)
     ast_replace(astp, ast_pop(*astp));
 }
 
-// Takes each member that another one fits out of the intersection `isect`. It
+// Takes each member that one before it fits out of the intersection `isect`. It
 // says nothing more, and without it, there are fewer combinations of unions.
+// What the condition gives comes first, so that stays.
 static void leave_out_implied(ast_t* isect, pass_opt_t* opt)
 {
   ast_t* next;
@@ -8447,9 +8747,9 @@ static void leave_out_implied(ast_t* isect, pass_opt_t* opt)
   {
     next = ast_sibling(m);
 
-    for(ast_t* o = ast_child(isect); o != NULL; o = ast_sibling(o))
+    for(ast_t* o = ast_child(isect); o != m; o = ast_sibling(o))
     {
-      if((o != m) && is_subtype_constraint(o, m, NULL, opt))
+      if(is_subtype_constraint(o, m, NULL, opt))
       {
         ast_remove(m);
         break;
@@ -8497,6 +8797,9 @@ static bool active_to_constraint(ast_t** astp, ast_t* narrowing,
 
     case TK_UNIONTYPE:
     {
+      if(narrowing == ctx->dependent_value)
+        return true;
+
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
       {
         ast_t* member = c;
@@ -8538,7 +8841,7 @@ static bool active_fits(ast_t* isect, ast_t* narrowing, dependent_ctx_t* ctx)
   for(ast_t* m = ast_child(isect); (ref == NULL) && (m != NULL);
     m = ast_sibling(m))
   {
-    // With a `!` or another capability, it says less than the type parameter.
+    // With a recorded change, it says less than the type parameter.
     if((active_narrowing(m, ctx) == narrowing) && cap_series_empty(m))
       ref = m;
   }
@@ -8606,9 +8909,9 @@ static void leave_out_active(ast_t* isect, dependent_ctx_t* ctx)
 // Replaces each type parameter that `ctx->owner` narrows and that is a member
 // of the type at `astp`, a constraint or the right side of a condition, with
 // what member_super gives for it. If that is NULL, the type parameter stays,
-// except for leave_out_active with `keep_constraints`. A member is the type
-// itself, or one in a union, an intersection or a tuple, also through aliases.
-// Returns whether it changed the type.
+// except for leave_out_active. A member is the type itself, or one in a union,
+// an intersection or a tuple, also through aliases. Returns whether it changed
+// the type.
 static bool members_to_supers(ast_t** astp, dependent_ctx_t* ctx)
 {
   ast_t* ast = *astp;
@@ -8629,7 +8932,7 @@ static bool members_to_supers(ast_t** astp, dependent_ctx_t* ctx)
         child = c;
       }
 
-      if(ctx->keep_constraints && (ast_id(ast) == TK_ISECTTYPE))
+      if(ast_id(ast) == TK_ISECTTYPE)
       {
         leave_out_active(ast, ctx);
         replaced = true;
@@ -8706,7 +9009,13 @@ static ast_t* dependent_super(ast_t* def, dependent_ctx_t* ctx)
   if(astlist_find(ctx->active, def) != NULL)
     return NULL;
 
-  ast_t* super = dependent_copy(ast_childidx(typeparam_parent(def), 1), ctx);
+  ast_t* constraint = ast_childidx(typeparam_parent(def), 1);
+
+  // Nothing is replaced in the type arguments of a class.
+  if(!can_replace_in(constraint, ctx->owner))
+    return NULL;
+
+  ast_t* super = dependent_copy(constraint, ctx);
 
   if(super == NULL)
     return NULL;
@@ -8742,9 +9051,10 @@ static bool is_refused_union(ast_t* type, pass_opt_t* opt)
 }
 
 // The type, outside the then branch of the iftype `owner`, of a value of
-// `ref`, a reference to a type parameter that `owner` narrows: the supertype
-// that the condition gives it (dependent_super for a dependent narrowing),
-// after members_to_supers. The iftype's own narrowings that are still in it are
+// `ref`, a reference to a type parameter that `owner` narrows. It is what both
+// the constraint outside the iftype and the supertype that the condition gives
+// (dependent_super for a dependent narrowing) say, after members_to_supers. The
+// iftype's own narrowings that are still in it are
 // replaced by their parents, and write_narrowed_value writes it. `in_val_view`
 // is as for super_is_aliased_for. NULL if:
 // - the type is over a limit (VALUES_SIZE_MAX, DEPENDENT_WORK_MAX, with tuples
@@ -8777,7 +9087,7 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   leaving_fault_t elem_undecided = LEAVING_FAULT_NONE;
   leaving.elem_undecided = &elem_undecided;
   dependent_ctx_t ctx =
-    {owner, NULL, NULL, DEPENDENT_WORK_MAX, false, false, opt};
+    {owner, NULL, NULL, dependent ? def : NULL, DEPENDENT_WORK_MAX, false, opt};
   ast_t* super;
 
   if(dependent)
@@ -8801,7 +9111,6 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
     leaving.change = eph_map_from_series(subject);
     leaving.aliased = super_is_aliased_for(subject, ref, in_val_view);
 
-    ctx.keep_constraints = true;
     replace_members(&super, def, &ctx);
 
     unwrap_isect(&super);

@@ -479,7 +479,7 @@ TEST_F(UndecidedViewTest, Lambdas)
 
   // A captured value leaves the iftype, because the lambda's class is outside.
   const char* leaves = "ponyc can't tell if a value can be both "
-    "Boxed[Grow2[U8 val] val] val and Boxed[Grow1[U8 val] val] val";
+    "Boxed[Grow2[U8 val] val] val and Boxed[Grow1[U8 val] val] #read";
   DO(errors_at_marks(in_branch("let f = {()(" E "x): None => None}",
     "x: this->T"), leaves));
   DO(errors_at_marks(in_branch("let f = {()(" E "_t): None => None}", "",
