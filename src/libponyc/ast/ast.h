@@ -269,7 +269,8 @@ enum
   AST_FLAG_UNDECIDED_UNION = AST_FLAG_ONLY_DEFAULT,
   // Loop part has a reachable value break.
   // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
-  // On a TK_ISECTTYPE, it's AST_FLAG_ALIASED_SUBJECT.
+  // On a TK_ISECTTYPE, it's AST_FLAG_ALIASED_SUBJECT in a constraint, and
+  // AST_FLAG_WRITTEN_ISECT elsewhere.
   // On a TK_TYPEPARAM, it's AST_FLAG_DEPENDENT_NARROWING.
   // On a TK_ARROW, it's AST_FLAG_RECORDED_STEPS.
   // On a TK_UNIONTYPE, it's AST_FLAG_EACH_CAP.
@@ -282,6 +283,11 @@ enum
   // On a TK_ISECTTYPE with AST_FLAG_MODIFIED_SUBJECT around the copy of a right
   // side: it records a `!` on the subject. Without this flag, it records a `^`.
   AST_FLAG_ALIASED_SUBJECT = AST_FLAG_MAY_BREAK_VALUE,
+  // On the TK_ISECTTYPE of a value only (disjoint from the one above): the
+  // program writes it there, and it doesn't come from an alias. The flatten
+  // pass sets this, and a viewpoint keeps it. After a viewpoint, only the
+  // capabilities of one with this flag can be merged.
+  AST_FLAG_WRITTEN_ISECT = AST_FLAG_MAY_BREAK_VALUE,
   // On an inherited specialization in a TK_METHODGROUP only (disjoint from loop
   // parts): no type arguments that meet the constraints satisfy its guard, but
   // only guard_never_holds finds that. It stays, because without it the type

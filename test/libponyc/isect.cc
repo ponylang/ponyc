@@ -13,8 +13,9 @@
 #include <string>
 
 
-// Every member of an intersection type must be a trait or an interface, and
-// all members must have the same capability and ephemerality.
+// Every member of an intersection type must be a trait or an interface. Members
+// that are written as traits or interfaces get the capability that they have
+// together. In an alias's definition, they all must have the same one.
 
 #define DEFS \
   "trait T1\n" \
@@ -60,6 +61,10 @@
   first " and " second " can't be members of the same intersection type: " \
   "every member must have the same capability and ephemerality"
 
+#define NO_CAP(first, second) \
+  first " and " second " can't be members of the same intersection type: no " \
+  "value has both capabilities"
+
 class IsectTest : public PassTest
 {};
 
@@ -80,13 +85,14 @@ TEST_F(IsectTest, CapabilitiesDifferBehindADefaultTypeArgument)
     const char* type;
     const char* err;
   } cases[] = {
-    {"Consumed[Id[(T1 iso & T2 ref)]^]", CAPS("T1 iso^", "T2 ref^")},
+    {"Consumed[Id[(T1 iso & T2 ref)]^]", NO_CAP("T1 iso^", "T2 ref^")},
     {"Consumed[Id[(T1 iso & T2 ref)]!]", CAPS("T1 iso!", "T2 ref^")},
-    {"Aliased[Id[(T1 iso & T2 ref)]^]", CAPS("T1 iso", "T2 ref")},
+    {"Aliased[Id[(T1 iso & T2 ref)]^]", NO_CAP("T1 iso", "T2 ref")},
     {"Aliased[Id[(T1 iso & T2 ref)]!]", CAPS("T1 iso!", "T2 ref")},
-    {"AliasedConsumed[Id[(T1 iso & T2 ref)]^]", CAPS("T1 iso^", "T2 ref^")},
-    {"ConsumedAliased[Id[(T1 iso & T2 ref)]^]", CAPS("T1 iso", "T2 ref")},
-    {"Consumed[Id[((T1 iso & T2 ref) | None)]^]", CAPS("T1 iso^", "T2 ref^")}};
+    {"AliasedConsumed[Id[(T1 iso & T2 ref)]^]", NO_CAP("T1 iso^", "T2 ref^")},
+    {"ConsumedAliased[Id[(T1 iso & T2 ref)]^]", NO_CAP("T1 iso", "T2 ref")},
+    {"Consumed[Id[((T1 iso & T2 ref) | None)]^]",
+      NO_CAP("T1 iso^", "T2 ref^")}};
 
   for(auto& c : cases)
   {
@@ -104,7 +110,7 @@ TEST_F(IsectTest, CapabilitiesDifferBehindADefaultTypeArgument)
     SetUp();
     const char* errs[] = {
       "type argument is outside its constraint",
-      CAPS("T1 iso^", "T2 ref^"), NULL};
+      NO_CAP("T1 iso^", "T2 ref^"), NULL};
     DO(test_expected_errors(DEFS MODIFIERS("Any #any")
       "class User\n"
       "  fun f(x: Consumed[Id[(T1 iso & T2 ref)]^]) => None\n" MAIN,
@@ -185,7 +191,7 @@ TEST_F(IsectTest, TypesFromIssues)
   INVALID(TYPE("((USize, USize) & C)"),
     KIND("(USize val, USize val)", "a tuple type"));
   // ponylang/ponyc#6895 and ponylang/ponyc#7705
-  INVALID(TYPE("(T1 ref & T2 val)"), CAPS("T1 ref", "T2 val"));
+  INVALID(TYPE("(T1 ref & T2 val)"), NO_CAP("T1 ref", "T2 val"));
   // ponylang/ponyc#7071
   INVALID(TYPE("((U8, T1 val) & (U8, T2 val))"),
     KIND("(U8 val, T1 val)", "a tuple type"));
@@ -199,7 +205,7 @@ TEST_F(IsectTest, TypesFromIssues)
   INVALID(TYPE("((USize, USize) & Any val)"),
     KIND("(USize val, USize val)", "a tuple type"));
   // ponylang/ponyc#7631
-  INVALID(TYPE("(T1 tag & Any val)"), CAPS("T1 tag", "Any val"));
+  VALID(TYPE("(T1 tag & Any val)"));
   // ponylang/ponyc#7676
   INVALID(TYPE("(((C iso, C iso) | (D iso, D iso)) & Any iso)"),
     KIND("((C iso, C iso) | (D iso, D iso))", "a union type"));
@@ -215,10 +221,295 @@ TEST_F(IsectTest, TypeParameterMember)
 
 TEST_F(IsectTest, DifferentCapabilities)
 {
-  INVALID(IN_CLASS("  fun f(x: (T1 ref & T2 box)) => None\n"),
-    CAPS("T1 ref", "T2 box"));
-  INVALID(IN_CLASS("  fun f(x: (T1 val & T2 val & T3 box)) => None\n"),
-    CAPS("T1 val", "T3 box"));
+  const char* caps[] = {"iso^", "iso", "trn^", "trn", "ref", "val", "box",
+    "tag"};
+
+  // What a value with both capabilities has.
+  const std::map<std::pair<std::string, std::string>, std::string> both = {
+    {{"iso", "tag"}, "iso"}, {{"trn", "box"}, "trn"}, {{"trn", "tag"}, "trn"},
+    {{"ref", "box"}, "ref"}, {{"ref", "tag"}, "ref"}, {{"val", "box"}, "val"},
+    {{"val", "tag"}, "val"}, {{"box", "tag"}, "box"}};
+
+  for(std::string a : caps)
+  {
+    for(std::string b : caps)
+    {
+      SCOPED_TRACE(a + " & " + b);
+      auto found = both.find({a, b});
+
+      if(found == both.end())
+        found = both.find({b, a});
+
+      std::string t1 = "T1 " + a;
+      std::string t2 = "T2 " + b;
+      std::string isect = "(" + t1 + " & " + t2 + ")";
+
+      if((a == b) || (found != both.end()))
+      {
+        // An invariant type argument shows that the types are the same.
+        std::string cap = (a == b) ? a : found->second;
+        std::string merged = "(T1 " + cap + " & T2 " + cap + ")";
+        std::string src = std::string(DEFS "class X\n"
+          "  fun f(x: G[") + isect + "]): G[" + merged + "] => x\n" MAIN;
+        VALID(src.c_str());
+      } else {
+        std::string src = std::string(DEFS "class X\n"
+          "  fun f(x: G[") + isect + "]) => None\n" MAIN;
+        // The capabilities alone can go together.
+        std::string a_cap = a.substr(0, 3);
+        std::string b_cap = b.substr(0, 3);
+        bool only_eph = (a_cap == b_cap) || (both.count({a_cap, b_cap}) > 0) ||
+          (both.count({b_cap, a_cap}) > 0);
+        std::string err = t1 + " and " + t2 + " can't be members of the same "
+          "intersection type: " + (only_eph ? "every member must have the same "
+          "capability and ephemerality" : "no value has both capabilities");
+        INVALID(src.c_str(), err.c_str());
+      }
+    }
+  }
+
+  VALID(IN_CLASS("  fun f(x: G[(T1 tag & T2 box & T3 val)]):\n"
+    "    G[(T1 val & T2 val & T3 val)] => x\n"));
+  VALID(IN_CLASS("  fun f(x: G[((T1 ref & T2 box) & T3 tag)]):\n"
+    "    G[(T1 ref & T2 ref & T3 ref)] => x\n"));
+  INVALID(IN_CLASS("  fun f(x: (T1 box & T2 ref & T3 val)) => None\n"),
+    NO_CAP("T2 ref", "T3 val"));
+
+  INVALID(IN_CLASS("  fun f(x: (T1 val & (T2 tag & (T3 box & T1 ref)))) =>\n"
+    "    None\n"),
+    NO_CAP("T1 val", "T1 ref"));
+  INVALID(IN_CLASS("  fun f(x: (this->T3 ref & T1 ref & T2 val)) => None\n"),
+    NO_CAP("T1 ref", "T2 val"));
+
+  // An alias as a member has to have the same capability. The order of the
+  // members makes no difference.
+  for(const char* type : {"(T1 val & T2 box & M)", "(M & T1 val & T2 box)",
+    "(M & (T1 val & T2 box))", "(T1 val & M & T2 box)",
+    "((T1 val & T2 box) & M)"})
+  {
+    SCOPED_TRACE(type);
+    std::string src = std::string("type M is T3 val\n" DEFS "class X\n"
+      "  fun f(x: ") + type + ") => None\n" MAIN;
+    TearDown();
+    SetUp();
+    const char* errs[] = {"every member must have the same capability and "
+      "ephemerality", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+  INVALID(IN_CLASS("  fun f(x: (T1 val & (T2 box & T3 ref))) => None\n"),
+    NO_CAP("T1 val", "T3 ref"));
+  INVALID(IN_CLASS("  fun f(x: ((T1 ref & T2 val) & T3 tag)) => None\n"),
+    NO_CAP("T1 ref", "T2 val"));
+}
+
+// In different places, and in types that are compared before type checking.
+TEST_F(IsectTest, DifferentCapabilitiesInAProgram)
+{
+  const char* decls[] =
+  {
+    "class X\n  let x: (T1 ref & T2 box)\n"
+    "  new create(x': (T1 ref & T2 ref)) => x = x'\n",
+    "class X\n  fun f(x: ((T1 ref & T2 box) | None)):\n"
+    "    ((T1 ref & T2 ref) | None) => x\n",
+    "class X\n  fun f(x: ((T1 ref & T2 box), U8)):\n"
+    "    ((T1 ref & T2 ref), U8) => x\n",
+    "class X\n  fun f(x: {((T1 ref & T2 box)): U8} val):\n"
+    "    {((T1 ref & T2 ref)): U8} val => x\n",
+    "class X\n  fun f(x: (T1 ref & T2 ref)): U64 =>\n"
+    "    let y: (T1 ref & T2 box) = x\n    y.a() + y.b()\n",
+    "class X\n  fun f(x: (T1 box | None)): U64 =>\n"
+    "    match x\n    | let y: (T1 box & T2 tag) => y.b()\n"
+    "    else 0 end\n",
+    "class X\n  fun f(x: T1 box): (T1 box & T2 box) ? =>\n"
+    "    x as (T1 box & T2 tag)\n",
+
+    // The guards of inherited methods.
+    "interface I\n  fun g(): (T1 ref & T2 ref)\n"
+    "trait Tr[A]\n  fun m(): U8 => 1\n  fun m(): U8 iftype A <: I ref => 2\n"
+    "class Y\n  fun g(): (T1 ref & T2 box) => g()\n"
+    "class X is Tr[Y ref]\n",
+
+    // Two traits provide the same method.
+    "trait Ta\n  fun g(): (T1 ref & T2 ref)\n"
+    "trait Tb\n  fun g(): (T2 tag & T1 ref)\n"
+    "trait X is (Ta & Tb)\n",
+    "trait Tg[A]\n  fun g(x: A): None\n"
+    "trait Ta is Tg[(T1 ref & T2 box)]\n"
+    "trait Tb is Tg[(T1 ref & T2 ref)]\n"
+    "trait X is (Ta & Tb)\n",
+
+    // A constraint reads the methods, also through an alias.
+    "interface I\n  fun g(): (T1 ref & T2 ref)\n"
+    "class Need[A: I ref]\n"
+    "type N is Need[Y ref]\n"
+    "class Y\n  fun g(): (T1 ref & T2 box) => g()\n"
+    "class X\n  fun f(x: N) => None\n",
+
+    // A copy of an iftype's condition, and of a guard.
+    "class X\n  fun h(x: Array[(T1 ref & T2 ref)]) => None\n"
+    "  fun f[A](x: A) =>\n"
+    "    iftype A <: Array[(T1 ref & T2 box)] ref then h(x) end\n",
+    "class X\n  fun h(x: Array[(T1 ref & T2 ref)]) => None\n"
+    "  fun f[A](x: A) iftype A <: Array[(T1 ref & T2 box)] ref => h(x)\n"
+    "  fun f[A](x: A) => None\n",
+
+    // A type argument of an alias, and its copy in a default.
+    "type Same[A: Any #any, B: Any #any = A] is B\n"
+    "class X\n  fun f(x: Same[(T1 ref & T2 box)]): (T1 ref & T2 ref) => x\n",
+
+    // An alias of a lambda type.
+    "type L is {((T1 ref & T2 box)): U8} val\n"
+    "class X\n  fun f(x: L): {((T1 ref & T2 ref)): U8} val => x\n"
+  };
+
+  for(std::string decl : decls)
+  {
+    // The passes go through the types in the order of the program.
+    VALID((std::string(DEFS) + decl + MAIN).c_str());
+    VALID((decl + MAIN DEFS).c_str());
+  }
+}
+
+// A viewpoint comes before the capabilities that the members have together.
+TEST_F(IsectTest, DifferentCapabilitiesInAViewpoint)
+{
+#define VIEW_ALIASES \
+  "type Nothing is None\n" \
+  "type Pair is (T1 ref & T2 val)\n" \
+  "type Id[A: Any #any] is A\n" \
+  "type Seen[A: Any #any] is box->A\n" \
+  "type SeenDefault[A: Any #any, B: Any #any = box->A] is B\n" \
+  "type Same is (T1 val & T3 val)\n"
+
+#define VIEWED(type) VIEW_ALIASES DEFS \
+  "class X\n  fun f(x: " type ") => None\n" MAIN
+
+  VALID(DEFS "class X\n  fun f(x: G[box->(T1 ref & T2 val)]):\n"
+    "    G[(T1 val & T2 val)] => x\n" MAIN);
+  VALID(VIEWED("box->((T1 ref & T2 val) | None)"));
+  VALID(VIEWED("box->((T1 ref & T2 val) | Nothing)"));
+  VALID(VIEWED("G[box->((T1 ref & T2 val), U8)]"));
+  VALID(VIEWED("val->box->(T1 ref & T2 val)"));
+  VALID(VIEWED("(T3 val & box->(T1 iso & T2 ref))"));
+  INVALID(VIEWED("ref->(T1 ref & T2 val)"), NO_CAP("T1 ref", "T2 val"));
+
+  // The viewpoint makes the ref an iso^ and the box a val.
+  for(std::string type : {"(T1 ref & T2 box)", "((T1 ref & T2 box) | None)",
+    "((T1 ref & T2 box), U8)"})
+  {
+    SCOPED_TRACE(type);
+    INVALID((DEFS "class X\n"
+      "  fun f[A: C iso](x: G[A^->" + type + "]) => None\n" MAIN).c_str(),
+      NO_CAP("T1 iso^", "T2 val"));
+  }
+
+  // An alias gives the intersection. In a type argument, the capabilities have
+  // to go together before the viewpoint.
+  INVALID(VIEWED("box->Id[(T1 ref & T2 val)]"), CAPS("T1 box", "T2 val"));
+  INVALID(VIEWED("Seen[(T1 ref & T2 val)]"), CAPS("T1 box", "T2 val"));
+  INVALID(VIEWED("(T3 val & box->Id[(T1 iso & T2 ref)])"),
+    CAPS("T3 val", "T1 tag"));
+  INVALID(VIEWED("box->Pair"), CAPS("T1 box", "T2 val"));
+  INVALID(VIEWED("SeenDefault[(T1 ref & T2 val)]"), CAPS("T1 box", "T2 val"));
+
+  VALID(VIEWED("Id[((T1 ref & T2 box) & T3 tag)]"));
+  VALID(VIEWED("Id[(T3 tag & (T1 ref & T2 box))]"));
+
+  // An alias beside the intersection doesn't matter.
+  VALID(VIEWED("box->((T1 ref & T2 val) | Same)"));
+  VALID(VIEWED("G[box->((T1 ref & T2 val), Same)]"));
+  VALID(VIEWED("box->((T1 ref & T2 val) | Nothing | Nothing)"));
+  VALID(VIEWED("G[box->((T1 ref & T2 val) | (T2 ref & T3 val))]"));
+  INVALID(VIEWED("box->(Id[(T1 ref & T2 val)] & T3 val)"),
+    CAPS("T1 box", "T2 val"));
+  INVALID(VIEWED("box->((T1 ref & T2 val) | Pair)"), CAPS("T1 box", "T2 val"));
+  INVALID(VIEWED("box->((T1 ref & T2 val) & Id[(T1 iso & T2 ref)])"),
+    CAPS("T1 box", "T2 val"));
+
+  // A recursive alias keeps the viewpoint in a type argument as written, until
+  // something opens it.
+  VALID("type Rec is (None | Array[Rec])\n" DEFS "class X\n"
+    "  fun f(x: G[box->(Rec | (T1 ref & T2 val))]):\n"
+    "    G[box->(Rec | (T1 val & T2 val))] => x\n" MAIN);
+  VALID("type Rec is (None | Array[Rec])\n" DEFS "class X\n"
+    "  fun f(x: G[ref->((T1 ref & T2 box) | Rec)]) => None\n" MAIN);
+
+  // A lambda type that names a type parameter keeps the viewpoint as written.
+  VALID(VIEW_ALIASES DEFS "class X\n"
+    "  fun f[A: Any #any](x: {(box->(T1 ref & T2 val), A)} val) => None\n"
+    MAIN);
+#undef VIEWED
+#undef VIEW_ALIASES
+}
+
+// In a constraint, the capabilities stay as they are. No type argument is both
+// a ref and a box.
+TEST_F(IsectTest, DifferentCapabilitiesInAConstraint)
+{
+  INVALID(IN_CLASS("  fun f(x: Y[C ref]) => None\n")
+    "class Y[A: ((T1 ref & T2 box) | U8)]\n",
+    "type argument is outside its constraint");
+  VALID(IN_CLASS("  fun f(x: Y[C ref]) => None\n")
+    "class Y[A: ((T1 ref & T2 ref) | U8)]\n");
+  INVALID(DEFS "class X[A: (T1 ref & T2 box)]\n" MAIN,
+    "type parameter constraint has no valid capability");
+
+  // So does one in a type argument of an alias that is the constraint. Only the
+  // T3 val can be a type argument of Y, and `B` is a val, whether the first
+  // constraint names it or not. If Y took a `(T1 ref & T2 ref)`, `f` could give
+  // another actor an object that `H` can change.
+  const char* defs = DEFS
+    "type Id[A: Any #any] is A\n"
+    "interface Mk[A: Any #any]\n  fun ref apply(): A\n"
+    "class M[A: Any #any]\n  fun ref apply(): A => apply()\n";
+  const char* body = "]\n  fun f(h: H): Any val => h()\n" MAIN;
+  const struct
+  {
+    const char* params;
+    const char* good;
+    const char* bad;
+  } orders[] = {
+    {"H: Mk[B] ref, B: Id[((T1 ref & T2 box) | T3 val)]",
+      "M[T3 val] ref, T3 val", "M[(T1 ref & T2 ref)] ref, (T1 ref & T2 ref)"},
+    {"B: Id[((T1 ref & T2 box) | T3 val)], H: Mk[B] ref",
+      "T3 val, M[T3 val] ref", "(T1 ref & T2 ref), M[(T1 ref & T2 ref)] ref"}};
+
+  for(auto& o : orders)
+  {
+    SCOPED_TRACE(o.params);
+    std::string y = std::string(defs) + "class Y[" + o.params + body +
+      "class Z\n  fun f(y: Y[";
+    VALID((y + o.good + "]) => None\n").c_str());
+    INVALID((y + o.bad + "]) => None\n").c_str(),
+      "type argument is outside its constraint");
+  }
+}
+
+// An alias can be a constraint too, where the capabilities stay as they are.
+TEST_F(IsectTest, DifferentCapabilitiesInAnAlias)
+{
+  // The `!` in the default comes after the check of the type argument.
+  INVALID(DEFS
+    "type Aliased[A: Any #any, B: Any #any = A!] is B\n"
+    "class X\n  fun f(x: Aliased[(T1 iso & T2 ref)]) => None\n" MAIN,
+    CAPS("T1 iso!", "T2 ref"));
+  INVALID(DEFS
+    "type Aliased[A: Any #any, B: Any #any = A!] is B\n"
+    "class X\n  fun f(x: Aliased[(T2 ref & T1 iso)]) => None\n" MAIN,
+    CAPS("T2 ref", "T1 iso!"));
+
+  const char* alias = "type Pair is (T1 ref & T2 box)\n";
+  const char* user = "class X\n  fun f(x: Pair) => None\n" MAIN;
+  const char* constraint = "class X[A: Pair]\n" MAIN;
+
+  for(bool first : {false, true})
+  {
+    std::string defs = first ? std::string(alias) + DEFS :
+      std::string(DEFS) + alias;
+    INVALID((defs + user).c_str(), CAPS("T1 ref", "T2 box"));
+    INVALID((defs + constraint).c_str(),
+      "type parameter constraint has no valid capability");
+  }
 }
 
 
@@ -227,8 +518,7 @@ TEST_F(IsectTest, DifferentEphemerality)
 {
   // iso! is a tag.
   VALID(IN_CLASS("  fun f(x: (T1 iso! & T2 tag)) => None\n"));
-  INVALID(IN_CLASS("  fun f(x: (T1 iso! & T2 iso)) => None\n"),
-    CAPS("T1 iso!", "T2 iso"));
+  VALID(IN_CLASS("  fun f(x: (T1 iso! & T2 iso)) => None\n"));
   INVALID(IN_CLASS("  fun f(): (T1 iso^ & T2 iso) => recover C end\n"),
     CAPS("T1 iso^", "T2 iso"));
   INVALID(IN_CLASS("  fun f(): (T1 trn^ & T2 trn) => recover C end\n"),
@@ -279,13 +569,13 @@ TEST_F(IsectTest, ViewpointThatCanBeTag)
 TEST_F(IsectTest, InsideATypeArgument)
 {
   INVALID(IN_CLASS("  fun f(x: G[(T1 ref & T2 val)]) => None\n"),
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
   INVALID(IN_CLASS(
     "  fun g[T: Any #alias]() => None\n"
     "  fun f() => g[(T1 ref & T2 val)]()\n"),
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
   INVALID(DEFS "class X[T: Any #any = (T1 ref & T2 val)]\n" MAIN,
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
 }
 
 
@@ -304,8 +594,7 @@ TEST_F(IsectTest, InAnExpression)
 
 TEST_F(IsectTest, InALambdaType)
 {
-  INVALID(IN_CLASS("  fun f(x: {((T1 ref & T2 box))} val) => None\n"),
-    CAPS("T1 ref", "T2 box"));
+  VALID(IN_CLASS("  fun f(x: {((T1 ref & T2 box))} val) => None\n"));
 }
 
 
@@ -320,7 +609,7 @@ TEST_F(IsectTest, AliasIsCheckedWhereItIsUsed)
     "type P is (T1 ref & T2 val)\n"
     "class X\n"
     "  fun f(x: P) => None\n" MAIN,
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
 }
 
 
@@ -333,7 +622,7 @@ TEST_F(IsectTest, AliasInsideAnAlias)
     std::string src = DEFS "type P is (T1 ref & T2 val)\ntype Q is ";
     src += *body;
     src += "\nclass X\n  fun f(x: Q) => None\n" MAIN;
-    INVALID(src.c_str(), CAPS("T1 ref", "T2 val"));
+    INVALID(src.c_str(), NO_CAP("T1 ref", "T2 val"));
   }
 }
 
@@ -530,7 +819,7 @@ TEST_F(IsectTest, ErrorNotes)
   DO(test_expected_error_with_frame(DEFS
     "type P is (T1 ref & T2 val)\n"
     "class X\n"
-    "  fun f(x: P) => None\n" MAIN, "verify", CAPS("T1 ref", "T2 val"),
+    "  fun f(x: P) => None\n" MAIN, "verify", NO_CAP("T1 ref", "T2 val"),
     "the intersection type is here"));
 
   TearDown();
@@ -605,7 +894,7 @@ TEST_F(IsectTest, ConstraintsInAnAliasOfATuple)
     "type W is (G[(T1 ref & T2 val)] ref, U8)\n"
     "class X[A: Any #any, B: Any val]\n"
     "  fun f() => iftype (A, B) <: W then None end\n" MAIN,
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
 }
 
 
@@ -613,20 +902,20 @@ TEST_F(IsectTest, TypeArgumentInAConstraint)
 {
   VALID(DEFS "type P[T: (C val & T1 val)] is T\n" MAIN);
   INVALID(DEFS "type P[T: G[(T1 ref & T2 val)] ref] is T\n" MAIN,
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
   INVALID(DEFS "trait TG[A: Any #any]\nclass X is TG[(T1 ref & T2 val)]\n" MAIN,
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
   INVALID(DEFS
     "class X[T: Any #any]\n"
     "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype T <: G[(T1 ref & T2 val)] ref => 1\n" MAIN,
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
   INVALID(DEFS "class X[T: G[(T1 ref & T2 val)] ref]\n" MAIN,
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
   INVALID(IN_CLASS(
     "  fun f[T: Any ref](x: T) =>\n"
     "    iftype T <: G[(T1 ref & T2 val)] then None end\n"),
-    CAPS("T1 ref", "T2 val"));
+    NO_CAP("T1 ref", "T2 val"));
 }
 
 
@@ -1183,7 +1472,7 @@ TEST_F(IsectTest, AliasOfALambdaType)
   INVALID(DEFS
     "type F[A: T1 #read, B: T2 #read] is {((A & B)): U64} val\n"
     "class X\n"
-    "  fun f(x: F[T1 val, T2 ref]) => None\n" MAIN, CAPS("T1 val", "T2 ref"));
+    "  fun f(x: F[T1 val, T2 ref]) => None\n" MAIN, NO_CAP("T1 val", "T2 ref"));
   INVALID(DEFS
     "type F[A: T1 val, B: T2 val] is {((A & B)): U64} val\n"
     "class X[A: T1 val]\n"
@@ -1679,9 +1968,9 @@ TEST_F(IsectTest, IftypeExitWithManyUnions)
 TEST_F(IsectTest, UniqueAndSharedMembers)
 {
   INVALID(IN_CLASS("  fun f(x: (T1 iso & T2 val)) => None\n"),
-    CAPS("T1 iso", "T2 val"));
+    NO_CAP("T1 iso", "T2 val"));
   INVALID(IN_CLASS("  fun f(x: (T1 trn & T2 val)) => None\n"),
-    CAPS("T1 trn", "T2 val"));
+    NO_CAP("T1 trn", "T2 val"));
 }
 
 
@@ -1734,6 +2023,7 @@ TEST_F(IsectTest, RecursiveAliasIsValidAfterTheViewpoint)
   VALID(IN_KEPT_VIEWS("{(val->V)}"));
 
   // The `&` is written next to a recursive alias.
+  VALID(IN_KEPT_VIEWS("Array[box->((I1 iso & I2 ref) | N)]"));
   VALID(IN_KEPT_VIEWS("Array[val->((I1 iso & I2 ref) | N)]"));
   VALID(IN_KEPT_VIEWS("Array[val->((S iso & I2 ref) | N)]"));
 }
@@ -1742,7 +2032,7 @@ TEST_F(IsectTest, RecursiveAliasIsInvalidAfterTheViewpoint)
 {
   INVALID(IN_KEPT_VIEWS("box->V"), CAPS("I1 tag", "I2 box"));
   INVALID(IN_KEPT_VIEWS("Array[box->V]"), CAPS("I1 tag", "I2 box"));
-  INVALID(IN_KEPT_VIEWS("Array[ref->V]"), CAPS("I1 iso", "I2 ref"));
+  INVALID(IN_KEPT_VIEWS("Array[ref->V]"), NO_CAP("I1 iso", "I2 ref"));
   INVALID(IN_KEPT_VIEWS("Array[this->V]"),
     CAPS("this->I1 iso", "this->I2 ref"));
   INVALID(IN_KEPT_VIEWS("Array[B->V]"),
@@ -1758,8 +2048,6 @@ TEST_F(IsectTest, RecursiveAliasIsInvalidAfterTheViewpoint)
   INVALID(IN_KEPT_VIEWS("Array[box->(V | (S & I2))]"),
     CAPS("I1 tag", "I2 box"));
   INVALID(IN_KEPT_VIEWS("Array[box->((S & I2), V)]"), CAPS("I1 tag", "I2 box"));
-  INVALID(IN_KEPT_VIEWS("Array[box->((I1 iso & I2 ref) | N)]"),
-    CAPS("I1 tag", "I2 box"));
 
   // N is a union, and so is what the viewpoint gives.
   INVALID(IN_KEPT_VIEWS("Array[(I1 val & val->N)]"),
@@ -1768,7 +2056,7 @@ TEST_F(IsectTest, RecursiveAliasIsInvalidAfterTheViewpoint)
   // The invalid `&` is written inside another type, where the viewpoint doesn't
   // change it. There's one error.
   INVALID(IN_KEPT_VIEWS("Array[val->(V | Array[(I1 iso & I2 ref)])]"),
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
 }
 
 // The type parameter of the alias is the viewpoint.
@@ -1784,7 +2072,7 @@ TEST_F(IsectTest, RecursiveAliasWithItsTypeParameterAsTheViewpoint)
   VALID(PARAM_VIEW("val->P[K val]"));
   VALID(PARAM_VIEW("Q[K val]"));
   INVALID(PARAM_VIEW("Q[K box]"), CAPS("I1 tag", "I2 box"));
-  INVALID(PARAM_VIEW("Q[K ref]"), CAPS("I1 iso", "I2 ref"));
+  INVALID(PARAM_VIEW("Q[K ref]"), NO_CAP("I1 iso", "I2 ref"));
 #undef PARAM_VIEW
 }
 
@@ -2359,9 +2647,9 @@ TEST_F(IsectTest, AliasLambdaGenericConstraintChain)
   VALID(CON_VIEW("ConView", "Array[X]", "(I1 val & I2 val)"));
   VALID(CON_VIEW("WrapApply", "Array[X]", "(I1 val & I2 val)"));
   INVALID(CON_VIEW("ConView", "Array[X]", "(I1 iso & I2 ref)"),
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(CON_VIEW("WrapApply", "Array[X]", "(I1 iso & I2 ref)"),
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(CON_VIEW("ConView", "(X, U8)", "(I1 val & I2 val)"),
     "type alias expansion is too complex to check its intersection types");
   INVALID(CON_VIEW("WrapApply", "(X, U8)", "(I1 val & I2 val)"),
@@ -2611,11 +2899,11 @@ TEST_F(IsectTest, AliasLambdaOrderIndependenceAtCutoff)
   INVALID(ORDER_DEFS
     "type Wrap is (Array[TooComplex[U8]] | Array[Bad])\n"
     "class C\n  fun f(x: Wrap) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(ORDER_DEFS
     "type Wrap is (Array[Bad] | Array[TooComplex[U8]])\n"
     "class C\n  fun f(x: Wrap) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(ORDER_DEFS
     "type Wrap is (Array[TooComplex[U8]] | Array[TooComplex[U8]])\n"
     "class C\n  fun f(x: Wrap) => None\n" MAIN,
@@ -2669,7 +2957,7 @@ TEST_F(IsectTest, AliasLambdaOrderIndependenceAtCutoff)
   INVALID(OVERFLOW_CACHE_DEFS
     "type Wrap is (Array[Entry] | Array[Mid1])\n"
     "class C\n  fun f(x: Wrap) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
 #undef OVERFLOW_CACHE_DEFS
 
   // Blow overflows at depth 4 while Step1 reaches BadLeaf at depth 4; both
@@ -2696,9 +2984,9 @@ TEST_F(IsectTest, AliasLambdaOrderIndependenceAtCutoff)
   INVALID(LEVEL_BOUNDARY("Step1", "Blow[U8]", "GoodLeaf"),
     "type alias expansion is too complex to check its intersection types");
   INVALID(LEVEL_BOUNDARY("Blow[U8]", "Step1", "BadLeaf"),
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(LEVEL_BOUNDARY("Step1", "Blow[U8]", "BadLeaf"),
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
 #undef LEVEL_BOUNDARY
 
   // A written root larger than ISECT_LAMBDA_MAX_STATE_KEY_NODES (4096) can
@@ -2760,11 +3048,11 @@ TEST_F(IsectTest, AliasLambdaIrrelevantArgWithInvalidIsect)
   "  fun f(x: Entry) => None\n" MAIN
 
   INVALID(IRREL_ARG("R[U8]", "R[(I1 iso & I2 ref)]"),
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(IRREL_ARG("R[(I1 iso & I2 ref)]", "R[U8]"),
-    CAPS("I1 iso", "I2 ref"));
-  INVALID(IRREL_ARG("R[U8]", "R[Bad]"), CAPS("I1 iso", "I2 ref"));
-  INVALID(IRREL_ARG("R[Bad]", "R[U8]"), CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
+  INVALID(IRREL_ARG("R[U8]", "R[Bad]"), NO_CAP("I1 iso", "I2 ref"));
+  INVALID(IRREL_ARG("R[Bad]", "R[U8]"), NO_CAP("I1 iso", "I2 ref"));
 #undef IRREL_ARG
 }
 
@@ -2830,9 +3118,9 @@ TEST_F(IsectTest, AliasLambdaParamUnderArrow)
   VALID(GROW_ARROW("ApplyView[O, X]", "Array[X]", "(I1 val & I2 val)"));
   VALID(GROW_ARROW("O->Id[X]", "Array[X]", "(I1 val & I2 val)"));
   INVALID(GROW_ARROW("ApplyView[O, X]", "Array[X]", "(I1 iso & I2 ref)"),
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(GROW_ARROW("O->Id[X]", "Array[X]", "(I1 iso & I2 ref)"),
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(GROW_ARROW("ApplyView[O, X]", "(X, U8)", "(I1 val & I2 val)"),
     "type alias expansion is too complex to check its intersection types");
   INVALID(GROW_ARROW("O->Id[X]", "(X, U8)", "(I1 val & I2 val)"),
@@ -2851,7 +3139,7 @@ TEST_F(IsectTest, AliasLambdaParamUnderArrow)
   "  fun f(x: R[K box, U8, " irrel "]) => None\n" MAIN
 
   VALID(GROW_ARROW_IRREL("(I1 val & I2 val)"));
-  INVALID(GROW_ARROW_IRREL("(I1 iso & I2 ref)"), CAPS("I1 iso", "I2 ref"));
+  INVALID(GROW_ARROW_IRREL("(I1 iso & I2 ref)"), NO_CAP("I1 iso", "I2 ref"));
 #undef GROW_ARROW_IRREL
 
   // Recursive `&`-bearing alias passed as a type argument to an `&`-free
@@ -2878,7 +3166,7 @@ TEST_F(IsectTest, AliasLambdaParamUnderArrow)
     "type Box[X: Any #any] is (None | X | Array[Box[X]])\n"
     "class C\n"
     "  fun f(x: Box[V]) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
 
   // A viewpoint stops at a nominal type, both directly and through aliases.
   VALID(
@@ -3146,8 +3434,8 @@ TEST_F(IsectTest, AliasLambdaViewedAndUnviewedMemoIsolation)
   "class C\n" \
   "  fun f(x: L) => None\n" MAIN
 
-  INVALID(VIEW_UNVIEW("val->H", "H"), CAPS("I1 iso", "I2 ref"));
-  INVALID(VIEW_UNVIEW("H", "val->H"), CAPS("I1 iso", "I2 ref"));
+  INVALID(VIEW_UNVIEW("val->H", "H"), NO_CAP("I1 iso", "I2 ref"));
+  INVALID(VIEW_UNVIEW("H", "val->H"), NO_CAP("I1 iso", "I2 ref"));
 #undef VIEW_UNVIEW
 
   // Pre-viewpoint alias checks report the unviewed error before post-viewpoint
@@ -3471,14 +3759,14 @@ TEST_F(IsectTest, ViewedAliasWithFoldedUnion)
     "type Outer[T: K #read] is UseLeft[Holder[Both[I1 iso, I2 ref]] ref, T]\n"
     "class X\n"
     "  fun f[T: K val](x: val->Outer[T]) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(VIEW_DEFS
     "class Holder[A: Any #any]\n"
     "type AliasH is Holder[Both[I1 iso, I2 ref]] ref\n"
     "type UseLeft[A: Any #any, B: Any #any] is A->B\n"
     "class X\n"
     "  fun f(x: val->UseLeft[AliasH, K val]) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
 
   // Nested arrow left sides inside a viewed arrow are reduced before viewing,
   // including through alias type arguments, unions, tuples, and intersections.
@@ -3541,7 +3829,7 @@ TEST_F(IsectTest, ViewedAliasWithFoldedUnion)
     "class MK\n"
     "type Outer[B: Any #any] is ref->(I1 val & B->(I1 ref & I2 box))\n"
     "class X\n  fun f(x: Outer[ref->MK ref]) => None\n" MAIN,
-    CAPS("I1 val", "I1 ref"));
+    NO_CAP("I1 val", "I1 ref"));
 
   // Written `&` next to a viewed alias (one error from the outer `&`), and a
   // nested `&` inside a union member of `&` (where C <: I1 folds
@@ -3618,13 +3906,12 @@ TEST_F(IsectTest, ViewedAliasWithFoldedUnion)
     "type View[A: Any #any, B: Any #any] is A->B\n"
     "class X\n"
     "  fun f(x: View[AliasK, (I1 ref & I2 box)]) => None\n" MAIN);
-  INVALID(VIEW_DEFS
+  VALID(VIEW_DEFS
     "class MK\n"
     "type AliasRef is MK ref\n"
     "type View[A: Any #any, B: Any #any] is A->B\n"
     "class X\n"
-    "  fun f(x: View[AliasRef, (I1 ref & I2 box)]) => None\n" MAIN,
-    CAPS("I1 ref", "I2 box"));
+    "  fun f(x: View[AliasRef, (I1 ref & I2 box)]) => None\n" MAIN);
   INVALID(VIEW_DEFS
     "class X\n"
     "  fun f[T: K box](x: AliasT[T]->Both[I1 iso, I2 ref]) => None\n" MAIN,
@@ -5167,7 +5454,7 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "  E: C ref = C ref] is B\n"
     "type UseH is H[I2 ref]\n"
     "class User\n  fun f(x: UseH) => None\n" MAIN,
-    CAPS("I2 ref", "I1 val"));
+    NO_CAP("I2 ref", "I1 val"));
   VALID(DEF_DEFS
     "type HVal[A: Any #any, B: Any #any = (E->A & I1 val),\n"
     "  E: C ref = C ref] is B val\n"
@@ -5447,7 +5734,7 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
   INVALID(DEF_DEFS
     "type Bad is Array[AliasOf[CapDiff^]]\n"
     "class User\n  fun f(x: Bad) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(DEF_DEFS
     "type UseLeft[A: Any #any] is A->I1 val\n"
     "type WrapAlias[X: Any #any*] is AliasOf[X]\n"
@@ -5718,15 +6005,15 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
   INVALID(DEF_DEFS
     "type InG[A: Any #any, B: Any #any] is Holder[(A & B)]\n"
     "class User\n  fun f(x: val->InG[I1 iso, I2 ref]) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(DEF_DEFS
     "type InG2[A: Any #any, B: Any #any] is Holder[Both[A, B]]\n"
     "class User\n  fun f(x: val->InG2[I1 iso, I2 ref]) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(DEF_DEFS
     "class User\n"
     "  fun f(x: val->(Id[U8] | Holder[(I1 iso & I2 ref)])) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(DEF_DEFS
     "class User\n"
     "  fun f(x: val->(Id[U8] | Holder[val->Both[C, C]])) => None\n" MAIN,
@@ -5736,18 +6023,18 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "interface I3\n  fun i3()\n"
     "type T1Wrap is T1[(I1 iso & I2 ref)] iso\n"
     "class User\n  fun f(x: (I3 val & val->T1Wrap)) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(DEF_DEFS
     "trait T1[A: Any #any]\n  fun t1()\n"
     "interface I3\n  fun i3()\n"
     "class User\n"
     "  fun f(x: (I3 val & val->Id[T1[(I1 iso & I2 ref)] iso])) => None\n"
     MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(DEF_DEFS
     "class User\n"
     "  fun f(x: this->(Id[U8] | Holder[(I1 iso & I2 ref)])) => None\n" MAIN,
-    CAPS("I1 iso", "I2 ref"));
+    NO_CAP("I1 iso", "I2 ref"));
   INVALID(DEF_DEFS
     "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
     "class User\n  fun f(x: val->WithDef[Holder[Both[C, C]] ref]) => None\n"

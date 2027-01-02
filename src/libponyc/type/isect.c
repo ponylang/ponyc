@@ -617,6 +617,96 @@ static const char* forbidden_kind(ast_t* member)
   }
 }
 
+// The capability and ephemerality of `member`, if it is a trait or an interface
+// and has one of its own.
+static bool member_own_cap(ast_t* member, token_id* cap, token_id* eph)
+{
+  if((ast_id(member) != TK_NOMINAL) || (forbidden_kind(member) != NULL))
+    return false;
+
+  *cap = ast_id(ast_childidx(member, 3));
+  *eph = ast_id(ast_childidx(member, 4));
+
+  switch(*cap)
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      cap_aliasing(cap, eph);
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+void isect_merge_caps(ast_t* isect)
+{
+  pony_assert(ast_id(isect) == TK_ISECTTYPE);
+  ast_t* m = ast_child(isect);
+  token_id cap, eph;
+
+  if(!member_own_cap(m, &cap, &eph))
+    return;
+
+  bool same = true;
+
+  while((m = ast_sibling(m)) != NULL)
+  {
+    token_id m_cap, m_eph;
+
+    if(!member_own_cap(m, &m_cap, &m_eph))
+      return;
+
+    same = same && (m_cap == cap) && (m_eph == eph);
+
+    if(!cap_meet(&cap, &eph, m_cap, m_eph))
+      return;
+  }
+
+  if(same)
+    return;
+
+  for(m = ast_child(isect); m != NULL; m = ast_sibling(m))
+  {
+    ast_setid(ast_childidx(m, 3), cap);
+    ast_setid(ast_childidx(m, 4), eph);
+  }
+}
+
+// Find two of `members` that have capabilities that no value has together. If
+// no value has the capabilities of all members, there are two such members.
+// Returns whether they don't go together without a `^` either.
+static bool find_conflict(ast_t* members, ast_t** first, ast_t** second)
+{
+  for(ast_t* b = ast_child(members); b != NULL; b = ast_sibling(b))
+  {
+    token_id b_cap, b_eph;
+
+    if(!member_own_cap(b, &b_cap, &b_eph))
+      continue;
+
+    for(ast_t* a = ast_child(members); a != b; a = ast_sibling(a))
+    {
+      token_id cap, eph;
+
+      if(member_own_cap(a, &cap, &eph) && !cap_meet(&cap, &eph, b_cap, b_eph))
+      {
+        *first = a;
+        *second = b;
+        member_own_cap(a, &cap, &eph);
+        eph = TK_NONE;
+        return !cap_meet(&cap, &eph, b_cap, TK_NONE);
+      }
+    }
+  }
+
+  return false;
+}
+
 static ast_t* find_outside_nominal(ast_t* type, bool include_isect,
   bool skip_checked)
 {
@@ -994,9 +1084,16 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
     // Having the same capability is transitive, so comparing each member with
     // the first is enough.
     if((m != first) && !same_cap_eph(first, m, opt))
-      ok = isect_error(check, isect, "%s and %s can't be members of the same "
-        "intersection type: every member must have the same capability and "
-        "ephemerality", first, ast_print_type(m, opt->strtab), NULL);
+    {
+      ast_t* a = first;
+      ast_t* b = m;
+      ok = isect_error(check, isect, find_conflict(members, &a, &b) ?
+        "%s and %s can't be members of the same intersection type: no value "
+        "has both capabilities" :
+        "%s and %s can't be members of the same intersection type: every "
+        "member must have the same capability and ephemerality", a,
+        ast_print_type(b, opt->strtab), NULL);
+    }
   }
 
   ast_free_unattached(members);

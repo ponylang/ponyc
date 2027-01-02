@@ -21729,7 +21729,7 @@ TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
       "trait Trb\n"
       "primitive P\n"
       "  fun f[A]() =>\n"
-      "    let l: ({((Tra ref & Trb box), A)} val | None) = None\n",
+      "    let l: ({((Tra ref & Trb val), A)} val | None) = None\n",
       "can't be members of the same intersection type",
       1, 5, 13
     },
@@ -21740,7 +21740,7 @@ TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
       "trait Trb\n"
       "primitive P\n"
       "  fun f[A]() =>\n"
-      "    let l: ({({(Bx[(Tra ref & Trb box)], A)} val)} val | None) = "
+      "    let l: ({({(Bx[(Tra ref & Trb val)], A)} val)} val | None) = "
         "None\n",
       "can't be members of the same intersection type",
       1, 6, 13
@@ -21752,7 +21752,7 @@ TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
       "trait Trb\n"
       "primitive P\n"
       "  fun f[A]() =>\n"
-      "    let l: ({[X: (Bx[(Tra ref & Trb box)] box | Any #any)](X, A)} "
+      "    let l: ({[X: (Bx[(Tra ref & Trb val)] box | Any #any)](X, A)} "
         "val | None) = None\n",
       "can't be members of the same intersection type",
       1, 6, 13
@@ -21763,7 +21763,7 @@ TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
       "trait Trb\n"
       "primitive P\n"
       "  fun f[A]() =>\n"
-      "    let l: ({[X: ({((Tra ref & Trb box), A)} val | Any val)](X)} "
+      "    let l: ({[X: ({((Tra ref & Trb val), A)} val | Any val)](X)} "
         "val | None) = None\n",
       "can't be members of the same intersection type",
       1, 5, 13
@@ -21773,7 +21773,7 @@ TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
       "trait Tra\n"
       "trait Trb\n"
       "class K[A]\n"
-      "  let x: ({((Tra ref & Trb box), A)} val | None) = None\n",
+      "  let x: ({((Tra ref & Trb val), A)} val | None) = None\n",
       "can't be members of the same intersection type",
       1, 4, 11
     },
@@ -21783,7 +21783,7 @@ TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
       "trait Trb\n"
       "trait Q\n"
       "  fun f[A]() =>\n"
-      "    let l: ({((Tra ref & Trb box), A)} val | None) = None\n"
+      "    let l: ({((Tra ref & Trb val), A)} val | None) = None\n"
       "class Q1 is Q\n"
       "class Q2 is Q\n",
       "can't be members of the same intersection type",
@@ -21793,7 +21793,7 @@ TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
     {
       "trait Tra\n"
       "trait Trb\n"
-      "type Al[A] is {((Tra ref & Trb box), A)} val\n"
+      "type Al[A] is {((Tra ref & Trb val), A)} val\n"
       "primitive P\n"
       "  fun f(x: Al[U8]) => None\n",
       "can't be members of the same intersection type",

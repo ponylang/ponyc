@@ -24,15 +24,29 @@ typedef enum
 } isect_amp_t;
 
 /**
+ * Gives every member of `isect`, the intersection type of a value, the
+ * capability that they have together: `(T1 ref & T2 box)` becomes
+ * `(T1 ref & T2 ref)`. Leaves `isect` as it is if a member isn't written as a
+ * trait or an interface with one capability, or if no value has all of the
+ * capabilities.
+ *
+ * This needs no subtyping, so the flatten pass can do it before anything reads
+ * the type.
+ */
+void isect_merge_caps(ast_t* isect);
+
+/**
  * Checks the intersection types that `ast`, a TK_ISECTTYPE or a
  * TK_TYPEALIASREF in the tree, puts in the program: every member must be a
  * trait or an interface, and all of them must have the same capability and
- * ephemerality. Reports an error and returns false for one that breaks a
- * rule. An `&` in a provides list or a constraint is not an intersection
- * type, so it passes. An `&` in a type alias's definition passes too, also one
- * in the signature of a lambda type there, because the check covers each use of
- * the alias (viewed aliases in parameterless alias-lambda signatures are
- * checked by check_viewed_alias_isects during deferred flatten checks).
+ * ephemerality. The flatten pass has called isect_merge_caps for one that the
+ * program writes outside of an alias's definition. Reports an error and returns
+ * false for one that breaks a rule. An `&` in a provides list or a constraint
+ * is not an intersection type, so it passes. An `&` in a type alias's
+ * definition passes too, also one in the signature of a lambda type there,
+ * because the check covers each use of the alias (viewed aliases in
+ * parameterless alias-lambda signatures are checked by
+ * check_viewed_alias_isects during deferred flatten checks).
  */
 bool check_isect_types(pass_opt_t* opt, ast_t* ast);
 

@@ -8317,11 +8317,11 @@ TEST_F(TraitsTest, InheritedIftypeIncomparableCapIntersectionTypeargRejected)
     "    s.f()\n";
 
   const char* errs[] = {
-    "T1 ref and T2 val can't be members of the same intersection type: every "
-      "member must have the same capability and ephemerality",
+    "T1 ref and T2 val can't be members of the same intersection type: no "
+      "value has both capabilities",
     "unsatisfiable or mixed-capability intersection",
-    "T1 ref and T2 val can't be members of the same intersection type: every "
-      "member must have the same capability and ephemerality",
+    "T1 ref and T2 val can't be members of the same intersection type: no "
+      "value has both capabilities",
     "unsatisfiable or mixed-capability intersection",
     NULL
   };

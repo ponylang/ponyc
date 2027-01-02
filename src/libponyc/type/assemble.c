@@ -3709,6 +3709,11 @@ ast_t* typeexpr_hoist_same_kind_child(ast_t* child)
   if((ast_id(child) != kind) || isect_preserves_nesting(child))
     return child;
 
+  // The members of `child` don't all come from where `parent` is written.
+  if((kind == TK_ISECTTYPE) && !ast_checkflag(child, AST_FLAG_WRITTEN_ISECT) &&
+    !type_in_constraint_position(parent))
+    ast_clearflag(parent, AST_FLAG_WRITTEN_ISECT);
+
   ast_t* next = ast_sibling(child);
   ast_t* cur = child;
   ast_t* last = NULL;

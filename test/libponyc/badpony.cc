@@ -47,11 +47,11 @@
   type " is " kind ", so it can't be a member of an intersection type: only " \
   "traits and interfaces can"
 
-// The error for two members of an intersection type that differ in capability
-// or ephemerality.
+// The error for two members of an intersection type with capabilities that no
+// value has together.
 #define ISECT_CAPS_ERROR(first, second) \
-  first " and " second " can't be members of the same intersection type: " \
-  "every member must have the same capability and ephemerality"
+  first " and " second " can't be members of the same intersection type: no " \
+  "value has both capabilities"
 
 
 class BadPonyTest : public PassTest
@@ -9264,7 +9264,7 @@ TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMatchPatternIsRejected)
     "    | let y: (TO box & QV) => None\n"
     "    end\n";
 
-  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TO box", "TQ ref"),
+  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
     "this pattern can never match");
 }
 

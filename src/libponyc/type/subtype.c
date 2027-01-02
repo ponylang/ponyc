@@ -3816,8 +3816,7 @@ static bool concrete_rules_out(ast_t* a, ast_t* b, bool* stopped,
 
 static bool isect_has_subject_flag(ast_t* type)
 {
-  return ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT) ||
-    ast_checkflag(type, AST_FLAG_ALIASED_SUBJECT);
+  return ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT);
 }
 
 // Adds the operands of the `&`, or of the `|`, in `type` to `list`, and those

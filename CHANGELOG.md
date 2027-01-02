@@ -1022,7 +1022,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Change how `ponyc` reports errors for consumed fields ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
 - Require a constructable constraint to call a bare method on a type parameter ([PR #8275](https://github.com/ponylang/ponyc/pull/8275))
 - Require a concrete type or a constructable constraint to take the address of a bare method on a type ([PR #8273](https://github.com/ponylang/ponyc/pull/8273))
-- Restrict intersection types to traits and interfaces with the same capability ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
+- Restrict intersection types to traits and interfaces with capabilities that go together ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Require a constructable constraint to call a constructor on a type parameter ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
 - Require methods to agree on whether a type parameter needs a concrete type argument ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
 - Restrict the arguments that a `Pointer[None]` parameter of a bare function or bare lambda accepts ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))

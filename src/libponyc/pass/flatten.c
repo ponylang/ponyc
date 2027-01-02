@@ -94,6 +94,124 @@ static ast_result_t flatten_union(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
+// Whether `type` is in a viewpoint, without a type argument or a lambda type in
+// between.
+static bool in_enclosing_arrow_spine(ast_t* type)
+{
+  ast_t* child = type;
+  ast_t* parent = ast_parent(child);
+
+  while(parent != NULL)
+  {
+    switch(ast_id(parent))
+    {
+      case TK_ARROW:
+        return true;
+
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        child = parent;
+        parent = ast_parent(child);
+        continue;
+
+      default:
+        return false;
+    }
+  }
+
+  return false;
+}
+
+static bool in_alias_body_or_default(ast_t* type)
+{
+  ast_t* child = type;
+
+  for(ast_t* p = ast_parent(type); p != NULL; child = p, p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_PROVIDES) && (ast_parent(p) != NULL) &&
+      (ast_id(ast_parent(p)) == TK_TYPE))
+      return true;
+
+    if((ast_id(p) == TK_TYPEPARAM) && (child == ast_childidx(p, 2)) &&
+      (ast_id(ast_parent(ast_parent(p))) == TK_TYPE))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` is in a type argument of an alias, without a nominal type or a
+// lambda type in between.
+static bool in_alias_typearg_spine(ast_t* type)
+{
+  for(ast_t* p = ast_parent(type); p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_TYPEALIASREF:
+        return true;
+
+      case TK_ARROW:
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+      case TK_TYPEARGS:
+        break;
+
+      default:
+        return false;
+    }
+  }
+
+  return false;
+}
+
+// Whether `isect` is in a constraint, without a nominal type or a lambda type
+// in between. It can be there as a type argument of an alias. Capabilities in a
+// constraint stay as they are: flatten reads the capability of a type parameter
+// while it goes through the constraints, so a change would come too late for
+// some readers.
+static bool isect_is_in_constraint(ast_t* isect)
+{
+  for(ast_t* p = isect; p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_TYPEALIASREF:
+        if(type_in_constraint_position(p))
+          return true;
+        break;
+
+      case TK_ARROW:
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+      case TK_TYPEARGS:
+        break;
+
+      default:
+        return type_in_constraint_position(isect);
+    }
+  }
+
+  return false;
+}
+
+// Whether `isect` is a copy in an alias's default type argument that has a `!`.
+// An iso! is a tag, so the members can go together although the ones in the
+// type argument that this copies don't.
+static bool isect_is_aliased_default(ast_t* isect)
+{
+  for(ast_t* m = ast_child(isect); m != NULL; m = ast_sibling(m))
+  {
+    if((ast_id(m) == TK_NOMINAL) && (ast_id(ast_childidx(m, 4)) == TK_ALIASED))
+      return in_alias_default(isect);
+  }
+
+  return false;
+}
+
 static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
 {
   // Flatten intersections without testing subtyping. This is to preserve any
@@ -112,8 +230,39 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
     r = check_forbidden_members(opt, ast, left, right);
   }
 
+  // An alias can be a constraint too, so the capabilities in its definition
+  // stay as they are.
+  bool written = !isect_is_in_constraint(ast) &&
+    !in_alias_body_or_default(ast) && !isect_is_aliased_default(ast);
+
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    // This comes from an alias in a viewpoint.
+    if((ast_id(child) == TK_ISECTTYPE) &&
+      !ast_checkflag(child, AST_FLAG_WRITTEN_ISECT))
+      written = false;
+
     child = typeexpr_hoist_same_kind_child(child);
+  }
+
+  if(!written)
+    return r;
+
+  // The outer one has all of the members.
+  if((ast_parent(ast) != NULL) && (ast_id(ast_parent(ast)) == TK_ISECTTYPE))
+  {
+    ast_setflag(ast, AST_FLAG_WRITTEN_ISECT);
+    return r;
+  }
+
+  // A type argument of an alias has to be valid before a viewpoint in the
+  // alias.
+  if(!in_alias_typearg_spine(ast))
+    ast_setflag(ast, AST_FLAG_WRITTEN_ISECT);
+
+  // A viewpoint changes the members first: `box->(T1 ref & T2 val)` is valid.
+  if(!in_enclosing_arrow_spine(ast))
+    isect_merge_caps(ast);
 
   return r;
 }
@@ -2622,24 +2771,6 @@ static void defer_type(pass_opt_t* opt, deferred_kind_t kind, ast_t* type)
     ISECT_AMP_TYPE);
 }
 
-static bool in_alias_body_or_default(ast_t* type)
-{
-  ast_t* child = type;
-
-  for(ast_t* p = ast_parent(type); p != NULL; child = p, p = ast_parent(p))
-  {
-    if((ast_id(p) == TK_PROVIDES) && (ast_parent(p) != NULL) &&
-      (ast_id(ast_parent(p)) == TK_TYPE))
-      return true;
-
-    if((ast_id(p) == TK_TYPEPARAM) && (child == ast_childidx(p, 2)) &&
-      (ast_id(ast_parent(ast_parent(p))) == TK_TYPE))
-      return true;
-  }
-
-  return false;
-}
-
 // Whether intersection types in `type` are checked at each use of the
 // enclosing alias. Without an alias parameter, a lambda interface's
 // intersections are the same at every use, and what flatten puts in place of
@@ -3405,33 +3536,6 @@ static ast_t* reduce_written_arrow(pass_opt_t* opt, ast_t* arrow,
 
   copy_arrow_flags(r_ast, arrow);
   return r_ast;
-}
-
-static bool in_enclosing_arrow_spine(ast_t* arrow)
-{
-  ast_t* child = arrow;
-  ast_t* parent = ast_parent(child);
-
-  while(parent != NULL)
-  {
-    switch(ast_id(parent))
-    {
-      case TK_ARROW:
-        return true;
-
-      case TK_UNIONTYPE:
-      case TK_ISECTTYPE:
-      case TK_TUPLETYPE:
-        child = parent;
-        parent = ast_parent(child);
-        continue;
-
-      default:
-        return false;
-    }
-  }
-
-  return false;
 }
 
 static bool flatten_re_reduce_arrow_impl(pass_opt_t* opt, ast_t** astp);

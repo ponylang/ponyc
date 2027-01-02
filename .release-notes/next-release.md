@@ -811,7 +811,7 @@ primitive P
     end
 ```
 
-The members of an intersection need the same capability for a `ref` too. If you have a `(this->A ref & this->B box)`, write `(this->A ref & this->B ref)`.
+Members of an intersection that use `this->` need the same capability for a `ref` too. If you have a `(this->A ref & this->B box)`, write `(this->A ref & this->B ref)`.
 
 If a value or a type argument fits for a `val` and a `box` receiver, but not for a `ref`, the error usually says so. A primitive itself is still never a `ref`, and in an expression in its own `fun box` methods, `this` is still a `val`.
 
@@ -3441,9 +3441,9 @@ A `return` in a constructor that leaves such an assignment while a field of `thi
 
 For a field, `ponyc` no longer reports "the left side is consumed but its value is used" beside "can't use a consumed local or field in an expression", and the second error now has an Info line at the consume. `ponyc` now checks consumed fields after type checking, as it does for locals. For a field, a type error now hides "can't use a consumed local or field in an expression" and "identifier 's' is consumed when the loop exits" until you fix it, and `ponyc --pass=expr` and `pony-lint` don't report them.
 
-## Restrict intersection types to traits and interfaces with the same capability
+## Restrict intersection types to traits and interfaces with capabilities that go together
 
-An intersection type can now combine only traits and interfaces, and every member must have the same reference capability and ephemerality. `ponyc` used to accept other intersection types, and some programs that used them crashed, gave wrong results, or could change an object that another reference held as a `val`.
+An intersection type can now combine only traits and interfaces, and a value must be able to have the capabilities of all members together. `ponyc` used to accept other intersection types, and some programs that used them crashed, gave wrong results, or could change an object that another reference held as a `val`.
 
 A class, primitive, actor, tuple, union, or type parameter can't be a member any more:
 
@@ -3469,7 +3469,7 @@ actor Main
     env.out.print(foo.string())
 ```
 
-Members with different capabilities are rejected too:
+Members can have different capabilities. Each member gets the capability that all of them have together, so `(Named val & Sized box)` is the same type as `(Named val & Sized val)`:
 
 ```pony
 trait Named
@@ -3483,21 +3483,25 @@ primitive Show
     x.name() + " " + x.size().string()
 ```
 
-Give every member the same capability:
+If no value has all of the capabilities, the type is an error. No value is both a `ref` and a `val`, so `(Named ref & Sized val)` is rejected. The other pairs that don't go together are `trn` with `ref` or `val`, and `iso` with anything but `iso` and `tag`. An `iso^` only goes with an `iso^`, and a `trn^` only with a `trn^`.
+
+That doesn't apply everywhere. In the definition of a type alias, give every member the same capability. This is an error:
 
 ```pony
-trait Named
-  fun name(): String
-
-trait Sized
-  fun size(): USize
+type Shown is (Named val & Sized box)
 
 primitive Show
-  fun apply(x: (Named val & Sized val)): String =>
+  fun apply(x: Shown): String =>
     x.name() + " " + x.size().string()
 ```
 
-A member written without a capability gets its type's default, so an intersection can mix capabilities without showing any. `Hashable` defaults to `ref` and `Stringable` defaults to `box`, so `(Hashable & Stringable)` is an error. Write `(Hashable box & Stringable box)`.
+`Hashable` defaults to `ref` and `Stringable` to `box`, so write `(Hashable box & Stringable box)` there, not `(Hashable & Stringable)`. The example becomes:
+
+```pony
+type Shown is (Named val & Sized val)
+```
+
+Do the same if a member is a type alias, or if the intersection is behind a viewpoint through `this` or a type parameter. Instead of `this->(Named ref & Sized box)`, write `this->(Named ref & Sized ref)`.
 
 An `&` in the constraint of a type parameter or in the condition of an `iftype` combines constraints. It isn't an intersection type, so it can still combine classes, primitives, actors, unions and type parameters. Its members can have different capabilities if there is one that all of them allow, such as `val` for `(Named val & Sized #read)`. The list of types that a class provides hasn't changed.
 
