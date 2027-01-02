@@ -788,11 +788,9 @@ static bool type_access(pass_opt_t* opt, ast_t** astp)
   return ret;
 }
 
-static bool make_tuple_index(ast_t** astp)
+// Whether `name` is an element of a tuple, such as `_1`.
+static bool is_tuple_element_name(const char* name)
 {
-  ast_t* ast = *astp;
-  const char* name = ast_name(ast);
-
   if(!is_name_private(name))
     return false;
 
@@ -801,6 +799,17 @@ static bool make_tuple_index(ast_t** astp)
     if((name[i] < '0') || (name[i] > '9'))
       return false;
   }
+
+  return true;
+}
+
+static bool make_tuple_index(ast_t** astp)
+{
+  ast_t* ast = *astp;
+  const char* name = ast_name(ast);
+
+  if(!is_tuple_element_name(name))
+    return false;
 
   size_t index = strtol(&name[1], NULL, 10) - 1;
   ast_t* node = ast_from_int(ast, index);
@@ -1224,7 +1233,20 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
 
   // The method or field is looked up in the type of a value. That can turn a
   // union of equivalent tuples into one tuple.
-  ast_t* folded = fold_as_value(type, NULL, opt);
+  bool undecided = false;
+  ast_t* folded = fold_as_value(type, &undecided, opt);
+
+  // Only a tuple has a member named `_1`.
+  if(undecided && can_have_tuple(folded) && is_tuple_element_name(ast_name(
+    ast_childidx(ast, 1))))
+  {
+    report_undecided_tuples_once(opt, left, folded);
+
+    if(folded != type)
+      ast_free_unattached(folded);
+
+    return false;
+  }
 
   if(folded == type)
     return value_member_access(opt, ast, type, NULL);

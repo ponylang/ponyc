@@ -221,7 +221,8 @@ ast_t* guard_simplify_copy(ast_t* guard, ast_t* narrowing_owner,
  * recursive alias merges only with itself, unless it has a capability that it
  * can't keep (typealias_needs_open). A `!` or a `^` that makes no difference
  * for the alias doesn't count. Two interfaces with the same methods don't
- * merge. False if the comparison can't decide.
+ * merge. Equivalent tuples in a union count as the one tuple that they join to
+ * (see type_join_equivalent_tuples). False if the comparison can't decide.
  */
 bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 
@@ -344,6 +345,21 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
  */
 guard_rel_t guard_types_agree_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt);
+
+/**
+ * Whether two methods, TK_FUN, TK_BE or TK_NEW, have the same signature under
+ * normalized structural type agreement: the capability, the `?`, the types, and
+ * what a call can infer type arguments from. `a_tps` and `b_tps` are the
+ * TK_TYPEPARAMS lists that the types in `a` and `b` name as the type parameters
+ * of the two methods. A recursive alias isn't the same type as what it names
+ * here. This doesn't compare whether a method is a `fun`, a `be` or a `new`,
+ * the names or the default arguments of the parameters, the annotations, the
+ * guards, or whether the type parameters are constructable. Like
+ * guard_types_agree_3val, this ignores the narrowings of the guards of the two
+ * methods.
+ */
+guard_rel_t guard_methods_agree_3val(ast_t* a, ast_t* a_tps, ast_t* b,
+  ast_t* b_tps, pass_opt_t* opt);
 
 /**
  * Guard coverage: whether, for every type that `later` holds for, one of the

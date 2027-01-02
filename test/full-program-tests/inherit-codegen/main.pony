@@ -71,5 +71,7 @@ actor Main
       s12.same().string() + " " + s12.differs().string() + " " +
       s12.hashed().string() + " " + s12.same_in_parens().string() + " " +
       s12.hashed_in_parens().string() + " " + s12.hashed_chain().string())
+    env.out.print("types-of-inherited-methods-written-differently: " +
+      C13.run() + " " + C13.bodies())
 
     C01LoopActor.run(env)

@@ -2305,6 +2305,8 @@ TEST_F(RecursiveTypeAliasTest, ViewpointsOnAliasesThatNameEachOtherInTuples)
     "    match o | let x: W[S1] => None end");
 }
 
+// The parameters have the same type, so the error is about the body, which only
+// A has.
 TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInMethodsOfTwoTraits)
 {
   const char* src =
@@ -2319,8 +2321,8 @@ TEST_F(RecursiveTypeAliasTest, ViewpointOnItselfInMethodsOfTwoTraits)
     "  new create(env: Env) => None\n";
 
   const char* errs[] =
-    {"clashing definitions for method 'f' provided, local disambiguation "
-    "required", NULL};
+    {"method 'f' is provided both with and without a body, local "
+    "disambiguation required", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 

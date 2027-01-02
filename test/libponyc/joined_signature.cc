@@ -3696,6 +3696,138 @@ TEST_F(JoinedSignatureTest, ElementsWithRecursiveAliasesInEachOrder)
   }
 }
 
+// A union of two recursive aliases for equivalent tuples isn't the same type as
+// the tuple that those would join to, neither by itself nor in a type argument.
+// A value of it still has the joined elements.
+TEST_F(JoinedSignatureTest, RecursiveAliasesForEquivalentTuples)
+{
+  const std::string decls = std::string(prelude) + tuple_class_decls +
+    "type R1 is (W, (None | Array[R1]))\n"
+    "type R2 is (H, (None | Array[R2]))\n"
+    "type Ra is R1\n"
+    "type J is ((W | H), (None | Array[R1] | Array[R2]))\n"
+    "primitive Q\n"
+    "  fun q(x: (R1 | R2), y: (R2 | Ra), j: J, cx: Cell[(R1 | R2)],\n"
+    "    cy: Cell[(R2 | Ra)], cj: Cell[J], b: Bool, r1: R1, r2: R2) =>\n";
+
+  for(const char* body : {
+    "    Same.same(x, y)\n",
+    "    Same.same(cx, cy)\n",
+    "    let a: J = x\n    let b': (R1 | R2) = j\n",
+    "    let w: (W | H) = x._1\n",
+    "    (let w: (W | H), _) = x\n",
+    "    let w: (W | H) = (if b then r1 else r2 end)._1\n",
+    "    match x | (let w: W, _) => w.area(1, 2) end\n"})
+  {
+    DO(check(decls + body, NULL));
+  }
+
+  DO(check(decls + "    Same.same(x, j)\n",
+    "the arguments give conflicting types for type parameter 'T'"));
+  DO(check(decls + "    Same.same(cx, cj)\n",
+    "the arguments give conflicting types for type parameter 'T'"));
+}
+
+// A parameter that is a tuple takes the elements of the joined tuple.
+TEST_F(JoinedSignatureTest, InferFromRecursiveAliasesForEquivalentTuples)
+{
+  for(const char* call : {"first(x)", "first(y)", "second(x)", "cell(c)",
+    "first(if b then r1 else r2 end)"})
+  {
+    DO(check(std::string(prelude) + tuple_class_decls +
+      "type R1 is (W, (None | Array[R1]))\n"
+      "type R2 is (H, (None | Array[R2]))\n"
+      "primitive Q\n"
+      "  fun first[X](x: (X, Any)) => None\n"
+      "  fun second[X](x: (Any, X)) => None\n"
+      "  fun cell[X, Y](x: Cell[(X, Y)]) => None\n"
+      "  fun q(x: (R1 | R2), y: (R2 | R1), c: Cell[(R1 | R2)], b: Bool,\n"
+      "    r1: R1, r2: R2) =>\n"
+      "    " + call + "\n", NULL));
+  }
+}
+
+// To find out whether the tuples in the body are equivalent, ponyc compares
+// unions that have the alias again.
+TEST_F(JoinedSignatureTest, RecursiveAliasInTheTuplesThatItsBodyJoins)
+{
+  static const char* const decls[] =
+  {
+    "type R is ((Array[(R | U8)], W) | (Array[(R | U8)], H) | None)\n"
+    "type Q is R\n",
+    "type R is ((Array[(R | U8)], W) | (Array[(Q | U8)], H) | None)\n"
+    "type Q is ((Array[(Q | U8)], W) | (Array[(R | U8)], H) | None)\n",
+    "type R is ((W, Array[(R | U8)], W) | (W, Array[(U8 | R)], H) | None)\n"
+    "type Q is (U8 | R)\n",
+    "type R is ((W, Array[(R! | U8)] iso, W) | (W, Array[(U8 | R!)] iso, H) |\n"
+    "  None)\n"
+    "type Q is R!\n"
+  };
+
+  for(const char* d : decls)
+  {
+    DO(check(std::string(prelude) + tuple_class_decls + d +
+      "primitive P2\n"
+      "  fun f(x: Cell[(R | U8)]): Cell[(U8 | R)] => x\n"
+      "  fun g(x: Cell[(Q | U8)], y: Cell[(U8 | Q)]) => Same.same(x, y)\n",
+      NULL));
+  }
+}
+
+// Each alias stays, so the union is fine where it's written. A value of it is
+// one tuple or not, and ponyc can't tell.
+TEST_F(JoinedSignatureTest, RecursiveAliasesForUndecidedTuples)
+{
+  const std::string decls =
+    "interface val Grow1[X]\n"
+    "  fun f(x: Grow1[Array[X] val] val)\n"
+    "interface val Grow2[X]\n"
+    "  fun f(x: Grow2[Array[X] val] val)\n"
+    "type R1 is (Grow1[U8], (None | Array[R1] val))\n"
+    "type R2 is (Grow2[U8], (None | Array[R2] val))\n"
+    "primitive Q\n"
+    "  fun q(x: (R1 | R2)) => ";
+
+  DO(check(decls + "None\n", NULL));
+  DO(check(decls + "x._1\n", "can't tell whether the tuples in"));
+  DO(check(decls + "\n    match x | (let a: Grow1[U8], _) => None end\n", NULL));
+}
+
+// Inside an iftype, one parameter has the type parameter where the other one
+// has its type argument. Equivalent tuples next to it are joined too.
+TEST_F(JoinedSignatureTest, JoinedTuplesNextToANarrowedTypeParameter)
+{
+  static const struct { const char* a; const char* b; bool same; } cases[] =
+  {
+    {"(A, ((W1 | H1), U8))", "(F64, (((W | H), U8), U8))", true},
+    {"(A, (((W | H), U8), U8))", "(F64, ((W1 | H1), U8))", true},
+    {"(A, (((W | H), U8), U8))", "(F64, (((W | H), U8), U8))", true},
+    {"(A, ((W1 | H1), U8))", "(F64, (((W | V), U8), U8))", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const char* receiver : {"(A1[A] | A2)", "(A2 | A1[A])"})
+    {
+      DO(check(std::string(prelude) +
+        "interface val V\n"
+        "  fun v(): U8\n"
+        "type W1 is (W, U8)\n"
+        "type H1 is (H, U8)\n"
+        "primitive A1[A: Any val]\n"
+        "  fun f(x: Array[" + c.a + "]): U8 => 1\n"
+        "primitive A2\n"
+        "  fun f(x: Array[" + c.b + "]): U8 => 2\n"
+        "primitive Q\n"
+        "  fun q[A: Any val](c: " + receiver + ", a: A) =>\n"
+        "    iftype A <: F64 then\n"
+        "      c.f([(a, ((P, 1), 2))])\n"
+        "    end\n", c.same ? NULL :
+        "they take types for parameter 1 that can't be combined into one type"));
+    }
+  }
+}
+
 // A joined element loses a member if another one is more specific in the
 // branch. So the value can leave the branch. That is also so through an alias.
 TEST_F(JoinedSignatureTest, JoinedElementKeepsTheMoreSpecificMember)

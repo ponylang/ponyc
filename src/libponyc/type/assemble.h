@@ -104,6 +104,30 @@ bool typeexpr_in_built_constraint(ast_t* ast);
 ast_t* typeexpr_hoist_same_kind_child(ast_t* child);
 
 /**
+ * What type_join_equivalent_tuples joins tuples for.
+ */
+typedef enum
+{
+  // A type that is or can become a constraint or a type argument. Two tuples
+  // are joined only if they also admit the same types as a constraint. A member
+  // of a new element that is only a strict subtype of another one stays, and
+  // the caller folds it.
+  JOIN_EXACT,
+
+  // The type of a parameter or a result that several signatures are combined
+  // to. A member that is only a strict subtype of another one goes.
+  JOIN_SIGNATURE,
+
+  // The type of an argument for a parameter that is a tuple. As JOIN_EXACT, but
+  // a recursive alias that has a tuple is opened.
+  JOIN_ARGUMENT,
+
+  // The type of a value. As JOIN_SIGNATURE, but a recursive alias that has a
+  // tuple is opened, because the value is the same either way.
+  JOIN_VALUE
+} join_use_t;
+
+/**
  * Sets `*result` to `type`, a union, with one tuple in place of all tuples that
  * are equivalent to each other, or to NULL if there is nothing to replace. The
  * tuple has the union of the elements at each position. There, a member goes if
@@ -120,11 +144,7 @@ ast_t* typeexpr_hoist_same_kind_child(ast_t* child);
  * Returns GUARD_REL_INDETERMINATE, without a result, if ponyc can't tell
  * whether some tuples are equivalent or which element they become.
  *
- * With `exact`, for a type that is or can become a constraint or a type
- * argument, two tuples are joined only if they also admit the same types as a
- * constraint. A member of a new element that is only a strict subtype of
- * another one stays then, and the caller folds it. Without `exact`, for a
- * value, such a member goes too.
+ * `use` says what the joined type is for (see join_use_t).
  *
  * With `keep_aliases`, for a part of a tuple or of a type argument, this
  * doesn't open the aliases in `type`, so a tuple that an alias names isn't
@@ -132,12 +152,14 @@ ast_t* typeexpr_hoist_same_kind_child(ast_t* child);
  * value that comes from there has them joined.
  *
  * The result is a union with the members of the unions in `type`, and without
- * `keep_aliases`, also of the aliases, but a recursive alias without a tuple
- * stays. It can have a single member, and members that others make redundant,
- * so the caller folds it again. If the only tuples to join are in one member of
- * `type`, there is no result. The caller frees the result.
+ * `keep_aliases`, also of the aliases. A recursive alias stays, unless `use` is
+ * JOIN_VALUE or JOIN_ARGUMENT and it has a tuple, or it can't keep its
+ * capability (typealias_needs_open). The result can have a single member, and
+ * members that others make redundant, so the caller folds it again. If the only
+ * tuples to join are in one member of `type`, there is no result. The caller
+ * frees the result.
  */
-guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
+guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, join_use_t use,
   bool keep_aliases, ast_t* type, ast_t** result);
 
 /**
@@ -149,7 +171,7 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
  * Sets `undecided` if ponyc can't tell whether tuples are equivalent. The
  * caller frees the result.
  */
-ast_t* type_join_own_tuples(pass_opt_t* opt, bool exact, ast_t* type,
+ast_t* type_join_own_tuples(pass_opt_t* opt, join_use_t use, ast_t* type,
   bool* undecided);
 
 /**
@@ -234,10 +256,11 @@ typedef struct join_t
 /**
  * Adds `append` to `ast`, a union if `is_union` and an intersection if not. If
  * `append` is of the same kind, or an alias for a type with a tuple, adds each
- * of its members. A member goes if another one makes it redundant. Equivalent
- * tuples in an intersection are joined into one if they can be. In a union,
- * they stay until type_join_added_tuples joins them, because more can follow.
- * `append` doesn't change.
+ * of its members. With `join`, a recursive alias stays. A member goes if
+ * another one makes it redundant. Equivalent tuples in an intersection are
+ * joined into one if they can be. In a union, they stay until
+ * type_join_added_tuples joins them, because more can follow. `append` doesn't
+ * change.
  *
  * With a `join`, a member also goes if another one is more specific
  * (guard_type_is_more_specific). This sets `join->conflict` if it can't decide

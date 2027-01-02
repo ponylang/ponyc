@@ -2174,10 +2174,23 @@ static void extract_nested(infer_record_t* records, ast_t* typeparams,
     goto cleanup;
   }
 
-  // Equivalent tuples that can't be joined, such as `((U8, S[W]) | (U8, S[H]))`
-  // for a struct S: try each one.
+  // The argument is the tuple that its members join to. Where the type stands
+  // by itself, a recursive alias for one of them stays.
   if((ast_id(param_type) == TK_TUPLETYPE) && (ast_id(arg_type) == TK_UNIONTYPE))
   {
+    ast_t* joined;
+    type_join_equivalent_tuples(opt, JOIN_ARGUMENT, false, arg_type, &joined);
+
+    if(joined != NULL)
+    {
+      extract_nested(records, typeparams, other_typeparams, param_type,
+        (ast_childcount(joined) == 1) ? ast_child(joined) : joined, arg, opt);
+      ast_free_unattached(joined);
+      goto cleanup;
+    }
+
+    // Equivalent tuples that can't be joined, such as
+    // `((U8, S[W]) | (U8, S[H]))` for a struct S: try each one.
     ast_t* first = ast_child(arg_type);
     bool equivalent = true;
 

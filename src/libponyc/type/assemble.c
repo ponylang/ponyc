@@ -272,6 +272,26 @@ static bool has_tuple(ast_t* type)
   }
 }
 
+static bool is_exact_join(join_use_t use)
+{
+  return (use == JOIN_EXACT) || (use == JOIN_ARGUMENT);
+}
+
+static bool opens_recursive(join_use_t use)
+{
+  return (use == JOIN_VALUE) || (use == JOIN_ARGUMENT);
+}
+
+// Whether `type` is a recursive alias that stays as it is in a join for `use`.
+// A recursive alias isn't the same type as what it names (see
+// guard_types_merge).
+static bool keeps_recursive(ast_t* type, join_use_t use, pass_opt_t* opt)
+{
+  return !opens_recursive(use) && (ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_is_recursive((ast_t*)ast_data(type)) &&
+    !typealias_needs_open(type, opt);
+}
+
 // Whether more types can follow in `type`, so that the tuples in it aren't
 // joined yet (type_union_complete, type_join_complete).
 static bool is_gathered(ast_t* type)
@@ -413,8 +433,9 @@ void type_append_members(pass_opt_t* opt, ast_t* ast, ast_t* append,
   bool is_union, join_t* join)
 {
   // An alias stays, unless its type has a tuple, because that tuple can be
-  // equivalent to one in `ast`.
-  if((ast_id(append) == TK_TYPEALIASREF) && has_tuple(append))
+  // equivalent to one in `ast`. With `join`, a recursive one stays too.
+  if((ast_id(append) == TK_TYPEALIASREF) && has_tuple(append) &&
+    !keeps_recursive(append, (join != NULL) ? JOIN_SIGNATURE : JOIN_VALUE, opt))
   {
     ast_t* unfolded = typealias_unfold(append);
     type_append_members(opt, ast, unfolded, is_union, join);
@@ -503,10 +524,9 @@ static ast_t* type_typeexpr(pass_opt_t* opt, token_id t, bool keep_tuples,
 }
 
 // Sets `*members` as type_split_members does, for a join of the tuples in them.
-// A recursive alias isn't the same type as what it names (see
-// guard_types_merge), so one without a tuple stays as it is.
-static void split_tuple_members(ast_t* type, astlist_t** members,
-  astlist_t** owned)
+// A recursive alias stays if it has no tuple, or if keeps_recursive.
+static void split_tuple_members(ast_t* type, join_use_t use,
+  astlist_t** members, astlist_t** owned, pass_opt_t* opt)
 {
   // An alias can name some of the tuples that are equivalent to each other. Its
   // folded body has those joined, without the others.
@@ -518,10 +538,18 @@ static void split_tuple_members(ast_t* type, astlist_t** members,
   {
     ast_t* member = astlist_data(m);
 
-    if(has_tuple(member))
+    // An alias can name a recursive one.
+    if(!opens_recursive(use) && (ast_id(member) == TK_TYPEALIASREF) &&
+      !typealias_is_recursive((ast_t*)ast_data(member)))
+    {
+      member = typealias_unfold_keep_recursive(member);
+      *owned = astlist_push(*owned, member);
+    }
+
+    if(has_tuple(member) && !keeps_recursive(member, use, opt))
       type_unfold_members(TK_UNIONTYPE, member, members, owned);
     else
-      *members = astlist_append(*members, member);
+      *members = astlist_append(*members, astlist_data(m));
   }
 
   astlist_free(folded);
@@ -694,9 +722,9 @@ typedef struct joined_tuple_t
   ast_t* joined;
 } joined_tuple_t;
 
-// Whether two tuples are equivalent. With `exact`, each of them also has to
+// Whether two tuples are equivalent. For JOIN_EXACT, each of them also has to
 // admit the same types as a constraint.
-static guard_rel_t tuples_equivalent(pass_opt_t* opt, bool exact,
+static guard_rel_t tuples_equivalent(pass_opt_t* opt, join_use_t use,
   joined_tuple_t* a_tuple, joined_tuple_t* b_tuple)
 {
   ast_t* a = a_tuple->type;
@@ -714,9 +742,10 @@ static guard_rel_t tuples_equivalent(pass_opt_t* opt, bool exact,
 
   subtype_check_t* const checks[] = {is_subtype_exact_dontcare_noting_guard,
     is_subtype_constraint_noting_guard};
+  size_t count = is_exact_join(use) ? 2 : 1;
   guard_rel_t result = GUARD_REL_YES;
 
-  for(size_t i = 0; (i < (exact ? 2 : 1)) && (result != GUARD_REL_NO); i++)
+  for(size_t i = 0; (i < count) && (result != GUARD_REL_NO); i++)
   {
     result = guard_rel_and(result, check_rel(checks[i], a, b, opt));
 
@@ -737,7 +766,7 @@ static guard_rel_t tuples_equivalent(pass_opt_t* opt, bool exact,
 // equivalent, so an answer for two of them is an answer for all. That makes the
 // result the same in each order, also if some comparisons have no answer.
 // Returns false if ponyc can't tell whether some tuples are equivalent.
-static bool find_tuple_classes(pass_opt_t* opt, bool exact,
+static bool find_tuple_classes(pass_opt_t* opt, join_use_t use,
   joined_tuple_t* tuples, size_t count)
 {
   size_t size = count * count * sizeof(guard_rel_t);
@@ -761,7 +790,7 @@ static bool find_tuple_classes(pass_opt_t* opt, bool exact,
       for(size_t j = c; (rel == GUARD_REL_INDETERMINATE) && (j < i); j++)
       {
         if(tuples[j].first == c)
-          rel = tuples_equivalent(opt, exact, &tuples[j], &tuples[i]);
+          rel = tuples_equivalent(opt, use, &tuples[j], &tuples[i]);
       }
 
       rels[(c * count) + i] = rel;
@@ -893,8 +922,9 @@ static bool is_valid_element(ast_t* type, pass_opt_t* opt)
 // The type of the element at `index` of the tuple that the class with `first`
 // becomes, or NULL if there is no such type. If ponyc can't tell which type it
 // is, sets `undecided`, and the result isn't meaningful unless it's NULL.
-static ast_t* join_elements(pass_opt_t* opt, bool exact, joined_tuple_t* tuples,
-  size_t count, size_t first, size_t index, bool* undecided)
+static ast_t* join_elements(pass_opt_t* opt, join_use_t use,
+  joined_tuple_t* tuples, size_t count, size_t first, size_t index,
+  bool* undecided)
 {
   guard_rel_t agree = tuples_agree(opt, tuples, count, first, index);
 
@@ -913,23 +943,24 @@ static ast_t* join_elements(pass_opt_t* opt, bool exact, joined_tuple_t* tuples,
       continue;
 
     ast_t* element = ast_childidx(tuples[i].type, index);
-    ast_t* joined = type_join_own_tuples(opt, exact, element, undecided);
+    ast_t* joined = type_join_own_tuples(opt, use, element, undecided);
     ast_append(type, (joined != NULL) ? joined : ast_dup(element));
   }
 
-  drop_replaced_members(type, !exact, undecided, opt);
+  drop_replaced_members(type, !is_exact_join(use), undecided, opt);
   merge_same_members(&type, undecided, opt);
 
   // One struct or bare type can be written in two ways. For a value, it doesn't
   // matter how any type is written.
-  if((ast_id(type) == TK_UNIONTYPE) && (!exact || !is_valid_element(type, opt)))
+  if((ast_id(type) == TK_UNIONTYPE) && (!is_exact_join(use) ||
+    !is_valid_element(type, opt)))
     merge_agreeing_members(opt, &type);
 
   if(ast_id(type) == TK_UNIONTYPE)
   {
     ast_t* joined = NULL;
 
-    if(type_join_equivalent_tuples(opt, exact, true, type, &joined) ==
+    if(type_join_equivalent_tuples(opt, use, true, type, &joined) ==
       GUARD_REL_INDETERMINATE)
       *undecided = true;
 
@@ -955,7 +986,7 @@ static ast_t* join_elements(pass_opt_t* opt, bool exact, joined_tuple_t* tuples,
 // The tuple that the class with `first` becomes, or NULL if an element can't
 // have one type for all of its tuples, or if ponyc can't tell. Only the latter
 // sets `undecided`.
-static ast_t* join_tuple_class(pass_opt_t* opt, bool exact,
+static ast_t* join_tuple_class(pass_opt_t* opt, join_use_t use,
   joined_tuple_t* tuples, size_t count, size_t first, bool* undecided)
 {
   ast_t* tuple = ast_from(tuples[first].type, TK_TUPLETYPE);
@@ -964,7 +995,7 @@ static ast_t* join_tuple_class(pass_opt_t* opt, bool exact,
 
   for(size_t i = 0; i < elements; i++)
   {
-    ast_t* type = join_elements(opt, exact, tuples, count, first, i, &stopped);
+    ast_t* type = join_elements(opt, use, tuples, count, first, i, &stopped);
 
     if(type == NULL)
     {
@@ -1099,7 +1130,7 @@ static bool waits_for_alias(ast_t* type)
   return typealias_has_typearg(whole) || type_names_alias_typeparam(whole);
 }
 
-guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
+guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, join_use_t use,
   bool keep_aliases, ast_t* type, ast_t** result)
 {
   pony_assert(ast_id(type) == TK_UNIONTYPE);
@@ -1131,7 +1162,7 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
     if(keep_aliases)
       written_members(c, &members);
     else
-      split_tuple_members(c, &members, &owned);
+      split_tuple_members(c, use, &members, &owned, opt);
 
     ends[child] = astlist_length(members);
   }
@@ -1147,7 +1178,7 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
 
     if((ast_id(member) == TK_TYPEALIASREF) && can_have_tuple(member) &&
       !typealias_is_recursive((ast_t*)ast_data(member)))
-      split_tuple_members(member, &held, &owned);
+      split_tuple_members(member, use, &held, &owned, opt);
   }
 
   size_t total = astlist_length(members) + astlist_length(held);
@@ -1206,7 +1237,7 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
   // would say nothing.
   bool can_join = (count > 1) && (copies || (direct < count) ||
     (count == children) || children_can_join(opt, type, tuples, count));
-  bool undecided = can_join && !find_tuple_classes(opt, exact, tuples, count);
+  bool undecided = can_join && !find_tuple_classes(opt, use, tuples, count);
   bool joins = false;
 
   can_join = can_join && !waits_for_alias(type);
@@ -1219,7 +1250,7 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
         GUARD_REL_YES))
       continue;
 
-    tuples[i].joined = join_tuple_class(opt, exact, tuples, count, i,
+    tuples[i].joined = join_tuple_class(opt, use, tuples, count, i,
       &undecided);
 
     // If these tuples stay, an alias can't stay for two of them, because its
@@ -1277,7 +1308,7 @@ guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
   return (*result != NULL) ? GUARD_REL_YES : GUARD_REL_NO;
 }
 
-ast_t* type_join_own_tuples(pass_opt_t* opt, bool exact, ast_t* type,
+ast_t* type_join_own_tuples(pass_opt_t* opt, join_use_t use, ast_t* type,
   bool* undecided)
 {
   if(((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_TYPEALIASREF)) ||
@@ -1288,7 +1319,7 @@ ast_t* type_join_own_tuples(pass_opt_t* opt, bool exact, ast_t* type,
   // In one flat union, the tuples from one alias are joined too.
   astlist_t* members = NULL;
   astlist_t* owned = NULL;
-  split_tuple_members(type, &members, &owned);
+  split_tuple_members(type, use, &members, &owned, opt);
   ast_t* joined = NULL;
 
   if(astlist_length(members) > 1)
@@ -1298,7 +1329,7 @@ ast_t* type_join_own_tuples(pass_opt_t* opt, bool exact, ast_t* type,
     for(astlist_t* m = members; m != NULL; m = astlist_next(m))
       ast_append(flat, ast_dup(astlist_data(m)));
 
-    if(type_join_equivalent_tuples(opt, exact, true, flat, &joined) ==
+    if(type_join_equivalent_tuples(opt, use, true, flat, &joined) ==
       GUARD_REL_INDETERMINATE)
       *undecided = true;
 
@@ -1325,8 +1356,8 @@ ast_t* type_join_own_tuples(pass_opt_t* opt, bool exact, ast_t* type,
 guard_rel_t type_join_added_tuples(pass_opt_t* opt, ast_t* ast, join_t* join)
 {
   ast_t* joined;
-  guard_rel_t rel = type_join_equivalent_tuples(opt, false, false, ast,
-    &joined);
+  guard_rel_t rel = type_join_equivalent_tuples(opt,
+    (join != NULL) ? JOIN_SIGNATURE : JOIN_VALUE, false, ast, &joined);
 
   if(joined == NULL)
     return rel;
