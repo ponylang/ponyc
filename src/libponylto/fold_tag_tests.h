@@ -91,12 +91,14 @@ llvm::Constant* value_from_descriptors(const llvm::Instruction& inst,
 // fold_joined_tests finds that, and takes the objects out of what a conversion
 // to an integer reads if only a tagged number can get to it. The pass also
 // replaces a load of a pointer field of such an address, if each object is new
-// and only ever has one value in the field.
+// and only ever has one value in the field. If one store through the same
+// address sets the field, it can remove that store too.
 //
 // A call that gets a known target can be inlined, and its function can become
 // too large for LLVM to inline into a caller that needs that. A function that
 // gets smaller can now be inlined, and then its caller can become too large. So
-// this must run after LLVM's inliner.
+// this must run when LLVM is done inlining. In ThinLTO, that is only after the
+// last CGSCC pass, where ResolveCheckedCalls runs it.
 class FoldTagTests : public llvm::PassInfoMixin<FoldTagTests>
 {
 public:

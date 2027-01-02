@@ -70,6 +70,16 @@ class AddsField is Adds
 class AddsNothing is Adds
   fun \noinline\ add(b: Box box): U64 => Keeper(b)
 
+// A \noalloc\ method calls these through a vtable.
+trait Runs
+  fun run(x: U64): U64
+
+class RunsOne is Runs
+  fun run(x: U64): U64 => Calls.pick_number(Box(x), Box(20))
+
+class RunsTwo is Runs
+  fun run(x: U64): U64 => Calls.pick_number(Box(x + 1), Box(30))
+
 primitive Calls
   fun \noalloc\ new_object(): U64 => pick_number(Box(3), Box(20))
 
@@ -100,6 +110,29 @@ primitive Calls
       i = i + 1
     end
     sum
+
+  // LLVM turns the two stores in the field into one.
+  fun \noalloc\ merged_field(c: Bool): U64 =>
+    let w = if c then Wrap(Box(1)) else Wrap(Box(2)) end
+    let arg = Box(20)
+    pick_number(w.item, arg)
+
+  // LLVM removes the second case by itself, because it can't run.
+  fun \noalloc\ matched_object(c: Bool): U64 =>
+    let k: (AddsField | Box) = if c then AddsField(1) else AddsField(2) end
+    match \exhaustive\ k
+    | let a: AddsField => a.n
+    | let b: Box => Keeper(b)
+    end
+
+  fun \noalloc\ shared_helper(): U64 => helper(Box(20))
+
+  // Code that isn't checked calls this too.
+  fun \noinline\ helper(arg: Box box): U64 => pick_number(Box(3), arg)
+
+  fun \noalloc\ virtual_target(r: Runs box): U64 => run(r)
+
+  fun run(r: Runs box): U64 => r.run(3)
 
   fun \noinline\ looped(other: Box, x: Box, y: Box, count: Cell,
     result: Cell)
@@ -139,6 +172,16 @@ actor Main
     env.out.print("field " + Calls.field(no).string() + " " +
       Calls.field(not no).string())
     env.out.print("field_in_loop " + Calls.field_in_loop(4).string())
+    env.out.print("merged_field " + Calls.merged_field(no).string() + " " +
+      Calls.merged_field(not no).string())
+    env.out.print("matched_object " + Calls.matched_object(no).string() + " " +
+      Calls.matched_object(not no).string())
+    env.out.print("shared_helper " + Calls.shared_helper().string() + " " +
+      Calls.helper(Box(1)).string())
+    let runs: Array[Runs box] = [RunsOne; RunsTwo]
+    for r in runs.values() do
+      env.out.print("virtual_target " + Calls.virtual_target(r).string())
+    end
     env.out.print("kept " + Calls.pick_number(U32(1), Box(1)).string() + " " +
       Calls.pick_trait(AddsNothing, Box(1)).string() + " " +
       Calls.pick_type(U8(1), Box(1), Box(1)).string())

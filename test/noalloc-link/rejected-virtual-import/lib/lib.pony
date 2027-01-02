@@ -150,6 +150,13 @@ primitive Allocates5 is Allocates
   fun go(n: U64): U64 =>
     Nest(Nested1, Object(n)) + Array[U64](n.usize()).size().u64()
 
+// Keeps an array on the heap, so the linker can't remove it.
+primitive KeepArray
+  fun \noinline\ apply(a: Array[U64]): U64 =>
+    let list = Array[Array[U64]]
+    list.push(a)
+    list.size().u64()
+
 // A cyclic virtual target that allocates must be rejected.
 trait val CycleAlloc
   fun go(n: U64): U64
@@ -174,5 +181,5 @@ primitive CycleAlloc4 is CycleAlloc
 primitive CycleAlloc5 is CycleAlloc
   fun go(n: U64): U64 =>
     if n > 4 then CycleAllocStart(CycleAlloc5, n / 2)
-    else Nest(Nested1, Object(n)) + Array[U64](n.usize() + 4).size().u64()
+    else Nest(Nested1, Object(n)) + KeepArray(Array[U64](n.usize() + 4))
     end

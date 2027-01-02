@@ -5,6 +5,7 @@
 #include "gc_calls.h"
 #include "heap_to_stack.h"
 #include "idle_polls.h"
+#include "imported_constants.h"
 #include "inline_remaining_alloc.h"
 #include "native_store_checks.h"
 #include "noalloc_check.h"
@@ -104,6 +105,7 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
             phase == ThinOrFullLTOPhase::ThinLTOPostLink)
           {
             PM.addPass(pony::KeepNoAllocCalls(true));
+            PM.addPass(pony::KeepImportedConstants());
             if(Level != OptimizationLevel::O1)
             {
               PM.addPass(pony::KeepNativeStoreChecks());
@@ -120,8 +122,10 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
           {
             // RemoveDeadGcFrames erases what is left of the records of the
             // calls that the inliner or InlineIdleCopies inlined.
-            // RemoveIdlePolls comes after the last HeapToStack: before that, an
-            // object that moves to the stack is still an allocation.
+            // RemoveIdlePolls comes after the HeapToStack runs in this
+            // extension point: before them, an object that moves to the stack
+            // is still an allocation. In ThinLTO, ResolveCheckedCalls can move
+            // more objects later. The polls that are only there for those stay.
             if(*full_lto)
               PM.addPass(pony::InlineIdleCopies(Level));
             else
@@ -129,8 +133,8 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
                 pony::InlineHeldCheckedTargets::Stage::First));
             PM.addPass(createCGSCCToFunctionPassAdaptor(
               pony::RemoveDeadGcFrames()));
-            // In ThinLTO, LLVM still inlines after this point. The second stage
-            // of InlineHeldCheckedTargets finds the targets there.
+            // In ThinLTO, LLVM still inlines after this point, so
+            // ResolveCheckedCalls runs FoldTagTests.
             if(*full_lto)
               PM.addPass(createCGSCCToFunctionPassAdaptor(
                 pony::FoldTagTests()));

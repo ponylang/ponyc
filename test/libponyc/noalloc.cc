@@ -9,6 +9,7 @@
 #include <fold_tag_tests.h>
 #include <gc_calls.h>
 #include <heap_to_stack.h>
+#include <imported_constants.h>
 #include <noalloc_check.h>
 #include <noalloc_records.h>
 #include <type/subtype.h>
@@ -9171,8 +9172,10 @@ TEST_F(NoAllocIRTest, KeepNoAllocCallsCloneBeforeRedirectAndLocalAllocFlow)
     "  call void %fn(ptr %b) #4\n"
     "  ret void\n"
     "}\n"
+    "@kept = global ptr null\n"
     "define available_externally void @imp_alloc_copy(ptr %ctx, ptr %b) #3 {\n"
     "  %q = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store ptr %q, ptr @kept\n"
     "  ret void\n"
     "}\n"
     "define available_externally void @imp_c_ffi_copy(ptr %b) #3 {\n"
@@ -10670,8 +10673,8 @@ static const char* const KNOWN_RECEIVER_IR =
   "define available_externally void @two_target(ptr %t, ptr %b) #3 {\n"
   "  ret void\n"
   "}\n"
-  // Only the second stage finds the target of this call, and only for a known
-  // %p.
+  // The first stage doesn't find the target of this call. The second stage does,
+  // but only for a known %p.
   "define available_externally void @choose(ptr %p, ptr %b) #3 {\n"
   "  %tagged = icmp slt ptr %p, null\n"
   "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n"
@@ -11348,6 +11351,24 @@ TEST_F(NoAllocIRTest, FoldTagTestsOfJoinedObjects)
       "  %d = load ptr, ptr %o\n"
       "  %r = icmp ne ptr %d, @number_desc\n"
       "  ret i1 %r\n",
+      true},
+    {"one store for the objects of both branches",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  store volatile ptr @first_type, ptr %o\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @first_type\n"
+      "  ret i1 %r\n",
+      true},
+    {"one store of an integer for both objects",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  store volatile i64 ptrtoint (ptr @first_type to i64), ptr %o\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @first_type\n"
+      "  ret i1 %r\n",
       true}
   };
 
@@ -11705,6 +11726,31 @@ TEST_F(NoAllocIRTest, FoldTagTestsKeepsOtherJoins)
       "  %o = phi ptr [ %x, %a ], [ @variable, %entry ]\n"
       "  %d = load ptr, ptr %o\n"
       "  %r = icmp eq ptr %d, @desc\n"
+      "  ret i1 %r\n"},
+    {"one store for both objects after the load",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  %d = load ptr, ptr %o\n"
+      "  store volatile ptr @first_type, ptr %o\n"
+      "  %r = icmp eq ptr %d, @first_type\n"
+      "  ret i1 %r\n"},
+    {"store in another field of both objects",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  %of = getelementptr inbounds i8, ptr %o, i64 8\n"
+      "  store volatile ptr @first_type, ptr %of\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @first_type\n"
+      "  ret i1 %r\n"},
+    {"one store of half a descriptor",
+      "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %y = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  %o = select i1 %c, ptr %x, ptr %y\n"
+      "  store volatile i32 ptrtoint (ptr @first_type to i32), ptr %o\n"
+      "  %d = load ptr, ptr %o\n"
+      "  %r = icmp eq ptr %d, @first_type\n"
       "  ret i1 %r\n"}
   };
 
@@ -12236,6 +12282,13 @@ TEST_F(NoAllocIRTest, FoldTagTestsForwardsFieldOfJoinedObjects)
     {"store in another field", store,
       "  %og = getelementptr inbounds i8, ptr %o, i64 16\n"
       "  store ptr %p, ptr %og\n", phi, false},
+    {"pointer stored as an integer",
+      "  %ii = ptrtoint ptr %i2 to i64\n  store i64 %ii, ptr %yf\n", "", phi,
+      false},
+    {"half a pointer stored as an integer",
+      "  %ii = ptrtoint ptr %i2 to i32\n  store i32 %ii, ptr %yf\n", "", phi,
+      true},
+    {"another integer", "  store i64 8, ptr %yf\n", "", phi, true},
     {"no store", "", "", phi, true},
     {"store of something that isn't known", "  store ptr %p, ptr %yf\n", "",
       phi, true},
@@ -12282,6 +12335,91 @@ TEST_F(NoAllocIRTest, FoldTagTestsForwardsFieldOfJoinedObjects)
     run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
     EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << name;
     EXPECT_EQ(keeps, has_call("f", "more")) << name;
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsForwardsStoreThroughJoin)
+{
+  // One store sets the field of %x or %y, whichever %o is.
+  const std::string stack =
+    "  %x = alloca [3 x ptr], align 8\n"
+    "  %y = alloca [3 x ptr], align 8\n";
+  const std::string heap =
+    "  %x = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %y = alloca [3 x ptr], align 8\n";
+  const std::string join =
+    "  %o = select i1 %c, ptr %x, ptr %y\n"
+    "  %of = getelementptr inbounds i8, ptr %o, i64 8\n";
+  const std::string store = "  store ptr %i, ptr %of\n";
+  const std::string other =
+    "  %xf = getelementptr inbounds i8, ptr %x, i64 8\n"
+    "  store ptr %p, ptr %xf\n";
+  const struct
+  {
+    const char* name;
+    std::string objects;
+    std::string before;
+    bool keeps_load;
+    bool keeps_store;
+  } cases[] = {
+    {"stack", stack, join + store, false, false},
+    {"integer", stack, join +
+      "  %ii = ptrtoint ptr %i to i64\n  store i64 %ii, ptr %of\n", false,
+      false},
+    // The garbage collector can read the field.
+    {"heap", heap, join + store, false, true},
+    {"volatile store", stack, join + "  store volatile ptr %i, ptr %of\n",
+      false, true},
+    {"other load", stack, join + store +
+      "  %m = load i32, ptr %of\n  store volatile i32 %m, ptr %p\n", false,
+      true},
+    {"call that reads", stack, join + store + "  call void @reads(ptr %x)\n",
+      false, true},
+    {"other store before it", stack, join + other + store, true, true},
+    {"other store after it", stack, join + store + other, true, true},
+    {"another join", stack, join +
+      "  %u = load volatile i1, ptr %p\n"
+      "  %q = select i1 %u, ptr %x, ptr %y\n"
+      "  %qf = getelementptr inbounds i8, ptr %q, i64 8\n"
+      "  store ptr %i, ptr %qf\n", true, true},
+    {"another field", stack, join +
+      "  %og = getelementptr inbounds i8, ptr %o, i64 16\n"
+      "  store ptr %i, ptr %og\n", true, true},
+    {"store on one of two paths", stack, join +
+      "  %u = load volatile i1, ptr %p\n"
+      "  br i1 %u, label %s, label %t\n"
+      "s:\n" + store + "  br label %t\n"
+      "t:\n", true, true},
+  };
+
+  for(const auto& [name, objects, before, keeps_load, keeps_store] : cases)
+  {
+    parse((joined_objects_ir(
+      "  %i = call ptr @pony_alloc_small(ptr null, i32 0)\n" + objects +
+      before +
+      "  %l = load ptr, ptr %of\n"
+      "  store volatile ptr %l, ptr %p\n"
+      "  ret i1 true\n") +
+      "declare void @reads(ptr captures(none) readonly)\n").c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs())) << name;
+
+    bool has_load = false;
+    bool has_store = false;
+
+    for(const llvm::Instruction& inst :
+      llvm::instructions(*module->getFunction("f")))
+    {
+      has_load |= (inst.getName() == "l");
+
+      if(auto stored = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        has_store |= llvm::isa<llvm::SelectInst>(
+          stored->getPointerOperand()->stripPointerCasts()) ||
+          llvm::isa<llvm::GetElementPtrInst>(stored->getPointerOperand());
+    }
+
+    EXPECT_EQ(keeps_load, has_load) << name;
+    EXPECT_EQ(keeps_store, has_store) << name;
   }
 }
 
@@ -13773,47 +13911,135 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsReleasesThroughCheckedCopy)
   }
 }
 
-TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsRecordsKnownTarget)
+TEST_F(NoAllocIRTest, ResolveCheckedCallsFindsTarget)
 {
   // LLVM could inline a direct call here, and caller could then become too
   // large for LLVM to inline. So the call stays indirect until
-  // ResolveCheckedCalls. Only functions that ponyc generated count as targets.
-  for(const char* target : {"one", "foreign"})
+  // ResolveCheckedCalls. LLVM drops the contents of the descriptor before that.
+  const std::string ir = std::string(KNOWN_RECEIVER_IR) +
+    "define internal void @caller(ptr %b) \"pony.noalloc\" "
+      "\"pony.generated\" {\n"
+    "  %tagged = icmp slt ptr @one_inst, null\n"
+    "  %t = select i1 %tagged, ptr @two_inst, ptr @one_inst\n" +
+    call_method("t", "\"pony.recorded_call\"=\"m\"") +
+    "  ret void\n"
+    "}\n";
+
+  for(bool keep : {false, true})
   {
-    std::string ir = std::string(KNOWN_RECEIVER_IR) +
-      "define internal void @foreign_target(ptr %t, ptr %b) noinline {\n"
-      "  ret void\n"
-      "}\n"
-      "@foreign_desc = internal constant %Desc "
-        "{ ptr null, ptr @foreign_target }\n"
-      "@foreign_inst = internal constant %Obj { ptr @foreign_desc }\n"
-      "define internal void @caller(ptr %b) \"pony.checked_only\" "
-        "\"pony.generated\" {\n"
-      "  %tagged = icmp slt ptr @one_inst, null\n"
-      "  %t = select i1 %tagged, ptr @two_inst, ptr @" + target + "_inst\n" +
-      call_method("t", "\"pony.recorded_call\"=\"m\"") +
-      "  ret void\n"
-      "}\n";
-    const std::string target_fn = std::string(target) + "_target";
     parse(ir.c_str());
+
+    if(keep)
+      run<pony::KeepImportedConstants>();
+
     run_inline_held();
-    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
-    EXPECT_FALSE(has_call("caller", target_fn.c_str())) << target;
+    EXPECT_FALSE(has_call("caller", "one_target"));
+    run<llvm::EliminateAvailableExternallyPass>();
     run<pony::ResolveCheckedCalls>();
     EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
-    EXPECT_EQ(std::string(target) == "one",
-      has_call("caller", target_fn.c_str())) << target;
+    EXPECT_EQ(keep, has_call("caller", "one_target"));
 
-    for(llvm::Instruction& inst :
-      llvm::instructions(module->getFunction("caller")))
-      EXPECT_EQ(nullptr, inst.getMetadata(PONY_MD_KNOWN_TARGET));
+    // The pass must leave the imported constants without contents, because the
+    // other package defines them.
+    for(const llvm::GlobalVariable& global : module->globals())
+      EXPECT_EQ(global.getName() == "keep", global.hasInitializer())
+        << global.getName().str();
   }
 }
 
-TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsRecordsInlinedTarget)
+TEST_F(NoAllocIRTest, ResolveCheckedCallsRemovesInlinedCallMarkers)
+{
+  // HeapToStack inlines the constructor of an object that it moves to the
+  // stack. It can do that before this pass, as in done, or in this pass, as in
+  // caller.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @f()\n"
+    "define void @create(ptr %this) noinline \"pony.generated\" "
+      "!pony.second_stage !1 {\n"
+    "  store i64 3, ptr %this\n"
+    "  call void @f() \"pony.second_stage_call\"\n"
+    "  ret void\n"
+    "}\n"
+    "define void @done() \"pony.generated\" {\n"
+    "  call void @f() \"pony.second_stage_call\"\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @caller() \"pony.generated\" {\n"
+    "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  call void @create(ptr %o), !pony.newcall !0\n"
+    "  %r = load i64, ptr %o\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "!0 = !{}\n"
+    "!1 = !{i32 1}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_alloc("caller"));
+
+  for(const char* name : {"create", "done", "caller"})
+  {
+    EXPECT_TRUE(has_call(name, "f")) << name;
+
+    for(const llvm::Instruction& inst :
+      llvm::instructions(*module->getFunction(name)))
+    {
+      const auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      EXPECT_FALSE((call != nullptr) &&
+        call->hasFnAttr("pony.second_stage_call")) << name;
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, ImportedConstantsSkipsConstants)
+{
+  // LLVM can have removed an imported constant, or can have left its contents
+  // in place. The pass must not change a constant that still has its contents.
+  parse(
+    "@gone = available_externally constant i64 1\n"
+    "@left = available_externally constant i64 2\n"
+    "define i64 @caller() \"pony.noalloc\" \"pony.generated\" {\n"
+    "  %r = load volatile i64, ptr @left\n"
+    "  ret i64 %r\n"
+    "}\n");
+  run<pony::KeepImportedConstants>();
+  EXPECT_GT(module->global_size(), 2u);
+  module->getGlobalVariable("gone")->eraseFromParent();
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  ASSERT_EQ(1u, module->global_size());
+
+  const llvm::GlobalVariable* left = module->getGlobalVariable("left");
+  ASSERT_NE(nullptr, left);
+  EXPECT_TRUE(left->hasInitializer());
+  EXPECT_TRUE(left->hasAvailableExternallyLinkage());
+}
+
+TEST_F(NoAllocIRTest, KeepImportedConstantsNeedsCheckedFunction)
+{
+  const std::pair<const char*, bool> cases[] = {
+    {"", false},
+    {"\"pony.noalloc\" ", true},
+    {"\"pony.virtual_target\"=\"vt\" ", true},
+  };
+
+  for(const auto& [attribute, keeps] : cases)
+  {
+    parse((std::string(KNOWN_RECEIVER_IR) +
+      "define void @caller() " + attribute + "\"pony.generated\" {\n"
+      "  ret void\n"
+      "}\n").c_str());
+    const size_t before = module->global_size();
+    run<pony::KeepImportedConstants>();
+    EXPECT_EQ(keeps, module->global_size() > before) << attribute;
+  }
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsFindsInlinedTarget)
 {
   // The pass inlines helper because of the first call, which can keep the new
-  // object. It doesn't make the second call direct, but it finds its target.
+  // object. It doesn't make the second call direct, because that call can't
+  // keep anything.
   auto call_choice = [](const std::string& n, const std::string& arg)
   {
     return "  %d" + n + " = load ptr, ptr %t, align 8\n"
@@ -13843,51 +14069,155 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsRecordsInlinedTarget)
   EXPECT_EQ(2u, count_calls("caller", "one_target"));
 }
 
-TEST_F(NoAllocIRTest, ResolveCheckedCallsUsesKnownTarget)
+TEST_F(NoAllocIRTest, ResolveCheckedCallsPromotesAfterFold)
 {
-  // The call in helper keeps the new object of caller only while it's indirect.
-  // LLVM can have deleted the target or made the call direct.
-  const std::tuple<const char*, const char*, const char*> cases[] = {
-    {"%fn", "ptr @target", "target"},
-    {"%fn", "null", nullptr},
-    {"@other", "ptr @target", "other"},
+  // helper only keeps the new object of caller if %k is a tagged number. If %k
+  // is an object, HeapToStack has to run again on caller, also if other code
+  // can call helper or if NoAllocCheck doesn't check caller.
+  const std::pair<const char*, bool> receivers[] = {
+    {"  %k = call ptr @pony_alloc_small(ptr null, i32 0)\n", false},
+    {"  %k = load ptr, ptr %p\n", true},
   };
 
-  for(const auto& [callee, recorded, target] : cases)
+  for(const auto& [receiver, allocates] : receivers)
   {
-    std::string ir =
+    for(const char* linkage : {"internal ", ""})
+    {
+      for(const char* check :
+        {"", "\"pony.noalloc\"", "\"pony.virtual_target\"=\"vt\""})
+      {
+        parse((std::string(
+          "declare ptr @pony_alloc_small(ptr, i32)\n"
+          "declare void @keeper(ptr)\n"
+          "define void @caller(ptr %p) ") + check + " \"pony.generated\" {\n"
+          "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+          "  call void @between(ptr %p, ptr %b)\n"
+          "  ret void\n"
+          "}\n"
+          "define " + linkage + "void @between(ptr %p, ptr %b) noinline "
+            "\"pony.generated\" {\n"
+          "  call void @helper(ptr %p, ptr %b)\n"
+          "  ret void\n"
+          "}\n"
+          "define " + linkage + "void @helper(ptr %p, ptr %b) noinline "
+            "\"pony.generated\" {\n" + receiver +
+          "  %tagged = icmp slt ptr %k, null\n"
+          "  br i1 %tagged, label %keep, label %done\n"
+          "keep:\n"
+          "  call void @keeper(ptr %b)\n"
+          "  br label %done\n"
+          "done:\n"
+          "  ret void\n"
+          "}\n").c_str());
+        run<pony::ResolveCheckedCalls>();
+        EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+        EXPECT_EQ(allocates, has_call("helper", "keeper"))
+          << receiver << linkage << check;
+        EXPECT_EQ(allocates, has_call("caller", "pony_alloc_small"))
+          << receiver << linkage << check;
+      }
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsPromotesCalleesFirst)
+{
+  // helper stores the new object of caller in an object of its own. HeapToStack
+  // counts that as keeping it until the object of helper is on the stack.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @keeper(ptr)\n"
+    "define i64 @caller() \"pony.noalloc\" \"pony.generated\" {\n"
+    "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store i64 7, ptr %b\n"
+    "  %r = call i64 @helper(ptr %b)\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @helper(ptr %b) noinline \"pony.generated\" {\n"
+    "  %k = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %h = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store ptr %b, ptr %h\n"
+    "  %tagged = icmp slt ptr %k, null\n"
+    "  br i1 %tagged, label %keep, label %done\n"
+    "keep:\n"
+    "  call void @keeper(ptr %h)\n"
+    "  br label %done\n"
+    "done:\n"
+    "  %f = load ptr, ptr %h\n"
+    "  %n = load i64, ptr %f\n"
+    "  ret i64 %n\n"
+    "}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_alloc("helper"));
+  EXPECT_TRUE(has_call("caller", "helper"));
+  EXPECT_FALSE(has_alloc("caller"));
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsOnlyChangesGeneratedFunctions)
+{
+  // There is no test to fold in unused. LLVM has already removed what kept its
+  // object.
+  for(const bool generated : {true, false})
+  {
+    const std::string attribute = generated ? "\"pony.generated\" " : "";
+    parse((
       "declare ptr @pony_alloc_small(ptr, i32)\n"
-      "define internal void @target(ptr %b) noinline \"pony.generated\" {\n"
-      "  ret void\n"
-      "}\n"
-      "define internal void @other(ptr %b) noinline \"pony.generated\" {\n"
-      "  ret void\n"
-      "}\n"
-      "define internal void @helper(ptr %fn, ptr %b) noinline "
-        "\"pony.generated\" {\n"
-      "  call void " + std::string(callee) + "(ptr %b) "
-        "\"pony.recorded_call\"=\"m\", !pony.known_target !0\n"
-      "  ret void\n"
-      "}\n"
-      "define void @caller(ptr %fn) \"pony.noalloc\" "
-        "\"pony.generated\" {\n"
+      "declare void @keeper()\n"
+      "define i64 @unused() " + attribute + "{\n"
       "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
-      "  call void @helper(ptr %fn, ptr %b)\n"
-      "  ret void\n"
+      "  store i64 7, ptr %b\n"
+      "  %n = load i64, ptr %b\n"
+      "  ret i64 %n\n"
       "}\n"
-      "!0 = !{" + recorded + "}\n";
-    parse(ir.c_str());
+      "define void @tests(ptr %p) " + attribute + "{\n"
+      "  %k = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+      "  store ptr %k, ptr %p\n"
+      "  %tagged = icmp slt ptr %k, null\n"
+      "  br i1 %tagged, label %keep, label %done\n"
+      "keep:\n"
+      "  call void @keeper()\n"
+      "  br label %done\n"
+      "done:\n"
+      "  ret void\n"
+      "}\n").c_str());
     run<pony::ResolveCheckedCalls>();
     EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
-
-    for(const char* name : {"target", "other"})
-      EXPECT_EQ((target != nullptr) && (std::string(name) == target),
-        has_call("helper", name)) << callee << " " << recorded;
-
-    // HeapToStack has to run again only if this pass made the call direct.
-    EXPECT_EQ((target == nullptr) || (std::string(target) == "other"),
-      has_call("caller", "pony_alloc_small")) << callee << " " << recorded;
+    EXPECT_EQ(!generated, has_alloc("unused"));
+    EXPECT_EQ(!generated, has_call("tests", "keeper"));
   }
+}
+
+TEST_F(NoAllocIRTest, ResolveCheckedCallsPromotesInCopy)
+{
+  // The pass gives root a copy of held. Only the case for a tagged number keeps
+  // %b, so neither function can have it on the heap.
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @keeper(ptr)\n"
+    "define i64 @held() noinline noduplicate noipa \"pony.held_checked\" "
+      "\"pony.virtual_target\"=\"vt\" \"pony.generated\" {\n"
+    "  %k = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  %b = call ptr @pony_alloc_small(ptr null, i32 0)\n"
+    "  store i64 7, ptr %b\n"
+    "  %tagged = icmp slt ptr %k, null\n"
+    "  br i1 %tagged, label %keep, label %done\n"
+    "keep:\n"
+    "  call void @keeper(ptr %b)\n"
+    "  br label %done\n"
+    "done:\n"
+    "  %r = load i64, ptr %b\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "define i64 @root() \"pony.noalloc\" \"pony.generated\" {\n"
+    "  %r = call i64 @held()\n"
+    "  ret i64 %r\n"
+    "}\n");
+  run<pony::ResolveCheckedCalls>();
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("root", "held.noalloc_checked_copy"));
+  EXPECT_FALSE(has_alloc("held.noalloc_checked_copy"));
+  EXPECT_FALSE(has_alloc("held"));
 }
 
 TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesCallThatAddsObject)
@@ -17970,7 +18300,8 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRedirectsPromotesAndCleansUp)
 
   EXPECT_NE(nullptr, module->getFunction("unv_vt_via_noalloc.noalloc_version"));
   EXPECT_FALSE(has_alloc("unv_vt_via_noalloc.noalloc_version"));
-  EXPECT_TRUE(has_alloc("unv_vt_via_noalloc"));
+  // HeapToStack also runs again on code that isn't checked.
+  EXPECT_FALSE(has_alloc("unv_vt_via_noalloc"));
   EXPECT_EQ(nullptr, module->getFunction("unv_vt_clean.noalloc_version"));
 
   EXPECT_FALSE(has_alloc("alloc_root"));
@@ -18294,9 +18625,11 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsCopiesAndStaleTargetReach)
     "  ret i64 %v\n"
     "}\n"
     "declare i64 @imp_noalloc_alloc_copy(ptr, ptr) #6\n"
+    "@kept = global ptr null\n"
     "define internal i64 @imp_noalloc_alloc_copy.copy(ptr %ctx, ptr %p) #4 "
       "!pony.noalloc.checked_copy !21 {\n"
     "  %q = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store ptr %q, ptr @kept\n"
     "  %v = load i64, ptr %p\n"
     "  ret i64 %v\n"
     "}\n"
