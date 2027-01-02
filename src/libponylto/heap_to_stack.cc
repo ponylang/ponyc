@@ -1793,7 +1793,9 @@ bool callCapturesArg(const CallBase &call, const Function *callee,
 
 static bool isConstructorCall(const Instruction &inst)
 {
-  return inst.getMetadata(PONY_MD_NEWCALL) != nullptr;
+  auto *call = dyn_cast<CallBase>(&inst);
+  return (call != nullptr) &&
+    call->getAttributes().hasFnAttr(PONY_ATTR_NEWCALL);
 }
 
 static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,

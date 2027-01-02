@@ -15,8 +15,9 @@ class TargetLibraryInfo;
 namespace pony {
 
 // Whether `call` is a borrow: the empty inline asm call that codegen passes a
-// root's address through (borrow_root in src/libponyc/codegen/gengc.c). A
-// borrow returns its argument and hides the address from other passes.
+// root's address through (borrow_root in src/libponyc/codegen/gengc.c), marked
+// with PONY_ATTR_GC_BORROW. A borrow returns its argument and hides the address
+// from other passes.
 bool isGcRootBorrow(const llvm::CallBase& call);
 
 // Whether `call` is a GC frame record call: the non-side-effecting identity

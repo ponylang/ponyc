@@ -10,12 +10,10 @@
 // codegen_c_callback creates.
 #define PONY_MD_ABI "pony.abi"
 
-// Call metadata. Marks a borrow. The comment on isGcRootBorrow in
-// src/libponylto/gc_calls.h says what a borrow is.
-#define PONY_MD_GC_BORROW "pony.gc.borrow"
-
 // Call metadata. The frame layout of a call that gengc_call in
-// src/libponyc/codegen/gengc.c makes.
+// src/libponyc/codegen/gengc.c makes. It is metadata because it refers to a
+// function, which an attribute can't do. If LLVM drops it, the call keeps its
+// frame record.
 #define PONY_MD_GC_FRAME "pony.gc.frame"
 
 // Global variable metadata. Marks the table that keep_gc_entry_pairs in
@@ -95,10 +93,6 @@
 // instructions.
 // ResolveCheckedCalls removes the metadata.
 #define PONY_MD_SECOND_STAGE "pony.second_stage"
-
-// Call metadata. Marks a constructor call whose receiver the call site
-// created.
-#define PONY_MD_NEWCALL "pony.newcall"
 
 // Global variable metadata. Marks a type's descriptor. Codegen stores the
 // descriptor's address in a new object only to set the object's descriptor. If

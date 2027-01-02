@@ -5,7 +5,6 @@
 #include <string>
 
 #include <lto_attributes.h>
-#include <lto_metadata.h>
 
 #include "llvm_config_begin.h"
 #include <gc_calls.h>
@@ -31,7 +30,7 @@ namespace
 #define ALLOC_FREE "\"" PONY_ATTR_GC_ALLOC_FREE "\""
 #define NOALLOC "\"" PONY_ATTR_NOALLOC "\""
 #define RECORD "\"" PONY_ATTR_GC_RECORD "\""
-#define BORROW "!" PONY_MD_GC_BORROW " !{}"
+#define BORROW "\"" PONY_ATTR_GC_BORROW "\""
 
 static const char* const declarations = R"(
   declare ptr @ponyint_gc_poll(ptr, ptr, ptr)
@@ -465,7 +464,7 @@ static std::string frame(const std::string& root)
     store ptr null, ptr %frame
     %trace.at = getelementptr i8, ptr %frame, i64 8
     store ptr @trace, ptr %trace.at
-    %root = call ptr asm sideeffect "", "=r,0"(ptr )" + root + "), " BORROW R"(
+    %root = call ptr asm sideeffect "", "=r,0"(ptr )" + root + ") " BORROW R"(
     %root.at = getelementptr i8, ptr %frame, i64 16
     store ptr %root, ptr %root.at
   )";
@@ -474,7 +473,7 @@ static std::string frame(const std::string& root)
 TEST_F(IdlePollsTest, UnusedBorrowGoes)
 {
   ASSERT_NO_FATAL_FAILURE(run(function("f",
-    "%root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p), " BORROW "\n",
+    "%root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p) " BORROW "\n",
     "")));
   EXPECT_EQ(1u, module->getFunction("f")->getEntryBlock().size());
 }
@@ -482,7 +481,7 @@ TEST_F(IdlePollsTest, UnusedBorrowGoes)
 TEST_F(IdlePollsTest, UnusedBorrowStaysInAnOptnoneFunction)
 {
   ASSERT_NO_FATAL_FAILURE(run(function("f",
-    "%root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p), " BORROW "\n",
+    "%root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p) " BORROW "\n",
     "optnone noinline")));
   EXPECT_EQ(2u, module->getFunction("f")->getEntryBlock().size());
 }

@@ -471,8 +471,7 @@ static LLVMValueRef borrow_root(compile_t* c, LLVMValueRef value)
     true, false, LLVMInlineAsmDialectATT, false);
   LLVMValueRef borrow = LLVMBuildCall2(c->builder, fn, identity, &value, 1,
     "gc_root");
-  LLVMSetMetadataStr(borrow, PONY_MD_GC_BORROW,
-    LLVMMDNodeInContext(c->context, NULL, 0));
+  codegen_mark_call(c, borrow, PONY_ATTR_GC_BORROW);
   return borrow;
 }
 
@@ -1521,9 +1520,7 @@ static bool branches_polled(compile_t* c, ast_t* expr)
 static void mark_call(compile_t* c, LLVMValueRef call, bool dispatch,
   const char* name)
 {
-  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context, name,
-    (unsigned)strlen(name), "", 0);
-  LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
+  codegen_mark_call(c, call, name);
   if(!dispatch)
     return;
 
@@ -1545,7 +1542,7 @@ static void mark_call(compile_t* c, LLVMValueRef call, bool dispatch,
         (LLVMGetStringAttributeAtIndex(LLVMGetCalledValue(inst),
           LLVMAttributeFunctionIndex, PONY_ATTR_GC_NEEDS_POLL,
           sizeof(PONY_ATTR_GC_NEEDS_POLL) - 1) != NULL))
-        LLVMAddCallSiteAttribute(inst, LLVMAttributeFunctionIndex, attr);
+        codegen_mark_call(c, inst, name);
     }
   }
 }
@@ -1712,9 +1709,7 @@ static void add_frame_record(compile_t* c, LLVMValueRef call,
     LLVMValueRef identity = LLVMGetInlineAsm(fn, "", 0, "=r,0", 4,
       false, false, LLVMInlineAsmDialectATT, false);
     record = LLVMBuildCall2(c->builder, fn, identity, &frame, 1, "gc_record");
-    LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
-      PONY_ATTR_GC_RECORD, sizeof(PONY_ATTR_GC_RECORD) - 1, "", 0);
-    LLVMAddCallSiteAttribute(record, LLVMAttributeFunctionIndex, attr);
+    codegen_mark_call(c, record, PONY_ATTR_GC_RECORD);
   }
 
   LLVMSetOperand(call, parent, record);

@@ -1673,9 +1673,7 @@ static void mark_virtual_call(compile_t* c, reach_type_t* t,
 
   if(c_m->can_run_noalloc)
   {
-    LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
-      PONY_ATTR_CAN_RUN_NOALLOC, sizeof(PONY_ATTR_CAN_RUN_NOALLOC) - 1, "", 0);
-    LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
+    codegen_mark_call(c, call, PONY_ATTR_CAN_RUN_NOALLOC);
 
     if(thin_multi_module)
       add_virtual_targets(c, t, m, method_name, true);
@@ -2719,10 +2717,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       r = call_method(c, ast, t, m, method_name, args, (unsigned)i);
 
       if(is_new_call)
-      {
-        LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
-        LLVMSetMetadataStr(r, PONY_MD_NEWCALL, md);
-      }
+        codegen_mark_call(c, r, PONY_ATTR_NEWCALL);
     }
 
     r = handle_partial_call(c, m, func_type, r, final_object);

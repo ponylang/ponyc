@@ -9316,7 +9316,11 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
     "  call void %p() \"pony.recorded_call\"=\"m_dyn\"\n"
     "  ret void\n"
     "}\n"
-    "define void @tr_tup({ptr, i64} %t) #0 { ret void }\n"
+    "define void @tr_tup({ptr, i64} %t) #0 {\n"
+    "  %p = extractvalue {ptr, i64} %t, 0\n"
+    "  call void %p() \"pony.recorded_call\"=\"m_dyn\"\n"
+    "  ret void\n"
+    "}\n"
     "define void @tr_held_inline(ptr %p) #7 { ret void }\n"
     "define void @tr_user_noinline(ptr %p) #8 { ret void }\n"
     "define void @held_two_hop(ptr %p) #2 {\n"
@@ -9358,7 +9362,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
     "  %copied = load ptr, ptr %dst\n"
     "  %loaded = load ptr, ptr %slot\n"
     "  %ret = call ptr @id_ret(ptr %loaded)\n"
-    "  %ctor = call {ptr, i1} @new_ctor(ptr %b), !pony.newcall !1\n"
+    "  %ctor = call {ptr, i1} @new_ctor(ptr %b) \"pony.newcall\"\n"
     "  %cptr = extractvalue {ptr, i1} %ctor, 0\n"
     "  %t0 = insertvalue {ptr, i64} poison, ptr %cptr, 0\n"
     "  %t1 = insertvalue {ptr, i64} %t0, i64 3, 1\n"
@@ -9408,8 +9412,7 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsInlinesAndReleasesTargetReach)
     "attributes #7 = { noinline \"pony.held_inline\"=\"\" "
       "\"pony.noalloc\" \"pony.generated\" }\n"
     "attributes #8 = { noinline \"pony.noalloc\" \"pony.generated\" }\n"
-    "!0 = !{ptr @unversioned_vt}\n"
-    "!1 = !{}\n");
+    "!0 = !{ptr @unversioned_vt}\n");
   run_inline_held();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
@@ -13975,11 +13978,10 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsRemovesInlinedCallMarkers)
     "}\n"
     "define i64 @caller() \"pony.generated\" {\n"
     "  %o = call ptr @pony_alloc_small(ptr null, i32 0)\n"
-    "  call void @create(ptr %o), !pony.newcall !0\n"
+    "  call void @create(ptr %o) \"pony.newcall\"\n"
     "  %r = load i64, ptr %o\n"
     "  ret i64 %r\n"
     "}\n"
-    "!0 = !{}\n"
     "!1 = !{i32 1}\n");
   run<pony::ResolveCheckedCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
@@ -17107,8 +17109,8 @@ TEST_P(HeldCheckedTargetsCallerTest, EdgeCasesAndInlinedAllocGuards)
     "  ret void\n"
     "}\n"
     "define available_externally ptr @zero_rec_borrow_asm(ptr %p) #0 {\n"
-    "  %q = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p), "
-      "!pony.gc.borrow !3\n"
+    "  %q = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p) "
+      "\"pony.gc.borrow\"\n"
     "  ret ptr %q\n"
     "}\n"
     "define available_externally void @plain_canrun_helper("
@@ -17976,8 +17978,7 @@ TEST_P(HeldCheckedTargetsCallerTest, EdgeCasesAndInlinedAllocGuards)
       "\"pony.generated\" }\n"
     "!0 = !{ptr @det_ind_vt}\n"
     "!1 = !{ptr @root_hist_strip_a}\n"
-    "!2 = !{ptr @held_step}\n"
-    "!3 = !{}\n");
+    "!2 = !{ptr @held_step}\n");
   run_stages();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_TRUE(has_call("plain_ni_held_start", "held_step"));
@@ -18820,8 +18821,8 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsCopiesAndStaleTargetReach)
     "declare i64 @imp_noalloc_asm_borrow(ptr) #6\n"
     "define internal i64 @imp_noalloc_asm_borrow.copy(ptr %p) #4 "
       "!pony.noalloc.checked_copy !27 {\n"
-    "  %q = call ptr asm sideeffect \"\", \"=r,0\"(ptr null), "
-      "!pony.gc.borrow !28\n"
+    "  %q = call ptr asm sideeffect \"\", \"=r,0\"(ptr null) "
+      "\"pony.gc.borrow\"\n"
     "  %v = load i64, ptr %p\n"
     "  ret i64 %v\n"
     "}\n"
@@ -19019,8 +19020,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsCopiesAndStaleTargetReach)
     "!24 = !{ptr @imp_noalloc_strlen_copy}\n"
     "!25 = !{ptr @imp_noalloc_asm_bad}\n"
     "!26 = !{ptr @imp_noalloc_asm_na}\n"
-    "!27 = !{ptr @imp_noalloc_asm_borrow}\n"
-    "!28 = !{}\n");
+    "!27 = !{ptr @imp_noalloc_asm_borrow}\n");
   run<pony::ResolveCheckedCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
 
@@ -19228,7 +19228,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
     "}\n"
     "define i64 @local_mid(ptr %ctx, ptr %box1, ptr %fn) #0 {\n"
     "  %h = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
-    "  call void @imp_holder_init(ptr %h), !pony.newcall !21\n"
+    "  call void @imp_holder_init(ptr %h) \"pony.newcall\"\n"
     "  store ptr %box1, ptr %h\n"
     "  %inner = load ptr, ptr %h\n"
     "  %r = call i64 @imp_hop2(ptr %inner, ptr %fn)\n"
@@ -19255,7 +19255,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
     "}\n"
     "define i64 @cyc_mid1(ptr %ctx, ptr %p, ptr %fn) #0 {\n"
     "  %h1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
-    "  call void @imp_holder_init(ptr %h1), !pony.newcall !21\n"
+    "  call void @imp_holder_init(ptr %h1) \"pony.newcall\"\n"
     "  store ptr %p, ptr %h1\n"
     "  %v1 = load ptr, ptr %h1\n"
     "  %x1 = load i64, ptr %v1\n"
@@ -19267,7 +19267,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
     "}\n"
     "define i64 @cyc_mid2(ptr %ctx, ptr %p, ptr %fn) #0 {\n"
     "  %h2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
-    "  call void @imp_holder_init(ptr %h2), !pony.newcall !21\n"
+    "  call void @imp_holder_init(ptr %h2) \"pony.newcall\"\n"
     "  store ptr %p, ptr %h2\n"
     "  %v2 = load ptr, ptr %h2\n"
     "  %x2 = load i64, ptr %v2\n"
@@ -19538,7 +19538,6 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
     "!18 = !{ptr @imp_dispatch}\n"
     "!19 = !{ptr @imp_weak}\n"
     "!20 = !{ptr @imp_calls_held}\n"
-    "!21 = !{}\n"
     "!22 = !{ptr @imp_non_na}\n"
     "!23 = !{ptr @imp_calls_non_na}\n");
   run<pony::ResolveCheckedCalls>();
@@ -19632,8 +19631,8 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
   EXPECT_FALSE(has_alloc("checked_held_caller"));
 
   // Part 2: Module where no calls are redirected (only imported
-  // \noalloc\ copies with recorded calls), including a !pony.newcall call to an
-  // available_externally imported function that must not be inlined.
+  // \noalloc\ copies with recorded calls), including a "pony.newcall" call to
+  // an available_externally imported function that must not be inlined.
   parse(
     "declare ptr @pony_alloc_small(ptr, i32)\n"
     "@llvm.compiler.used = appending global [2 x ptr] ["
@@ -19679,7 +19678,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
     "define i64 @only_newcall_caller(ptr %ctx, ptr %fn) #0 {\n"
     "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
     "  store i64 37, ptr %p\n"
-    "  %r = call i64 @imp_newcall(ptr %p, ptr %fn), !pony.newcall !2\n"
+    "  %r = call i64 @imp_newcall(ptr %p, ptr %fn) \"pony.newcall\"\n"
     "  ret i64 %r\n"
     "}\n"
     "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
@@ -19687,8 +19686,7 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
     "attributes #2 = { noinline \"pony.checked_only\" \"pony.generated\" }\n"
     "attributes #3 = { noinline \"pony.generated\" }\n"
     "!0 = !{ptr @imp_only_exp}\n"
-    "!1 = !{ptr @imp_newcall}\n"
-    "!2 = !{}\n");
+    "!1 = !{ptr @imp_newcall}\n");
   run<pony::ResolveCheckedCalls>();
   EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
   EXPECT_TRUE(has_call("only_exp_caller", "imp_only_exp"));

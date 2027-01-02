@@ -59,7 +59,9 @@
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
+#include <llvm/Transforms/IPO/DeadArgumentElimination.h>
 #include <llvm/Transforms/IPO/FunctionAttrs.h>
+#include <llvm/Transforms/Scalar/SimplifyCFG.h>
 
 #include "llvm_config_end.h"
 
@@ -2097,8 +2099,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentPromoted)
     "}\n"
     "define void @borrow_in_callee({ ptr, i64 } %t) noinline {\n"
     "  %p = extractvalue { ptr, i64 } %t, 0\n"
-    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
-    " !pony.gc.borrow !0\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p)"
+    " \"pony.gc.borrow\"\n"
     "  call void @gc_finish_roots(ptr null, ptr %b)\n"
     "  ret void\n"
     "}\n"
@@ -2252,7 +2254,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentPromoted)
     "define void @dup_newcall_args() {\n"
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
-    "  call void @ctor_dup(ptr %p, ptr %p), !pony.newcall !0\n"
+    "  call void @ctor_dup(ptr %p, ptr %p) \"pony.newcall\"\n"
     "  ret void\n"
     "}\n"
     "define void @ext_nocapture_in_callee(i64 %n) {\n"
@@ -2311,8 +2313,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentPromoted)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store i64 42, ptr %p\n"
-    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
-    " !pony.gc.borrow !0\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p)"
+    " \"pony.gc.borrow\"\n"
     "  tail call void @gc_finish_roots(ptr %poll, ptr %b)\n"
     "  ret void\n"
     "}\n"
@@ -2331,8 +2333,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentPromoted)
     "  %q = getelementptr i8, ptr %p, i64 0\n"
     "  %r = icmp eq ptr %q, null\n"
     "  ret i1 %r\n"
-    "}\n"
-    "!0 = !{}\n";
+    "}\n";
 
   llvm::LLVMContext context;
   llvm::SMDiagnostic err;
@@ -2437,8 +2438,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackRecursiveConstructors)
     {
       std::string object = "%object" + std::to_string(count++);
       ir += "  " + object + " = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
-        "  call void @" + other + "(ptr " + object + ", i64 %m), "
-          "!pony.newcall !0\n";
+        "  call void @" + other + "(ptr " + object + ", i64 %m) "
+          "\"pony.newcall\"\n";
     }
 
     return ir +
@@ -2460,8 +2461,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackRecursiveConstructors)
   {
     std::string ir =
       "declare ptr @pony_ctx()\n"
-      "declare ptr @pony_alloc_small(ptr, i32)\n" + program +
-      "!0 = !{}\n";
+      "declare ptr @pony_alloc_small(ptr, i32)\n" + program;
     SCOPED_TRACE(ir);
     llvm::LLVMContext context;
     llvm::SMDiagnostic err;
@@ -2505,7 +2505,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackInlinesAWideRecursiveConstructor)
       "  br i1 %last, label %none" + n + ", label %more" + n + "\n"
       "more" + n + ":\n"
       "  %object" + n + " = call ptr @pony_alloc_small(ptr %ctx, i32 3)\n"
-      "  call void @ctor(ptr %object" + n + ", i64 %m), !pony.newcall !0\n"
+      "  call void @ctor(ptr %object" + n + ", i64 %m) \"pony.newcall\"\n"
       "  br label %none" + n + "\n"
       "none" + n + ":\n"
       "  %value" + n + " = phi ptr [ null, %field" + n + " ], "
@@ -2521,10 +2521,9 @@ TEST_F(CodegenOptimisationTest, HeapToStackInlinesAWideRecursiveConstructor)
     "define void @caller() {\n"
     "  %ctx = call ptr @pony_ctx()\n"
     "  %object = call ptr @pony_alloc_small(ptr %ctx, i32 3)\n"
-    "  call void @ctor(ptr %object, i64 1), !pony.newcall !0\n"
+    "  call void @ctor(ptr %object, i64 1) \"pony.newcall\"\n"
     "  ret void\n"
-    "}\n"
-    "!0 = !{}\n";
+    "}\n";
 
   llvm::LLVMContext context;
   llvm::SMDiagnostic err;
@@ -2557,7 +2556,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackInlinesAConstructorIntoItself)
     "then:\n"
     "  %dropped = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
     "  %m = sub i64 %n, 1\n"
-    "  call void @ctor(ptr %dropped, i64 %m), !pony.newcall !0\n"
+    "  call void @ctor(ptr %dropped, i64 %m) \"pony.newcall\"\n"
     "  br label %done\n"
     "done:\n"
     "  ret void\n"
@@ -2565,10 +2564,9 @@ TEST_F(CodegenOptimisationTest, HeapToStackInlinesAConstructorIntoItself)
     "define void @caller() {\n"
     "  %ctx = call ptr @pony_ctx()\n"
     "  %a = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
-    "  call void @ctor(ptr %a, i64 1), !pony.newcall !0\n"
+    "  call void @ctor(ptr %a, i64 1) \"pony.newcall\"\n"
     "  ret void\n"
-    "}\n"
-    "!0 = !{}\n";
+    "}\n";
 
   llvm::LLVMContext context;
   llvm::SMDiagnostic err;
@@ -2581,6 +2579,121 @@ TEST_F(CodegenOptimisationTest, HeapToStackInlinesAConstructorIntoItself)
   llvm::Function* caller = module->getFunction("caller");
   EXPECT_EQ(0u, count_alloc_calls(*caller));
   EXPECT_EQ(0u, count_calls(*caller, "ctor"));
+}
+
+TEST_F(CodegenOptimisationTest, MarksAConstructorCallForANewObject)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => C\n";
+  TEST_COMPILE(src);
+  auto constructors = functions_named("C$ref_create_", "");
+  ASSERT_EQ(1u, constructors.size());
+  size_t calls = 0;
+  for(auto* user : constructors[0]->users())
+    if(auto* call = llvm::dyn_cast<llvm::CallBase>(user))
+    {
+      EXPECT_TRUE(call->getAttributes().hasFnAttr(PONY_ATTR_NEWCALL));
+      calls++;
+    }
+  EXPECT_LT(0u, calls);
+}
+
+TEST_F(CodegenOptimisationTest, HeapToStackInlinesAConstructorThatLLVMMerged)
+{
+  // Without the calls of @one and @two, LLVM also merges the allocations. With
+  // them, the merged constructor call gets one of two objects.
+  for(size_t objects : {1, 2})
+  {
+    SCOPED_TRACE(objects);
+    bool two = objects == 2;
+    std::string ir = std::string(
+      "declare ptr @pony_ctx()\n"
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare void @one()\n"
+      "declare void @two()\n"
+      "define void @ctor(ptr %this, i64 %n) noinline {\n"
+      "  store i64 %n, ptr %this\n"
+      "  ret void\n"
+      "}\n"
+      "define i64 @f(i1 %c) {\n"
+      "  %ctx = call ptr @pony_ctx()\n"
+      "  br i1 %c, label %then, label %else\n"
+      "then:\n") + (two ? "  call void @one()\n" : "") +
+      "  %a = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n" +
+      (two ? "  call void @two()\n" : "") +
+      "  call void @ctor(ptr %a, i64 1) \"" PONY_ATTR_NEWCALL "\"\n"
+      "  br label %join\n"
+      "else:\n" + (two ? "  call void @two()\n" : "") +
+      "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n" +
+      (two ? "  call void @one()\n" : "") +
+      "  call void @ctor(ptr %b, i64 " + (two ? "1" : "2") +
+        ") \"" PONY_ATTR_NEWCALL "\"\n"
+      "  br label %join\n"
+      "join:\n"
+      "  %p = phi ptr [ %a, %then ], [ %b, %else ]\n"
+      "  %r = load i64, ptr %p\n"
+      "  ret i64 %r\n"
+      "}\n";
+    llvm::LLVMContext context;
+    llvm::SMDiagnostic err;
+    auto module = llvm::parseAssemblyString(ir, err, context);
+    ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+    llvm::Function* fn = module->getFunction("f");
+    llvm::Function* ctor = module->getFunction("ctor");
+
+    llvm::PassBuilder builder;
+    llvm::LoopAnalysisManager loops;
+    llvm::FunctionAnalysisManager functions;
+    llvm::CGSCCAnalysisManager sccs;
+    llvm::ModuleAnalysisManager modules;
+    builder.registerModuleAnalyses(modules);
+    builder.registerCGSCCAnalyses(sccs);
+    builder.registerFunctionAnalyses(functions);
+    builder.registerLoopAnalyses(loops);
+    builder.crossRegisterProxies(loops, functions, sccs, modules);
+    llvm::SimplifyCFGPass(llvm::SimplifyCFGOptions().hoistCommonInsts(true)
+      .sinkCommonInsts(true)).run(*fn, functions);
+    ASSERT_EQ(objects, count_alloc_calls(*fn));
+    ASSERT_EQ(1u, ctor->getNumUses());
+
+    run_heap_to_stack_on(*module);
+    EXPECT_EQ(0u, count_alloc_calls(*fn));
+    EXPECT_TRUE(ctor->use_empty());
+  }
+}
+
+TEST_F(CodegenOptimisationTest, HeapToStackInlinesAConstructorThatLostAnArg)
+{
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "define internal void @ctor(ptr %this, i64 %n, i64 %unused) noinline {\n"
+    "  store i64 %n, ptr %this\n"
+    "  ret void\n"
+    "}\n"
+    "define i64 @f(i64 %n) {\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  %a = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  call void @ctor(ptr %a, i64 %n, i64 1) \"" PONY_ATTR_NEWCALL "\"\n"
+    "  %r = load i64, ptr %a\n"
+    "  ret i64 %r\n"
+    "}\n";
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+  llvm::ModuleAnalysisManager modules;
+  llvm::DeadArgumentEliminationPass().run(*module, modules);
+  llvm::Function* ctor = module->getFunction("ctor");
+  ASSERT_EQ(2u, ctor->arg_size());
+
+  run_heap_to_stack_on(*module);
+  EXPECT_EQ(0u, count_alloc_calls(*module->getFunction("f")));
+  ctor = module->getFunction("ctor");
+  EXPECT_TRUE((ctor == nullptr) || ctor->use_empty());
 }
 
 TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
@@ -2803,8 +2916,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  %re = load ptr, ptr %root\n"
     "  store ptr %re, ptr @g\n"
     "  ret void\n"
@@ -2815,8 +2928,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  %fslot = getelementptr i8, ptr %frame, i64 16\n"
     "  store ptr %root, ptr %fslot\n"
     "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
@@ -2924,8 +3037,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  %fslot = getelementptr i8, ptr %frame, i64 16\n"
     "  store ptr %root, ptr %fslot\n"
     "  call void @collect_frame_md(ptr %frame), !pony.gc.frame !0\n"
@@ -2938,8 +3051,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  call void @collect_poll(ptr %frame)\n"
     "  call void @llvm.lifetime.end.p0(ptr %frame)\n"
@@ -2951,8 +3064,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  %poll = call ptr @ponyint_gc_poll(ptr %c, ptr %frame, ptr null)\n"
     "  ret void\n"
@@ -2964,8 +3077,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %outer\n"
     "  store ptr %outer, ptr %inner\n"
     "  %poll = call ptr @ponyint_gc_poll(ptr %c, ptr %inner, ptr null)\n"
@@ -2977,8 +3090,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  %poll = call ptr @ponyint_gc_begin_mark(ptr %c, ptr %frame)\n"
     "  call void @gc_finish_roots(ptr %poll, ptr null)\n"
@@ -2991,8 +3104,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  br i1 %due, label %mark, label %join\n"
     "mark:\n"
@@ -3009,8 +3122,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
     PONY_ATTR_GC_RECORD "\"\n"
@@ -3024,8 +3137,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame) \""
     PONY_ATTR_GC_RECORD "\"\n"
@@ -3039,8 +3152,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %outer\n"
     "  store ptr %outer, ptr %inner\n"
     "  call void @escape_non_gc(ptr %inner)\n"
@@ -3052,8 +3165,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  %re = load ptr, ptr %frame\n"
     "  store ptr %re, ptr @g\n"
@@ -3065,8 +3178,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  call void @escape_non_gc(ptr %frame)\n"
     "  ret void\n"
@@ -3077,8 +3190,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  call void @escape.gc(ptr %frame)\n"
     "  ret void\n"
@@ -3089,8 +3202,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  call void @collect_two.gc(ptr %frame, ptr null)\n"
     "  ret void\n"
@@ -3101,8 +3214,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  store ptr %frame, ptr @g\n"
     "  ret void\n"
@@ -3113,8 +3226,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  %rec = call ptr asm sideeffect \"\", \"=r,0\"(ptr %frame) \""
     PONY_ATTR_GC_RECORD "\"\n"
@@ -3127,8 +3240,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr %frame\n"
     "  %rec = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
     "  call void @collect.gc(ptr %rec)\n"
@@ -3139,8 +3252,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  call void @gc_finish_roots(ptr %root, ptr null)\n"
     "  ret void\n"
     "}\n"
@@ -3149,8 +3262,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %root, ptr @g\n"
     "  ret void\n"
     "}\n"
@@ -3159,8 +3272,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleAllocaSlot)
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
     "  store ptr %p, ptr %slot\n"
-    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-    " !pony.gc.borrow !0\n"
+    "  %root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot)"
+    " \"pony.gc.borrow\"\n"
     "  ret void\n"
     "}\n"
     "!0 = !{}\n";
@@ -3421,8 +3534,8 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentRejected)
     "}\n"
     "define void @callee_borrow_escape({ ptr, i64 } %t) noinline {\n"
     "  %p = extractvalue { ptr, i64 } %t, 0\n"
-    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
-    " !pony.gc.borrow !0\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %b, ptr @g\n"
     "  ret void\n"
     "}\n"
@@ -3683,16 +3796,16 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentRejected)
     "define void @caller_borrow_escape() {\n"
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
-    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
-    " !pony.gc.borrow !0\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p)"
+    " \"pony.gc.borrow\"\n"
     "  store ptr %b, ptr @g\n"
     "  ret void\n"
     "}\n"
     "define void @musttail_finish_roots(ptr %poll, ptr %unused) {\n"
     "  %c = call ptr @pony_ctx()\n"
     "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
-    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p),"
-    " !pony.gc.borrow !0\n"
+    "  %b = call ptr asm sideeffect \"\", \"=r,0\"(ptr %p)"
+    " \"pony.gc.borrow\"\n"
     "  musttail call void @gc_finish_roots(ptr %poll, ptr %b)\n"
     "  ret void\n"
     "}\n"
@@ -3771,8 +3884,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackTupleArgumentRejected)
     "  call void @callee_invokes_escape({ ptr, i64 } %t)\n"
     "  ret void\n"
     "}\n"
-    "attributes #0 = { \"pony.gc.jump\" }\n"
-    "!0 = !{}\n";
+    "attributes #0 = { \"pony.gc.jump\" }\n";
 
   llvm::LLVMContext context;
   llvm::SMDiagnostic err;
@@ -11028,7 +11140,7 @@ TEST_F(CodegenOptimisationTest, SixParameterCopyRequestsANativeFrameMap)
   EXPECT_TRUE(from_copy);
 }
 
-TEST_F(CodegenOptimisationTest, CallerFrameTagsGcRecordInlineAsm)
+TEST_F(CodegenOptimisationTest, CallerFrameTagsRecordsAndBorrows)
 {
   std::string src = frame_map_source(3);
   opt.release = true;
@@ -11048,6 +11160,15 @@ TEST_F(CodegenOptimisationTest, CallerFrameTagsGcRecordInlineAsm)
     EXPECT_TRUE(pony::isGcRecord(*record));
     EXPECT_TRUE(record->getAttributes().hasFnAttr(PONY_ATTR_GC_RECORD));
     tagged_records++;
+    size_t borrowed_roots = 0;
+    for(auto& inst : llvm::instructions(call->getFunction()))
+      if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        if(auto* root = llvm::dyn_cast<llvm::CallInst>(
+          store->getValueOperand()))
+          borrowed_roots += pony::isGcRootBorrow(*root) &&
+            (store->getPointerOperand()->stripInBoundsOffsets() ==
+              record->getArgOperand(0)) ? 1 : 0;
+    EXPECT_LT(0u, borrowed_roots);
   }
   EXPECT_EQ(2u, tagged_records);
 }

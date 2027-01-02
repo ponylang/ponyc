@@ -30,7 +30,7 @@ struct CaptureBodyResolver
 // manager. Returns true if any allocation in `f` was promoted to the stack.
 // When `resolve_body` is non-null, capture checks use it as
 // `CaptureBodyResolver::resolve_body` in `callCapturesArg`, and
-// `PONY_MD_NEWCALL` calls are inlined only when
+// `PONY_ATTR_NEWCALL` calls are inlined only when
 // `resolve_body(callee) == callee`.
 bool runHeapToStackOnFunction(llvm::Function &f,
   llvm::FunctionAnalysisManager &FAM,
