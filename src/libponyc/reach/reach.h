@@ -123,10 +123,14 @@ struct reach_method_t
   // parameter count. NULL for all other methods.
   struct bare_member_cache_t* bare_members;
 
-  // Linked list of instantiations that use the same func.
+  // The next instantiation that uses the same func. The head is a concrete
+  // type's `fun tag` for a tag receiver, and the others are the same method for
+  // other receiver capabilities.
   reach_method_t* subordinate;
 
-  // The head instantiation whose func this subordinate shares, or NULL.
+  // The head instantiation whose func this subordinate shares, or NULL. Only
+  // the head's body is traced, so only the head has `default_args`, `has_loop`
+  // and `gc_callees`. See reach_method_canonical.
   reach_method_t* subordinate_of;
 
   size_t param_count;
@@ -604,7 +608,7 @@ reach_method_t* reach_call_method(reach_t* r, reach_type_t* t,
  * version for them, or `own` if reach added the methods that evaluate those
  * default arguments. It is NULL if reach added neither, if `own` is NULL or a
  * bare_isect_anchor, or if `m` omits arguments and an ifdef excludes `own` from
- * this build.
+ * this build. If `own` is a subordinate, its head takes its place.
  */
 reach_method_t* reach_runs_for(reach_method_t* own, reach_method_t* m,
   pass_opt_t* opt);

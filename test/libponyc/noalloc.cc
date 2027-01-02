@@ -24740,47 +24740,66 @@ TEST_F(NoAllocLTOTest, NoAllocCallSpecificBareIntersectionMethod)
 
 TEST_F(NoAllocLTOTest, NoAllocVirtualCallSkipsNeedsFFITarget)
 {
-  // A primitive's ref method can only run via FFI (PONY_ATTR_NEEDS_FFI).
-  // Virtual calls through a vtable (>= 5 concrete subtypes) must skip it just
-  // like direct calls do.
-  std::string types =
-    "use @pony_os_errno[I32]()\n"
-    "\n"
-    "interface I\n"
-    "  fun ref m(): I32\n"
-    "\n"
-    "primitive NeedsFFI\n"
-    "  fun ref m(): I32 => @pony_os_errno()\n"
-    "\n";
-  std::string calls;
-
-  for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+  // A method can only run via FFI (PONY_ATTR_NEEDS_FFI) if its receiver is a
+  // ref primitive or a val actor. Virtual calls through a vtable (>= 5 concrete
+  // subtypes) must skip it just like direct calls do. That includes a fun tag,
+  // whose function for the other capabilities can run without the FFI.
+  struct { const char* def; const char* receiver; } types[] =
   {
-    types += std::string("class ") + name + "\n"
-      "  new create() => None\n"
-      "  fun \\noalloc\\ ref m(): I32 => 1\n"
-      "\n";
-    calls += std::string("    P.f(") + name + ")\n";
-  }
-
-  std::string src = types +
-    "primitive P\n"
-    "  fun \\noalloc\\ f(x: I ref): I32 => g(x)\n"
-    "  fun g(x: I ref): I32 => x.m()\n"
-    "  fun reach_prim(x: I ref): I32 =>\n"
-    "    match x\n"
-    "    | let p: NeedsFFI ref => p.m()\n"
-    "    else\n"
-    "      0\n"
-    "    end\n"
-    "\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n" + calls +
-    "    P.reach_prim(C1)";
+    {"primitive NeedsFFI\n", "ref"},
+    {"actor NeedsFFI\n  new create() => None\n", "val"}
+  };
 
   opt.release = true;
-  TEST_COMPILE(src.c_str());
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+
+  for(const auto& type : types)
+  {
+    std::string receiver = type.receiver;
+
+    for(const std::string& cap : {receiver, std::string("tag")})
+    {
+      for(const char* matched : {"p.m()", "0"})
+      {
+        SCOPED_TRACE(receiver + " " + cap + " " + matched);
+        std::string src =
+          "use @pony_os_errno[I32]()\n"
+          "\n"
+          "interface I\n"
+          "  fun " + cap + " m(): I32\n"
+          "\n" + type.def +
+          "  fun " + cap + " m(): I32 => @pony_os_errno()\n"
+          "\n";
+        std::string calls;
+
+        for(const char* name : {"C1", "C2", "C3", "C4", "C5"})
+        {
+          src += std::string("class ") + name + "\n"
+            "  new create() => None\n"
+            "  fun \\noalloc\\ " + cap + " m(): I32 => 1\n"
+            "\n";
+          calls += std::string("    P.f(recover ") + name + " end)\n";
+        }
+
+        src +=
+          "primitive P\n"
+          "  fun \\noalloc\\ f(x: I " + receiver + "): I32 => g(x)\n"
+          "  fun g(x: I " + receiver + "): I32 => x.m()\n"
+          "  fun reach(x: I " + receiver + "): I32 =>\n"
+          "    match x\n"
+          "    | let p: NeedsFFI " + receiver + " => " + matched + "\n"
+          "    else\n"
+          "      0\n"
+          "    end\n"
+          "\n"
+          "actor Main\n"
+          "  new create(env: Env) =>\n" + calls +
+          "    P.reach(recover C1 end)";
+
+        TEST_COMPILE(src.c_str());
+        EXPECT_FALSE(run_noalloc_check()) << errors_text();
+      }
+    }
+  }
 }
 
 TEST_F(NoAllocLTOTest, NoAllocUnionRespectsMemberCapAndEntryCap)
