@@ -3983,6 +3983,10 @@ ast_t* typeparam_apply_series_bounded(ast_t* type, ast_t* from, pass_opt_t* opt,
 
       ast_t* r_type = typeparam_apply_series_bounded(unfolded, from, opt,
         steps, limit);
+
+      if(r_type != NULL)
+        ast_set_scope(r_type, ast_scope_parent(type));
+
       ast_free_unattached(unfolded);
       return r_type;
     }
@@ -5516,6 +5520,10 @@ static ast_t* replaced_bound(ast_t* type, eph_map_t chain, unmodified_t* search)
       return NULL;
 
     ast_t* r = unmodified_bound(unfolded, chain, search);
+
+    if(r != NULL)
+      ast_set_scope(r, ast_scope_parent(type));
+
     ast_free_unattached(unfolded);
     return r;
   }
@@ -7349,6 +7357,13 @@ static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
     }
 
     result = values_both(result, member, leaving->opt);
+  }
+
+  // The scope of a copied member is `members`.
+  if(result.kind == VALUES_OF)
+  {
+    for(value_t* v = result.first; v != NULL; v = v->next)
+      ast_set_scope(v->type, leaving->narrowed);
   }
 
   ast_free_unattached(members);

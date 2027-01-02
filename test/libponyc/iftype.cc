@@ -18084,6 +18084,37 @@ TEST_F(IftypeTest, DependentTypeParamLeavesTheBranchWithConditionType)
 }
 
 
+// The check of the type arguments opens the recursive alias in the union, which
+// looks for the scope of the type that leaves the branch.
+TEST_F(IftypeTest, UnionWithARecursiveAliasInATypeThatLeavesTheBranch)
+{
+  struct { const char* constraint; const char* condition; const char* type; }
+    cases[] =
+  {
+    {"Inv[box->(R | U8)] ref", "Inv[box->(R | U8)] ref", "Any box"},
+    {"Any ref", "(Inv[box->(R | U8)] ref | Inv[U8] ref)", "Any box"},
+    {"Any ref", "(Inv[box->(R | U8)] ref & Any ref)", "Any box"},
+    {"Any #any", "(Inv[box->(R | U8)] ref, U8)", "(Any box, U8)"},
+    {"Any #any", "(Inv[box->(R | U8)] ref, (U8 | R))", "(Any box, Any box)"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class Inv[X]\n"
+      "type R is (None | Array[R])\n"
+      "class C\n"
+      "  fun f[B: ") + c.constraint + "](b: B!, e: " + c.type + "): " + c.type +
+      " =>\n"
+      "    iftype B <: " + c.condition + " then b else e end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
 // Each type in the condition keeps its own capability outside the branch.
 TEST_F(IftypeTest, TypesLeaveTheBranchWithTheirOwnCapabilities)
 {
