@@ -89,7 +89,8 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
 // or a viewpoint of one. In a call, `this` has the same capability in the `fun
 // box` method of each of those types, and it depends on the whole receiver. So
 // this can find another specialization than a lookup on `member` alone. It also
-// finds a private method of another package.
+// finds a private method of another package, and it doesn't check default
+// arguments.
 deferred_reification_t* lookup_call_member(pass_opt_t* opt, ast_t* from,
   ast_t* receiver, ast_t* member, const char* name, ast_t* typeargs);
 
@@ -165,6 +166,12 @@ void undecided_member_free(undecided_member_t* member);
 deferred_reification_t* lookup_call_skip_defaults(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, ast_t* typeargs, bool errors,
   bool allow_private);
+
+// Like lookup_call, for a use of the method that isn't a call and supplies only
+// the first argument, as a match does for `eq`. It checks the default arguments
+// of the other parameters.
+deferred_reification_t* lookup_call_first_arg(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, bool errors);
 
 // Like lookup_try, but gives the method without a guard when a method has
 // specializations, even if the guard of one of them holds.

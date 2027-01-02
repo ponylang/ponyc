@@ -113,3 +113,9 @@ type-parameter-that-has-to-be-bool: not a Bool
 condition-without-a-possible-value: String
 condition-without-a-possible-value: not a String
 condition-without-a-possible-value: not a String
+pattern-eq-of-each-member: tfft
+pattern-eq-of-each-member: tfft
+pattern-eq-of-each-member: tfft
+pattern-eq-of-each-member: tff
+pattern-eq-of-each-member: tfft
+pattern-eq-of-each-member: 8 calls of the ref eq

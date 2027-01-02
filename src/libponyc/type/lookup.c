@@ -331,13 +331,24 @@ typedef struct param_results_t
   param_result_t* first;
 } param_results_t;
 
+// Which default arguments of a method a lookup checks.
+typedef enum checked_defaults_t
+{
+  // Those that the use of the method doesn't supply (see unused_default).
+  DEFAULTS_NOT_SUPPLIED,
+  // Those of the parameters after the first. The use isn't a call, and it
+  // supplies only the first argument.
+  DEFAULTS_AFTER_FIRST,
+  DEFAULTS_NONE
+} checked_defaults_t;
+
 // The ref_result_t for each reference in one lookup, for the variant that
 // lookup_variant gives. Those with CALL_TYPE_RECEIVER are for `receiver`. The
 // methods collected depend on the type parameters and arrows around them, so a
 // lookup that collects methods uses other `refs` inside each of those. `params`
 // has the param_results_t for each type parameter in a lookup that collects
-// methods. lookup_in_view decides where another `params` starts. When
-// `skip_defaults` is true, the lookup doesn't check default arguments.
+// methods. lookup_in_view decides where another `params` starts. `defaults`
+// says which default arguments the lookup checks.
 // `dispatch_this` caches the dispatched `this` capability (a concrete
 // capability or an open origin from `viewpoint_dispatch_this`) for the whole
 // receiver. `typeargs` has the call's method type arguments, or NULL. The
@@ -356,7 +367,7 @@ typedef struct lookup_memo_t
   ast_t* receiver;
   ref_memo_t* refs;
   ref_memo_t* params;
-  bool skip_defaults;
+  checked_defaults_t defaults;
   dispatch_this_ref_t* dispatch_this;
   ast_t* typeargs;
   size_t written;
@@ -1183,7 +1194,7 @@ static bool check_default(pass_opt_t* opt, ast_t* from, ast_t* method,
 static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
   ast_t* orig, dispatch_this_ref_t* dispatch_this, bool this_open,
   ast_t* type, const char* name, ast_t* m_typeargs,
-  bool errors, bool allow_private, bool check_defaults)
+  bool errors, bool allow_private, checked_defaults_t defaults)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
 
@@ -1236,10 +1247,13 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
         }
 
         // Typecheck default args immediately.
-        if((opt != NULL) && check_defaults)
+        if((opt != NULL) && (defaults != DEFAULTS_NONE))
         {
           AST_GET_CHILDREN(find, cap, id, typeparams, params);
           ast_t* param = ast_child(params);
+
+          if((defaults == DEFAULTS_AFTER_FIRST) && (param != NULL))
+            param = ast_sibling(param);
 
           while(param != NULL)
           {
@@ -1442,10 +1456,10 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
 
 static deferred_reification_t* lookup_with_this(pass_opt_t* opt, ast_t* from,
   ast_t* orig, lookup_memo_t* memo, ast_t* type, const char* name, bool errors,
-  bool allow_private, bool check_defaults)
+  bool allow_private, checked_defaults_t defaults)
 {
   return lookup_nominal(opt, from, orig, memo->dispatch_this, memo->this_open,
-    type, name, memo->typeargs, errors, allow_private, check_defaults);
+    type, name, memo->typeargs, errors, allow_private, defaults);
 }
 
 // The type parameter that `def`'s constraint names, or NULL.
@@ -3294,7 +3308,7 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
     {
       deferred_reification_t* result = lookup_with_this(opt, from, orig,
         memo, type, name, errors, allow_private,
-        (found == NULL) && !memo->skip_defaults);
+        (found == NULL) ? memo->defaults : DEFAULTS_NONE);
 
       if((result != NULL) && (found != NULL) &&
         (!counts_union_members(found) ||
@@ -3353,13 +3367,13 @@ static deferred_reification_t* lookup_with_memo(pass_opt_t* opt, ast_t* from,
 // in lookup_memo_t.
 static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
   ast_t* call, ast_t* from, ast_t* type, const char* name, ast_t* typeargs,
-  size_t written, bool errors, bool allow_private, bool skip_defaults,
+  size_t written, bool errors, bool allow_private, checked_defaults_t defaults,
   found_methods_t* found, undecided_member_t* undecided, bool all_args)
 {
   // With `found`, `type` can be one member of the receiver.
   dispatch_this_ref_t own_dt = dispatch_this_ref_init(type, from);
   dispatch_this_ref_t* dt = (found != NULL) ? found->dispatch_this : &own_dt;
-  lookup_memo_t memo = {.receiver = type, .skip_defaults = skip_defaults,
+  lookup_memo_t memo = {.receiver = type, .defaults = defaults,
     .dispatch_this = dt, .typeargs = typeargs, .written = written,
     .call = call, .undecided = undecided, .all_args = all_args};
   deferred_reification_t* result = lookup_with_memo(opt, from, type, name,
@@ -3371,10 +3385,10 @@ static deferred_reification_t* lookup_with_typeargs(pass_opt_t* opt,
 // Look up `name` on `type`, with `type` as the receiver.
 static deferred_reification_t* lookup_type(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, bool errors, bool allow_private,
-  bool skip_defaults, found_methods_t* found)
+  checked_defaults_t defaults, found_methods_t* found)
 {
   return lookup_with_typeargs(opt, NULL, from, type, name, NULL, 0, errors,
-    allow_private, skip_defaults, found, NULL, false);
+    allow_private, defaults, found, NULL, false);
 }
 
 // As lookup_reachable_methods_ex. If `for_call` is true, a guard that takes too
@@ -3454,8 +3468,8 @@ static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
   found_methods_t found = {typeargs, written, check_typeargs, false,
     need_called_on ? &whole : NULL, NULL, NULL, NULL, each_member,
     dispatch_this, NULL};
-  deferred_reify_free(lookup_type(opt, from, type, name, false, false, true,
-    &found));
+  deferred_reify_free(lookup_type(opt, from, type, name, false, false,
+    DEFAULTS_NONE, &found));
   ref_memo_free(found.can_be);
 
   found_method_t* list = NULL;
@@ -3540,7 +3554,7 @@ static ast_t* total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
     case TK_NOMINAL:
     {
       deferred_reification_t* fun = lookup_nominal(opt, from, type, NULL, true,
-        type, name, search->call->typeargs, false, true, false);
+        type, name, search->call->typeargs, false, true, DEFAULTS_NONE);
 
       if(fun == NULL)
         return NULL;
@@ -4094,14 +4108,14 @@ static size_t written_for_lookup(ast_t* typeargs)
 
 static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
   ast_t* from, ast_t* type, const char* name, ast_t* typeargs, bool errors,
-  bool allow_private, bool skip_defaults)
+  bool allow_private, checked_defaults_t defaults)
 {
   size_t written = written_for_lookup(typeargs);
 
   // Without an intersection, a call uses the method that lookup_base gives.
   if(!looks_at_isect(type, NULL, NULL))
     return lookup_with_typeargs(opt, NULL, from, type, name, typeargs, written,
-      errors, allow_private, skip_defaults, NULL, NULL, false);
+      errors, allow_private, defaults, NULL, NULL, false);
 
   // Without `errors`, the type can come from a type argument. Generic code
   // stays valid with a type argument that has such an intersection.
@@ -4116,8 +4130,7 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
 
   size_t error_count = errors_get_count(opt->check.errors);
   deferred_reification_t* method = lookup_with_typeargs(opt, call, from, type,
-    name, typeargs, written, false, allow_private, skip_defaults, NULL, NULL,
-    false);
+    name, typeargs, written, false, allow_private, defaults, NULL, NULL, false);
 
   // Without a method, any error is from a default argument that doesn't
   // type-check.
@@ -4126,7 +4139,7 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* call,
     return method;
 
   return lookup_with_typeargs(opt, call, from, type, name, typeargs, written,
-    true, allow_private, skip_defaults, NULL, NULL, false);
+    true, allow_private, defaults, NULL, NULL, false);
 }
 
 bool lookup_undecided_member(pass_opt_t* opt, ast_t* call, ast_t* from,
@@ -4143,21 +4156,22 @@ bool lookup_undecided_member(pass_opt_t* opt, ast_t* call, ast_t* from,
   // for those.
   size_t written = written_for_lookup(typeargs);
   deferred_reification_t* other = lookup_with_typeargs(opt, call, from, type,
-    name, typeargs, written, false, false, true, NULL, member, all_args);
+    name, typeargs, written, false, false, DEFAULTS_NONE, NULL, member,
+    all_args);
 
   if((member->fun != NULL) && (own_typeargs != typeargs))
   {
     deferred_reify_free(other);
     written = written_for_lookup(own_typeargs);
     other = lookup_with_typeargs(opt, call, from, type, name, own_typeargs,
-      written, false, false, true, NULL, NULL, all_args);
+      written, false, false, DEFAULTS_NONE, NULL, NULL, all_args);
   }
 
   // If the receiver can't call any of the methods, the lookup gives one of them
   // anyway.
   if((member->fun != NULL) && (other != NULL))
   {
-    lookup_memo_t memo = {.receiver = type, .skip_defaults = true,
+    lookup_memo_t memo = {.receiver = type, .defaults = DEFAULTS_NONE,
       .typeargs = own_typeargs, .written = written, .call = call,
       .all_args = all_args};
     member->has_other = (receiver_may_run_joined(type, other, from, &memo,
@@ -4173,7 +4187,7 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors, bool allow_private)
 {
   return lookup_for_call(opt, NULL, from, type, name, typeargs, errors,
-    allow_private, false);
+    allow_private, DEFAULTS_NOT_SUPPLIED);
 }
 
 deferred_reification_t* lookup_call_member(pass_opt_t* opt, ast_t* from,
@@ -4184,8 +4198,9 @@ deferred_reification_t* lookup_call_member(pass_opt_t* opt, ast_t* from,
     (kind != TK_TYPEALIASREF) && (kind != TK_TYPEPARAMREF));
   (void)kind;
   dispatch_this_ref_t dt = dispatch_this_ref_init(receiver, from);
-  lookup_memo_t memo = {.receiver = member, .dispatch_this = &dt,
-    .typeargs = typeargs, .written = written_for_lookup(typeargs)};
+  lookup_memo_t memo = {.receiver = member, .defaults = DEFAULTS_NONE,
+    .dispatch_this = &dt, .typeargs = typeargs,
+    .written = written_for_lookup(typeargs)};
   deferred_reification_t* result = lookup_with_memo(opt, from, member, name,
     false, true, NULL, &memo);
   dispatch_this_ref_destroy(&dt);
@@ -4197,7 +4212,7 @@ deferred_reification_t* lookup_called(pass_opt_t* opt, ast_t* call, ast_t* from,
   bool allow_private)
 {
   return lookup_for_call(opt, call, from, type, name, typeargs, errors,
-    allow_private, false);
+    allow_private, DEFAULTS_NOT_SUPPLIED);
 }
 
 deferred_reification_t* lookup_call_skip_defaults(pass_opt_t* opt, ast_t* from,
@@ -4205,7 +4220,14 @@ deferred_reification_t* lookup_call_skip_defaults(pass_opt_t* opt, ast_t* from,
   bool allow_private)
 {
   return lookup_for_call(opt, NULL, from, type, name, typeargs, errors,
-    allow_private, true);
+    allow_private, DEFAULTS_NONE);
+}
+
+deferred_reification_t* lookup_call_first_arg(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, bool errors)
+{
+  return lookup_for_call(opt, NULL, from, type, name, NULL, errors, false,
+    DEFAULTS_AFTER_FIRST);
 }
 
 bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
@@ -4454,7 +4476,8 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   // default argument of the same kind wherever the unguarded method has one
   // (guard_spec_compat_with_default).
   deferred_reification_t* method = lookup_nominal(q->opt, q->from, type,
-    q->dispatch_this, true, type, q->name, q->typeargs, false, false, false);
+    q->dispatch_this, true, type, q->name, q->typeargs, false, false,
+    DEFAULTS_NONE);
 
   if(method == NULL)
     return result;
@@ -4462,7 +4485,7 @@ static omitted_result_t omitted_default_of_nominal(omitted_query_t* q,
   ast_t* self = (q->self != NULL) ? q->self :
     ((q->arrow != NULL) ? q->arrow : type);
   size_t written = (q->typeargs != NULL) ? ast_childcount(q->typeargs) : 0;
-  lookup_memo_t memo = {.receiver = type, .skip_defaults = true,
+  lookup_memo_t memo = {.receiver = type, .defaults = DEFAULTS_NONE,
     .dispatch_this = q->dispatch_this, .typeargs = q->typeargs,
     .written = written, .this_open = true};
 
@@ -4638,14 +4661,15 @@ bool lookup_has_member(ast_t* type, const char* name)
 deferred_reification_t* lookup(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name)
 {
-  return lookup_type(opt, from, type, name, true, false, false, NULL);
+  return lookup_type(opt, from, type, name, true, false,
+    DEFAULTS_NOT_SUPPLIED, NULL);
 }
 
 deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, bool allow_private)
 {
-  return lookup_type(opt, from, type, name, false, allow_private, false,
-    NULL);
+  return lookup_type(opt, from, type, name, false, allow_private,
+    DEFAULTS_NOT_SUPPLIED, NULL);
 }
 
 deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,

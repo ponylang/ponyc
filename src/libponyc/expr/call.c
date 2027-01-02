@@ -5564,6 +5564,14 @@ static bool receiver_accepted(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       NULL, positional) == MEMBER_CALL_ACCEPTED);
 }
 
+bool pattern_receiver_accepted(pass_opt_t* opt, ast_t* pattern, ast_t* type,
+  token_id cap)
+{
+  return receiver_type_may_call(opt, pattern, pattern, type, cap, false) ||
+    (members_accept_receiver(opt, pattern, NULL, type, type, NULL, type, NULL,
+      NULL) == MEMBER_CALL_ACCEPTED);
+}
+
 // Marks the call in a partial application's lambda if the partial application
 // can consume its receiver.
 #define CONSUMABLE_RECEIVER_ANNOTATION "ponyint_consumable_receiver"
@@ -5740,10 +5748,15 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 // move out of it. The result of the whole call is enough because the caller
 // gets nothing else. If only its own result is safe, this doesn't check the
 // arguments of a partial application inside an iftype. The call in its lambda
-// checks them. `positional` is as in receiver_can_recover.
+// checks them. `positional` is as in receiver_can_recover, and `lhs` is as in
+// members_accept_receiver. A match doesn't recover the receiver.
 static bool member_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   ast_t* type, ast_t* fun, ast_t* positional)
 {
+  if(lhs == NULL)
+    return receiver_type_may_call(opt, ast, ast, type, ast_id(ast_child(fun)),
+      false);
+
   if(receiver_type_may_call(opt, ast, lhs, type, ast_id(ast_child(fun)),
     receiver_can_recover(opt, lhs, type, positional, NULL) == GUARD_REL_YES))
     return true;
@@ -5802,14 +5815,22 @@ static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
 // Whether the method of `type` accepts a receiver of that type. `type` is as
 // `member` in lookup_call_member. `receiver` is the type of the whole receiver,
-// which decides what `this` is in the method. `param` is as in
+// which decides what `this` is in the method. `param` and `lhs` are as in
 // members_accept_receiver.
 static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs, ast_t* type, ast_t* receiver, ast_t* param, ast_t* positional)
 {
-  ast_t* method = method_ref_unqualified(lhs);
-  deferred_reification_t* def = lookup_call_member(opt, method, receiver, type,
-    ast_name(ast_childidx(method, 1)), method_ref_typeargs(lhs));
+  deferred_reification_t* def;
+
+  if(lhs != NULL)
+  {
+    ast_t* method = method_ref_unqualified(lhs);
+    def = lookup_call_member(opt, method, receiver, type,
+      ast_name(ast_childidx(method, 1)), method_ref_typeargs(lhs));
+  } else {
+    def = lookup_call_member(opt, ast, receiver, type,
+      stringtab(opt->strtab, "eq"), NULL);
+  }
 
   if(def == NULL)
     return MEMBER_CALL_NO_METHOD;
@@ -5881,6 +5902,9 @@ static member_call_t capabilities_accept_receiver(pass_opt_t* opt, ast_t* ast,
 // ref), a C1 iso can stay an iso^ where a C2 ref becomes a val. With the view
 // applied, `within` is the view of that member, and `param` is NULL because the
 // view can change the capability.
+// `lhs` is the method reference of a call. It is NULL if `ast` is the value
+// pattern of a match, which calls `eq` on the pattern. `positional` isn't used
+// then.
 static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* view, ast_t* within,
   ast_t* param, ast_t* positional)
