@@ -4097,14 +4097,14 @@ static bool catch_up_provided(pass_opt_t* opt, ast_t* type)
 
       if((def == NULL) || ((ast_id(def) != TK_TRAIT) &&
         (ast_id(def) != TK_INTERFACE)) ||
-        program_trait_check_in_progress(def))
+        typecheck_trait_check_in_progress(&opt->check, def))
         return true;
 
       // While a default argument is checked, no trait check is started: a
       // trait check could need that same default. The trait is brought to the
       // refer pass, and its check waits for the class's drain.
       return ast_passes_type(&def, opt,
-        program_any_default_check(def) ? PASS_REFER : PASS_EXPR);
+        typecheck_any_default_check(&opt->check) ? PASS_REFER : PASS_EXPR);
     }
 
     default:
@@ -4127,25 +4127,26 @@ static bool catch_up_provides(pass_opt_t* opt, ast_t* provides)
   return true;
 }
 
-bool drain_deferred_classes(pass_opt_t* opt, ast_t* ast)
+bool drain_deferred_classes(pass_opt_t* opt)
 {
-  if(program_draining(ast) || program_any_default_check(ast))
+  if(typecheck_draining(&opt->check) ||
+    typecheck_any_default_check(&opt->check))
     return true;
 
-  program_set_draining(ast, true);
+  typecheck_set_draining(&opt->check, true);
   bool ok = true;
   ast_t* def;
 
   // Classes made while the queued classes are checked join the queue and are
   // checked by this loop.
-  while(ok && ((def = program_next_deferred(ast)) != NULL))
+  while(ok && ((def = typecheck_next_deferred(&opt->check)) != NULL))
   {
     if(!catch_up_provides(opt, ast_childidx(def, 3)) ||
       !ast_passes_type(&def, opt, PASS_EXPR))
       ok = false;
   }
 
-  program_set_draining(ast, false);
+  typecheck_set_draining(&opt->check, false);
   return ok;
 }
 
@@ -5663,9 +5664,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   // A class made while a default argument is checked is checked when that
   // check has finished.
-  defer = program_any_default_check(ast);
+  defer = typecheck_any_default_check(&opt->check);
   if(defer)
-    program_defer_class(def);
+    typecheck_defer_class(&opt->check, def);
 
   // def's check requires replacement past PASS_REFER; replacement's PASS_EXPR
   // waits until def is checked.

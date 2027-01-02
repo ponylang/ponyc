@@ -11,6 +11,7 @@
 #include "../type/subtype.h"
 #include "../type/typeparam.h"
 #include "../pass/pass.h"
+#include "../pass/traits.h"
 #include "../pkg/program.h"
 #include "../pkg/package.h"
 #include "../../libponyrt/mem/pool.h"
@@ -440,7 +441,12 @@ static ast_t* duplicate_shell(ast_t* parent, ast_t* ast, bool dup_type,
   pony_assert((ast_id(ast) != TK_TUPLETYPE) || (ast_data(ast) == NULL));
 
   ast_t* n = ast_token(token_dup(ast->t));
-  n->data = ast->data;
+  // TK_TRAIT and TK_INTERFACE own their template map in `data`.
+  // Duplicates must not alias that pointer.
+  if((ast_id(ast) == TK_TRAIT) || (ast_id(ast) == TK_INTERFACE))
+    n->data = NULL;
+  else
+    n->data = ast->data;
   n->flags = ast->flags & AST_ALL_FLAGS;
   // We don't actually want to copy the orphan flag, but the following if
   // always explicitly sets or clears it.
@@ -959,22 +965,8 @@ ast_t* ast_dup_partial(ast_t* ast, bool* dup_child, bool dup_type,
   if(ast == NULL)
     return NULL;
 
-  pony_assert(ast_id(ast) != TK_PROGRAM && ast_id(ast) != TK_MODULE &&
-    ast_id(ast) != TK_FILE);
-
-  ast_t* n = ast_token(token_dup(ast->t));
-  n->data = ast->data;
-  n->flags = ast->flags & AST_ALL_FLAGS;
-  set_scope_no_parent(n, ast->parent);
-
-  if(dup_annotation)
-    ast_setannotation(n, duplicate(NULL, ast_annotation(ast), true));
-
-  if(dup_type)
-    ast_settype(n, duplicate(NULL, ast_type(ast), true));
-
-  if(dup_symtab && (ast->symtab != NULL))
-    n->symtab = symtab_dup(ast->symtab);
+  ast_t* n = duplicate_shell(NULL, ast, dup_type, dup_annotation, dup_symtab,
+    true);
 
   ast_t* src_child = ast->child;
 
@@ -2468,6 +2460,11 @@ void ast_free(ast_t* ast)
 
     case TK_FILE:
       source_close((source_t*)ast->data);
+      break;
+
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      trait_templates_free(ast->data);
       break;
 
     default:

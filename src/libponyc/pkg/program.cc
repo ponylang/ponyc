@@ -10,33 +10,6 @@
 #include <string.h>
 
 
-// A trait method and its template (program_set_template).
-typedef struct template_t
-{
-  ast_t* method;
-  ast_t* copy;
-} template_t;
-
-static size_t template_hash(template_t* t)
-{
-  return ponyint_hash_ptr(t->method);
-}
-
-static bool template_cmp(template_t* a, template_t* b)
-{
-  return a->method == b->method;
-}
-
-static void template_free(template_t* t)
-{
-  ast_free(t->copy);
-  POOL_FREE(template_t, t);
-}
-
-DECLARE_HASHMAP(template_map, template_map_t, template_t);
-DEFINE_HASHMAP(template_map, template_map_t, template_t, template_hash,
-  template_cmp, template_free);
-
 // The copy of an alias, or of the interface of a lambda type that has an
 // alias's type parameters, as the program wrote it.
 typedef struct written_def_t
@@ -565,13 +538,6 @@ typedef struct program_t
   const char** embedded_libs;
   size_t embedded_lib_count;
 
-  // The traits and interfaces whose expr pass is running (innermost first);
-  // the anonymous classes made while a default argument was checked, waiting
-  // for that check to finish, in the order they were made; and whether those
-  // classes are being finished now.
-  astlist_t* trait_checks;
-  astlist_t* deferred;
-  bool draining;
   attach_state_t attach_state;
   pass_id last_pass_done;
   bool passes_failed;
@@ -580,10 +546,6 @@ typedef struct program_t
   written_def_map_t written_defs;
   struct written_types_t* written_types;
 
-  // Parameters whose default argument is being checked, innermost first.
-  astlist_t* default_checks;
-
-  template_map_t templates;
   method_sources_map_t method_sources;
   ast_ptr_set_t local_methods;
   ast_ptr_set_t deferred_body_entities;
@@ -674,9 +636,6 @@ program_t* program_create()
   p->embedded_libs = NULL;
   p->embedded_lib_count = 0;
 
-  p->trait_checks = NULL;
-  p->deferred = NULL;
-  p->draining = false;
   p->alias_viewpoints = NULL;
   p->covered_members = NULL;
   written_def_map_init(&p->written_defs, 16);
@@ -684,8 +643,6 @@ program_t* program_create()
   p->attach_state = ATTACH_NOT_RUN;
   p->last_pass_done = PASS_PARSE;
   p->passes_failed = false;
-  p->default_checks = NULL;
-  template_map_init(&p->templates, 64);
   method_sources_map_init(&p->method_sources, 64);
   ast_ptr_set_init(&p->local_methods, 64);
   ast_ptr_set_init(&p->deferred_body_entities, 16);
@@ -735,10 +692,6 @@ void program_free(program_t* program)
   pony_assert(program != NULL);
 
   module_group_list_free(program->module_groups);
-  astlist_free(program->trait_checks);
-  astlist_free(program->deferred);
-  astlist_free(program->default_checks);
-  template_map_destroy(&program->templates);
   method_sources_map_destroy(&program->method_sources);
   ast_ptr_set_destroy(&program->local_methods);
   ast_ptr_set_destroy(&program->deferred_body_entities);
@@ -1295,76 +1248,6 @@ static program_t* program_of(ast_t* ast)
 }
 
 
-void program_trait_check_begin(ast_t* entity)
-{
-  program_t* p = program_of(entity);
-  p->trait_checks = astlist_push(p->trait_checks, entity);
-}
-
-
-void program_trait_check_end(ast_t* entity)
-{
-  program_t* p = program_of(entity);
-  ast_t* top = NULL;
-  p->trait_checks = astlist_pop(p->trait_checks, &top);
-  pony_assert(top == entity);
-  (void)top;
-}
-
-
-bool program_trait_check_in_progress(ast_t* entity)
-{
-  program_t* p = program_of(entity);
-  return astlist_find(p->trait_checks, entity) != NULL;
-}
-
-
-void program_default_check_begin(ast_t* anchor, ast_t* param)
-{
-  program_t* p = program_of(anchor);
-  p->default_checks = astlist_push(p->default_checks, param);
-}
-
-
-bool program_default_check_end(ast_t* anchor, ast_t* param)
-{
-  program_t* p = program_of(anchor);
-
-  if((p->default_checks == NULL) ||
-    (astlist_data(p->default_checks) != param))
-    return false;
-
-  ast_t* top = NULL;
-  p->default_checks = astlist_pop(p->default_checks, &top);
-  return true;
-}
-
-
-bool program_default_check_in_progress(ast_t* anchor, ast_t* param)
-{
-  return astlist_find(program_of(anchor)->default_checks, param) != NULL;
-}
-
-
-bool program_any_default_check(ast_t* anchor)
-{
-  return program_of(anchor)->default_checks != NULL;
-}
-
-
-astlist_t* program_default_checks(ast_t* anchor)
-{
-  return program_of(anchor)->default_checks;
-}
-
-
-void program_defer_class(ast_t* entity)
-{
-  program_t* p = program_of(entity);
-  p->deferred = astlist_append(p->deferred, entity);
-}
-
-
 void program_add_alias_viewpoint(ast_t* def, ast_t* arrow, bool in_params,
   size_t default_of)
 {
@@ -1440,34 +1323,25 @@ written_types_t* program_written_types(ast_t* anchor)
 }
 
 
-ast_t* program_next_deferred(ast_t* ast)
+attach_state_t program_attach_state(ast_t* program)
 {
-  program_t* p = program_of(ast);
+  pony_assert(program != NULL);
+  pony_assert(ast_id(program) == TK_PROGRAM);
 
-  if(p->deferred == NULL)
-    return NULL;
-
-  ast_t* entity = NULL;
-  p->deferred = astlist_pop(p->deferred, &entity);
-  return entity;
+  program_t* data = (program_t*)ast_data(program);
+  pony_assert(data != NULL);
+  return data->attach_state;
 }
 
 
-bool program_draining(ast_t* ast)
+void program_set_attach_state(ast_t* program, attach_state_t state)
 {
-  return program_of(ast)->draining;
-}
+  pony_assert(program != NULL);
+  pony_assert(ast_id(program) == TK_PROGRAM);
 
-
-attach_state_t program_attach_state(ast_t* ast)
-{
-  return program_of(ast)->attach_state;
-}
-
-
-void program_set_attach_state(ast_t* ast, attach_state_t state)
-{
-  program_of(ast)->attach_state = state;
+  program_t* data = (program_t*)ast_data(program);
+  pony_assert(data != NULL);
+  data->attach_state = state;
 }
 
 
@@ -1492,48 +1366,6 @@ bool program_passes_failed(ast_t* ast)
 void program_set_passes_failed(ast_t* ast)
 {
   program_of(ast)->passes_failed = true;
-}
-
-
-void program_set_draining(ast_t* ast, bool draining)
-{
-  program_of(ast)->draining = draining;
-}
-
-
-void program_set_template(ast_t* anchor, ast_t* method, ast_t* copy)
-{
-  program_t* p = program_of(anchor);
-  template_t* t = POOL_ALLOC(template_t);
-  t->method = method;
-  t->copy = copy;
-  template_t* prev = template_map_put(&p->templates, t);
-
-  if(prev != NULL)
-    template_free(prev);
-}
-
-
-ast_t* program_template(ast_t* anchor, ast_t* method)
-{
-  program_t* p = program_of(anchor);
-  template_t key;
-  key.method = method;
-  size_t index = HASHMAP_UNKNOWN;
-  template_t* t = template_map_get(&p->templates, &key, &index);
-  return (t == NULL) ? NULL : t->copy;
-}
-
-
-void program_remove_template(ast_t* anchor, ast_t* method)
-{
-  program_t* p = program_of(anchor);
-  template_t key;
-  key.method = method;
-  template_t* prev = template_map_remove(&p->templates, &key);
-
-  if(prev != NULL)
-    template_free(prev);
 }
 
 

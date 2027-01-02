@@ -1146,7 +1146,7 @@ ast_t* program_load(const char* path, pass_opt_t* opt)
   ast_scope(program);
 
   opt->program_pass = PASS_PARSE;
-  opt->check.expr_fatal = false;
+  typecheck_reset(&opt->check);
 
   // The program to compile is named by its directory, so here "builtin" can be
   // a directory in the current one.

@@ -187,9 +187,9 @@ ast_t* literal_field_for_decl(pass_opt_t* opt, ast_t* decl);
 void expr_assign_literal_field_type(pass_opt_t* opt, ast_t* assign_ast);
 
 /** Finish the anonymous classes made while a default argument was checked,
- * once no default argument check is running (program_defer_class).
+ * once no default argument check is running (typecheck_defer_class).
  */
-bool drain_deferred_classes(pass_opt_t* opt, ast_t* ast);
+bool drain_deferred_classes(pass_opt_t* opt);
 
 /** Add to `names` the name of each method an object literal inherits from the
  * traits and interfaces its `provides` list names. It works before the

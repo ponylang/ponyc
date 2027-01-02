@@ -68,11 +68,52 @@ typedef struct typecheck_t
   /// Set while a copy of a type is checked only to compare it. An undecided
   /// viewpoint isn't an error then, because the type itself gets that error.
   bool ignore_undecided_views;
+
+  // The traits and interfaces whose expr pass is running (innermost first);
+  // the anonymous classes made while a default argument was checked, waiting
+  // for that check to finish, in the order they were made; and whether those
+  // classes are being finished now.
+  astlist_t* trait_checks;
+  astlist_t* deferred;
+  bool draining;
+
+  // Parameters whose default argument is being checked, innermost first.
+  astlist_t* default_checks;
 } typecheck_t;
 
 bool frame_push(typecheck_t* t, ast_t* ast);
 
 void frame_pop(typecheck_t* t);
+
+/** Reset per-program expr-pass walk state and free any leftover lists. */
+void typecheck_reset(typecheck_t* t);
+
+/** The traits and interfaces whose check (the expr pass on the entity) is
+ * running. An anonymous class made from a literal in a trait's text doesn't
+ * start the check of a trait it provides that is running already.
+ */
+void typecheck_trait_check_begin(typecheck_t* t, ast_t* entity);
+void typecheck_trait_check_end(typecheck_t* t, ast_t* entity);
+
+/** Whether the check of this trait or interface has begun and not ended. */
+bool typecheck_trait_check_in_progress(typecheck_t* t, ast_t* entity);
+
+/** Default argument checks, innermost first. */
+void typecheck_default_check_begin(typecheck_t* t, ast_t* param);
+bool typecheck_default_check_end(typecheck_t* t, ast_t* param);
+bool typecheck_default_check_in_progress(typecheck_t* t, ast_t* param);
+bool typecheck_any_default_check(typecheck_t* t);
+astlist_t* typecheck_default_checks(typecheck_t* t);
+
+/** The queue of anonymous classes made while a default argument was checked,
+ * waiting for that check to finish. typecheck_next_deferred removes and
+ * returns the first class waiting, or NULL when none is. The draining flag is
+ * set while the waiting classes are being checked.
+ */
+void typecheck_defer_class(typecheck_t* t, ast_t* entity);
+ast_t* typecheck_next_deferred(typecheck_t* t);
+bool typecheck_draining(typecheck_t* t);
+void typecheck_set_draining(typecheck_t* t, bool draining);
 
 // The condition of a `while` or `repeat`.
 ast_t* frame_loop_cond(ast_t* loop);

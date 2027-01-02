@@ -355,6 +355,93 @@ void frame_pop(typecheck_t* t)
   POOL_FREE(typecheck_frame_t, f);
 }
 
+void typecheck_reset(typecheck_t* t)
+{
+  astlist_free(t->trait_checks);
+  t->trait_checks = NULL;
+  astlist_free(t->deferred);
+  t->deferred = NULL;
+  astlist_free(t->default_checks);
+  t->default_checks = NULL;
+  t->draining = false;
+  t->expr_fatal = false;
+}
+
+void typecheck_trait_check_begin(typecheck_t* t, ast_t* entity)
+{
+  t->trait_checks = astlist_push(t->trait_checks, entity);
+}
+
+void typecheck_trait_check_end(typecheck_t* t, ast_t* entity)
+{
+  ast_t* top = NULL;
+  t->trait_checks = astlist_pop(t->trait_checks, &top);
+  pony_assert(top == entity);
+  (void)top;
+  (void)entity;
+}
+
+bool typecheck_trait_check_in_progress(typecheck_t* t, ast_t* entity)
+{
+  return astlist_find(t->trait_checks, entity) != NULL;
+}
+
+void typecheck_default_check_begin(typecheck_t* t, ast_t* param)
+{
+  t->default_checks = astlist_push(t->default_checks, param);
+}
+
+bool typecheck_default_check_end(typecheck_t* t, ast_t* param)
+{
+  if((t->default_checks == NULL) ||
+    (astlist_data(t->default_checks) != param))
+    return false;
+
+  ast_t* top = NULL;
+  t->default_checks = astlist_pop(t->default_checks, &top);
+  return true;
+}
+
+bool typecheck_default_check_in_progress(typecheck_t* t, ast_t* param)
+{
+  return astlist_find(t->default_checks, param) != NULL;
+}
+
+bool typecheck_any_default_check(typecheck_t* t)
+{
+  return t->default_checks != NULL;
+}
+
+astlist_t* typecheck_default_checks(typecheck_t* t)
+{
+  return t->default_checks;
+}
+
+void typecheck_defer_class(typecheck_t* t, ast_t* entity)
+{
+  t->deferred = astlist_append(t->deferred, entity);
+}
+
+ast_t* typecheck_next_deferred(typecheck_t* t)
+{
+  if(t->deferred == NULL)
+    return NULL;
+
+  ast_t* entity = NULL;
+  t->deferred = astlist_pop(t->deferred, &entity);
+  return entity;
+}
+
+bool typecheck_draining(typecheck_t* t)
+{
+  return t->draining;
+}
+
+void typecheck_set_draining(typecheck_t* t, bool draining)
+{
+  t->draining = draining;
+}
+
 ast_t* frame_loop_cond(ast_t* loop)
 {
   return (ast_id(loop) == TK_WHILE) ? ast_child(loop) : ast_childidx(loop, 1);

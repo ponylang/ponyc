@@ -159,6 +159,14 @@ bool is_written_binding(ast_t* def);
  */
 bool is_shadow_walk_boundary(ast_t* ast, pass_opt_t* opt);
 
+/** Return the bodyless closed template stored on `trait` (a `TK_TRAIT` or
+ * `TK_INTERFACE`) for `method`, or NULL if `trait` has no template for it.
+ */
+ast_t* trait_template(ast_t* trait, ast_t* method);
+
+/** Free a trait or interface node's template map (`data`), if non-NULL. */
+void trait_templates_free(void* data);
+
 /** Check local declarations in `ast` (past `PASS_SCOPE`) against `entity`'s
  * fields and methods (past `PASS_TRAITS`), stopping at
  * `is_shadow_walk_boundary`. Reports errors and returns false on any clash.

@@ -133,6 +133,7 @@ void pass_opt_done(pass_opt_t* options)
   options->user_flags = NULL;
 
   flatten_discard_deferred_types(options);
+  typecheck_reset(&options->check);
 
   // Free the error collection.
   errors_free(options->check.errors);
@@ -1084,6 +1085,7 @@ bool ast_passes_program(ast_t* ast, pass_opt_t* options)
   bool ok = ast_passes(&ast, options, PASS_ALL) && c_pass(ast, options);
   program_record_alias_answers(ast, false);
   typeparam_kept_stop();
+  typecheck_reset(&options->check);
 
   if(!ok)
     program_set_passes_failed(ast);
