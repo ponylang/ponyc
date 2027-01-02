@@ -5947,3 +5947,94 @@ TEST_F(JoinedSignatureTest, AddressOfHasTheResultForItsTypeArguments)
   DO(check_types(decls, {"(A & B)", "(B & A)"}, "@g(addressof x.f[U16])",
     no_type));
 }
+
+// Each position of the tuples has a value for some X. `none` is true if no X
+// gives all of them one. Then no argument and no result is a tuple, and only
+// the U8 is left.
+TEST_F(JoinedSignatureTest, TuplesThatNeedDifferentTypeArguments)
+{
+  static const struct
+  {
+    std::vector<const char*> tuples;
+    bool none;
+  } cases[] =
+  {
+    {{"(Array[X] val, Array[X] val)", "(Array[String] val, Empty box)",
+      "(Empty box, Array[U16] val)"}, true},
+    {{"(Array[X] val, Array[X] val)", "(Array[String] val, Empty box)",
+      "(Empty box, Array[String] val)"}, false},
+
+    // X is a String, so Y is one too.
+    {{"(Array[X] val, Array[Y] val)", "(Array[String] val, Empty box)",
+      "(Array[Y] val, Empty box)", "(Empty box, Array[U16] val)"}, true},
+    {{"(Array[X] val, Array[Y] val)", "(Array[String] val, Empty box)",
+      "(Empty box, Array[U16] val)"}, false},
+
+    // In a tuple at a position, and in a union there.
+    {{"((Array[X] val, U8), Array[X] val)", "((Array[String] val, U8), Empty "
+      "box)", "((Empty box, U8), Array[U16] val)"}, true},
+    {{"(Array[X] val, (Array[X] val | U8))", "(Array[String] val, Empty box)",
+      "(Empty box, Array[U16] val)"}, true},
+
+    // X can be a (String | U16), and then the two elements can differ.
+    {{"(X, X)", "(String, Empty box)", "(Empty box, U16)"}, false},
+
+    // An interface without methods is part of each position.
+    {{"(Array[X] val, Array[X] val)", "Any val", "(Array[String] val, Empty "
+      "box)", "(Empty box, Array[U16] val)"}, true}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::vector<size_t> order;
+    std::string decls = "interface Empty\n";
+
+    for(size_t i = 0; i < c.tuples.size(); i++)
+    {
+      std::string n = std::to_string(i);
+      order.push_back(i);
+      decls += "interface M" + n + "[X: Any val, Y: Any val]\n"
+        "  fun f(p: (U8 | " + c.tuples[i] + "))\n"
+        "  fun r(): (U8 | " + c.tuples[i] + ")\n"
+        "  fun m" + n + "()\n";
+    }
+
+    do
+    {
+      std::string either;
+      std::string both;
+
+      for(size_t i : order)
+      {
+        std::string member = "M" + std::to_string(i) + "[X, Y] box";
+        either += (either.empty() ? "" : " | ") + member;
+        both += (both.empty() ? "" : " & ") + member;
+      }
+
+      std::string q = std::string(prelude) + decls + "primitive Q\n"
+        "  fun q[X: Any val, Y: Any val](x: (";
+
+      for(const char* body : {"x.f(1)", "let g: {(U8)} = x~f()"})
+        DO(check(q + either + ")) =>\n    " + body + "\n",
+          c.none ? NULL : ""));
+
+      DO(check(q + both + ")) =>\n    let n: U8 = x.r()\n",
+        c.none ? NULL : ""));
+    } while(std::next_permutation(order.begin(), order.end()));
+  }
+}
+
+// The capabilities alone don't leave a tuple out of a result: a
+// (C iso^, C iso^) fits all three.
+TEST_F(JoinedSignatureTest, ResultKeepsTuplesWithDifferentCapabilities)
+{
+  const char* decls =
+    "interface Empty\n"
+    "class C\n"
+    "interface A\n  fun f(): (U8 | (C ref, C ref))\n  fun a()\n"
+    "interface B\n  fun f(): (U8 | (C box, Empty box))\n  fun b()\n"
+    "interface D\n  fun f(): (U8 | (Empty box, C val))\n  fun d()\n";
+
+  DO(check_types(decls, {"(A & B & D)", "(D & B & A)", "(B & D & A)"},
+    "let n: U8 = x.f()", no_type));
+}
