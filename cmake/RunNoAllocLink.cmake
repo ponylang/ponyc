@@ -103,6 +103,9 @@ set(_methods_rejected-cross-thin
     "Caller[$][a-z]+_bare_noinline_capture_|a heap allocation"
     "Caller[$][a-z]+_dyn_outer_noinline_|a heap allocation"
     "Caller[$][a-z]+_cap_outer_noinline_|a heap allocation")
+set(_methods_rejected-noalloc-import
+    "Caller[$][a-z]+_captures_new_|a heap allocation"
+    "lib[$]AllocPeek[$][a-z]+_apply_|a heap allocation in lib$BadOp5.run")
 set(_methods_rejected-known-receiver
     "Caller[$][a-z]+_tuple_|a heap allocation"
     "Caller[$][a-z]+_tagged_|a heap allocation"
@@ -129,9 +132,9 @@ set(_methods_rejected-runtime
     "_grow_|a heap allocation")
 
 foreach(program rejected rejected-boxed-results rejected-virtual
-    rejected-virtual-import rejected-cross-thin rejected-known-receiver
-    rejected-live-cases rejected-virtual-copy rejected-recursive
-    rejected-runtime)
+    rejected-virtual-import rejected-cross-thin rejected-noalloc-import
+    rejected-known-receiver rejected-live-cases rejected-virtual-copy
+    rejected-recursive rejected-runtime)
     foreach(mode full thin)
         compile(${program} ${mode})
         if(rc EQUAL 0)
@@ -228,7 +231,7 @@ string(CONCAT _output_accepted
     "fixed true\nstep 2 6\n"
     "passed 7 7 9 12 12 11 17 18 8 20\n"
     "cross_thin 14 15 15 21 20 14 14 14 71 true 7 8 10 14 36 true\n"
-    "cross_thin_tr 15 20 15 17 18 14 15 15 15 12 59 15 25 15 15 6 35\n")
+    "cross_thin_tr 15 20 15 17 18 14 15 15 15 12 59 15 25 15 15 6 35 9 12 14\n")
 # accepted-known-receiver is a separate program because other code in accepted
 # can change how LTO optimizes these calls.
 string(CONCAT _output_accepted-known-receiver

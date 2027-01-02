@@ -322,6 +322,23 @@ primitive CrossThinCalls
   fun _mix_alloc_mid(o: CrossMixOuter, j: CrossDetJob, n: U64): U64 =>
     o.job(j, CrossThinBox(n))
 
+  fun \noalloc\ exposed_peek(op: CrossPeekOp, b: CrossThinBox box): U64 =>
+    CrossPeek(CrossThinBox(b.n), op, b)
+
+  fun \noalloc\ exposed_peek_tuple(
+    op: CrossPeekOp,
+    b: CrossThinBox box)
+    : U64
+  =>
+    CrossPeekTuple((CrossThinBox(b.n), 3), op, b)
+
+  fun \noalloc\ exposed_peek_two_hop(
+    op: CrossPeekOp,
+    b: CrossThinBox box)
+    : U64
+  =>
+    CrossPeekOuter(CrossThinBox(b.n), op, b)
+
 // With this many implementers, a call through the trait goes through the
 // vtable.
 trait val Shape
@@ -821,6 +838,13 @@ actor Main
     do
       cross_sink = cross_sink + CrossMixCleanStart(m, CrossThinBox(1))
     end
+    for op in
+      [as CrossPeekOp:
+        CrossPeekOp1; CrossPeekOp2; CrossPeekOp3
+        CrossPeekOp4; CrossPeekOp5].values()
+    do
+      cross_sink = cross_sink + op.run(CrossThinBox(1))
+    end
     for m in
       [as CrossMixTR:
         CrossMixTRNoAlloc; CrossMixTRDetNI; CrossMixTRPlain1
@@ -918,6 +942,8 @@ actor Main
       CrossThinCalls.noinline_virtual(n).string() + " " +
       unv_sum.string() + " " +
       (cross_sink > 0).string())
+    let peek_op: CrossPeekOp =
+      if n == 4 then CrossPeekOp1 else CrossPeekOp2 end
     env.out.print("cross_thin_tr " +
       CrossThinCalls.noinline_vt_det(n).string() + " " +
       CrossThinCalls.noinline_vt_det_noinline(n).string() + " " +
@@ -936,7 +962,11 @@ actor Main
       CrossThinCalls.noinline_vt_mid_trait(n).string() + " " +
       CrossThinCalls.noinline_vt_all_na1(n).string() + " " +
       CrossThinCalls.noinline_vt_all_na2(n).string() + " " +
-      CrossThinCalls.noinline_vt_mix_clean(n).string())
+      CrossThinCalls.noinline_vt_mix_clean(n).string() + " " +
+      CrossThinCalls.exposed_peek(peek_op, CrossThinBox(n)).string() + " " +
+      CrossThinCalls.exposed_peek_tuple(
+        peek_op, CrossThinBox(n)).string() + " " +
+      CrossThinCalls.exposed_peek_two_hop(peek_op, CrossThinBox(n)).string())
 
   be \noalloc\ bump(n: U64) =>
     _count = n

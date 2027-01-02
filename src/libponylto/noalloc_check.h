@@ -34,9 +34,10 @@ namespace pony {
 // unchecked callers use internal copies, and user-noinline targets get
 // PONY_MD_NOALLOC_VERSION (local) or detached bodies with
 // PONY_MD_NOALLOC_CHECKED_COPY clones (imported). When allocating code is
-// reachable, imported \noalloc\ functions with pointer-containing parameters
-// also get PONY_MD_NOALLOC_CHECKED_COPY clones for exact-definition HeapToStack
-// analysis. See src/libponylto/README.md for the ThinLTO lifecycle details.
+// reachable, inspectable imported \noalloc\ functions with pointer-containing
+// parameters also get PONY_MD_NOALLOC_CHECKED_COPY clones for exact-definition
+// HeapToStack analysis. See src/libponylto/README.md for the ThinLTO lifecycle
+// details.
 //
 // With `hold`, it also makes the \noalloc\ functions of this module noinline if
 // they can allocate before LTO optimizes them. ReleaseNoAllocFunctions ends
@@ -130,9 +131,12 @@ private:
 // (lto_attributes.h). Redirects uninlined direct calls in checked code onto
 // exact internal copies (PONY_MD_NOALLOC_CHECKED_COPY or
 // PONY_MD_NOALLOC_VERSION), skipping \noalloc\ copies that expose calls
-// NoAllocCheck records or rejects. If it redirected a call, runs HeapToStack
-// once more. Then removes temporary ThinLTO checked-copy attributes and
-// metadata.
+// NoAllocCheck records or rejects. If it redirected a call or left unredirected
+// direct calls to inspectable imported \noalloc\ functions (non-interposable,
+// non-noipa, non-PONY_ATTR_NEEDS_FFI Pony functions), runs HeapToStack once
+// more, inspecting their PONY_MD_NOALLOC_CHECKED_COPY copies without
+// redirecting calls onto them. Then removes temporary ThinLTO checked-copy
+// attributes and metadata.
 class ResolveCheckedCalls : public llvm::PassInfoMixin<ResolveCheckedCalls>
 {
 public:

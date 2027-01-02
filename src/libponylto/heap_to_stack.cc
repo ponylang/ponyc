@@ -1519,36 +1519,33 @@ static bool isExactInspectableCallee(const Function *callee,
     (arg_i < callee->arg_size());
 }
 
-// Inspects an exact-definition callee (and bounded transitive exact callees)
-// to prove that `root_path_id` inside argument `root_arg_i` does not escape,
-// return, leak its address, or reach `ponyint_gc_native_store`. `resolve_body`
-// can return another function to inspect in place of a callee.
-static bool calleeDoesNotCaptureArg(const Function *root_callee,
+// Inspects an already-resolved exact-definition callee (and bounded transitive
+// exact callees) to prove that `root_path_id` inside argument `root_arg_i` does
+// not escape, return, leak its address, or reach `ponyint_gc_native_store`.
+static bool calleeDoesNotCaptureResolvedArg(const Function *root_body,
   unsigned root_arg_i, uint32_t root_path_id,
-  const FunctionType *root_call_type, FunctionEscapeCache &cache,
-  function_ref<const Function*(const Function*)> resolve_body = nullptr)
+  const FunctionType *root_call_type, PathTable &path_table,
+  CalleeCaptureCache &callee_cache, const CaptureBodyResolver &resolver,
+  StepBudget &budget,
+  std::optional<CalleeCaptureCache> *unredirected_cache = nullptr)
 {
-  if(resolve_body)
-    root_callee = resolve_body(root_callee);
-
-  if(!isExactInspectableCallee(root_callee, root_call_type, root_arg_i))
+  if(!isExactInspectableCallee(root_body, root_call_type, root_arg_i))
     return false;
 
-  CalleeArgKey root_key{root_callee, root_arg_i, root_path_id};
-  auto cached = cache.callee_cache.find(root_key);
-  if(cached != cache.callee_cache.end())
+  CalleeArgKey root_key{root_body, root_arg_i, root_path_id};
+  auto cached = callee_cache.find(root_key);
+  if(cached != callee_cache.end())
     return cached->second;
 
   CalleeArgSet visited_args;
   SmallVector<TrackedUse, 16> work;
   VisitedValueSet visited_values;
   SmallPtrSet<const AllocaInst*, 8> verified_frames;
-  StepBudget budget{0, MAX_CALLEE_STEPS, false};
 
   auto fail = [&]() -> bool
   {
     if(!budget.exceeded)
-      cache.callee_cache.try_emplace(root_key, false);
+      callee_cache.try_emplace(root_key, false);
     return false;
   };
 
@@ -1556,8 +1553,8 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
     uint32_t path_id) -> bool
   {
     CalleeArgKey key{fn, idx, path_id};
-    auto it = cache.callee_cache.find(key);
-    if(it != cache.callee_cache.end())
+    auto it = callee_cache.find(key);
+    if(it != callee_cache.end())
       return it->second;
 
     if(!visited_args.insert(key).second)
@@ -1570,11 +1567,10 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
     }
 
     const Argument *arg = fn->getArg(idx);
-    return enqueueUses(arg, path_id, cache.path_table, work, visited_values,
-      budget);
+    return enqueueUses(arg, path_id, path_table, work, visited_values, budget);
   };
 
-  if(!enqueueCalleeArg(root_callee, root_arg_i, root_path_id))
+  if(!enqueueCalleeArg(root_body, root_arg_i, root_path_id))
     return fail();
 
   while(!work.empty())
@@ -1585,7 +1581,7 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
     TrackedUse item = work.pop_back_val();
     const Use *use = item.use;
     uint32_t path_id = item.path_id;
-    const PathKey &key = cache.path_table.get(path_id);
+    const PathKey &key = path_table.get(path_id);
     bool is_scalar = key.path.empty();
     PtrOffset offset = key.offset;
 
@@ -1620,7 +1616,7 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
       case Instruction::BitCast:
       case Instruction::Freeze:
       case Instruction::GetElementPtr:
-        if(!stepAggregateUse(use, path_id, cache.path_table, work,
+        if(!stepAggregateUse(use, path_id, path_table, work,
             visited_values, budget))
           return fail();
         break;
@@ -1637,7 +1633,7 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
 
         if(use->getOperandNo() == 0)
         {
-          if(!walkAllocaSlotStore(si, path_id, cache.path_table, work,
+          if(!walkAllocaSlotStore(si, path_id, path_table, work,
               visited_values, budget, verified_frames, nullptr))
             return fail();
           break;
@@ -1670,8 +1666,26 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
         if(is_scalar && cb->doesNotCapture(arg_i))
           break;
 
-        if(resolve_body)
-          callee = resolve_body(callee);
+        const Function *orig_callee = callee;
+        if(resolver.resolve_body)
+          callee = resolver.resolve_body(callee);
+
+        if((orig_callee != nullptr) && (callee != nullptr) &&
+          resolver.is_unredirected_body &&
+          resolver.is_unredirected_body(orig_callee, callee))
+        {
+          assert(unredirected_cache != nullptr);
+          if(!unredirected_cache->has_value())
+            unredirected_cache->emplace();
+
+          CaptureBodyResolver unredirected_resolver{
+            resolver.resolve_unredirected_body, nullptr, nullptr};
+          if(!calleeDoesNotCaptureResolvedArg(callee, arg_i, path_id,
+            cb->getFunctionType(), path_table, **unredirected_cache,
+            unredirected_resolver, budget))
+            return fail();
+          break;
+        }
 
         if(!isExactInspectableCallee(callee, cb->getFunctionType(), arg_i))
           return fail();
@@ -1690,9 +1704,34 @@ static bool calleeDoesNotCaptureArg(const Function *root_callee,
   // Commit all coinductively proved callee-argument-path entries only after
   // the entire worklist drains cleanly.
   for(const CalleeArgKey &key : visited_args)
-    cache.callee_cache[key] = true;
+    callee_cache[key] = true;
 
   return true;
+}
+
+static bool calleeDoesNotCaptureArg(const Function *root_callee,
+  unsigned root_arg_i, uint32_t root_path_id,
+  const FunctionType *root_call_type, FunctionEscapeCache &cache,
+  const CaptureBodyResolver &resolver)
+{
+  const Function *orig_root = root_callee;
+  const Function *body =
+    resolver.resolve_body ? resolver.resolve_body(orig_root) : orig_root;
+  bool switched = (orig_root != nullptr) && (body != nullptr) &&
+    resolver.is_unredirected_body &&
+    resolver.is_unredirected_body(orig_root, body);
+  StepBudget budget{0, MAX_CALLEE_STEPS, false};
+  std::optional<CalleeCaptureCache> unredirected_cache;
+  CalleeCaptureCache &active_cache =
+    switched ? unredirected_cache.emplace() : cache.callee_cache;
+
+  CaptureBodyResolver active_resolver = switched ?
+    CaptureBodyResolver{resolver.resolve_unredirected_body, nullptr, nullptr} :
+    resolver;
+
+  return calleeDoesNotCaptureResolvedArg(body, root_arg_i, root_path_id,
+    root_call_type, cache.path_table, active_cache, active_resolver, budget,
+    switched ? nullptr : &unredirected_cache);
 }
 
 // Whether the call only reads memory and returns nothing, or returns a number
@@ -1721,7 +1760,7 @@ static bool readsWithoutUsingAddress(const CallBase &call, unsigned arg_i)
 // call or affect its result.
 static bool callCapturesPath(const CallBase &call, const Function *callee,
   unsigned arg_i, uint32_t path_id, FunctionEscapeCache &cache,
-  function_ref<const Function*(const Function*)> resolve_body = nullptr)
+  const CaptureBodyResolver &resolver)
 {
   const PathKey &key = cache.path_table.get(path_id);
 
@@ -1732,22 +1771,23 @@ static bool callCapturesPath(const CallBase &call, const Function *callee,
     return false;
 
   return !calleeDoesNotCaptureArg(callee, arg_i, path_id,
-    call.getFunctionType(), cache, resolve_body);
+    call.getFunctionType(), cache, resolver);
 }
 
 bool callCapturesArg(const CallBase &call, const Function *callee,
   unsigned arg_i, ArrayRef<unsigned> path,
-  function_ref<const Function*(const Function*)> resolve_body)
+  const CaptureBodyResolver &resolver)
 {
   FunctionEscapeCache cache;
   uint32_t path_id = cache.path_table.intern(
     PathKey{ElemPath(path.begin(), path.end()), PtrOffset::NONE});
-  return callCapturesPath(call, callee, arg_i, path_id, cache, resolve_body);
+  return callCapturesPath(call, callee, arg_i, path_id, cache, resolver);
 }
 
 static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
   SmallVectorImpl<CallInst*> &tail,
-  SmallSetVector<Instruction*, 4> &new_calls, FunctionEscapeCache &cache)
+  SmallSetVector<Instruction*, 4> &new_calls, FunctionEscapeCache &cache,
+  function_ref<const Function*(const Function*)> resolve_body)
 {
   SmallVector<TrackedUse, 16> work;
   VisitedValueSet visited;
@@ -1824,13 +1864,17 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
           return false;
         }
 
+        // Do not inline an unredirected callee whose capture proof came from a
+        // substituted copy: InlineFunction ignores noinline, noduplicate, and
+        // noipa on a defined callee.
         if(is_scalar && (offset == PtrOffset::NONE) &&
           (inst->getMetadata(PONY_MD_NEWCALL) != nullptr) &&
-          !readsWithoutUsingAddress(call, arg_i))
+          !readsWithoutUsingAddress(call, arg_i) &&
+          (!resolve_body || (resolve_body(callee) == callee)))
           new_calls.insert(inst);
 
-        if(callCapturesPath(call, call.getCalledFunction(), arg_i, path_id,
-          cache))
+        CaptureBodyResolver resolver{resolve_body, nullptr, nullptr};
+        if(callCapturesPath(call, callee, arg_i, path_id, cache, resolver))
         {
           printTransform(alloc, "captured allocation");
           printTransform(inst, "captured here (call arg)");
@@ -1937,7 +1981,8 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
 }
 
 static bool runOnInstruction(IRBuilder<> &builder, Instruction *inst,
-  DominatorTree &dt, FunctionEscapeCache &cache)
+  DominatorTree &dt, FunctionEscapeCache &cache,
+  function_ref<const Function*(const Function*)> resolve_body)
 {
   auto call_base = dyn_cast<CallBase>(inst);
   if(!call_base)
@@ -2007,7 +2052,7 @@ static bool runOnInstruction(IRBuilder<> &builder, Instruction *inst,
   SmallVector<CallInst*, 4> tail;
   SmallSetVector<Instruction*, 4> new_calls;
 
-  if(!canStackAlloc(inst, dt, tail, new_calls, cache))
+  if(!canStackAlloc(inst, dt, tail, new_calls, cache, resolve_body))
     return false;
 
   for(auto iter = tail.begin(), end = tail.end(); iter != end; ++iter)
@@ -2063,7 +2108,8 @@ struct CGSCCUpdateContext
 };
 
 static bool runHeapToStackOnFunctionImpl(Function &f,
-  FunctionAnalysisManager &FAM, CGSCCUpdateContext *cgscc)
+  FunctionAnalysisManager &FAM, CGSCCUpdateContext *cgscc,
+  function_ref<const Function*(const Function*)> resolve_body)
 {
   bool changed = false;
   bool restart;
@@ -2082,7 +2128,7 @@ static bool runHeapToStackOnFunctionImpl(Function &f,
       {
         Instruction *inst = &(*iter);
 
-        if(runOnInstruction(builder, inst, dt, cache))
+        if(runOnInstruction(builder, inst, dt, cache, resolve_body))
         {
           changed = restart = true;
           cache.callee_cache.clear();
@@ -2117,12 +2163,13 @@ static bool runHeapToStackOnFunctionImpl(Function &f,
   return changed;
 }
 
-bool runHeapToStackOnFunction(Function &f, FunctionAnalysisManager &FAM)
+bool runHeapToStackOnFunction(Function &f, FunctionAnalysisManager &FAM,
+  function_ref<const Function*(const Function*)> resolve_body)
 {
   if(f.isDeclaration())
     return false;
 
-  return runHeapToStackOnFunctionImpl(f, FAM, nullptr);
+  return runHeapToStackOnFunctionImpl(f, FAM, nullptr, resolve_body);
 }
 
 void addHeapToStackPasses(CGSCCPassManager &PM)
@@ -2151,7 +2198,7 @@ PreservedAnalyses HeapToStack::run(LazyCallGraph::SCC &C,
     if(fp->isDeclaration())
       continue;
 
-    if(runHeapToStackOnFunctionImpl(*fp, FAM, &cgscc))
+    if(runHeapToStackOnFunctionImpl(*fp, FAM, &cgscc, nullptr))
       changed = true;
   }
 
