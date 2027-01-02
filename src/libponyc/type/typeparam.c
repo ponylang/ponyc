@@ -11333,6 +11333,21 @@ capset_t typeparam_permitted_capset(ast_t* typeparam)
   return typeparam_permitted_capset_ex(typeparam, true);
 }
 
+bool type_names_alias_typeparam(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    is_alias_typeparam(typeparam_root((ast_t*)ast_data(type))))
+    return true;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(type_names_alias_typeparam(c))
+      return true;
+  }
+
+  return false;
+}
+
 bool is_alias_typeparam(ast_t* def)
 {
   if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))

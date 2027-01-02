@@ -16,6 +16,7 @@
 #include "../pass/expr.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <string.h>
 
 // Whether `t` drops `member` for `other`, neither of which is itself a `t`.
 // With `narrower`, `member` is already known to be a subtype of `other`, or in
@@ -154,107 +155,17 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt)
     is_subtype_exact_dontcare(b, a, opt);
 }
 
-static void append_one_to_typeexpr(pass_opt_t* opt, ast_t* ast, ast_t* append,
-  bool is_union, join_t* join);
-
-// Adds the members of `type`, one of two types in an element of a joined tuple,
-// to the union `to`. Doesn't open an alias: aliases for tuples of aliases can
-// stand for a number of types that doubles at each level. fold_as_value opens
-// it when code uses the element as a value. With `exact`, also adds the
-// members that a value doesn't need.
-static void append_element(pass_opt_t* opt, bool exact, ast_t* to, ast_t* type,
-  join_t* join)
-{
-  if(ast_id(type) == TK_UNIONTYPE)
-  {
-    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-      append_element(opt, exact, to, c, join);
-  } else if(exact) {
-    ast_append(to, ast_dup(type));
-  } else {
-    append_one_to_typeexpr(opt, to, type, true, join);
-  }
-}
-
-// The union of `a` and `b` for an element of a joined tuple, or NULL if it
-// can't be a union.
-static ast_t* union_of_elements(pass_opt_t* opt, bool exact, ast_t* a, ast_t* b)
-{
-  ast_t* both = ast_from(a, TK_UNIONTYPE);
-  join_t join = {false, false};
-  append_element(opt, exact, both, a, &join);
-  append_element(opt, exact, both, b, &join);
-
-  if(join.conflict)
-  {
-    ast_free_unattached(both);
-    return NULL;
-  }
-
-  if(ast_childcount(both) == 1)
-  {
-    ast_t* only = ast_pop(both);
-    ast_free_unattached(both);
-    return only;
-  }
-
-  // No part of the source states this union.
-  if(exact)
-  {
-    merge_same_members(&both, opt);
-
-    if(ast_id(both) != TK_UNIONTYPE)
-      return both;
-  }
-
-  union_member_t kind;
-
-  if(typeexpr_forbidden_member(both, opt, &kind, NULL) != NULL)
-  {
-    ast_free_unattached(both);
-    return NULL;
-  }
-
-  return both;
-}
-
-// The element that join_tuples makes from `a` and `b`, or NULL if there is
-// none.
-static ast_t* join_elements(pass_opt_t* opt, token_id t, bool is_param,
-  bool exact, ast_t* a, ast_t* b)
-{
-  // If the elements are too large to compare, type_join compares their members.
-  bool undecided = false;
-
-  if((t != TK_UNIONTYPE) || type_same_tree(a, b) ||
-    guard_type_is_more_specific(a, b, &undecided, opt) ||
-    guard_type_is_more_specific(b, a, &undecided, opt) || undecided)
-    return type_join(opt, t, is_param, a, b);
-
-  ast_t* joined = union_of_elements(opt, exact, a, b);
-
-  // One struct or bare type can be written in two ways, and only becomes one
-  // member without `exact`.
-  if((joined == NULL) && exact)
-    joined = union_of_elements(opt, false, a, b);
-
-  return joined;
-}
-
-// type_join for two tuples with as many elements: a tuple with the union or the
-// intersection of each two elements. For a union, the tuples have to be
-// equivalent. Code can't use an element of a union of tuples. With `exact`, for
-// a union, an element has the members of both, also those that a value doesn't
-// need. The caller folds it.
-static ast_t* join_tuples(pass_opt_t* opt, token_id t, bool is_param,
-  bool exact, ast_t* a, ast_t* b)
+// type_join for two tuples with as many elements, for an intersection: a tuple
+// with the intersection of each two elements, or NULL if two of them have none.
+static ast_t* intersect_tuples(pass_opt_t* opt, bool is_param, ast_t* a,
+  ast_t* b)
 {
   ast_t* tuple = ast_from(a, TK_TUPLETYPE);
   ast_t* b_elem = ast_child(b);
 
   for(ast_t* elem = ast_child(a); elem != NULL; elem = ast_sibling(elem))
   {
-    ast_t* joined = join_elements(opt, t, is_param, exact, elem, b_elem);
+    ast_t* joined = type_join(opt, TK_ISECTTYPE, is_param, elem, b_elem);
 
     if(joined == NULL)
     {
@@ -361,11 +272,25 @@ static bool has_tuple(ast_t* type)
   }
 }
 
+// Whether more types can follow in `type`, so that the tuples in it aren't
+// joined yet (type_union_complete, type_join_complete).
+static bool is_gathered(ast_t* type)
+{
+  return (ast_id(type) == TK_UNIONTYPE) &&
+    ast_checkflag(type, AST_FLAG_GATHERED_UNION);
+}
+
+static void mark_gathered(ast_t* type)
+{
+  if(ast_id(type) == TK_UNIONTYPE)
+    ast_setflag(type, AST_FLAG_GATHERED_UNION);
+}
+
+// Equivalent tuples both stay. The caller joins them when it has added all
+// members (type_join_added_tuples).
 static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append,
   join_t* join)
 {
-  // A tuple joined from `append` and members of `ast`, or NULL.
-  ast_t* joined = NULL;
   ast_t* child = ast_child(ast);
   bool saw_indet = false;
 
@@ -377,41 +302,13 @@ static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append,
 
     if(typeexpr_drops_member_noting_indeterminate(TK_UNIONTYPE, append, child,
       (join != NULL) ? &indet_ac : NULL, opt))
-    {
-      ast_free_unattached(joined);
       return;
-    }
 
     if(typeexpr_drops_member_noting_indeterminate(TK_UNIONTYPE, child, append,
       (join != NULL) ? &indet_ca : NULL, opt))
-    {
       ast_remove(child);
-    } else {
-      if(are_equivalent_tuples(child, append, opt))
-      {
-        // Code can't use an element of a union of tuples. One tuple has the
-        // values of both, unless an element can't be in a union.
-        ast_t* both = join_tuples(opt, TK_UNIONTYPE, false, false, child,
-          append);
-
-        if(both != NULL)
-        {
-          // Start again: `both` can be joined with a member that `append`
-          // couldn't be joined with.
-          ast_free_unattached(joined);
-          joined = both;
-          append = both;
-          ast_remove(child);
-          next = ast_child(ast);
-          saw_indet = false;
-          child = next;
-          continue;
-        }
-      }
-
-      if(indet_ac || indet_ca)
-        saw_indet = true;
-    }
+    else if(indet_ac || indet_ca)
+      saw_indet = true;
 
     child = next;
   }
@@ -419,9 +316,8 @@ static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append,
   if((join != NULL) && saw_indet)
     join->conflict = true;
 
-  // Dup `append` unless this made it: see type_typeexpr's input-preservation
-  // invariant.
-  ast_append(ast, (joined != NULL) ? joined : ast_dup(append));
+  // Always dup `append`: see type_typeexpr's input-preservation invariant.
+  ast_append(ast, ast_dup(append));
 }
 
 static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
@@ -447,8 +343,8 @@ static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append,
     } else {
       if(are_equivalent_tuples(child, append, opt))
       {
-        ast_t* joined = join_tuples(opt, TK_ISECTTYPE,
-          (join != NULL) && join->is_param, false, child, append);
+        ast_t* joined = intersect_tuples(opt,
+          (join != NULL) && join->is_param, child, append);
 
         if(joined != NULL)
           ast_replace(&child, joined);
@@ -561,8 +457,10 @@ void type_append_members(pass_opt_t* opt, ast_t* ast, ast_t* append,
 // root nodes, so callers that need to reclaim orphan inputs can
 // compare the return value against each input and call
 // `ast_free_unattached` on any mismatch.
-static ast_t* type_typeexpr(pass_opt_t* opt, token_id t, ast_t* l_type,
-  ast_t* r_type)
+//
+// If `keep_tuples`, equivalent tuples in a union stay apart.
+static ast_t* type_typeexpr(pass_opt_t* opt, token_id t, bool keep_tuples,
+  ast_t* l_type, ast_t* r_type)
 {
   bool is_union = t == TK_UNIONTYPE;
 
@@ -587,6 +485,10 @@ static ast_t* type_typeexpr(pass_opt_t* opt, token_id t, ast_t* l_type,
   type_append_members(opt, type, l_type, is_union, NULL);
   type_append_members(opt, type, r_type, is_union, NULL);
 
+  // If ponyc can't tell whether two tuples are equivalent, both stay.
+  if(is_union && !keep_tuples)
+    type_join_added_tuples(opt, type, NULL);
+
   // If there's only one element, remove the type expression node.
   ast_t* child = ast_child(type);
 
@@ -600,49 +502,15 @@ static ast_t* type_typeexpr(pass_opt_t* opt, token_id t, ast_t* l_type,
   return type;
 }
 
-// The tuple with the union of the elements of `a` and `b` at each position, or
-// NULL if they aren't equivalent tuples or there is no such tuple. With
-// `exact`, each of them also has to admit the same types as a constraint.
-static ast_t* union_of_tuples(pass_opt_t* opt, bool exact, ast_t* a, ast_t* b)
-{
-  if(!are_equivalent_tuples(a, b, opt) || (exact &&
-    (!is_subtype_constraint(a, b, NULL, opt) ||
-    !is_subtype_constraint(b, a, NULL, opt))))
-    return NULL;
-
-  return join_tuples(opt, TK_UNIONTYPE, false, exact, a, b);
-}
-
-// Joins each tuple in `type`, a union, with the later ones that it can be
-// joined with.
-static void join_later_tuples(pass_opt_t* opt, bool exact, ast_t* type)
-{
-  for(ast_t* a = ast_child(type); a != NULL; a = ast_sibling(a))
-  {
-    ast_t* b = ast_sibling(a);
-
-    while(b != NULL)
-    {
-      ast_t* next = ast_sibling(b);
-      ast_t* joined = union_of_tuples(opt, exact, a, b);
-
-      if(joined != NULL)
-      {
-        ast_remove(b);
-        ast_replace(&a, joined);
-      }
-
-      b = next;
-    }
-  }
-}
-
 // Sets `*members` as type_split_members does, for a join of the tuples in them.
 // A recursive alias isn't the same type as what it names (see
 // guard_types_merge), so one without a tuple stays as it is.
 static void split_tuple_members(ast_t* type, astlist_t** members,
   astlist_t** owned)
 {
+  // An alias can name some of the tuples that are equivalent to each other. Its
+  // folded body has those joined, without the others.
+  bool saved = typealias_use_written_bodies(true);
   astlist_t* folded = NULL;
   guard_typeexpr_members(type, TK_UNIONTYPE, &folded, owned);
 
@@ -657,38 +525,7 @@ static void split_tuple_members(ast_t* type, astlist_t** members,
   }
 
   astlist_free(folded);
-}
-
-// Whether a tuple of `as`, the members of `a`, can be joined with one of `bs`,
-// the members of `b`.
-static bool any_tuples_join(pass_opt_t* opt, bool exact, ast_t* a,
-  astlist_t* as, ast_t* b, astlist_t* bs)
-{
-  if(astlist_length(as) > astlist_length(bs))
-    return any_tuples_join(opt, exact, b, bs, a, as);
-
-  for(astlist_t* m = as; m != NULL; m = astlist_next(m))
-  {
-    ast_t* tuple = astlist_data(m);
-
-    // One check with all of `bs` takes much less time than one with each.
-    if((ast_id(tuple) != TK_TUPLETYPE) ||
-      !is_subtype_exact_dontcare(tuple, b, opt))
-      continue;
-
-    for(astlist_t* n = bs; n != NULL; n = astlist_next(n))
-    {
-      ast_t* joined = union_of_tuples(opt, exact, tuple, astlist_data(n));
-
-      if(joined != NULL)
-      {
-        ast_free_unattached(joined);
-        return true;
-      }
-    }
-  }
-
-  return false;
+  typealias_use_written_bodies(saved);
 }
 
 // Whether `type`, a member of a union, is a tuple, or a union or an alias that
@@ -711,61 +548,798 @@ bool type_join_keeps_aliases(ast_t* type)
     (ast_id(parent) == TK_TYPEARGS));
 }
 
-ast_t* type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
-  bool keep_aliases, ast_t* type)
+// A type parameter that the tuples in a union name.
+typedef struct domain_t
+{
+  ast_t* def;
+  typeparam_domain_t domain;
+
+  // For TYPEPARAM_DECLARED, the definition without the conditions of the
+  // iftypes. Otherwise NULL.
+  ast_t* declared;
+  struct domain_t* next;
+} domain_t;
+
+static domain_t* find_domain(domain_t* domains, ast_t* def)
+{
+  while((domains != NULL) && (domains->def != def))
+    domains = domains->next;
+
+  return domains;
+}
+
+// Adds each type parameter in `type` to `domains`.
+static void add_domains(pass_opt_t* opt, domain_t** domains, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(find_domain(*domains, def) != NULL)
+      return;
+
+    domain_t* d = POOL_ALLOC(domain_t);
+    d->def = def;
+    d->domain = guard_typeparam_domain(def, opt);
+    d->declared = NULL;
+    d->next = *domains;
+    *domains = d;
+
+    if(d->domain != TYPEPARAM_DECLARED)
+      return;
+
+    ast_t* declared = def;
+
+    while((typeparam_origin(declared) != NULL) &&
+      (ast_id(typeparam_origin(declared)) == TK_IFTYPE))
+      declared = typeparam_parent(declared);
+
+    d->declared = (declared != def) ? declared : NULL;
+    return;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    add_domains(opt, domains, c);
+}
+
+static void free_domains(domain_t* domains)
+{
+  while(domains != NULL)
+  {
+    domain_t* next = domains->next;
+    POOL_FREE(domain_t, domains);
+    domains = next;
+  }
+}
+
+// Makes the type parameters in `type` have only their declared constraints if
+// `declare`, for those that `domains` says so for. Otherwise, undoes that.
+static void bind_domains(domain_t* domains, ast_t* type, bool declare)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    for(domain_t* d = domains; d != NULL; d = d->next)
+    {
+      if((d->declared != NULL) && ((declare ? d->def : d->declared) == def))
+      {
+        viewpoint_rebind_typeparamref(type, declare ? d->declared : d->def);
+        return;
+      }
+    }
+
+    return;
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    bind_domains(domains, c, declare);
+}
+
+// What the type parameters in `type` mean for a comparison: TYPEPARAM_NONE or
+// TYPEPARAM_UNDECIDED if that holds for one of them, and otherwise
+// TYPEPARAM_ACTIVE.
+static typeparam_domain_t type_domain(domain_t* domains, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    domain_t* d = find_domain(domains, (ast_t*)ast_data(type));
+    return ((d == NULL) || (d->domain == TYPEPARAM_DECLARED)) ?
+      TYPEPARAM_ACTIVE : d->domain;
+  }
+
+  typeparam_domain_t result = TYPEPARAM_ACTIVE;
+
+  for(ast_t* c = ast_child(type); (c != NULL) && (result != TYPEPARAM_NONE);
+    c = ast_sibling(c))
+  {
+    typeparam_domain_t domain = type_domain(domains, c);
+
+    if(domain != TYPEPARAM_ACTIVE)
+      result = domain;
+  }
+
+  return result;
+}
+
+static guard_rel_t check_rel(subtype_check_t* check, ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(check(sub, super, &stopped, opt))
+    return GUARD_REL_YES;
+
+  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
+// A tuple in a union whose tuples are joined.
+typedef struct joined_tuple_t
+{
+  // The tuple with the constraints that count for its type parameters
+  // (guard_typeparam_domain).
+  ast_t* type;
+  typeparam_domain_t domain;
+
+  // Which child of the union it comes from.
+  size_t origin;
+
+  // The index of the first tuple that is equivalent to it.
+  size_t first;
+
+  // Whether an alias that stays as it's written has this tuple.
+  bool held;
+
+  // For the first one, the tuple that replaces all of them. NULL if they stay.
+  ast_t* joined;
+} joined_tuple_t;
+
+// Whether two tuples are equivalent. With `exact`, each of them also has to
+// admit the same types as a constraint.
+static guard_rel_t tuples_equivalent(pass_opt_t* opt, bool exact,
+  joined_tuple_t* a_tuple, joined_tuple_t* b_tuple)
+{
+  ast_t* a = a_tuple->type;
+  ast_t* b = b_tuple->type;
+
+  if(type_same_tree(a, b))
+    return GUARD_REL_YES;
+
+  // If nothing can satisfy a constraint, each comparison would hold.
+  bool none = (a_tuple->domain == TYPEPARAM_NONE) ||
+    (b_tuple->domain == TYPEPARAM_NONE);
+
+  if(none && !guard_equivalent_types_merge(a, b, opt))
+    return GUARD_REL_NO;
+
+  subtype_check_t* const checks[] = {is_subtype_exact_dontcare_noting_guard,
+    is_subtype_constraint_noting_guard};
+  guard_rel_t result = GUARD_REL_YES;
+
+  for(size_t i = 0; (i < (exact ? 2 : 1)) && (result != GUARD_REL_NO); i++)
+  {
+    result = guard_rel_and(result, check_rel(checks[i], a, b, opt));
+
+    if(result != GUARD_REL_NO)
+      result = guard_rel_and(result, check_rel(checks[i], b, a, opt));
+  }
+
+  if((result == GUARD_REL_YES) && !none &&
+    ((a_tuple->domain == TYPEPARAM_UNDECIDED) ||
+    (b_tuple->domain == TYPEPARAM_UNDECIDED)) &&
+    !guard_equivalent_types_merge(a, b, opt))
+    return GUARD_REL_INDETERMINATE;
+
+  return result;
+}
+
+// Sets `first` for each of the tuples. All tuples with the same `first` are
+// equivalent, so an answer for two of them is an answer for all. That makes the
+// result the same in each order, also if some comparisons have no answer.
+// Returns false if ponyc can't tell whether some tuples are equivalent.
+static bool find_tuple_classes(pass_opt_t* opt, bool exact,
+  joined_tuple_t* tuples, size_t count)
+{
+  size_t size = count * count * sizeof(guard_rel_t);
+  guard_rel_t* rels = (guard_rel_t*)ponyint_pool_alloc_size(size);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    tuples[i].first = i;
+
+    for(size_t c = 0; c < i; c++)
+    {
+      rels[(c * count) + i] = GUARD_REL_INDETERMINATE;
+
+      if(tuples[c].first != c)
+        continue;
+
+      guard_rel_t rel = (ast_childcount(tuples[c].type) ==
+        ast_childcount(tuples[i].type)) ? GUARD_REL_INDETERMINATE :
+        GUARD_REL_NO;
+
+      for(size_t j = c; (rel == GUARD_REL_INDETERMINATE) && (j < i); j++)
+      {
+        if(tuples[j].first == c)
+          rel = tuples_equivalent(opt, exact, &tuples[j], &tuples[i]);
+      }
+
+      rels[(c * count) + i] = rel;
+
+      if(rel != GUARD_REL_YES)
+        continue;
+
+      if(tuples[i].first == i)
+      {
+        tuples[i].first = c;
+        continue;
+      }
+
+      // This tuple shows that two classes are one.
+      for(size_t j = c; j < i; j++)
+      {
+        if(tuples[j].first == c)
+          tuples[j].first = tuples[i].first;
+      }
+    }
+  }
+
+  // Each tuple was compared with each class before it, until there was an
+  // answer. So if there is one for two classes, it's in `rels`. Move it to the
+  // place for the first tuples of the two.
+  for(size_t i = 0; i < count; i++)
+  {
+    for(size_t c = 0; c < i; c++)
+    {
+      size_t a = tuples[c].first;
+      size_t b = tuples[i].first;
+
+      if((a != b) && (rels[(c * count) + i] == GUARD_REL_NO))
+        rels[(a < b) ? ((a * count) + b) : ((b * count) + a)] = GUARD_REL_NO;
+    }
+  }
+
+  bool decided = true;
+
+  for(size_t b = 0; decided && (b < count); b++)
+  {
+    for(size_t a = 0; decided && (a < b); a++)
+      decided = (tuples[a].first != a) || (tuples[b].first != b) ||
+        (rels[(a * count) + b] == GUARD_REL_NO);
+  }
+
+  ponyint_pool_free_size(size, rels);
+  return decided;
+}
+
+// Whether all members of the class of tuples with `first` have the same type at
+// `index`, or as a whole if `index` is the number of elements. The joined tuple
+// gets one of the elements, so for those, a recursive alias isn't the same type
+// as what it names.
+static guard_rel_t tuples_agree(pass_opt_t* opt, joined_tuple_t* tuples,
+  size_t count, size_t first, size_t index)
+{
+  bool whole = index == ast_childcount(tuples[first].type);
+  ast_t* a = whole ? tuples[first].type :
+    ast_childidx(tuples[first].type, index);
+  guard_rel_t result = GUARD_REL_YES;
+
+  for(size_t i = first + 1; (i < count) && (result != GUARD_REL_NO); i++)
+  {
+    if(tuples[i].first != first)
+      continue;
+
+    ast_t* b = whole ? tuples[i].type : ast_childidx(tuples[i].type, index);
+
+    if(type_same_tree(a, b))
+      continue;
+
+    guard_rel_t rel;
+
+    if(!whole)
+    {
+      rel = is_same_written_type(a, b, opt);
+    } else {
+      rel = guard_equivalent_types_agree_3val(a, b, opt);
+
+      // Two types that are the same can still have to stay apart.
+      if((rel == GUARD_REL_YES) && !guard_equivalent_types_merge(a, b, opt))
+        rel = GUARD_REL_NO;
+    }
+
+    result = guard_rel_and(result, rel);
+  }
+
+  return result;
+}
+
+// Keeps one of the members of the union `*astp` that agree, also if they're
+// written in different ways. Which one doesn't depend on their order.
+static void merge_agreeing_members(pass_opt_t* opt, ast_t** astp)
+{
+  for(ast_t* a = ast_child(*astp); a != NULL; a = ast_sibling(a))
+  {
+    ast_t* next;
+
+    for(ast_t* b = ast_sibling(a); b != NULL; b = next)
+    {
+      next = ast_sibling(b);
+
+      if(!guard_equivalent_types_merge(a, b, opt) ||
+        !types_are_equivalent(a, b, opt))
+        continue;
+
+      bool keep_b = strcmp(ast_print_type(b, opt->strtab),
+        ast_print_type(a, opt->strtab)) < 0;
+
+      if(keep_b)
+        ast_replace(&a, ast_dup(b));
+
+      ast_remove(b);
+    }
+  }
+
+  if(ast_childcount(*astp) == 1)
+    ast_replace(astp, ast_pop(*astp));
+}
+
+static bool is_valid_element(ast_t* type, pass_opt_t* opt)
+{
+  union_member_t kind;
+  return (ast_id(type) != TK_UNIONTYPE) ||
+    (typeexpr_forbidden_member(type, opt, &kind, NULL) == NULL);
+}
+
+// The type of the element at `index` of the tuple that the class with `first`
+// becomes, or NULL if there is no such type. If ponyc can't tell which type it
+// is, sets `undecided`, and the result isn't meaningful unless it's NULL.
+static ast_t* join_elements(pass_opt_t* opt, bool exact, joined_tuple_t* tuples,
+  size_t count, size_t first, size_t index, bool* undecided)
+{
+  guard_rel_t agree = tuples_agree(opt, tuples, count, first, index);
+
+  if(agree == GUARD_REL_YES)
+    return ast_dup(ast_childidx(tuples[first].type, index));
+
+  // This keeps the aliases: aliases for tuples of aliases can stand for a
+  // number of types that doubles at each level. fold_as_value opens them when
+  // code uses the element as a value. But each element is a type of its own, so
+  // the tuples in it are joined before it's a part of this union.
+  ast_t* type = ast_from(tuples[first].type, TK_UNIONTYPE);
+
+  for(size_t i = first; i < count; i++)
+  {
+    if(tuples[i].first != first)
+      continue;
+
+    ast_t* element = ast_childidx(tuples[i].type, index);
+    ast_t* joined = type_join_own_tuples(opt, exact, element, undecided);
+    ast_append(type, (joined != NULL) ? joined : ast_dup(element));
+  }
+
+  drop_replaced_members(type, !exact, undecided, opt);
+  merge_same_members(&type, undecided, opt);
+
+  // One struct or bare type can be written in two ways. For a value, it doesn't
+  // matter how any type is written.
+  if((ast_id(type) == TK_UNIONTYPE) && (!exact || !is_valid_element(type, opt)))
+    merge_agreeing_members(opt, &type);
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    ast_t* joined = NULL;
+
+    if(type_join_equivalent_tuples(opt, exact, true, type, &joined) ==
+      GUARD_REL_INDETERMINATE)
+      *undecided = true;
+
+    if(joined != NULL)
+    {
+      ast_free_unattached(type);
+      type = joined;
+
+      if(ast_childcount(type) == 1)
+        ast_replace(&type, ast_pop(type));
+    }
+  }
+
+  if(!is_valid_element(type, opt))
+  {
+    ast_free_unattached(type);
+    return NULL;
+  }
+
+  return type;
+}
+
+// The tuple that the class with `first` becomes, or NULL if an element can't
+// have one type for all of its tuples, or if ponyc can't tell. Only the latter
+// sets `undecided`.
+static ast_t* join_tuple_class(pass_opt_t* opt, bool exact,
+  joined_tuple_t* tuples, size_t count, size_t first, bool* undecided)
+{
+  ast_t* tuple = ast_from(tuples[first].type, TK_TUPLETYPE);
+  size_t elements = ast_childcount(tuples[first].type);
+  bool stopped = false;
+
+  for(size_t i = 0; i < elements; i++)
+  {
+    ast_t* type = join_elements(opt, exact, tuples, count, first, i, &stopped);
+
+    if(type == NULL)
+    {
+      ast_free_unattached(tuple);
+      return NULL;
+    }
+
+    ast_append(tuple, type);
+  }
+
+  if(!stopped)
+    return tuple;
+
+  *undecided = true;
+  ast_free_unattached(tuple);
+  return NULL;
+}
+
+static void add_tuple(joined_tuple_t* tuples, size_t* count, ast_t* type,
+  size_t origin, bool held)
+{
+  joined_tuple_t* tuple = &tuples[*count];
+  tuple->type = type;
+  tuple->domain = TYPEPARAM_ACTIVE;
+  tuple->origin = origin;
+  tuple->first = *count;
+  tuple->held = held;
+  tuple->joined = NULL;
+  (*count)++;
+}
+
+// Whether two tuples of the class with `first` come from one child of the
+// union.
+static bool class_shares_child(joined_tuple_t* tuples, size_t count,
+  size_t first)
+{
+  size_t last = first;
+
+  // The tuples are in the order of the children that they come from.
+  for(size_t i = first + 1; i < count; i++)
+  {
+    if(tuples[i].first != first)
+      continue;
+
+    if(tuples[i].origin == tuples[last].origin)
+      return true;
+
+    last = i;
+  }
+
+  return false;
+}
+
+// Whether the tuples of the class with `first` come from more than one child of
+// the union. If not, that child is an alias or a union whose own tuples are
+// joined where it's used.
+static bool class_is_split(joined_tuple_t* tuples, size_t count, size_t first)
+{
+  for(size_t i = first + 1; i < count; i++)
+  {
+    if((tuples[i].first == first) && (tuples[i].origin != tuples[first].origin))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether an alias that stays as it's written has a tuple of the class with
+// `first`.
+static bool class_is_held(joined_tuple_t* tuples, size_t count, size_t first)
+{
+  for(size_t i = first; i < count; i++)
+  {
+    if((tuples[i].first == first) && tuples[i].held)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether a tuple from one child of the union `type` can be equivalent to one
+// from another child. If not, there is nothing to join. An alias can have many
+// tuples, and so can each alias in it. One check with all tuples of a child
+// takes much less time than one with each.
+static bool children_can_join(pass_opt_t* opt, ast_t* type,
+  joined_tuple_t* tuples, size_t count)
+{
+  // The tuples are in the order of the children. This goes through each two
+  // groups from different children, and looks for each tuple of the smaller one
+  // in the other child.
+  for(size_t a = 0, a_end; a < count; a = a_end)
+  {
+    for(a_end = a; (a_end < count) && (tuples[a_end].origin ==
+      tuples[a].origin); a_end++) {}
+
+    for(size_t b = a_end, b_end; b < count; b = b_end)
+    {
+      for(b_end = b; (b_end < count) && (tuples[b_end].origin ==
+        tuples[b].origin); b_end++) {}
+
+      bool a_first = (a_end - a) <= (b_end - b);
+      size_t from = a_first ? a : b;
+      size_t to = a_first ? a_end : b_end;
+      ast_t* other = ast_childidx(type, tuples[a_first ? b : a].origin);
+
+      for(size_t i = from; i < to; i++)
+      {
+        if(check_rel(is_subtype_exact_dontcare_noting_guard, tuples[i].type,
+          other, opt) != GUARD_REL_NO)
+          return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+// Whether the tuples in the union `type` have to stay until the alias that it
+// belongs to is used. In the body of an alias, a type argument can add tuples
+// to the union, or make more of them equivalent. A type argument of an alias
+// can be a part of a union in the body. The join is only right for all tuples
+// together. That doesn't matter for an error: a union that the program writes
+// has to be one that ponyc can compare.
+static bool waits_for_alias(ast_t* type)
+{
+  ast_t* whole = type;
+
+  while((ast_parent(whole) != NULL) &&
+    (ast_id(ast_parent(whole)) == TK_UNIONTYPE))
+    whole = ast_parent(whole);
+
+  return typealias_has_typearg(whole) || type_names_alias_typeparam(whole);
+}
+
+guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
+  bool keep_aliases, ast_t* type, ast_t** result)
 {
   pony_assert(ast_id(type) == TK_UNIONTYPE);
+  *result = NULL;
   size_t count = 0;
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    // The subtype check can't compare such a viewpoint.
+    if(has_viewpoint_of_members(c))
+      return GUARD_REL_NO;
+
     count += (may_have_tuple(c) &&
       (!keep_aliases || (ast_id(c) != TK_TYPEALIASREF))) ? 1 : 0;
+  }
 
   if(count < 2)
-    return NULL;
+    return GUARD_REL_NO;
 
-  count = ast_childcount(type);
-  size_t size = count * sizeof(astlist_t*);
-  astlist_t** members = (astlist_t**)ponyint_pool_alloc_size(size);
+  astlist_t* members = NULL;
   astlist_t* owned = NULL;
+  size_t children = ast_childcount(type);
+  size_t ends_size = children * sizeof(size_t);
+  size_t* ends = (size_t*)ponyint_pool_alloc_size(ends_size);
+  size_t child = 0;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c), child++)
+  {
+    if(keep_aliases)
+      written_members(c, &members);
+    else
+      split_tuple_members(c, &members, &owned);
+
+    ends[child] = astlist_length(members);
+  }
+
+  // A class is only joined as a whole. So if an alias that stays has a part of
+  // it, this has to find out, and leaves all of it for the place that opens the
+  // alias. A recursive alias isn't the same type as what it names.
+  astlist_t* held = NULL;
+
+  for(astlist_t* m = members; keep_aliases && (m != NULL); m = astlist_next(m))
+  {
+    ast_t* member = astlist_data(m);
+
+    if((ast_id(member) == TK_TYPEALIASREF) && can_have_tuple(member) &&
+      !typealias_is_recursive((ast_t*)ast_data(member)))
+      split_tuple_members(member, &held, &owned);
+  }
+
+  size_t total = astlist_length(members) + astlist_length(held);
+  size_t size = total * sizeof(joined_tuple_t);
+  joined_tuple_t* tuples = (joined_tuple_t*)ponyint_pool_alloc_size(size);
+  size_t index = 0;
+  count = 0;
+  child = 0;
+
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m), index++)
+  {
+    while(index >= ends[child])
+      child++;
+
+    ast_t* member = astlist_data(m);
+
+    if(ast_id(member) != TK_TUPLETYPE)
+      continue;
+
+    add_tuple(tuples, &count, member, child, false);
+  }
+
+  size_t direct = count;
+
+  for(astlist_t* h = held; h != NULL; h = astlist_next(h))
+  {
+    if(ast_id(astlist_data(h)) == TK_TUPLETYPE)
+      add_tuple(tuples, &count, astlist_data(h), children, true);
+  }
+
+  astlist_free(held);
+
+  domain_t* domains = NULL;
+
+  for(size_t i = 0; (count > 1) && (i < count); i++)
+    add_domains(opt, &domains, tuples[i].type);
+
+  bool copies = false;
+
+  for(domain_t* d = domains; d != NULL; d = d->next)
+    copies = copies || (d->declared != NULL);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    tuples[i].domain = type_domain(domains, tuples[i].type);
+
+    if(!copies)
+      continue;
+
+    tuples[i].type = ast_dup(tuples[i].type);
+    owned = astlist_push(owned, tuples[i].type);
+    bind_domains(domains, tuples[i].type, true);
+  }
+
+  // With other constraints than the active ones, the check of a whole child
+  // would say nothing.
+  bool can_join = (count > 1) && (copies || (direct < count) ||
+    (count == children) || children_can_join(opt, type, tuples, count));
+  bool undecided = can_join && !find_tuple_classes(opt, exact, tuples, count);
   bool joins = false;
 
-  for(size_t i = 0; i < count; i++)
+  can_join = can_join && !waits_for_alias(type);
+
+  for(size_t i = 0; can_join && (i < count); i++)
   {
-    members[i] = NULL;
-    ast_t* child = ast_childidx(type, i);
+    if((tuples[i].first != i) || class_is_held(tuples, count, i) ||
+      !class_is_split(tuples, count, i) ||
+      (tuples_agree(opt, tuples, count, i, ast_childcount(tuples[i].type)) ==
+        GUARD_REL_YES))
+      continue;
 
-    if(keep_aliases)
-      written_members(child, &members[i]);
-    else
-      split_tuple_members(child, &members[i], &owned);
+    tuples[i].joined = join_tuple_class(opt, exact, tuples, count, i,
+      &undecided);
 
-    for(size_t j = 0; !joins && (j < i); j++)
-      joins = any_tuples_join(opt, exact, ast_childidx(type, j), members[j],
-        child, members[i]);
+    // If these tuples stay, an alias can't stay for two of them, because its
+    // folded body has those joined.
+    joins = joins || (tuples[i].joined != NULL) ||
+      class_shares_child(tuples, count, i);
+
+    if(copies && (tuples[i].joined != NULL))
+      bind_domains(domains, tuples[i].joined, false);
   }
 
-  ast_t* result = joins ? ast_from(type, TK_UNIONTYPE) : NULL;
+  free_domains(domains);
 
-  for(size_t i = 0; i < count; i++)
+  if(joins && !undecided)
   {
-    for(astlist_t* m = members[i]; joins && (m != NULL); m = astlist_next(m))
-      ast_append(result, ast_dup(astlist_data(m)));
+    *result = ast_from(type, TK_UNIONTYPE);
+    size_t t = 0;
 
-    astlist_free(members[i]);
+    for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+    {
+      ast_t* member = astlist_data(m);
+
+      if(ast_id(member) != TK_TUPLETYPE)
+      {
+        ast_append(*result, ast_dup(member));
+        continue;
+      }
+
+      size_t first = tuples[t].first;
+
+      if(tuples[first].joined == NULL)
+        ast_append(*result, ast_dup(member));
+      else if(first == t)
+        ast_append(*result, ast_dup(tuples[t].joined));
+
+      t++;
+    }
   }
 
-  ponyint_pool_free_size(size, members);
+  for(size_t i = 0; i < count; i++)
+    ast_free_unattached(tuples[i].joined);
+
+  ponyint_pool_free_size(size, tuples);
+  ponyint_pool_free_size(ends_size, ends);
+  astlist_free(members);
 
   for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
     ast_free_unattached(astlist_data(o));
 
   astlist_free(owned);
 
-  if(result != NULL)
-    join_later_tuples(opt, exact, result);
+  if(undecided)
+    return GUARD_REL_INDETERMINATE;
 
-  return result;
+  return (*result != NULL) ? GUARD_REL_YES : GUARD_REL_NO;
+}
+
+ast_t* type_join_own_tuples(pass_opt_t* opt, bool exact, ast_t* type,
+  bool* undecided)
+{
+  if(((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_TYPEALIASREF)) ||
+    !can_have_tuple(type) || ((ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_is_recursive((ast_t*)ast_data(type))))
+    return NULL;
+
+  // In one flat union, the tuples from one alias are joined too.
+  astlist_t* members = NULL;
+  astlist_t* owned = NULL;
+  split_tuple_members(type, &members, &owned);
+  ast_t* joined = NULL;
+
+  if(astlist_length(members) > 1)
+  {
+    ast_t* flat = ast_from(type, TK_UNIONTYPE);
+
+    for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+      ast_append(flat, ast_dup(astlist_data(m)));
+
+    if(type_join_equivalent_tuples(opt, exact, true, flat, &joined) ==
+      GUARD_REL_INDETERMINATE)
+      *undecided = true;
+
+    ast_free_unattached(flat);
+  }
+
+  astlist_free(members);
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+
+  if((joined != NULL) && (ast_childcount(joined) == 1))
+  {
+    ast_t* only = ast_pop(joined);
+    ast_free_unattached(joined);
+    joined = only;
+  }
+
+  return joined;
+}
+
+guard_rel_t type_join_added_tuples(pass_opt_t* opt, ast_t* ast, join_t* join)
+{
+  ast_t* joined;
+  guard_rel_t rel = type_join_equivalent_tuples(opt, false, false, ast,
+    &joined);
+
+  if(joined == NULL)
+    return rel;
+
+  while(ast_child(ast) != NULL)
+    ast_remove(ast_child(ast));
+
+  // A joined tuple can make another member redundant.
+  for(ast_t* c = ast_child(joined); c != NULL; c = ast_sibling(c))
+    append_one_to_union(opt, ast, c, join);
+
+  ast_free_unattached(joined);
+  return rel;
 }
 
 static ast_t* type_base(ast_t* from, const char* module, const char* name,
@@ -880,7 +1454,7 @@ ast_t* control_type_add_branch(pass_opt_t* opt, ast_t* control_type,
     {
       // The branch's literal type has a non-literal component
       ast_t* non_literal_type = ast_type(control_type);
-      ast_settype(control_type, type_union_unstated(opt, non_literal_type,
+      ast_settype(control_type, type_union_gather(opt, non_literal_type,
         branch_non_lit));
     }
 
@@ -898,13 +1472,13 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
     // New branch is not literal, but the control structure is
     // Add new branch type to the control structure's non-literal aspect
     ast_t* non_literal_type = ast_type(control_type);
-    non_literal_type = type_union_unstated(opt, non_literal_type, type);
+    non_literal_type = type_union_gather(opt, non_literal_type, type);
     ast_settype(control_type, non_literal_type);
     ast_free_unattached(type);
     return control_type;
   }
 
-  ast_t* joined = type_union_unstated(opt, control_type, type);
+  ast_t* joined = type_union_gather(opt, control_type, type);
 
   if(joined != control_type)
     ast_free_unattached(control_type);
@@ -915,7 +1489,15 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
   return joined;
 }
 
-ast_t* type_union_unstated(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
+// Makes type_union_is_undecided hold for `type` if it's a union, or a tuple
+// that can have one.
+static void mark_undecided(ast_t* type)
+{
+  if((ast_id(type) == TK_UNIONTYPE) || (ast_id(type) == TK_TUPLETYPE))
+    ast_setflag(type, AST_FLAG_UNDECIDED_UNION);
+}
+
+ast_t* type_union_gather(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 {
   if(l_type == NULL)
     return r_type;
@@ -925,27 +1507,48 @@ ast_t* type_union_unstated(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 
   guard_rel_t same = is_same_written_type(l_type, r_type, opt);
 
-  // If one of them is undecided, the result is too, whatever the order.
+  // If one of them is undecided or was gathered, so is the result, whatever the
+  // order.
   if(same == GUARD_REL_YES)
-    return type_union_is_undecided(r_type) ? r_type : l_type;
+    return (type_union_is_undecided(r_type) || (is_gathered(r_type) &&
+      !type_union_is_undecided(l_type))) ? r_type : l_type;
 
   // This also keeps only one of a recursive alias and what it names. The
   // compiler can have put one in place of the other.
-  ast_t* united = type_union(opt, l_type, r_type);
+  ast_t* united = type_typeexpr(opt, TK_UNIONTYPE, true, l_type, r_type);
   ast_t* joined = ast_dup(united);
 
   if((united != l_type) && (united != r_type))
     ast_free_unattached(united);
 
   bool undecided = false;
-  fold_value(&joined, &undecided, opt);
+  fold_value_keep_tuples(&joined, &undecided, opt);
 
-  // If one type is left, it doesn't matter whether both were the same.
-  if((undecided || ((same == GUARD_REL_INDETERMINATE) &&
-    (ast_id(joined) == TK_UNIONTYPE))) &&
-    ((ast_id(joined) == TK_UNIONTYPE) || (ast_id(joined) == TK_TUPLETYPE)))
-    ast_setflag(joined, AST_FLAG_UNDECIDED_UNION);
+  // For a union, type_union_complete finds out. Another type can still settle
+  // it. If one type is left, it doesn't matter whether both were the same.
+  if(ast_id(joined) == TK_UNIONTYPE)
+    mark_gathered(joined);
+  else if(undecided)
+    mark_undecided(joined);
 
+  return joined;
+}
+
+ast_t* type_union_complete(pass_opt_t* opt, ast_t* type)
+{
+  if((type == NULL) || !is_gathered(type))
+    return type;
+
+  bool undecided = type_union_is_undecided(type);
+  ast_t* joined = ast_dup(type);
+  ast_clearflag(joined, AST_FLAG_GATHERED_UNION);
+  bool stopped = false;
+  fold_value(&joined, &stopped, opt);
+
+  if(undecided || stopped)
+    mark_undecided(joined);
+
+  ast_free_unattached(type);
   return joined;
 }
 
@@ -967,7 +1570,7 @@ void report_undecided_union(pass_opt_t* opt, ast_t* pos, const char* what,
 
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 {
-  return type_typeexpr(opt, TK_UNIONTYPE, l_type, r_type);
+  return type_typeexpr(opt, TK_UNIONTYPE, false, l_type, r_type);
 }
 
 ast_t* type_union_owned(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
@@ -985,7 +1588,7 @@ ast_t* type_union_owned(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 
 ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 {
-  return type_typeexpr(opt, TK_ISECTTYPE, l_type, r_type);
+  return type_typeexpr(opt, TK_ISECTTYPE, false, l_type, r_type);
 }
 
 // Adds each of `types` that isn't equivalent to one of `others`, and that is a
@@ -1060,6 +1663,10 @@ static ast_t* intersect_unions(pass_opt_t* opt, bool is_param, ast_t* a,
 
   add_unmatched(opt, result, a_members, b_members, b, &join);
   add_unmatched(opt, result, b_members, a_members, a, &join);
+
+  if(type_join_added_tuples(opt, result, &join) == GUARD_REL_INDETERMINATE)
+    join.conflict = true;
+
   bool conflict = join.conflict && !(is_param &&
     is_subtype_exact_dontcare(a, result, opt) &&
     is_subtype_exact_dontcare(b, result, opt));
@@ -1082,9 +1689,10 @@ static ast_t* intersect_unions(pass_opt_t* opt, bool is_param, ast_t* a,
   return result;
 }
 
-// type_join for two types that aren't aliases, and that aren't the same.
+// type_join for two types that aren't aliases, and that aren't the same. If
+// `keep_tuples`, equivalent tuples in a union stay apart.
 static ast_t* join_unfolded(pass_opt_t* opt, token_id t, bool is_param,
-  ast_t* a, ast_t* b)
+  bool keep_tuples, ast_t* a, ast_t* b)
 {
   bool is_union = t == TK_UNIONTYPE;
 
@@ -1103,7 +1711,7 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, bool is_param,
       if(indet_ab || indet_ba)
         return NULL;
 
-      return join_tuples(opt, t, is_param, false, a, b);
+      return intersect_tuples(opt, is_param, a, b);
     }
   }
 
@@ -1146,6 +1754,10 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, bool is_param,
     }
 
     type_append_members(opt, joined, b, is_union, &join);
+
+    if(is_union && !keep_tuples && (type_join_added_tuples(opt, joined,
+      &join) == GUARD_REL_INDETERMINATE))
+      join.conflict = true;
   }
 
   if(ast_childcount(joined) == 1)
@@ -1173,30 +1785,86 @@ static ast_t* join_unfolded(pass_opt_t* opt, token_id t, bool is_param,
   return joined;
 }
 
-ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a, ast_t* b)
+static ast_t* join_types(pass_opt_t* opt, token_id t, bool is_param,
+  bool keep_tuples, ast_t* a, ast_t* b)
 {
   pony_assert((t == TK_UNIONTYPE) || (t == TK_ISECTTYPE));
+
+  ast_t* one = NULL;
 
   // If this can't be decided for the whole types, it's decided for their
   // members (append_one_to_typeexpr).
   if(type_same_tree(a, b) || guard_type_is_more_specific(a, b, NULL, opt))
-    return ast_dup(a);
+    one = ast_dup(a);
+  else if(guard_type_is_more_specific(b, a, NULL, opt))
+    one = ast_dup(b);
 
-  if(guard_type_is_more_specific(b, a, NULL, opt))
-    return ast_dup(b);
+  // The source states that type, unless one of the two was gathered before.
+  if(one != NULL)
+  {
+    if(keep_tuples && (is_gathered(a) || is_gathered(b)))
+      mark_gathered(one);
+
+    return one;
+  }
 
   ast_t* a_type = (ast_id(a) == TK_TYPEALIASREF) ? typealias_unfold(a) : a;
   ast_t* b_type = (ast_id(b) == TK_TYPEALIASREF) ? typealias_unfold(b) : b;
   ast_t* joined = NULL;
 
   if((a_type != NULL) && (b_type != NULL))
-    joined = join_unfolded(opt, t, is_param, a_type, b_type);
+    joined = join_unfolded(opt, t, is_param, keep_tuples, a_type, b_type);
 
   if(a_type != a)
     ast_free_unattached(a_type);
 
   if(b_type != b)
     ast_free_unattached(b_type);
+
+  // Also if the members of one make those of the other redundant, so that the
+  // order makes no difference.
+  if(keep_tuples && (joined != NULL))
+    mark_gathered(joined);
+
+  return joined;
+}
+
+ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a, ast_t* b)
+{
+  return join_types(opt, t, is_param, false, a, b);
+}
+
+ast_t* type_join_gather(pass_opt_t* opt, ast_t* a, ast_t* b)
+{
+  return join_types(opt, TK_UNIONTYPE, false, true, a, b);
+}
+
+ast_t* type_join_complete(pass_opt_t* opt, ast_t* type, bool* undecided)
+{
+  if((type == NULL) || !is_gathered(type))
+    return type;
+
+  join_t join = {false, false};
+  ast_t* joined = ast_dup(type);
+  ast_clearflag(joined, AST_FLAG_GATHERED_UNION);
+
+  if((type_join_added_tuples(opt, joined, &join) == GUARD_REL_INDETERMINATE) ||
+    join.conflict)
+  {
+    *undecided = true;
+    ast_free_unattached(joined);
+    ast_clearflag(type, AST_FLAG_GATHERED_UNION);
+    return type;
+  }
+
+  ast_free_unattached(type);
+
+  if(ast_childcount(joined) == 1)
+  {
+    ast_t* only = ast_pop(joined);
+    ast_free_unattached(joined);
+    joined = only;
+  }
 
   return joined;
 }

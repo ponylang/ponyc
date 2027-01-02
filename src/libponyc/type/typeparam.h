@@ -556,6 +556,12 @@ ast_t* typeparam_declared_constraint(ast_t* def);
 bool is_alias_typeparam(ast_t* def);
 
 /**
+ * Whether `type` names a type parameter for which is_alias_typeparam is true.
+ * It only stands for a type when the alias has its type arguments.
+ */
+bool type_names_alias_typeparam(ast_t* type);
+
+/**
  * Return true if `def` has AST_FLAG_ALIAS_TYPEPARAM set, or if `def` is a type
  * parameter of a TK_TYPE alias whose body (outside its TK_TYPEPARAMS) encloses
  * `ast`.

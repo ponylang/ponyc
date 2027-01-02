@@ -1325,9 +1325,9 @@ static bool coerce_branches(ast_t** astp, ast_t* target_type,
       return false;
     }
 
-    block_type = type_union_unstated(opt, prev_block, branch_type);
+    block_type = type_union_gather(opt, prev_block, branch_type);
 
-    // type_union_unstated may return prev_block, branch_type, or a
+    // type_union_gather may return prev_block, branch_type, or a
     // freshly-built tree. Free any input it did not return as-is:
     // ast_free_unattached is a no-op on aliases (still parented) and on NULL,
     // so no ownership tracking is needed.
@@ -1336,6 +1336,10 @@ static bool coerce_branches(ast_t** astp, ast_t* target_type,
     if(block_type != branch_type)
       ast_free_unattached(branch_type);
   }
+
+  // An elseif is complete when the whole chain is.
+  if(!control_is_elseif(literal_expr))
+    block_type = type_union_complete(opt, block_type);
 
   if(is_typecheck_error(block_type))
     return false;

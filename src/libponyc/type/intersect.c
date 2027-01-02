@@ -1926,6 +1926,16 @@ static isect_t split_type(isect_split_t* split, isect_use_t use, ast_t* scope,
     found = isect_of_branches(found, r);
   }
 
+  if(found == ISECT_TYPE)
+  {
+    join_t join = {false, false};
+
+    if(type_join_added_tuples(opt, all, &join) == GUARD_REL_INDETERMINATE)
+      found = ISECT_UNDECIDED;
+    else if(join.conflict)
+      found = ISECT_CONFLICT;
+  }
+
   if((found == ISECT_TYPE) && (ast_childcount(all) == 1))
   {
     ast_t* child = ast_pop(all);

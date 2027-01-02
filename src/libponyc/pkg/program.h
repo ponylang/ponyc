@@ -392,6 +392,13 @@ typedef enum alias_question_t
   ALIAS_HAS_LAMBDA,
   // As typealias_has_open_lambda defines it.
   ALIAS_HAS_OPEN_LAMBDA,
+  // Whether the alias definition's body, or any type alias reachable from it
+  // (including inside nominal type arguments), contains a TK_TUPLETYPE.
+  ALIAS_HAS_TUPLE,
+  // Whether the alias definition, or that of any type alias reachable from it
+  // (including inside nominal type arguments), has a body that union folding
+  // changed (program_alias_written_body).
+  ALIAS_HAS_FOLDED_BODY,
   ALIAS_QUESTION_COUNT
 } alias_question_t;
 
@@ -740,6 +747,15 @@ void program_set_constraint_answer(ast_t* constraint, unsigned answer);
  */
 bool program_alias_parts(ast_t* ref, unsigned* parts);
 void program_set_alias_parts(ast_t* ref, unsigned parts);
+
+/** Whether program_set_tuples_decided recorded that ponyc can tell which
+ * tuples in what `ref` stands for are equivalent. `ref` is a reference to an
+ * alias that names no type parameter and no `this`, so the answer is the same
+ * everywhere. Like program_set_alias_answer, program_set_tuples_decided only
+ * records while a pass runs.
+ */
+bool program_tuples_decided(ast_t* ref);
+void program_set_tuples_decided(ast_t* ref);
 
 /** Remove any cached capset_t entry for `tp` on its enclosing program. */
 void program_clear_typeparam_canon(ast_t* tp);

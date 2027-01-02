@@ -114,9 +114,18 @@ ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
  * Join equivalent tuples in each union in `*astp` (see
  * type_join_equivalent_tuples). A union in a constraint also loses the members
  * that the constraint doesn't need. Any other union keeps its members. This
- * does no other check.
+ * does no other check. Returns false if ponyc can't tell whether tuples in one
+ * of the unions are equivalent. Those tuples stay.
  */
-void fold_unions(ast_t** astp, pass_opt_t* opt);
+bool fold_unions(ast_t** astp, pass_opt_t* opt);
+
+/**
+ * Report that fold_unions couldn't tell whether tuples in `type` are
+ * equivalent, unless there is an error already. The same union can be part of
+ * many types, and the error for the place where it's written is enough. Returns
+ * whether this reported an error.
+ */
+bool report_undecided_tuples_once(pass_opt_t* opt, ast_t* pos, ast_t* type);
 
 /**
  * Whether every value of `type` is a Bool, whatever its capability

@@ -333,7 +333,8 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambda)
     "    | (@{(): None}, Three, C9 tag)\n"
     "    | None ) = None\n"
     "  var _third_tuple:\n"
-    "    ((Three, C11 ref) | (Two, C11 tag) | (Four, C11 ref) | None)\n"
+    "    ((Three, C11 ref) | (Two, C11 tag) | (Four, (C11 ref | None))"
+    " | None)\n"
     "      = None\n"
     "  var _two_members:\n"
     "    ( (Two, ((Any ref, U8) | (C14 tag, U8) | None))\n"
@@ -467,9 +468,9 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBelowUniqueInterfaceOrIsect)
     const char* first_arm;
     size_t field_line;
   } const cases[] = {
-    {"interface", "", "(Three, Any trn)", 11},
+    {"interface", "", "(Three, Any trn)", 12},
     {"intersection", "interface Empty\n",
-      "(Three, (Any trn & Empty trn))", 12}
+      "(Three, (Any trn & Empty trn))", 13}
   };
 
   for(const UniqueCase& c : cases)
@@ -488,11 +489,12 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBelowUniqueInterfaceOrIsect)
       std::string(c.extra_decl) +
       "class C\n"
       "class D\n"
+      "class E\n"
       "actor Main\n"
       "  var _held:\n"
       "    ( " + std::string(c.first_arm) + "\n"
       "    | (Three, (C val, D ref))\n"
-      "    | (Two, (C val, D ref))\n"
+      "    | (Two, (C val, (D ref | E ref)))\n"
       "    | None ) = None\n"
       "  new create(env: Env) => None\n";
 
@@ -510,39 +512,44 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBelowUniqueInterfaceOrIsect)
 TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesideUniqueInterface)
 {
   struct { const char* arms; bool ok; } tests[] = {
-    {"(Three, Any iso) | (Three, (C val, D val)) | (Two, (C val, D val))",
+    {"(Three, Any iso) | (Three, (C val, D val))"
+      " | (Two, (C val, (D val | E val)))",
       true},
-    {"(Three, Any trn) | (Three, (C val, D tag)) | (Two, (C val, D tag))",
+    {"(Three, Any trn) | (Three, (C val, D tag))"
+      " | (Two, (C val, (D tag | E tag)))",
       true},
     {"(Three, (U8, Any iso)) | (Three, (U8, (C val, D val)))"
-      " | (Two, (U8, (C val, D val)))", true},
+      " | (Two, (U8, (C val, (D val | E val))))", true},
     // The D is mutable, but it isn't in the tuple that the interface holds.
     {"(Three, Any iso, D ref) | (Three, (C val, U8), D ref)"
-      " | (Two, (C val, U8), D ref)", true},
+      " | (Two, (C val, U8), (D ref | E ref))", true},
     // The same one level deeper. The first tuple type has an interface for the
     // element with the D, but its last element is a J, so it never holds a
     // value with an I.
     {"(Two, Any iso, J val) | (Three, (Any iso, D ref), I val)"
       " | (Three, ((C val, U8), D ref), I val)"
-      " | (Two, ((C val, U8), D ref), I val)", true},
-    {"(Three, Any iso) | (Three, (C val, D ref)) | (Two, (C val, D ref))",
+      " | (Two, ((C val, U8), (D ref | E ref)), I val)", true},
+    {"(Three, Any iso) | (Three, (C val, D ref))"
+      " | (Two, (C val, (D ref | E ref)))",
       false},
     // The C is in a tuple inside the one that the interface holds, and the D
     // is only in the outer one.
     {"(Three, Any iso) | (Three, ((C val, U8), D ref))"
-      " | (Two, ((C val, U8), D ref))", false},
+      " | (Two, ((C val, U8), (D ref | E ref)))", false},
     {"(Three, Any iso) | (Three, (C val, (U8, D ref)))"
-      " | (Two, (C val, (U8, D ref)))", false},
+      " | (Two, (C val, (U8, (D ref | E ref))))", false},
     {"(Three, (Any iso, U8)) | (Three, ((C val, D ref), U8))"
-      " | (Two, ((C val, D ref), U8))", false},
+      " | (Two, ((C val, (D ref | E ref)), U8))", false},
     // Only the interface holds a value with a lambda of the type Three, unless
     // the lambda fits Two as well. Without that, the C is mutable.
-    {"(Three, Any iso) | (Two, Any iso) | (Two, (C val, D val))", false},
-    {"(Three, (U8, Any iso)) | (Two, (U8, Any iso))"
+    {"(Three, Any iso) | (Two, (Any iso | None)) | (Two, (C val, D val))",
+      false},
+    {"(Three, (U8, Any iso)) | (Two, (U8, (Any iso | None)))"
       " | (Two, (U8, (C val, D val)))", false},
     // Only the last tuple type may be mutable, so the C is mutable only if the
     // lambda fits Four.
-    {"(Two, (C val, D val)) | (Three, Any iso) | (Three, (C val, D val))"
+    {"(Two, (C val, (D val | E val))) | (Three, Any iso)"
+      " | (Three, (C val, D val))"
       " | (Four, (C val, D iso))", false}};
 
   for(auto& t : tests)
@@ -563,6 +570,7 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesideUniqueInterface)
       "type Four is @{(GrowFour[U8]): None}\n"
       "class C\n"
       "class D\n"
+      "class E\n"
       "trait I\n"
       "trait J\n"
       "class OfI is I\n"
@@ -581,7 +589,7 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesideUniqueInterface)
     } else {
       const char* errs[] = {undecided_bare_lambda_err, NULL};
       DO(test_expected_errors(src.c_str(), "ir", errs));
-      DO(check_error_line(0, 18));
+      DO(check_error_line(0, 19));
       DO(check_frame_exact(0,
         "the tuples of the union give different capabilities to the value of "
         "this type in that tuple: C"));
@@ -604,11 +612,13 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaBesideTwoInterfaces)
     "type Three is @{(GrowThree[U8]): None}\n"
     "class C\n"
     "class D\n"
+    "class E\n"
     "actor Recv\n"
     "  be take(x: (Two, (C val, D val))) => None\n"
     "actor Main\n"
     "  var _held:\n"
-    "    ((Three, Any iso) | (Three, Any val) | (Two, Any val) | None) = None\n"
+    "    ((Three, Any iso) | (Three, Any val) | (Two, (Any val | E tag))\n"
+    "      | None) = None\n"
     "  new create(env: Env) =>\n"
     "    Recv.take(recover (@get_grow_fn(), (C, D)) end)\n";
 
@@ -774,7 +784,7 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaInFallback)
     "  var _ref_or_tag:\n"
     "    ((Two, G[OfR3] ref) | (Three, G[OfR3] tag) | None) = None\n"
     "  var _both_ref:\n"
-    "    ((Two, G[OfR3] ref) | (Three, G[OfR3] ref) | None) = None\n"
+    "    ((Two, G[OfR3] ref) | (Three, (G[OfR3] ref | F ref)) | None) = None\n"
     "  var _mutable_or_val:\n"
     "    ((Two, (C1 trn | T1 val)) | (Three, C1 val) | None) = None\n"
     "  var _both_mutable:\n"

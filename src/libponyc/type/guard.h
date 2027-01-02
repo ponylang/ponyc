@@ -770,6 +770,32 @@ guard_rel_t guard_component_excludes_bare(ast_t* tp, ast_t* pos,
 guard_rel_t guard_component_unsatisfiable(ast_t* tp, ast_t* type,
   ast_t* owner, ast_t** undecided, pass_opt_t* opt);
 
+// Which constraints of a type parameter count when two types that name it are
+// compared. See guard_typeparam_domain.
+typedef enum
+{
+  // Its constraints and the conditions of the iftypes around the code.
+  TYPEPARAM_ACTIVE,
+
+  // Only its constraints, because nothing can satisfy the conditions too.
+  TYPEPARAM_DECLARED,
+
+  // None, because nothing can satisfy its constraints. Then two types that name
+  // it are only equivalent if they're the same type.
+  TYPEPARAM_NONE,
+
+  // ponyc can't tell which of the above it is.
+  TYPEPARAM_UNDECIDED
+} typeparam_domain_t;
+
+/**
+ * Which constraints count for the type parameter `tp` in the code that is
+ * checked. If nothing could satisfy the ones that count, every two types that
+ * name it would be equivalent. This looks at all type parameters that are
+ * connected to `tp`, as guard_component_unsatisfiable does.
+ */
+typeparam_domain_t guard_typeparam_domain(ast_t* tp, pass_opt_t* opt);
+
 /**
  * Find the type parameters that have to be the same as another type. There are
  * two reasons for that:

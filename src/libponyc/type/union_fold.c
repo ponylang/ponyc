@@ -418,6 +418,9 @@ typedef struct fold_t
   // The caller doesn't need to know whether the result is undecided.
   bool ignores_undecided;
 
+  // Equivalent tuples stay apart.
+  bool keeps_tuples;
+
   // The type in progress has what an alias stands for in place of the alias,
   // and typealias_unfold makes that alias flat.
   bool replaced_flat;
@@ -430,6 +433,7 @@ static void fold_start(fold_t* fold, fold_use_t use, pass_opt_t* opt)
   opened_refs_init(&fold->opened, 0);
   fold->use = use;
   fold->ignores_undecided = false;
+  fold->keeps_tuples = false;
   fold->replaced_flat = false;
   fold->opt = opt;
 }
@@ -1184,22 +1188,17 @@ static void drop_members(fold_t* fold, ast_t* ast, found_t* found)
 
 // The union `ast` with equivalent tuples joined, or NULL if there are none. The
 // caller frees the result.
-static ast_t* join_tuples_in(fold_t* fold, ast_t* ast)
+static ast_t* join_tuples_in(fold_t* fold, ast_t* ast, found_t* found)
 {
-  if(fold->use == FOLD_EXPECTED)
+  if((fold->use == FOLD_EXPECTED) || fold->keeps_tuples)
     return NULL;
 
-  // The subtype check can't compare a viewpoint of a tuple, a union or an
-  // intersection.
-  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-  {
-    if(has_viewpoint_of_members(c))
-      return NULL;
-  }
-
   bool exact = is_held(fold->use);
-  ast_t* joined = type_join_equivalent_tuples(fold->opt, exact,
-    type_join_keeps_aliases(ast), ast);
+  ast_t* joined;
+
+  if(type_join_equivalent_tuples(fold->opt, exact,
+    type_join_keeps_aliases(ast), ast, &joined) == GUARD_REL_INDETERMINATE)
+    found->undecided = true;
 
   if((joined != NULL) && exact)
   {
@@ -1240,7 +1239,7 @@ static bool fold_aliases_left(fold_t* fold, ast_t* ast)
   {
     next = ast_sibling(c);
 
-    if((fold->use == FOLD_EXPECTED) || !can_open(c) ||
+    if((fold->use == FOLD_EXPECTED) || fold->keeps_tuples || !can_open(c) ||
       has_nothing_to_fold(fold, c))
       continue;
 
@@ -1269,7 +1268,7 @@ static void fold_union(fold_t* fold, ast_t** astp, found_t* found)
   if((fold->use == FOLD_HELD_STEP) && local.changed &&
     (ast_childcount(*astp) > 1))
   {
-    merge_same_members(astp, fold->opt);
+    merge_same_members(astp, NULL, fold->opt);
 
     if(ast_id(*astp) != TK_UNIONTYPE)
     {
@@ -1278,15 +1277,14 @@ static void fold_union(fold_t* fold, ast_t** astp, found_t* found)
     }
   }
 
-  ast_t* joined = join_tuples_in(fold, *astp);
+  ast_t* joined = join_tuples_in(fold, *astp, &local);
 
   if(joined != NULL)
     ast_replace(astp, joined);
 
   if((joined != NULL) || fold_aliases_left(fold, *astp))
   {
-    // A joined tuple can make another member redundant, and it can be joined
-    // with a tuple that its parts couldn't be joined with.
+    // A joined tuple can make another member redundant.
     fold_type(fold, astp, found);
     found->changed = true;
     found->related = true;
@@ -1464,12 +1462,13 @@ static void fold_type(fold_t* fold, ast_t** astp, found_t* found)
 }
 
 static found_t fold_for(ast_t** astp, fold_use_t use, bool ignores_undecided,
-  pass_opt_t* opt)
+  bool keeps_tuples, pass_opt_t* opt)
 {
   found_t found = {false, false, false, false};
   fold_t fold;
   fold_start(&fold, use, opt);
   fold.ignores_undecided = ignores_undecided;
+  fold.keeps_tuples = keeps_tuples;
   fold_type(&fold, astp, &found);
   fold_end(&fold);
   return found;
@@ -1521,7 +1520,7 @@ static ast_t* fold_copy(ast_t* type, fold_use_t use, bool* undecided,
     return type;
 
   ast_t* folded = ast_dup(type);
-  found_t found = fold_for(&folded, use, undecided == NULL, opt);
+  found_t found = fold_for(&folded, use, undecided == NULL, false, opt);
 
   if(undecided != NULL)
     *undecided = found.undecided;
@@ -1574,11 +1573,18 @@ void value_folder_free(value_folder_t* folder)
 
 bool fold_value(ast_t** astp, bool* undecided, pass_opt_t* opt)
 {
-  found_t found = fold_for(astp, FOLD_VALUE, undecided == NULL, opt);
+  found_t found = fold_for(astp, FOLD_VALUE, undecided == NULL, false, opt);
 
   if(undecided != NULL)
     *undecided = found.undecided;
 
+  return found.changed;
+}
+
+bool fold_value_keep_tuples(ast_t** astp, bool* undecided, pass_opt_t* opt)
+{
+  found_t found = fold_for(astp, FOLD_VALUE, false, true, opt);
+  *undecided = found.undecided;
   return found.changed;
 }
 
@@ -1967,8 +1973,9 @@ static void open_nested_unions(ast_t* ast)
 }
 
 // Removes the members of the union `ast` that are the same type as one before
+// them. Sets `undecided`, unless it's NULL, if ponyc can't tell for two of
 // them.
-static void remove_same_members(ast_t* ast, pass_opt_t* opt)
+static void remove_same_members(ast_t* ast, bool* undecided, pass_opt_t* opt)
 {
   ast_t* next;
 
@@ -1977,9 +1984,12 @@ static void remove_same_members(ast_t* ast, pass_opt_t* opt)
     for(ast_t* b = ast_sibling(a); b != NULL; b = next)
     {
       next = ast_sibling(b);
+      guard_rel_t same = is_same_written_type(a, b, opt);
 
-      if(is_same_written_type(a, b, opt) == GUARD_REL_YES)
+      if(same == GUARD_REL_YES)
         ast_remove(b);
+      else if((same == GUARD_REL_INDETERMINATE) && (undecided != NULL))
+        *undecided = true;
     }
   }
 }
@@ -2092,17 +2102,152 @@ static bool open_shared_names(ast_t* ast, pass_opt_t* opt)
   return changed;
 }
 
-void merge_same_members(ast_t** astp, pass_opt_t* opt)
+void merge_same_members(ast_t** astp, bool* undecided, pass_opt_t* opt)
 {
   pony_assert(ast_id(*astp) == TK_UNIONTYPE);
   open_nested_unions(*astp);
-  remove_same_members(*astp, opt);
+  remove_same_members(*astp, undecided, opt);
 
   if(open_shared_names(*astp, opt))
-    remove_same_members(*astp, opt);
+    remove_same_members(*astp, undecided, opt);
 
   if(ast_childcount(*astp) == 1)
     ast_replace(astp, ast_pop(*astp));
+}
+
+// Whether `member` is a strict subtype of `other`, going by what a union drops.
+static guard_rel_t is_strict_member(ast_t* member, ast_t* other,
+  pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(typeexpr_drops_member_noting_indeterminate(TK_UNIONTYPE, member, other,
+    &stopped, opt))
+    return typeexpr_drops_member(TK_UNIONTYPE, other, member, opt) ?
+      GUARD_REL_NO : GUARD_REL_YES;
+
+  return stopped ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
+void drop_replaced_members(ast_t* ast, bool as_value, bool* undecided,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_id(ast) == TK_UNIONTYPE);
+  open_nested_unions(ast);
+
+  // The members, and those of the aliases for a union among them.
+  size_t count = ast_childcount(ast);
+  size_t opened_size = count * sizeof(ast_t*);
+  ast_t** opened = (ast_t**)ponyint_pool_alloc_size(opened_size);
+  size_t total = 0;
+  size_t i = 0;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c), i++)
+  {
+    opened[i] = open_union_name(c);
+    total += (opened[i] != NULL) ? ast_childcount(opened[i]) : 1;
+  }
+
+  size_t size = total * sizeof(ast_t*);
+  ast_t** members = (ast_t**)ponyint_pool_alloc_size(size);
+  bool* drop = (bool*)ponyint_pool_alloc_size(total * sizeof(bool));
+  size_t n = 0;
+  i = 0;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c), i++)
+  {
+    if(opened[i] == NULL)
+    {
+      members[n++] = c;
+      continue;
+    }
+
+    for(ast_t* m = ast_child(opened[i]); m != NULL; m = ast_sibling(m))
+      members[n++] = m;
+  }
+
+  // Compare each with all the others before any of them goes, so that the order
+  // doesn't matter.
+  member_graph_t* graph = as_value ? member_graph_make(total) : NULL;
+
+  for(size_t m = 0; m < total; m++)
+  {
+    bool stopped = false;
+    drop[m] = false;
+
+    for(size_t o = 0; o < total; o++)
+    {
+      if((o == m) || type_same_tree(members[m], members[o]))
+        continue;
+
+      // A value can have a member that it doesn't need. So for a value, both
+      // stay if this can't tell which one is more specific.
+      drop[m] = drop[m] || guard_type_is_more_specific(members[o], members[m],
+        as_value ? NULL : &stopped, opt);
+
+      if(graph != NULL)
+        member_graph_set_strict(graph, m, o, is_strict_member(members[m],
+          members[o], opt));
+    }
+
+    *undecided = *undecided || (stopped && !drop[m]);
+  }
+
+  for(size_t m = 0; (graph != NULL) && (m < total); m++)
+  {
+    guard_rel_t dropped = member_graph_dropped(graph, m);
+    *undecided = *undecided || (!drop[m] &&
+      (dropped == GUARD_REL_INDETERMINATE));
+    drop[m] = drop[m] || (dropped == GUARD_REL_YES);
+  }
+
+  if(graph != NULL)
+    member_graph_free(graph);
+
+  ast_t* next;
+  n = 0;
+  i = 0;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = next, i++)
+  {
+    next = ast_sibling(c);
+
+    if(opened[i] == NULL)
+    {
+      if(drop[n++])
+        ast_remove(c);
+
+      continue;
+    }
+
+    size_t first = n;
+    bool any = false;
+    n += ast_childcount(opened[i]);
+
+    for(size_t m = first; m < n; m++)
+      any = any || drop[m];
+
+    // An alias stays as it's written if all of its members do.
+    if(!any)
+      continue;
+
+    ast_t* last = c;
+
+    for(size_t m = first; m < n; m++)
+    {
+      if(!drop[m])
+        last = ast_add_sibling(last, members[m]);
+    }
+
+    ast_remove(c);
+  }
+
+  for(i = 0; i < count; i++)
+    ast_free_unattached(opened[i]);
+
+  ponyint_pool_free_size(total * sizeof(bool), drop);
+  ponyint_pool_free_size(size, members);
+  ponyint_pool_free_size(opened_size, opened);
 }
 
 typedef struct hold_t

@@ -1,4 +1,5 @@
 #include "guard.h"
+#include "union_fold.h"
 #include "alias.h"
 #include "assemble.h"
 #include "cap.h"
@@ -14045,14 +14046,20 @@ static bool guard_joins_tuples(guard_agree_mode_t mode)
 // `type`, a union, with the members of the unions and with the tuples that its
 // aliases name. NULL if it doesn't have two tuples with the same number of
 // elements, so that there is nothing to join. The caller frees the result.
-static ast_t* guard_open_tuples(ast_t* type, guard_agree_mode_t mode)
+//
+// An alias has its tuples as they're written (typealias_use_written_bodies).
+// Sets `differs` to whether the folded body of one can be different.
+static ast_t* guard_open_tuples(ast_t* type, guard_agree_mode_t mode,
+  bool* differs)
 {
   // type_join_equivalent_tuples can open the aliases itself, but it would also
   // open a recursive one with a tuple when `mode` compares that as written.
   astlist_t* members = NULL;
+  bool saved = typealias_use_written_bodies(true);
   astlist_t* owned = NULL;
   astlist_t* seen = NULL;
   guard_collect_members(type, TK_UNIONTYPE, mode, &members, &owned, &seen);
+  *differs = typealias_has_folded_body(type);
   astlist_free(seen);
   ast_t* open = ast_from(type, TK_UNIONTYPE);
   bool can_join = false;
@@ -14078,6 +14085,8 @@ static ast_t* guard_open_tuples(ast_t* type, guard_agree_mode_t mode)
     ast_append(open, unfolded);
   }
 
+  typealias_use_written_bodies(saved);
+
   for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
     ast_free_unattached(astlist_data(o));
 
@@ -14091,10 +14100,16 @@ static ast_t* guard_open_tuples(ast_t* type, guard_agree_mode_t mode)
   return NULL;
 }
 
+// What guard_shared_t's `joined` has for a union if ponyc can't tell whether
+// tuples in it are equivalent.
+static const char guard_undecided_join = 0;
+
 // `type`, or if it's a union with equivalent tuples, the type with one tuple in
 // their place. That can have a member more than once. `with->shared` keeps it.
+// Sets `undecided` and gives `type` if ponyc can't tell whether tuples in it
+// are equivalent.
 static ast_t* guard_join_tuples(ast_t* type, const guard_agree_t* with,
-  pass_opt_t* opt)
+  bool* undecided, pass_opt_t* opt)
 {
   if(ast_id(type) != TK_UNIONTYPE)
     return type;
@@ -14103,18 +14118,34 @@ static ast_t* guard_join_tuples(ast_t* type, const guard_agree_t* with,
   const void* found;
 
   if(alias_memo_get(shared->joined, type, &found))
-    return (found != NULL) ? (ast_t*)found : type;
+  {
+    if(found != &guard_undecided_join)
+      return (found != NULL) ? (ast_t*)found : type;
+
+    *undecided = true;
+    return type;
+  }
 
   ast_t* joined = NULL;
-  ast_t* open = guard_open_tuples(type, with->mode);
+  bool written;
+  ast_t* open = guard_open_tuples(type, with->mode, &written);
+  bool stopped = false;
 
-  // A joined tuple can be joined with one that its parts couldn't be joined
-  // with. Each time, there are fewer tuples.
+  // If its tuples stay, an alias still can't stay for them, because its folded
+  // body has some of them joined.
+  if((open != NULL) && written)
+    joined = ast_dup(open);
+
+  // The comparison of two tuples here doesn't join the tuples in their elements
+  // (guard_joining). So a joined tuple can be equivalent to one that its parts
+  // weren't equivalent to. Each time, there are fewer tuples.
   while(open != NULL)
   {
     bool outer = guard_joining;
     guard_joining = true;
-    ast_t* next = type_join_equivalent_tuples(opt, true, true, open);
+    ast_t* next;
+    stopped = type_join_equivalent_tuples(opt, true, true, open, &next) ==
+      GUARD_REL_INDETERMINATE;
     guard_joining = outer;
     ast_free_unattached(open);
 
@@ -14123,7 +14154,15 @@ static ast_t* guard_join_tuples(ast_t* type, const guard_agree_t* with,
 
     ast_free_unattached(joined);
     joined = next;
-    open = guard_open_tuples(joined, with->mode);
+    open = guard_open_tuples(joined, with->mode, &written);
+  }
+
+  if(stopped)
+  {
+    ast_free_unattached(joined);
+    alias_memo_add(&shared->joined, type, &guard_undecided_join);
+    *undecided = true;
+    return type;
   }
 
   if((joined != NULL) && (ast_childcount(joined) == 1))
@@ -14142,6 +14181,56 @@ static ast_t* guard_join_tuples(ast_t* type, const guard_agree_t* with,
   return joined;
 }
 
+// Whether each member of `a` that isn't a tuple agrees with one of `b`, and the
+// other way around.
+static guard_rel_t guard_other_members_agree(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  astlist_t* members[2] = {NULL, NULL};
+  astlist_t* owned = NULL;
+  ast_t* types[2] = {a, b};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    astlist_t* seen = NULL;
+    guard_collect_members(types[i], TK_UNIONTYPE, with->mode, &members[i],
+      &owned, &seen);
+    astlist_free(seen);
+  }
+
+  guard_rel_t result = GUARD_REL_YES;
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    for(astlist_t* m = members[i]; (m != NULL) && (result != GUARD_REL_NO);
+      m = astlist_next(m))
+    {
+      // An alias here can name a tuple.
+      ast_t* member = astlist_data(m);
+
+      if((ast_id(member) == TK_TUPLETYPE) || can_have_tuple(member))
+        continue;
+
+      guard_rel_t found = GUARD_REL_NO;
+
+      for(astlist_t* o = members[1 - i]; (o != NULL) &&
+        (found != GUARD_REL_YES); o = astlist_next(o))
+        found = guard_rel_or(found, guard_types_agree_rec(member,
+          astlist_data(o), with, opt));
+
+      result = guard_rel_and(result, found);
+    }
+  }
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(members[0]);
+  astlist_free(members[1]);
+  astlist_free(owned);
+  return result;
+}
+
 // guard_types_agree_rec if guard_joins_tuples, for two types of which at least
 // one is a union. This joins the equivalent tuples in each before it
 // compares them. A tuple keeps the aliases in it as they are written. So an
@@ -14150,11 +14239,21 @@ static ast_t* guard_join_tuples(ast_t* type, const guard_agree_t* with,
 static guard_rel_t guard_unions_agree(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt)
 {
-  ast_t* joined_a = guard_join_tuples(a, with, opt);
-  ast_t* joined_b = guard_join_tuples(b, with, opt);
+  bool undecided = false;
+  ast_t* joined_a = guard_join_tuples(a, with, &undecided, opt);
+  ast_t* joined_b = guard_join_tuples(b, with, &undecided, opt);
 
   if((joined_a == a) && (joined_b == b))
-    return guard_compounds_agree(a, b, TK_UNIONTYPE, with, opt);
+  {
+    guard_rel_t agree = guard_compounds_agree(a, b, TK_UNIONTYPE, with, opt);
+
+    // The tuples can still become the same ones.
+    if(undecided && (agree == GUARD_REL_NO))
+      agree = guard_rel_and(GUARD_REL_INDETERMINATE,
+        guard_other_members_agree(a, b, with, opt));
+
+    return agree;
+  }
 
   // Aliases can lead to the same two unions on many paths, and a viewpoint of a
   // recursive alias can lead from two unions back to them. Two large unions
@@ -14174,6 +14273,10 @@ static guard_rel_t guard_unions_agree(ast_t* a, ast_t* b,
     res = guard_compounds_agree(joined_a, joined_b, TK_UNIONTYPE, &inner, opt);
   else
     res = guard_types_agree_rec(joined_a, joined_b, &inner, opt);
+
+  if(undecided && (res == GUARD_REL_NO))
+    res = guard_rel_and(GUARD_REL_INDETERMINATE,
+      guard_other_members_agree(joined_a, joined_b, &inner, opt));
 
   guard_pair_compared(&pair, res, with);
   return res;
@@ -20798,6 +20901,32 @@ guard_rel_t guard_component_unsatisfiable(ast_t* tp, ast_t* type,
   ast_t* owner, ast_t** undecided, pass_opt_t* opt)
 {
   return check_component(tp, type, owner, owner, NULL, undecided, opt);
+}
+
+typeparam_domain_t guard_typeparam_domain(ast_t* tp, pass_opt_t* opt)
+{
+  ast_t* open = NULL;
+  guard_rel_t unsat = check_component(tp, NULL, NULL, NULL, NULL, &open, opt);
+  typeparam_domain_t satisfied = TYPEPARAM_ACTIVE;
+  typecheck_frame_t* frame = opt->check.frame;
+
+  if((unsat == GUARD_REL_YES) && (frame != NULL) &&
+    (frame->iftype_body != NULL))
+  {
+    ast_t* body = frame->iftype_body;
+    frame->iftype_body = NULL;
+    open = NULL;
+    unsat = check_component(tp, NULL, NULL, NULL, NULL, &open, opt);
+    frame->iftype_body = body;
+    satisfied = TYPEPARAM_DECLARED;
+  }
+
+  switch(unsat)
+  {
+    case GUARD_REL_YES: return TYPEPARAM_NONE;
+    case GUARD_REL_NO: return satisfied;
+    default: return TYPEPARAM_UNDECIDED;
+  }
 }
 
 static capset_t guard_constraint_exact_capset_ctx(ast_t* tp,

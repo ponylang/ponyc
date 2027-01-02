@@ -3079,6 +3079,13 @@ void typealias_reduce_all_arrows_keep_isects(ast_t** astp, bool in_typeargs,
   isect_scope_leave(saved);
 }
 
+bool typealias_use_written_bodies(bool use)
+{
+  bool saved = using_written_bodies;
+  using_written_bodies = use;
+  return saved;
+}
+
 bool typealias_keeping_isects()
 {
   return keeping_isects;
@@ -4460,9 +4467,11 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question,
   bool check_isect = (question == ALIAS_HAS_ISECT);
   bool check_lambda = (question == ALIAS_HAS_LAMBDA);
   bool check_open = (question == ALIAS_HAS_OPEN_LAMBDA);
+  bool check_tuple = (question == ALIAS_HAS_TUPLE);
+  bool check_folded = (question == ALIAS_HAS_FOLDED_BODY);
   bool walk_nested = (question == ALIAS_HAS_BODY_CAP) ||
     (question == ALIAS_HAS_ARROW) || (question == ALIAS_HAS_ISECT) ||
-    check_lambda || check_open;
+    check_lambda || check_open || check_tuple || check_folded;
 
   cap_walk_def_map_t visited;
   cap_walk_def_map_init(&visited, 16);
@@ -4482,6 +4491,9 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question,
     &work_count, &work_cap);
 
   size_t found_owner = SIZE_MAX;
+
+  if(check_folded && (program_alias_written_body(def) != NULL))
+    found_owner = root_idx;
 
   while((found_owner == SIZE_MAX) && (work_count > 0))
   {
@@ -4552,6 +4564,13 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question,
           } else if(cap_walk_mark_visited(&visited, inner_def)) {
             size_t child_idx = cap_walk_push_alias(&visited_aliases, &va_count,
               &va_cap, inner_def, owner);
+
+            if(check_folded && (program_alias_written_body(inner_def) != NULL))
+            {
+              found_owner = child_idx;
+              break;
+            }
+
             push_alias_def_parts(inner_def, child_idx,
               check_cap || check_open, &work, &work_count, &work_cap);
           }
@@ -4601,6 +4620,12 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question,
 
       case TK_UNIONTYPE:
       case TK_TUPLETYPE:
+        if(check_tuple && (ast_id(type) == TK_TUPLETYPE))
+        {
+          found_owner = owner;
+          break;
+        }
+
         for(ast_t* child = ast_child(type); child != NULL;
           child = ast_sibling(child))
           cap_walk_push_item(&work, &work_count, &work_cap, child, owner);
@@ -4636,6 +4661,41 @@ static bool typealias_graph_has(ast_t* def, alias_question_t question,
 bool typealias_has_body_cap(ast_t* def)
 {
   return typealias_graph_has(def, ALIAS_HAS_BODY_CAP, NULL);
+}
+
+bool typealias_has_typearg(ast_t* type)
+{
+  // While a reference is made, its type arguments can have no parent yet.
+  ast_t* typeargs = ast_parent(type);
+  ast_t* ref = ((typeargs != NULL) && (ast_id(typeargs) == TK_TYPEARGS)) ?
+    ast_parent(typeargs) : NULL;
+
+  if(ref == NULL)
+    return false;
+
+  ast_t* def = (ast_id(ref) == TK_TYPEREF) ? (ast_t*)ast_data(ref) : NULL;
+  return (ast_id(ref) == TK_TYPEALIASREF) ||
+    ((def != NULL) && (ast_id(def) == TK_TYPE));
+}
+
+bool typealias_body_has_tuple(ast_t* def)
+{
+  return typealias_graph_has(def, ALIAS_HAS_TUPLE, NULL);
+}
+
+bool typealias_has_folded_body(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_graph_has((ast_t*)ast_data(type), ALIAS_HAS_FOLDED_BODY, NULL))
+    return true;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(typealias_has_folded_body(c))
+      return true;
+  }
+
+  return false;
 }
 
 bool typealias_body_has_arrow(ast_t* def)

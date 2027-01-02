@@ -1234,6 +1234,40 @@ typedef enum
   REIFY_ARROWS_DEFER_ALL
 } reify_arrow_mode_t;
 
+// What `typearg`, the type argument of a class or a method, has to be as a
+// member of a union, or NULL if it can stay as it is. It's a type of its own,
+// so its equivalent tuples are joined before those of the union. The caller
+// frees the result.
+static ast_t* typearg_in_union(pass_opt_t* opt, ast_t* typearg)
+{
+  // Before this pass, types can't be compared. So the signature of an inherited
+  // method has the tuples of both unions in one.
+  if((opt == NULL) || (opt->program_pass < PASS_EXPR))
+    return NULL;
+
+  // If ponyc can't tell, the type argument stays as it is.
+  bool undecided = false;
+  return type_join_own_tuples(opt, true, typearg, &undecided);
+}
+
+// Whether `type` is a member of a union, or can be one because it's a type
+// argument of an alias. Also if it's seen through viewpoints there, as the X in
+// `(this->X | None)` is.
+static bool is_part_of_union(ast_t* type)
+{
+  ast_t* parent = ast_parent(type);
+
+  while((parent != NULL) && (ast_id(parent) == TK_ARROW) &&
+    (ast_childidx(parent, 1) == type))
+  {
+    type = parent;
+    parent = ast_parent(type);
+  }
+
+  return ((parent != NULL) && (ast_id(parent) == TK_UNIONTYPE)) ||
+    typealias_has_typearg(type);
+}
+
 static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   ast_t* typeargs, reify_arrow_mode_t arrow_mode, bool defer_alias_arrows,
   reify_nonrec_mode_t nonrec_mode, typealias_precheck_t** prechecks,
@@ -1245,6 +1279,15 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   ast_t* typearg = find_typearg(ast, typeparams, typeargs);
   if (typearg == NULL)
     return;
+
+  // The type argument of an alias isn't a type of its own, because the alias is
+  // only another way to write a type.
+  ast_t* settled = (is_part_of_union(ast) &&
+    !is_alias_typeparam(typeparam_root((ast_t*)ast_data(ast)))) ?
+    typearg_in_union(opt, typearg) : NULL;
+
+  if(settled != NULL)
+    typearg = settled;
 
   ast_t* orig_typearg = typearg;
   bool needs_reduce = !cap_series_empty(ast) || (type_eph(ast) != TK_NONE) ||
@@ -1283,6 +1326,9 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
 
   if((reduced != NULL) && (reduced != r_type))
     ast_free_unattached(reduced);
+
+  if(settled != r_type)
+    ast_free_unattached(settled);
 }
 
 static void reify_reference(ast_t** astp, ast_t* typeparams, ast_t* typeargs)
@@ -9291,7 +9337,13 @@ static bool join_items(join_source_t* sources, join_item_t* items, size_t count,
   {
     joined = type;
   } else {
-    joined = settled ? NULL : type_join(opt, kind, i != 0, type, other);
+    // join_types_at joins the equivalent tuples in a union of all items.
+    if(settled)
+      joined = NULL;
+    else if(kind == TK_UNIONTYPE)
+      joined = type_join_gather(opt, type, other);
+    else
+      joined = type_join(opt, kind, i != 0, type, other);
 
     if(joined == NULL)
     {
@@ -9641,7 +9693,8 @@ static isect_t intersect_items(join_item_t* items, size_t* order, size_t count,
 //
 // The others are joined two at a time. Two of them can have no join while a
 // third one makes one of them redundant. So this isn't a conflict before no two
-// of the types that are left join.
+// of the types that are left join. The equivalent tuples in a union are joined
+// after that, all together.
 static join_conflict_t join_types_at(ast_t* signature, join_source_t* sources,
   size_t count, size_t i, token_id members_of, bool* changed, pass_opt_t* opt)
 {
@@ -9718,7 +9771,14 @@ static join_conflict_t join_types_at(ast_t* signature, join_source_t* sources,
 
   ponyint_pool_free_size(count * sizeof(size_t), order);
 
-  if(left <= 1)
+  bool undecided = false;
+
+  for(size_t a = 0; (left == 1) && (kind == TK_UNIONTYPE) && (a < count); a++)
+    items[a].type = type_join_complete(opt, items[a].type, &undecided);
+
+  if(undecided)
+    conflict = JOIN_UNDECIDED;
+  else if(left <= 1)
     conflict = JOIN_OK;
   else
     conflict = worst_conflict(conflict, (members_of == TK_UNIONTYPE) ?
@@ -10601,20 +10661,27 @@ static bool has_methods_of_union(deferred_reification_t* method,
   return false;
 }
 
-// The union of `types`, which the caller frees. NULL if they don't join, or if
-// `count` is 0.
+// The union of `types`, which the caller frees. NULL if they don't join, if
+// ponyc can't tell, or if `count` is 0.
 static ast_t* union_of_types(ast_t** types, size_t count, pass_opt_t* opt)
 {
   ast_t* all = (count > 0) ? ast_dup(types[0]) : NULL;
 
   for(size_t a = 1; (all != NULL) && (a < count); a++)
   {
-    ast_t* both = type_join(opt, TK_UNIONTYPE, false, all, types[a]);
+    ast_t* both = type_join_gather(opt, all, types[a]);
     ast_free_unattached(all);
     all = both;
   }
 
-  return all;
+  bool undecided = false;
+  all = type_join_complete(opt, all, &undecided);
+
+  if(!undecided)
+    return all;
+
+  ast_free_unattached(all);
+  return NULL;
 }
 
 // The type that a value needs for the parameter at `i` of `method` with its

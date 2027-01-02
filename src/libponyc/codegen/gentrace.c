@@ -4561,8 +4561,8 @@ static void report_undecided_bare(check_t* k, check_pair_t* pair,
     "type in that tuple: %s",
     ast_print_type_no_cap(object->ast, c->opt->strtab));
   ast_error_frame(&frame, k->holder,
-    "if each tuple gives that value the same capability, the compiler doesn't "
-    "need to know which tuple matches");
+    "if the bare lambda has the same type in each tuple, the compiler doesn't "
+    "need to compare it");
 
   matchtype_note_stopped(&frame, k->holder, STOPPED_COMPARE, NULL, NULL,
     c->opt);

@@ -425,14 +425,17 @@ TEST_F(FFITest, UnionOfTuplesStoredAsPointer)
 }
 
 
-// The subtype checks between these two tuples stop without an answer.
+// The check whether the second tuple is a subtype of the first one stops
+// without an answer. The first one isn't a subtype of the second one, because
+// Grow1 has no method `more`. So the tuples aren't equivalent, which would be
+// an error where the union is written.
 #define UNDECIDED_UNION \
-  "interface Grow1[T]\n" \
-  "  fun f(x: Grow1[Array[T]])\n" \
-  "interface Grow2[T]\n" \
-  "  fun f(x: Grow2[Array[T]])\n" \
-  "type Undecided is ((U8, Array[Grow1[U8]] val) |\n" \
-  "  (U8, Array[Grow2[U8]] val))\n"
+  "interface val Grow1[T]\n" \
+  "  fun f(): Grow1[Array[T]]\n" \
+  "interface val Grow2[T]\n" \
+  "  fun f(): Grow2[Array[T]]\n" \
+  "  fun more()\n" \
+  "type Undecided is ((U8, Grow1[U8]) | (U8, Grow2[U8]))\n"
 
 static std::string undecided_union_call(const char* call)
 {
@@ -497,9 +500,8 @@ TEST_F(FFITest, UndecidedUnionOfTuplesInIftypeBranch)
   TEST_ERRORS_1(
     undecided_union_call("@either(iftype A <: U8 then a else u end)").c_str(),
     "can't find the type of this expression: ponyc can't tell whether "
-    "(Array[A #read] ref | (U8 val, Array[Grow1[U8 val] ref] val) | "
-    "(U8 val, Array[Grow2[U8 val] ref] val)) has a member that is a subtype of "
-    "another one");
+    "(Array[A #read] ref | (U8 val, Grow1[U8 val] val) | (U8 val, "
+    "Grow2[U8 val] val)) has a member that is a subtype of another one");
 }
 
 
@@ -564,8 +566,7 @@ TEST_F(FFITest, OpenUnionOfTuples)
     "    @any(u)\n"
     "    @rest(1, u, a)\n"
     "    @number[U[A, B]]()\n"
-    "  fun g[A: Any val](u: ((A, Array[Grow1[U8]] val) |\n"
-    "    (A, Array[Grow2[U8]] val))) =>\n"
+    "  fun g[A: Any val](u: ((A, Grow1[U8]) | (A, Grow2[U8]))) =>\n"
     "    @rest(1, u)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n";

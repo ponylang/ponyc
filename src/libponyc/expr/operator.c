@@ -91,9 +91,9 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
         }
 
         ast_t* prev_u = u_type;
-        u_type = type_union_unstated(opt, prev_u, t);
+        u_type = type_union_gather(opt, prev_u, t);
 
-        // type_union_unstated may return prev_u, t, or a freshly-built tree.
+        // type_union_gather may return prev_u, t, or a freshly-built tree.
         // Free any input it did not return as-is: ast_free_unattached is a
         // no-op on aliases (still parented) and on NULL, so no ownership
         // tracking is needed. This is safe because type_typeexpr is
@@ -209,7 +209,7 @@ static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
 // Returns the type of the element that `path` leads to in `type`, or the whole
 // type without a path. Without a path, a union keeps the members and the
 // aliases that the source states. With one, the types that the members of a
-// union have for the element are joined with type_union_unstated.
+// union have for the element are combined with type_union_gather.
 static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
 {
   size_t count = 1;
@@ -228,6 +228,9 @@ static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
 
   if((result != NULL) && (ast_parent(result) == types))
     result = ast_dup(result);
+
+  if((result != NULL) && (result != type))
+    result = type_union_complete(opt, result);
 
   // The scope of a type that find_infer_type_rec built, or of a copy, can be
   // `types`. Clear it, because `types` is freed here.
