@@ -1,5 +1,6 @@
 #include <actor/actor.h>
 #include <gc/frames.h>
+#include <gc/map_format.h>
 #include <gc/trace.h>
 #include <gc/embedflags.h>
 #include <gc/sections.h>
@@ -90,6 +91,22 @@ void trace_cycle_node(pony_ctx_t* ctx, void* p)
     pony_traceknown(ctx, node->next, &cycle_type, PONY_TRACE_MUTABLE);
 }
 
+void trace_no_roots(pony_ctx_t*, void*)
+{
+}
+
+// Runs f in the last of this many nested calls.
+template<typename F>
+PONY_NOINLINE bool in_calls(size_t calls, F f)
+{
+  // The write after the call keeps it from becoming a jump.
+  volatile char frame[256];
+  frame[0] = 0;
+  bool result = (calls <= 1) ? f() : in_calls(calls - 1, f);
+  frame[0] = 1;
+  return result;
+}
+
 void dispatch_nothing(pony_ctx_t*, pony_actor_t*, pony_msg_t*)
 {
 }
@@ -107,6 +124,7 @@ protected:
   uint32_t first_epoch = 0;
   _pony_type_t actor_type{};
   _pony_type_t node_type{};
+  gc_frame_t frames[1000];
 
   void SetUp() override
   {
@@ -154,6 +172,26 @@ protected:
     if(trace != nullptr)
       trace(marking, frame);
     return ponyint_gc_finish(marking);
+  }
+
+  // Polls with count frame records between the poll and a frame that the
+  // collector can't trace. Returns true if that started a collection, which is
+  // then refused.
+  bool poll_refused(size_t count = 0)
+  {
+    auto* next = reinterpret_cast<gc_frame_t*>(
+      reinterpret_cast<uintptr_t>(frames) | PONY_GC_RETURN_SLOT_TAG);
+    for(size_t i = 0; i < count; i++)
+    {
+      frames[i].trace = trace_no_roots;
+      frames[i].parent = next;
+      next = &frames[i];
+    }
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, next, ponyint_gc_actor(ctx));
+    if(marking == nullptr)
+      return false;
+    EXPECT_FALSE(ponyint_gc_finish(marking));
+    return true;
   }
 
   Node* node(size_t size = sizeof(Node))
@@ -222,10 +260,6 @@ TEST_F(LocalGc, TracesReachableForeignMutableObjectsToOwnedChildren)
   EXPECT_EQ(live, actor.heap.used);
   EXPECT_EQ(dead, node());
   ponyint_heap_destroy(&other.heap);
-}
-
-static void trace_no_roots(pony_ctx_t*, void*)
-{
 }
 
 // A collection walks all frames, so the actor allocates more before the next
@@ -420,6 +454,178 @@ TEST_F(LocalGc, MissingNativeFrameRefusesWithoutSweeping)
   EXPECT_FALSE(ctx->collected_locally);
 }
 
+// A stack that took longer to walk makes the actor allocate more before the
+// next collection, as it does after a collection that succeeds.
+TEST_F(LocalGc, RefusedCollectionDelaysTheNextOneByWhatItWalked)
+{
+  const size_t step = 16;
+  size_t waits[3];
+  for(size_t i = 0; i < 3; i++)
+  {
+    size_t count = i * 500;
+    actor.heap.used = 1 << 20;
+    pony_triggergc(ctx);
+    ASSERT_TRUE(poll_refused(count));
+    while(!poll_refused(count))
+    {
+      ponyint_heap_used(&actor.heap, step);
+      ASSERT_LT(actor.heap.used, size_t(1) << 22);
+    }
+    waits[i] = actor.heap.used - (1 << 20);
+    EXPECT_EQ(0u, actor.heap.next_gc);
+  }
+  EXPECT_LT(waits[0], waits[1]);
+  EXPECT_NEAR((double)(waits[1] - waits[0]), (double)(waits[2] - waits[1]),
+    (double)step);
+}
+
+// About as many collections are refused while the heap grows from 64 KB to
+// 128 KB as while it grows from 128 KB to 256 KB, although the second growth
+// takes twice as many polls.
+TEST_F(LocalGc, RefusedCollectionsDependOnHowManyTimesTheHeapDoubles)
+{
+  actor.heap.next_gc = 0;
+  actor.heap.used = 1 << 16;
+  size_t refused[2] = {0, 0};
+  size_t polls = 0;
+  for(size_t i = 0; i < 2; i++)
+  {
+    size_t end = actor.heap.used * 2;
+    while(actor.heap.used < end)
+    {
+      refused[i] += poll_refused() ? 1 : 0;
+      polls++;
+      ponyint_heap_used(&actor.heap, 32);
+    }
+  }
+  EXPECT_LT(0u, refused[1]);
+  EXPECT_NEAR((double)refused[0], (double)refused[1], 1.0);
+  EXPECT_LT(refused[0] + refused[1], polls / 100);
+}
+
+TEST_F(LocalGc, RefusedCollectionOfAHugeHeapDoesNotWrapTheLimit)
+{
+  actor.heap.next_gc = 0;
+  actor.heap.used = SIZE_MAX - 512;
+  ASSERT_TRUE(poll_refused(100));
+  EXPECT_FALSE(poll_refused(100));
+  pony_triggergc(ctx);
+  EXPECT_TRUE(poll_refused(100));
+}
+
+// For example, a method that calls an untraceable one in a loop polls in that
+// loop, and doesn't need the frame that the collector can't trace.
+TEST_F(LocalGc, PollInAnOlderCallWaitsOnlyForTheWalk)
+{
+  const size_t start = 1 << 20;
+  actor.heap.next_gc = 0;
+  for(size_t used : {start / 2, start})
+  {
+    actor.heap.used = used;
+    ASSERT_TRUE(in_calls(2, [&] { return poll_refused(10); }));
+  }
+  size_t polls = 0;
+  while(!poll())
+  {
+    polls++;
+    ponyint_heap_used(&actor.heap, 16);
+    EXPECT_FALSE(in_calls(2, [&] { return poll_refused(10); }));
+    ASSERT_LT(actor.heap.used, start + (start / 16));
+  }
+  EXPECT_LT(0u, polls);
+  EXPECT_EQ(0u, actor.heap.used);
+}
+
+TEST_F(LocalGc, PollInTheSameCallOrAYoungerOneWaitsLonger)
+{
+  const size_t more = 1024;
+  auto refused = [&] { return poll_refused(); };
+  actor.heap.next_gc = 0;
+  actor.heap.used = 1 << 20;
+  ASSERT_TRUE(in_calls(2, refused));
+  ponyint_heap_used(&actor.heap, more);
+  EXPECT_FALSE(in_calls(2, refused));
+  EXPECT_FALSE(in_calls(5, refused));
+
+  // An older call is refused too. Then it waits as long as the others.
+  EXPECT_TRUE(in_calls(1, refused));
+  ponyint_heap_used(&actor.heap, more);
+  for(size_t depth : {1, 2, 5})
+    EXPECT_FALSE(in_calls(depth, refused));
+}
+
+// A loop calls a method that calls itself, and the collector can't trace any of
+// those calls. Each one allocates and polls after the call that it made
+// returns, so the youngest one polls first. Then the loop polls.
+TEST_F(LocalGc, LoopCollectsThoughCallsAtEveryDepthAreRefused)
+{
+  const size_t calls = 10;
+  const size_t size = 100;
+  size_t refused = 0;
+  for(size_t i = 0; i < 2000; i++)
+  {
+    for(size_t depth = calls; depth > 0; depth--)
+    {
+      ponyint_heap_used(&actor.heap, size);
+      refused += in_calls(depth, [&] { return poll_refused(); }) ? 1 : 0;
+    }
+    poll();
+    ASSERT_LT(actor.heap.used, actor.heap.next_gc + (20 * calls * size));
+  }
+  EXPECT_LT(calls, refused);
+}
+
+// A call that was refused returns. Then a loop in a younger call does what
+// PollInAnOlderCallWaitsOnlyForTheWalk describes.
+TEST_F(LocalGc, LoopCollectsAfterAnOlderCallWasRefusedAndReturned)
+{
+  const size_t size = 48;
+  auto refused = [&] { return poll_refused(); };
+  actor.heap.next_gc = 0;
+  actor.heap.used = 1 << 14;
+  ASSERT_TRUE(in_calls(2, refused));
+  size_t collected = 0;
+  for(size_t i = 0; i < 100; i++)
+  {
+    for(size_t j = 0; j < 1000; j++)
+    {
+      ponyint_heap_used(&actor.heap, size);
+      in_calls(6, refused);
+    }
+    collected += in_calls(4, [&] { return poll(); }) ? 1 : 0;
+  }
+  EXPECT_LT(90u, collected);
+}
+
+TEST_F(LocalGc, CollectionEndsTheWaitOfAnEarlierRefusal)
+{
+  actor.heap.next_gc = 0;
+  node();
+  // This sets a limit far above the size of the heap after the next collection.
+  // So the last poll collects only if that collection removed the limit.
+  ASSERT_TRUE(poll_refused(1000));
+  ASSERT_FALSE(poll());
+  ponyint_heap_used(&actor.heap, 1 << 20);
+  ASSERT_TRUE(poll());
+  ASSERT_EQ(0u, actor.heap.used);
+
+  actor.heap.next_gc = 0;
+  node();
+  EXPECT_TRUE(poll());
+  EXPECT_EQ(0u, actor.heap.used);
+}
+
+TEST_F(LocalGc, TriggerCollectsAfterARefusal)
+{
+  actor.heap.next_gc = 0;
+  node();
+  ASSERT_TRUE(poll_refused(1));
+  ASSERT_FALSE(poll());
+  pony_triggergc(ctx);
+  EXPECT_TRUE(poll());
+  EXPECT_EQ(0u, actor.heap.used);
+}
+
 #if defined(PLATFORM_IS_LINUX) && defined(__x86_64__) && !defined(__ILP32__)
 extern "C" bool gc_test_caller(pony_ctx_t*, unsigned);
 
@@ -516,25 +722,34 @@ gc_test_caller:
 
 TEST_F(LocalGc, IndexedUnwindRefusesThenCollectsThroughSupportedSite)
 {
+  Node* dead = node();
+  actor.heap.next_gc = 0;
+  size_t used = actor.heap.used;
+  // Without maps, the collector doesn't unwind.
+  ASSERT_TRUE(poll_refused());
+  size_t without_unwinding = ctx->gc_retry_above;
   struct Maps
   {
     Maps() { ponyint_gc_maps_init(); }
     ~Maps() { ponyint_gc_maps_destroy(); }
   } maps;
-  Node* dead = node();
-  actor.heap.next_gc = 0;
-  size_t used = actor.heap.used;
   observed_root = 0;
   for(unsigned invalid : {0u, 2u})
   {
     SCOPED_TRACE(invalid);
+    // After a refusal, a poll starts a collection only if the actor allocated
+    // more or requested one.
+    pony_triggergc(ctx);
     EXPECT_FALSE(gc_test_caller(ctx, invalid));
+    // The limit includes the cost of the frames that the walk unwound.
+    EXPECT_GT(ctx->gc_retry_above, without_unwinding);
     EXPECT_EQ(0u, observed_root);
     EXPECT_EQ(used, actor.heap.used);
     EXPECT_EQ(0u, actor.heap.next_gc);
     EXPECT_FALSE(ctx->collected_locally);
   }
 
+  pony_triggergc(ctx);
   ASSERT_TRUE(gc_test_caller(ctx, 1));
   EXPECT_EQ(37u, observed_root);
   EXPECT_EQ(expected_address, observed_address);
@@ -1394,6 +1609,28 @@ TEST_F(LocalGc, BoundaryCollectsAfterALocalCollection)
   // request makes the boundary collect.
   EXPECT_EQ(next_epoch(first_epoch), actor.gc.mark);
   EXPECT_FALSE(ctx->collected_locally);
+}
+
+TEST_F(LocalGc, BoundaryCollectsAfterARefusal)
+{
+  actor.heap.next_gc = 0;
+  node();
+  actor_type.dispatch = [](pony_ctx_t* ctx, pony_actor_t* actor, pony_msg_t*) {
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, reinterpret_cast<gc_frame_t*>(
+      reinterpret_cast<uintptr_t>(actor) | PONY_GC_RETURN_SLOT_TAG), actor);
+    ASSERT_NE(nullptr, marking);
+    EXPECT_FALSE(ponyint_gc_finish(marking));
+    EXPECT_NE(0u, ctx->gc_retry_above);
+  };
+  actor.batch_size = PONY_SCHED_BATCH;
+  ponyint_messageq_init(&actor.q);
+  pony_msg_t* msg = pony_alloc_msg(POOL_INDEX(sizeof(pony_msg_t)), 0);
+  ponyint_actor_messageq_push(&actor.q, msg, msg);
+  run_actor();
+  ponyint_messageq_destroy(&actor.q, false);
+  EXPECT_EQ(0u, actor.heap.used);
+  // The next behavior doesn't wait.
+  EXPECT_EQ(0u, ctx->gc_retry_above);
 }
 
 TEST_F(LocalGc, BoundaryClearsFinaliserWait)

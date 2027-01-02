@@ -97,10 +97,10 @@ bool passesCallRule(const llvm::CallBase& call,
   const llvm::TargetLibraryInfo& library);
 
 // Whether `inst` can make a collection due, as far as `inst` itself shows: it
-// can raise heap.used or lower heap.next_gc. A poll collects when heap.used is
-// above heap.next_gc. A poll's own calls don't count: they can lower
-// heap.next_gc, but only to a value computed from what the collection left. The
-// body of a function that `inst` calls can show more.
+// can raise heap.used or lower heap.next_gc. A poll collects only when
+// heap.used is above heap.next_gc. A poll's own calls don't count: they can
+// lower heap.next_gc, but only to a value computed from what the collection
+// left. The body of a function that `inst` calls can show more.
 //
 // A store counts if it has a TBAA tag and doesn't write to a stack slot. Only
 // plain stores in the runtime's C code write the two fields. clang gives a

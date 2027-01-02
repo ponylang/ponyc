@@ -268,6 +268,7 @@ static PONY_NOINLINE void collect_at_boundary(pony_ctx_t* ctx,
   pony_actor_t* actor)
 {
   ctx->collected_locally = false;
+  ctx->gc_retry_above = 0;
 
   if(actor->gc_wait_finaliser)
     actor->gc_wait_finaliser = GC_WAIT_NONE;
@@ -582,6 +583,9 @@ bool ponyint_actor_run(pony_ctx_t* ctx, pony_actor_t* actor)
   // The boundary of the behavior that collected locally has already run on
   // this context, so the request can't reach another actor.
   pony_assert(!ctx->collected_locally);
+  // A refused collection leaves heap.used above next_gc, so that boundary also
+  // collected, which removes the limit.
+  pony_assert(ctx->gc_retry_above == 0);
   pony_assert(ctx->current == NULL);
   ctx->current = actor;
   actor->sent_to_overloaded = false;
@@ -1360,6 +1364,7 @@ PONY_API void pony_triggergc(pony_ctx_t* ctx)
 {
   pony_assert(ctx->current != NULL);
   ctx->current->heap.next_gc = 0;
+  ctx->gc_retry_above = 0;
   if(ctx->current->gc_wait_finaliser)
     ctx->current->gc_wait_finaliser = GC_WAIT_NONE;
 }

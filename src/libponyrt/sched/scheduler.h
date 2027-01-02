@@ -115,6 +115,13 @@ typedef struct pony_ctx_t
   // finalisers and ORCA releases for the collection at its boundary, so that
   // collection must run whatever the heap's size.
   bool collected_locally;
+  // If this isn't 0, a collection during the running behavior was refused
+  // because a frame couldn't be traced. Then no poll starts another one until
+  // heap.used is more than this, and some polls wait longer. See must_wait in
+  // gc/marklocal.c.
+  size_t gc_retry_above;
+  // The stack address of the poll that started the last such collection.
+  uintptr_t gc_refused_at;
   // The address in this thread's stack below which a recursive call that needs
   // a stack frame doesn't collect. See ponyint_gc_has_stack.
   uintptr_t gc_stack_limit;

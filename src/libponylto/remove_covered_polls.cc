@@ -189,8 +189,9 @@ static bool tests_a_flag(const Instruction* terminator, const Value* actor,
 }
 
 // Whether the heap test `test` is the start of a poll and `due`, the block that
-// runs when a collection is due, is the rest of it. The poll then either begins
-// a collection or finds a flag of the actor that turns collections off.
+// runs when a collection is due, is the rest of it. The poll then either calls
+// ponyint_gc_begin_mark, or finds a flag of the actor that turns collections
+// off.
 static bool is_rest_of_poll(const HeapTest& test, const BasicBlock& due,
   const DataLayout& dl)
 {
@@ -588,9 +589,11 @@ bool Polls::run()
 // stays, whichever function it is in.
 //
 // A poll can leave next_gc below heap.used, because collections can be turned
-// off and a collection can be refused. The next poll would then try again, and
-// it can be one that this pass removed. The try moves to the next poll that
-// isn't covered. That is safe, because a poll only offers a chance to collect.
+// off, a collection can be refused, and a poll can wait after a refusal (see
+// must_wait in src/libponyrt/gc/marklocal.c). A later poll could then start a
+// collection, and it can be one that this pass removed. The collection moves to
+// the next poll that isn't covered. That is safe, because a poll only offers a
+// chance to collect.
 //
 // The pass runs after the inliner and UnswitchPolledLoops, because they make
 // the inlined polls and the heap tests in front of loops. It must run after the

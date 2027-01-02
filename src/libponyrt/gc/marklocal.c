@@ -42,6 +42,9 @@ typedef struct local_mark_t
   bool private_finalisers;
   // What tracing the frames cost. See ponyint_gc_trace_frames.
   size_t frames_cost;
+  // The stack address of the poll that started the collection.
+  uintptr_t poll_address;
+  bool untraced_frame;
   int saved_errno;
   pony_ctx_t* scheduler_ctx;
 #ifdef PLATFORM_IS_WINDOWS
@@ -219,6 +222,29 @@ static bool has_shared_objects(gc_t* gc)
   return false;
 }
 
+// Whether the poll at this stack address has to wait, because an earlier
+// collection was refused. Until the heap has grown by the cost of that
+// collection's walk, every poll waits.
+//
+// A poll in the same call as the refused one, or in a call that it makes,
+// usually needs the same frame. So it waits until the heap is larger by an
+// eighth. At most about six of these collections are then refused each time the
+// heap doubles, however large the heap or the objects are.
+//
+// A poll in an older call might not need the frame, as in a loop that calls a
+// method that can't be traced. The others wait longer, so it gets its turn if
+// it polls before the heap has grown by that eighth. If it is refused too, it
+// waits as long as the others until one of them is refused again.
+static bool must_wait(pony_ctx_t* ctx, uintptr_t poll_address)
+{
+  size_t used = ctx->current->heap.used;
+  if(used <= ctx->gc_retry_above)
+    return true;
+  // The second test is used <= gc_retry_above * 9 / 8, without an overflow.
+  return (poll_address <= ctx->gc_refused_at) &&
+    (used - (used / 9) <= ctx->gc_retry_above);
+}
+
 // Keep the name and PONY_NOINLINE in sync with is_gc_begin_mark in
 // src/common/gc_call_redirect.h, which matches ponyint_gc_begin_mark and
 // ThinLTO ponyint_gc_begin_mark.* calls. Renaming or inlining this hides an
@@ -228,6 +254,9 @@ static PONY_NOINLINE pony_ctx_t* ponyint_gc_begin_mark(
   pony_ctx_t* scheduler_ctx, gc_frame_t* frame)
 {
   pony_actor_t* actor = scheduler_ctx->current;
+  uintptr_t poll_address = (uintptr_t)PONY_FRAME_ADDRESS();
+  if(must_wait(scheduler_ctx, poll_address))
+    return NULL;
   int saved_errno = errno;
 #ifdef PLATFORM_IS_WINDOWS
   DWORD saved_error = GetLastError();
@@ -259,6 +288,7 @@ static PONY_NOINLINE pony_ctx_t* ponyint_gc_begin_mark(
   local_mark_t* mark = POOL_ALLOC(local_mark_t);
   memset(mark, 0, sizeof(*mark));
   mark->scheduler_ctx = scheduler_ctx;
+  mark->poll_address = poll_address;
   mark->saved_errno = saved_errno;
 #ifdef PLATFORM_IS_WINDOWS
   mark->saved_error = saved_error;
@@ -273,6 +303,7 @@ static PONY_NOINLINE pony_ctx_t* ponyint_gc_begin_mark(
 
   if(!ponyint_gc_trace_frames(&mark->ctx, frame, &mark->frames_cost))
   {
+    mark->untraced_frame = true;
     mark->refused = true;
     return &mark->ctx;
   }
@@ -410,6 +441,7 @@ PONY_API PONY_NOINLINE bool ponyint_gc_finish(pony_ctx_t* trace_ctx)
   {
     TRACING_ACTOR_GC_SWEEP_START(actor);
     mark->scheduler_ctx->collected_locally = true;
+    mark->scheduler_ctx->gc_retry_above = 0;
     // ORCA charges foreign references to heap.used. Only local storage
     // is reclaimed by this sweep.
     pony_assert(!has_foreign || actor->heap.used >= local_used);
@@ -460,6 +492,15 @@ PONY_API PONY_NOINLINE bool ponyint_gc_finish(pony_ctx_t* trace_ctx)
     TRACING_ACTOR_GC_THRESHOLD_CHANGED(actor, held);
     TRACING_ACTOR_GC_HEAP_SWEEP_END(actor);
     TRACING_ACTOR_GC_SWEEP_END(actor);
+  } else if(mark->untraced_frame) {
+    // The cost of this walk delays the next collection, as it does after one
+    // that succeeds. next_gc doesn't change, because the check after the
+    // behavior also reads it.
+    size_t used = actor->heap.used;
+    pony_ctx_t* ctx = mark->scheduler_ctx;
+    ctx->gc_refused_at = mark->poll_address;
+    ctx->gc_retry_above = (used < SIZE_MAX - mark->frames_cost) ?
+      used + mark->frames_cost : SIZE_MAX;
   }
   bool collected = !mark->refused;
   int saved_errno = mark->saved_errno;
