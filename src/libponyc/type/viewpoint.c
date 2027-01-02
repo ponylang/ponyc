@@ -5196,7 +5196,14 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     case TK_TYPEALIASREF:
     {
       unfold_scope_begin();
-      ast_t* unfolded = typealias_unfold(r_type);
+
+      // For an alias of a recursive alias, that one decides below.
+      ast_t* unfolded = typealias_is_recursive((ast_t*)ast_data(r_type)) ?
+        NULL : typealias_unfold_keep_recursive(r_type);
+
+      if(unfolded == NULL)
+        unfolded = typealias_unfold(r_type);
+
       ast_t* result = (unfolded != NULL) ?
         viewpoint_type(l_type, unfolded, opt) : NULL;
 

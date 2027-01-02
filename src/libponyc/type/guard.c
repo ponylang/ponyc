@@ -6621,6 +6621,12 @@ typedef struct guard_shared_t
   // ended.
   guard_binders_t* kept;
 
+  // Two lambda types that are written in different places don't agree if a type
+  // parameter of their methods has a constraint that nothing might satisfy. The
+  // type parameters of the two would count as the same, but they're different
+  // viewpoint origins.
+  bool same_origins;
+
   // What guard_joins returns if `joins` is NULL.
   guard_joins_t own_joins;
 
@@ -7131,6 +7137,19 @@ static guard_rel_t guard_signatures_agree(ast_t* a, ast_t* a_tps, ast_t* b,
   return res;
 }
 
+static bool guard_all_satisfiable(ast_t* typeparams, pass_opt_t* opt)
+{
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
+  {
+    typeparam_domain_t domain = guard_typeparam_domain(tp, opt);
+
+    if((domain == TYPEPARAM_NONE) || (domain == TYPEPARAM_UNDECIDED))
+      return false;
+  }
+
+  return true;
+}
+
 // Whether two lambda types have the same method name and signature, wherever
 // each of them is written. Their capabilities are the caller's to compare.
 static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
@@ -7178,7 +7197,11 @@ static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
     pony_assert((ast_id(ast_childidx(fun_a, 5)) == TK_NONE) &&
       (ast_id(ast_childidx(fun_b, 5)) == TK_NONE));
 
-    if(ast_childcount(tps_a) == ast_childcount(tps_b))
+    bool same_origins = !with->shared->same_origins ||
+      (ast_data(a) == ast_data(b)) || (guard_all_satisfiable(tps_a, opt) &&
+      guard_all_satisfiable(tps_b, opt));
+
+    if(same_origins && (ast_childcount(tps_a) == ast_childcount(tps_b)))
     {
       // Name the type parameters of `b` as those of `a`, because is_eqtype
       // compares them by definition.
@@ -13805,6 +13828,7 @@ static guard_shared_t guard_shared_start_nested(const guard_agree_t* with)
   guard_shared_t shared = guard_shared_start();
   shared.work = with->shared->work;
   shared.search = with->shared->search;
+  shared.same_origins = with->shared->same_origins;
   return shared;
 }
 
@@ -15370,10 +15394,29 @@ bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
   return guard_types_agree_in(a, b, AGREE_MERGE, opt) == GUARD_REL_YES;
 }
 
+// Whether `a` and `b`, which agree, have the same viewpoint origins that are
+// unsatisfiable or undecided. viewpoint_same_declared_unsat_origins gives up on
+// a lambda type that leads back to itself. AGREE_MERGE drops no viewpoint. So
+// if the two agree in that mode too, with `same_origins`, they have the same
+// ones.
+static bool guard_same_unsat_origins(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(viewpoint_same_declared_unsat_origins(a, b, opt) == GUARD_REL_YES)
+    return true;
+
+  guard_shared_t shared = guard_shared_start();
+  shared.same_origins = true;
+  guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, AGREE_MERGE, NULL,
+    false};
+  guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
+  guard_shared_end(&shared);
+  return res == GUARD_REL_YES;
+}
+
 bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   return (guard_equivalent_types_agree_3val(a, b, opt) == GUARD_REL_YES) &&
-    (viewpoint_same_declared_unsat_origins(a, b, opt) == GUARD_REL_YES);
+    guard_same_unsat_origins(a, b, opt);
 }
 
 guard_rel_t guard_equivalent_types_agree_3val(ast_t* a, ast_t* b,
@@ -15401,7 +15444,7 @@ guard_rel_t guard_equivalent_types_merge_as_written_3val(ast_t* a, ast_t* b,
   // If ponyc can't tell whether the viewpoint origins are the same, the two
   // stay separate types, as in viewpoint_erases_declared_unsat_origin.
   if((agree == GUARD_REL_NO) ||
-    (viewpoint_same_declared_unsat_origins(a, b, opt) == GUARD_REL_YES))
+    guard_same_unsat_origins(a, b, opt))
     return agree;
 
   return GUARD_REL_NO;
