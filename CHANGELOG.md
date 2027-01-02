@@ -924,6 +924,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Avoid an allocation when a method's result becomes a wider type ([PR #9865](https://github.com/ponylang/ponyc/pull/9865))
 - Reject ephemeral types in unassigned field and local declarations ([PR #9870](https://github.com/ponylang/ponyc/pull/9870))
 - Fix rejected match patterns with a union type whose members have different `eq` methods ([PR #9872](https://github.com/ponylang/ponyc/pull/9872))
+- Fix false clashes between inherited methods whose types are written differently ([PR #9875](https://github.com/ponylang/ponyc/pull/9875))
 
 ### Added
 
