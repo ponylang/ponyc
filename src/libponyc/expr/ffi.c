@@ -1,4 +1,5 @@
 #include "ffi.h"
+#include "lambda.h"
 #include "control.h"
 #include "reference.h"
 #include "literal.h"
@@ -358,6 +359,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
       ast_free_unattached(consumed);
       add_maybe_consumed_notes(opt, &frame, &info, arg);
       errorframe_append(&frame, &info);
+      value_ref_change_note(opt, &frame, arg, a_type, target);
       errorframe_report(&frame, opt->check.errors);
     }
 

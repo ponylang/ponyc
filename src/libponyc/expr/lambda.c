@@ -2761,6 +2761,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       TREE(body_copy)
       NONE)); // Doc string
 
+  if(ast_checkflag(ast, AST_FLAG_WRITES_THIS_VIEW))
+    ast_setflag(apply, AST_FLAG_WRITES_THIS_VIEW);
+
   ast_list_append(members, &last_member, apply);
   ast_setflag(members, AST_FLAG_PRESERVE);
 
@@ -4808,6 +4811,14 @@ void unname_enclosing_this(ast_t* ast, ast_t* param)
 }
 
 
+bool can_be_ref_method(ast_t* fn)
+{
+  return (ast_id(fn) == TK_FUN) && (ast_id(ast_child(fn)) == TK_BOX) &&
+    (strcmp(ast_name(ast_childidx(fn, 1)), "_final") != 0) &&
+    !ast_checkflag(fn, AST_FLAG_WRITES_THIS_VIEW);
+}
+
+
 ast_t* make_enclosing_this_param(pass_opt_t* opt, ast_t* from,
   const char* name, const char* nice_name)
 {
@@ -4826,8 +4837,162 @@ ast_t* make_enclosing_this_param(pass_opt_t* opt, ast_t* from,
   if(!viewpoint_this_can_be_ref(opt))
     ast_setflag(param, AST_FLAG_THIS_NEVER_REF);
 
+  // find_ref_change tells the programmer to make this method ref. That doesn't
+  // help a literal in a recover, which can't read a ref field.
+  ast_t* method = opt->check.frame->method;
+
+  if((method != NULL) && can_be_ref_method(method) &&
+    (opt->check.frame->recover == NULL))
+    ast_set_enclosing_cap(param, ast_child(method));
+
   ast_setdata(param, param);
   return param;
+}
+
+
+static ast_t* find_enclosing_this(ast_t* type)
+{
+  if(ast_is_enclosing_this(type))
+    return (ast_t*)ast_data(type);
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* param = find_enclosing_this(child);
+
+    if(param != NULL)
+      return param;
+  }
+
+  return NULL;
+}
+
+
+// `type` with ref for the `this` of the method that `expr` is in. NULL if that
+// method can't be ref or the type doesn't depend on its `this`. Sets `cap` to
+// the receiver capability of the method.
+static ast_t* own_this_as_ref(pass_opt_t* opt, ast_t* expr, ast_t* type,
+  ast_t** cap)
+{
+  ast_t* fn = ast_nearest(expr, TK_FUN);
+
+  if((fn == NULL) || !can_be_ref_method(fn) || !type_contains_thistype(type) ||
+    !viewpoint_this_can_be_ref(opt))
+    return NULL;
+
+  *cap = ast_child(fn);
+  ast_t* this_ref = ast_from(type, TK_REF);
+  ast_t* result = viewpoint_replacethis(type, this_ref, true, opt);
+  ast_free_unattached(this_ref);
+  return result;
+}
+
+
+// Like own_this_as_ref, for the `this` of the method around the literal that
+// captured the value.
+static ast_t* captured_this_as_ref(pass_opt_t* opt, ast_t* type, ast_t** cap)
+{
+  ast_t* param = find_enclosing_this(type);
+
+  if((param == NULL) || ast_checkflag(param, AST_FLAG_THIS_NEVER_REF))
+    return NULL;
+
+  ast_t* enclosing_cap = ast_enclosing_cap(param);
+
+  if(enclosing_cap == NULL)
+    return NULL;
+
+  *cap = enclosing_cap;
+  ast_t* copy = ast_dup(type);
+  unname_enclosing_this(copy, param);
+  ast_t* this_ref = ast_from(type, TK_REF);
+  ast_t* result = viewpoint_replacethis_binding(copy, this_ref, true, true,
+    opt);
+  ast_free_unattached(this_ref);
+  ast_free_unattached(copy);
+  return result;
+}
+
+
+bool find_ref_change(pass_opt_t* opt, ast_t* expr, ast_t* type,
+  ref_change_test_fn works, void* data, ref_change_t* change)
+{
+  ast_t* own_cap = NULL;
+  ast_t* captured_cap = NULL;
+  change->own = NULL;
+  change->captured = NULL;
+
+  ast_t* own = own_this_as_ref(opt, expr, type, &own_cap);
+  bool own_works = (own != NULL) && works(opt, own, data);
+
+  if(own_works)
+  {
+    change->own = own_cap;
+    ast_free_unattached(own);
+    return true;
+  }
+
+  ast_t* captured = captured_this_as_ref(opt, type, &captured_cap);
+
+  if(captured != NULL)
+  {
+    if(works(opt, captured, data))
+    {
+      change->captured = captured_cap;
+    } else if(own != NULL) {
+      ast_t* both = own_this_as_ref(opt, expr, captured, &own_cap);
+
+      if((both != NULL) && works(opt, both, data))
+      {
+        change->own = own_cap;
+        change->captured = captured_cap;
+      }
+
+      ast_free_unattached(both);
+    }
+  }
+
+  ast_free_unattached(own);
+  ast_free_unattached(captured);
+  return change->captured != NULL;
+}
+
+
+static bool value_fits(pass_opt_t* opt, ast_t* type, void* target)
+{
+  return is_subtype(type, (ast_t*)target, NULL, opt);
+}
+
+
+void value_ref_change_note(pass_opt_t* opt, errorframe_t* frame, ast_t* expr,
+  ast_t* type, ast_t* target)
+{
+  ref_change_t change;
+
+  if(!find_ref_change(opt, expr, type, value_fits, target, &change))
+    return;
+
+  if(change.captured == NULL)
+  {
+    ast_error_frame(frame, change.own,
+      "the value is read in a box function; it would fit if the function were "
+      "ref");
+    return;
+  }
+
+  if(change.own == NULL)
+  {
+    ast_error_frame(frame, change.captured,
+      "the value was captured in a box function; it would fit if that function "
+      "were ref");
+    return;
+  }
+
+  ast_error_frame(frame, change.captured,
+    "the value was captured in a box function; it would fit if that function "
+    "and the one that reads the value were both ref");
+  ast_error_frame(frame, change.own,
+    "this receiver capability would also have to be ref");
 }
 
 

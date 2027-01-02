@@ -4600,6 +4600,15 @@ static bool check_arg_types_inner(pass_opt_t* opt, ast_t* lhs, ast_t* params,
           "written in the type");
 
       errorframe_append(&frame, &info);
+
+      // If the members of a union take types that don't combine, `wp_type` is
+      // only the first one that the argument doesn't fit.
+      ast_t* required = consume_type(p_type, TK_NONE, false, NULL, opt);
+
+      if(!param_types_dont_combine(opt, p_type, required))
+        value_ref_change_note(opt, &frame, arg, arg_type, wp_type);
+
+      ast_free_unattached(required);
       errorframe_report(&frame, opt->check.errors);
       ast_free_unattached(wp_type);
       ast_free_unattached(recovered_arg_type);
@@ -5366,8 +5375,9 @@ static bool receiver_change_works(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 // Adds a note that names a change that would make the call valid: sendable
 // arguments and a sendable result, a ref enclosing function, or both. Some
 // calls that a ref function would fix get no note. In a val function, the
-// receiver's type doesn't show whether it depends on `this`.
-static void receiver_change_note(pass_opt_t* opt, errorframe_t* frame,
+// receiver's type doesn't show whether it depends on `this`. Returns whether it
+// added one.
+static bool receiver_change_note(pass_opt_t* opt, errorframe_t* frame,
   ast_t* ast, ast_t* lhs, ast_t* r_type, token_id cap, ast_t* positional)
 {
   if(receiver_change_works(opt, ast, lhs, r_type, cap, positional, true))
@@ -5375,22 +5385,20 @@ static void receiver_change_note(pass_opt_t* opt, errorframe_t* frame,
     ast_error_frame(frame, ast,
       "this would be possible if the arguments and return value "
       "were all sendable");
-    return;
+    return true;
   }
 
   ast_t* fn = ast_nearest(lhs, TK_FUN);
 
-  if((cap != TK_REF) || (fn == NULL) || (ast_id(ast_child(fn)) != TK_BOX) ||
+  if((cap != TK_REF) || (fn == NULL) || !can_be_ref_method(fn) ||
     !type_contains_thistype(r_type) || !viewpoint_this_can_be_ref(opt))
-    return;
-
-  // A _final method must be box.
-  if(strcmp(ast_name(ast_childidx(fn, 1)), "_final") == 0)
-    return;
+    return false;
 
   ast_t* this_ref = ast_from(r_type, TK_REF);
   ast_t* ref_r_type = viewpoint_replacethis(r_type, this_ref, true, opt);
   ast_free_unattached(this_ref);
+
+  bool noted = true;
 
   if(receiver_change_works(opt, ast, lhs, ref_r_type, cap, positional, false))
   {
@@ -5403,9 +5411,56 @@ static void receiver_change_note(pass_opt_t* opt, errorframe_t* frame,
       "you are trying to change state in a box function; this would be "
       "possible in a ref function if the arguments and return value were all "
       "sendable");
+  } else {
+    noted = false;
   }
 
   ast_free_unattached(ref_r_type);
+  return noted;
+}
+
+typedef struct captured_call_t
+{
+  ast_t* ast;
+  ast_t* lhs;
+  token_id cap;
+  ast_t* positional;
+} captured_call_t;
+
+static bool captured_call_works(pass_opt_t* opt, ast_t* type, void* data)
+{
+  captured_call_t* call = (captured_call_t*)data;
+  return receiver_change_works(opt, call->ast, call->lhs, type, call->cap,
+    call->positional, false);
+}
+
+// Adds notes if the call would be valid if the method around the literal that
+// captured the receiver was ref, alone or together with the method that the call
+// is in.
+static void captured_receiver_note(pass_opt_t* opt, errorframe_t* frame,
+  ast_t* ast, ast_t* lhs, ast_t* r_type, token_id cap, ast_t* positional)
+{
+  captured_call_t call = {ast, lhs, cap, positional};
+  ref_change_t change;
+
+  if((cap != TK_REF) || !find_ref_change(opt, lhs, r_type, captured_call_works,
+    &call, &change) || (change.captured == NULL))
+    return;
+
+  if(change.own == NULL)
+  {
+    ast_error_frame(frame, change.captured,
+      "you are trying to change state that was captured in a box function; "
+      "this would be possible if that function were ref");
+    return;
+  }
+
+  ast_error_frame(frame, change.captured,
+    "you are trying to change state that was captured in a box function; this "
+    "would be possible if that function and the one that changes the state "
+    "were both ref");
+  ast_error_frame(frame, change.own,
+    "this receiver capability would also have to be ref");
 }
 
 // Adds the first capability of the type parameter `r_type` that can't be a
@@ -5788,8 +5843,11 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       }
     }
 
-    receiver_change_note(opt, &frame, ast, lhs, r_type, ast_id(cap),
-      positional);
+    if(!receiver_change_note(opt, &frame, ast, lhs, r_type, ast_id(cap),
+      positional))
+      captured_receiver_note(opt, &frame, ast, lhs, r_type, ast_id(cap),
+        positional);
+
     errorframe_report(&frame, opt->check.errors);
   }
 

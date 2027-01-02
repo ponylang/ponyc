@@ -2894,6 +2894,7 @@ static bool check_return_type(pass_opt_t* opt, ast_t* ast)
     ast_print_type(body_type, opt->strtab));
   suggest_consume(opt, body, type, &info);
   errorframe_append(&frame, &info);
+  value_ref_change_note(opt, &frame, last, body_type, type);
   errorframe_report(&frame, opt->check.errors);
   return false;
 }
