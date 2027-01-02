@@ -1587,6 +1587,34 @@ static isect_t intersect_open_positions(pass_opt_t* opt, isect_use_t use,
   return found;
 }
 
+// Whether ponyc can prove that no value has all of `types`, which are as for
+// intersect_tuples. Each position can have a value on its own, but only if a
+// type parameter is a String for one position and a U16 for another one. A
+// value with all of the types has both types of each pair of them. So this
+// compares two tuples with one pair at each position: (A, A, B) and (B, C, C)
+// for A, B and C. It misses a conflict that needs three types at one position.
+static bool no_common_value(ast_t** types, size_t count, pass_opt_t* opt)
+{
+  ast_t* firsts = ast_from(types[0], TK_TUPLETYPE);
+  ast_t* seconds = ast_from(types[0], TK_TUPLETYPE);
+
+  for(size_t a = 0; a < count; a++)
+  {
+    for(size_t b = a + 1; b < count; b++)
+    {
+      ast_append(firsts, ast_dup(types[a]));
+      ast_append(seconds, ast_dup(types[b]));
+    }
+  }
+
+  ast_set_scope(firsts, ast_parent(types[0]));
+  ast_set_scope(seconds, ast_parent(types[0]));
+  bool none = could_overlap(firsts, seconds, opt) == OVERLAP_NO;
+  ast_free_unattached(firsts);
+  ast_free_unattached(seconds);
+  return none;
+}
+
 // Sets `*result` to the intersection of the `count` types in `types`: a tuple
 // with the intersection of the elements at each position. The first
 // `tuple_count` types are tuples. The others are part of the intersection at
@@ -1642,6 +1670,12 @@ static isect_t intersect_tuples(pass_opt_t* opt, isect_use_t use,
     ((found == ISECT_CONFLICT) || (found == ISECT_UNDECIDED)))
     found = intersect_open_positions(opt, use, splits, open, slots,
       ast_parent(types[0]), found);
+
+  // A branch with two tuples that have no value together never gets here.
+  if((count > 2) &&
+    ((found == ISECT_CONFLICT) || (found == ISECT_UNDECIDED)) &&
+    no_common_value(types, count, opt))
+    found = ISECT_NO_VALUE;
 
   for(size_t i = 0; i < slots; i++)
     split_free(&splits[i]);
