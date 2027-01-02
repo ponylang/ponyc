@@ -251,10 +251,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     where it is written. The method gets the checked body or signature only when
     compiling goes past the expr pass, to `PassFlow` or later, and the passes
     before it reported no errors.
-    With a limit of `PassExpr`, the method has no body in a class, actor,
-    primitive or struct, and an unchecked copy of its signature and any body
-    in a trait or interface; with an earlier limit, it may have no body or an
-    unchecked one.
+    With a limit of `PassExpr` or earlier, the method has no body and only an
+    unchecked copy of its signature.
     The nodes below it return false. `AST.visit` and `PositionIndex` skip such a
     node and everything below it; its text is visited in the trait or interface
     where it is written.

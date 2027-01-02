@@ -432,7 +432,8 @@ static void close_param_default(ast_t* orig_param, ast_t* copy_param)
 
 static ast_t* duplicate(ast_t* parent, ast_t* ast, bool close_params);
 
-static ast_t* duplicate_node(ast_t* parent, ast_t* ast, bool close_params)
+static ast_t* duplicate_shell(ast_t* parent, ast_t* ast, bool dup_type,
+  bool dup_annotation, bool dup_symtab, bool close_params)
 {
   pony_assert(ast_id(ast) != TK_PROGRAM && ast_id(ast) != TK_MODULE &&
     ast_id(ast) != TK_FILE);
@@ -449,14 +450,24 @@ static ast_t* duplicate_node(ast_t* parent, ast_t* ast, bool close_params)
   else
     set_scope_and_parent(n, parent);
 
+  if(dup_annotation)
+    ast_setannotation(n, duplicate(NULL, ast_annotation(ast), close_params));
+
+  if(dup_type)
+    ast_settype(n, duplicate(NULL, ast_type(ast), close_params));
+
+  if(dup_symtab && (ast->symtab != NULL))
+    n->symtab = symtab_dup(ast->symtab);
+
+  return n;
+}
+
+static ast_t* duplicate_node(ast_t* parent, ast_t* ast, bool close_params)
+{
+  ast_t* n = duplicate_shell(parent, ast, true, true, true, close_params);
+
   bool close_this_param = close_params && (ast_id(ast) == TK_PARAM);
   n->child = duplicate(n, ast->child, close_this_param ? false : close_params);
-
-  ast_setannotation(n, duplicate(NULL, ast_annotation(ast), close_params));
-  ast_settype(n, duplicate(NULL, ast_type(ast), close_params));
-
-  if(ast->symtab != NULL)
-    n->symtab = symtab_dup(ast->symtab);
 
   // Close copied default-argument expressions so internal local references
   // stay paired with their declarations in the duplicate regardless of which
@@ -853,13 +864,43 @@ static void remap_tree(node_map_t* map, ast_t* ast)
     remap_tree(map, ast_annotation(ast));
 }
 
-static void close_subtree(ast_t* orig, ast_t* copy)
+static void close_subtree_without(ast_t* orig, ast_t* copy, ast_t* skip_child)
 {
   node_map_t map;
   node_map_init(&map, 64);
-  map_tree(&map, orig, copy);
+
+  if(skip_child == NULL)
+  {
+    map_tree(&map, orig, copy);
+  } else {
+    node_pair_t* root_pair = POOL_ALLOC(node_pair_t);
+    root_pair->from = orig;
+    root_pair->to = copy;
+    node_map_put(&map, root_pair);
+
+    for(ast_t* fc = orig->child, *tc = copy->child; fc != NULL;
+      fc = fc->sibling, tc = tc->sibling)
+    {
+      pony_assert(tc != NULL);
+
+      if(fc != skip_child)
+        map_tree(&map, fc, tc);
+    }
+
+    if(ast_type(orig) != NULL)
+      map_tree(&map, ast_type(orig), ast_type(copy));
+
+    if(ast_annotation(orig) != NULL)
+      map_tree(&map, ast_annotation(orig), ast_annotation(copy));
+  }
+
   remap_tree(&map, copy);
   node_map_destroy(&map);
+}
+
+static void close_subtree(ast_t* orig, ast_t* copy)
+{
+  close_subtree_without(orig, copy, NULL);
 }
 
 ast_t* ast_dup_closed(ast_t* ast)
@@ -867,6 +908,49 @@ ast_t* ast_dup_closed(ast_t* ast)
   ast_t* copy = duplicate(NULL, ast, false);
   close_subtree(ast, copy);
   return copy;
+}
+
+ast_t* ast_dup_closed_without_child(ast_t* ast, size_t skip_index)
+{
+  if(ast == NULL)
+    return NULL;
+
+  ast_t* n = duplicate_shell(NULL, ast, true, true, true, false);
+  ast_t* skipped_src = NULL;
+  ast_t* dst_last = NULL;
+  size_t idx = 0;
+
+  for(ast_t* src_child = ast->child; src_child != NULL;
+    src_child = ast_sibling(src_child), idx++)
+  {
+    ast_t* dst_child;
+
+    if(idx == skip_index)
+    {
+      skipped_src = src_child;
+      dst_child = ast_from(src_child, TK_NONE);
+    } else {
+      dst_child = duplicate(NULL, src_child, false);
+    }
+
+    set_scope_and_parent(dst_child, n);
+
+    if(dst_last == NULL)
+      n->child = dst_child;
+    else
+      dst_last->sibling = dst_child;
+
+    dst_last = dst_child;
+  }
+
+  pony_assert(skipped_src != NULL);
+
+  if((n->symtab != NULL) && (skipped_src != NULL) &&
+    (ast_id(skipped_src) != TK_NONE))
+    symtab_remove_within(n->symtab, skipped_src);
+
+  close_subtree_without(ast, n, skipped_src);
+  return n;
 }
 
 ast_t* ast_dup_partial(ast_t* ast, bool* dup_child, bool dup_type,

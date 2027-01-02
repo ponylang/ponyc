@@ -100,13 +100,6 @@ void flatten_re_reduce_arrow(pass_opt_t* opt, ast_t** astp);
 void flatten_re_reduce_arrows_in_tree(pass_opt_t* opt, ast_t** astp);
 
 /**
- * Return true if `type` is a `TK_ARROW` whose origin is deferred past
- * PASS_FLATTEN, or a `TK_TYPEALIASREF` whose body has a cap-reachable arrow or
- * whose type arguments may contain an arrow.
- */
-bool flatten_type_may_have_deferred_arrow(ast_t* type);
-
-/**
  * After PASS_TRAITS, return an unattached copy of `type` (unfolding an outer
  * `TK_TYPEALIASREF`) without mutating `type`. If the copy is a `TK_ARROW`,
  * re-reduce deferred `TK_ARROW` nodes inside it. The caller frees the returned

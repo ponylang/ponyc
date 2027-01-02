@@ -189,6 +189,28 @@ static method_t* attach_method_t(ast_t* method)
 }
 
 
+static bool method_has_body(ast_t* method)
+{
+  pony_assert(is_method(method));
+  bool has_ast_body = ast_id(ast_childidx(method, 7)) != TK_NONE;
+  bool has_provided_body = ast_checkflag(method, AST_FLAG_PROVIDED_BODY) != 0;
+  pony_assert(!has_provided_body || !has_ast_body);
+  return has_ast_body || has_provided_body;
+}
+
+static ast_t* dup_method_without_body(ast_t* method)
+{
+  bool has_body = method_has_body(method);
+  ast_t* copy = ast_dup_closed_without_child(method, 7);
+
+  if(has_body)
+    ast_setflag(copy, AST_FLAG_PROVIDED_BODY);
+  else
+    ast_clearflag(copy, AST_FLAG_PROVIDED_BODY);
+
+  return copy;
+}
+
 // Setup a method_t structure for each method in the given type.
 static void setup_one_method(ast_t* entity, ast_t* method)
 {
@@ -209,7 +231,7 @@ static void setup_inherited_method(ast_t* entity, ast_t* method,
   method_t* info = attach_method_t(method);
   info->written_in = donor;
   info->trait_ref = trait_ref;
-  bool has_body = ast_id(ast_childidx(method, 7)) != TK_NONE;
+  bool has_body = method_has_body(method);
 
   if(has_body)
     info->body_donor = donor;
@@ -982,62 +1004,15 @@ static ast_t* unfold_arrow_right_end(ast_t* type, ast_t** owned_out)
   return base;
 }
 
-static bool arrow_right_end_is_none(ast_t* arrow)
+typedef enum
 {
-  ast_t* owned = NULL;
-  ast_t* end = unfold_arrow_right_end(arrow, &owned);
-  bool ok = (end != NULL) && (ast_id(end) == TK_NOMINAL) && is_none(end);
-  ast_free_unattached(owned);
-  return ok;
-}
-
-static void maybe_sugar_deferred_none_return(ast_t* method, ast_t* reified,
-  bool checked, pass_opt_t* opt)
-{
-  if(checked || (reified == NULL) || (ast_id(method) != TK_FUN) ||
-    (ast_id(ast_childidx(reified, 7)) == TK_NONE))
-    return;
-
-  ast_t* reified_result = ast_childidx(reified, 4);
-
-  if(ast_id(reified_result) == TK_NOMINAL)
-  {
-    if(!is_none(reified_result))
-      return;
-  } else if(ast_id(reified_result) != TK_TYPEALIASREF) {
-    return;
-  }
-
-  ast_t* orig_result = ast_childidx(method, 4);
-
-  if(!flatten_type_may_have_deferred_arrow(orig_result))
-    return;
-
-  bool deferred_arrow_result = false;
-
-  if(ast_id(orig_result) == TK_ARROW)
-  {
-    deferred_arrow_result = arrow_right_end_is_none(orig_result);
-  } else if(ast_id(orig_result) == TK_TYPEALIASREF) {
-    ast_t* unfolded = typealias_unfold(orig_result);
-
-    if(unfolded != NULL)
-    {
-      deferred_arrow_result =
-        ((ast_id(unfolded) == TK_NOMINAL) && is_none(unfolded)) ||
-        ((ast_id(unfolded) == TK_ARROW) &&
-          viewpoint_arrow_origin_deferred_in_flatten(unfolded) &&
-          arrow_right_end_is_none(unfolded));
-      ast_free_unattached(unfolded);
-    }
-  }
-
-  if(deferred_arrow_result)
-    sugar_fun_body(reified, opt);
-}
+  REIFY_METHOD_UNCHECKED_SIG,
+  REIFY_METHOD_CHECKED_SIG,
+  REIFY_METHOD_CHECKED_BODY
+} reify_method_mode_t;
 
 static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
-  ast_t* trait_ref, bool checked, pass_opt_t* opt)
+  ast_t* trait_ref, reify_method_mode_t mode, pass_opt_t* opt)
 {
   pony_assert(entity != NULL);
   pony_assert(method != NULL);
@@ -1053,7 +1028,8 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
   if(!reify_defaults(type_params, type_args, true, opt))
     return NULL;
 
-  ast_t* copy = ast_dup_closed(method);
+  ast_t* copy = (mode == REIFY_METHOD_CHECKED_BODY) ?
+    ast_dup_closed(method) : dup_method_without_body(method);
 
   // Whether a type parameter of the method is constructable doesn't depend on
   // the trait's type arguments.
@@ -1068,6 +1044,7 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
   // a type parameter, or, for a checked body being attached or a class made
   // from a literal written in a trait's own methods, mentions one: the branch
   // is decided per instantiation, and its checked code relies on the narrowing.
+  bool checked = (mode != REIFY_METHOD_UNCHECKED_SIG);
   bool provided = checked || is_trait_literal_class(entity, opt);
 
   for(ast_t* arg = ast_child(type_args); arg != NULL; arg = ast_sibling(arg))
@@ -1099,14 +1076,11 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
       if(provided && (reified != NULL))
         narrow_signature(reified);
 
-      maybe_sugar_deferred_none_return(method, reified, checked, opt);
       return reified;
     }
   }
 
-  ast_t* reified = reify(copy, type_params, type_args, opt, false);
-  maybe_sugar_deferred_none_return(method, reified, checked, opt);
-  return reified;
+  return reify(copy, type_params, type_args, opt, false);
 }
 
 
@@ -1607,17 +1581,6 @@ static void rescope_copied_method(ast_t** method, ast_t* entity,
   pass_opt_t* opt)
 {
   rescope_copy_narrowings(*method, entity, opt);
-}
-
-// Remove a method's symbols for the locals a body declares, when the body is
-// dropped from the method.
-static void remove_body_symbols(ast_t* method, ast_t* body)
-{
-  symtab_t* symtab = ast_get_symtab(method);
-  if(symtab == NULL)
-    return;
-
-  symtab_remove_within(symtab, body);
 }
 
 static void remap_method_typeparams_ex(ast_t* ast, ast_t* from_tps,
@@ -2290,8 +2253,7 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   pony_assert(method != NULL);
   pony_assert(trait_ref != NULL);
 
-  AST_GET_CHILDREN(method, cap, id, t_params, params, result, guard, error,
-    method_body);
+  AST_GET_CHILDREN(method, cap, id, t_params, params, result, guard, error);
 
   const char* method_name = ast_name(id);
   method_t* info = (method_t*)ast_data(existing_method);
@@ -2384,8 +2346,7 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
 
   // Resolve bodies, if any. A body and another declaration without one conflict
   // too, because a trait can leave out the body on purpose.
-  ast_t* existing_body = ast_childidx(existing_method, 7);
-  bool has_body = ast_id(method_body) != TK_NONE;
+  bool has_body = method_has_body(method);
   bool any_body = has_body || (info->body_donor != NULL);
 
   bool same_body_source = any_body && (ex_written == mem_written);
@@ -2414,12 +2375,8 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   {
     // This method body ambiguous, which is not necessarily an error.
     ast_setflag(existing_method, AST_FLAG_AMBIGUOUS);
-
-    if(ast_id(existing_body) != TK_NONE) // Ditch existing body.
-    {
-      remove_body_symbols(existing_method, existing_body);
-      ast_replace(&existing_body, ast_from(existing_method, TK_NONE));
-    }
+    pony_assert(ast_id(ast_childidx(existing_method, 7)) == TK_NONE);
+    ast_clearflag(existing_method, AST_FLAG_PROVIDED_BODY);
 
     info->body_donor = NULL;
     return true;
@@ -2791,7 +2748,8 @@ static bool provided_methods(ast_t* entity, pass_opt_t* opt)
         {
           pony_assert(is_method(method));
           ast_t* reified = reify_provides_type(entity,
-            provided_template(method), trait_ref, false, opt);
+            provided_template(method), trait_ref, REIFY_METHOD_UNCHECKED_SIG,
+            opt);
 
           if(reified == NULL)
           {
@@ -2826,7 +2784,8 @@ static bool provided_methods(ast_t* entity, pass_opt_t* opt)
         pony_assert(is_method(member));
 
         ast_t* reified = reify_provides_type(entity,
-          provided_template(member), trait_ref, false, opt);
+          provided_template(member), trait_ref, REIFY_METHOD_UNCHECKED_SIG,
+          opt);
 
         if(reified == NULL)
         {
@@ -3341,47 +3300,16 @@ static void unbind_provided_member_defaults(ast_t* p, pass_opt_t* opt)
   }
 }
 
-// A trait or interface keeps unchecked copies of the methods it is provided
-// until the checked ones are attached. A call through it that supplies an
-// argument can carry a copy's default in the method's type, with its
-// references still bound. Clear them now.
+// A type keeps unchecked copies of its provided methods' signatures until the
+// checked ones are attached. A call through the type that supplies an argument
+// can carry a copy's default in the method's type, with its references still
+// bound. Clear them now.
 static void unbind_provided_defaults(ast_t* entity, pass_opt_t* opt)
 {
   ast_t* members = ast_childidx(entity, 4);
 
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
     unbind_provided_member_defaults(p, opt);
-}
-
-static void strip_provided_member_bodies(ast_t* entity, ast_t* p)
-{
-  ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
-
-  for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
-  {
-    if(!is_method(m) || (ast_data(m) == entity))
-      continue;
-
-    ast_t* body = ast_childidx(m, 7);
-    if(ast_id(body) != TK_NONE)
-    {
-      remove_body_symbols(m, body);
-      ast_replace(&body, ast_from(body, TK_NONE));
-    }
-
-    unbind_unchecked_defaults(ast_childidx(m, 3));
-  }
-}
-
-// A type holds its provided methods as signatures; their bodies are checked
-// where they are written and attached after the expr pass. Drop the bodies
-// the traits pass copied.
-static void strip_provided_bodies(ast_t* entity)
-{
-  ast_t* members = ast_childidx(entity, 4);
-
-  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
-    strip_provided_member_bodies(entity, p);
 }
 
 // A copy of `ast`, part of a method of `trait_ref`'s trait, with the trait's
@@ -3726,6 +3654,8 @@ static bool resimplify_inherited_guard(ast_t* method, pass_opt_t* opt)
 static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   pass_opt_t* opt)
 {
+  pony_assert(ast_id(ast_childidx(method, 7)) == TK_NONE);
+
   // The method is the one written in the trait it came from, checked there
   // once, with that trait's type arguments as this type provides it.
   ast_t* written_in = (ast_t*)ast_data(method);
@@ -3827,13 +3757,16 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     return false;
   }
 
+  signature_only = signature_only || two_sets;
+
   ast_t* eff_ref = NULL;
   ast_t* eff_member = resolve_effective_source(entity, method, opt);
   bool single_decl_gen = (eff_member != NULL) &&
     (ast_id(ast_childidx(entity, 1)) != TK_NONE);
 
-  // signature_only strips the checked body from an intermediate trait's
-  // overridden default; fall back to the original written member instead.
+  // attach_body omits the checked body from an intermediate trait's overridden
+  // default (signature_only); fall back to the original written member
+  // instead.
   if((eff_member != NULL) && (eff_member != member) &&
     ast_checkflag(eff_member, AST_FLAG_OVERRIDDEN_DEFAULT))
     eff_member = NULL;
@@ -3841,7 +3774,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   ast_t* reify_type = astlist_data(source.types);
 
   if((eff_member != NULL) && (eff_member != member) && !signature_only &&
-    !two_sets && (ast_id(ast_childidx(eff_member, 7)) == TK_NONE))
+    (ast_id(ast_childidx(eff_member, 7)) == TK_NONE))
   {
     free_written_source(&source);
     return false;
@@ -3858,8 +3791,10 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     reify_type = eff_ref;
   }
 
-  ast_t* reified = reify_provides_type(entity, reify_member, reify_type, true,
-    opt);
+  reify_method_mode_t reify_mode = signature_only ?
+    REIFY_METHOD_CHECKED_SIG : REIFY_METHOD_CHECKED_BODY;
+  ast_t* reified = reify_provides_type(entity, reify_member, reify_type,
+    reify_mode, opt);
 
   if(single_decl_gen)
     program_pop_suppress_cap_canon(entity);
@@ -3876,7 +3811,6 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // type parameters, so those stay, and the checked parts are pointed at
   // them in place of the checked method's.
   static const size_t taken[] = {3, 4, 5, 7};
-  signature_only = signature_only || two_sets;
   size_t take_count = signature_only ? 3 :
     (sizeof(taken) / sizeof(taken[0]));
 
@@ -3898,18 +3832,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     ast_replace(&to, from);
   }
 
-  if(signature_only)
-  {
-    ast_t* reified_body = ast_childidx(reified, 7);
-
-    if(ast_id(reified_body) != TK_NONE)
-      remove_body_symbols(reified, reified_body);
-
-    ast_t* method_body = ast_childidx(method, 7);
-
-    if(ast_id(method_body) != TK_NONE)
-      ast_replace(&method_body, ast_from(method, TK_NONE));
-  }
+  ast_clearflag(method, AST_FLAG_PROVIDED_BODY);
 
   unbind_unchecked_defaults(ast_childidx(method, 3));
   ast_clear_local(method);
@@ -4391,6 +4314,26 @@ static bool is_concrete_entity(ast_t* entity)
   }
 }
 
+static bool is_simplifiable_entity(ast_t* entity)
+{
+  if(entity == NULL)
+    return false;
+
+  switch(ast_id(entity))
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
 bool attach_provided_bodies(ast_t* program, pass_opt_t* opt)
 {
   // A later run on the same program gets the first run's result.
@@ -4408,18 +4351,8 @@ bool attach_provided_bodies(ast_t* program, pass_opt_t* opt)
   {
     ast_t* entity = entities[i];
 
-    if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
-    {
-      // A trait kept its unchecked copies of provided methods for the
-      // traits pass's checks. Take the checked ones instead.
-      strip_provided_bodies(entity);
-
-      if(!attach_type_bodies(entity, opt))
-        ok = false;
-    } else if(is_concrete_entity(entity) &&
-      !attach_type_bodies(entity, opt)) {
+    if(is_simplifiable_entity(entity) && !attach_type_bodies(entity, opt))
       ok = false;
-    }
   }
 
   if(entities != NULL)
@@ -4438,7 +4371,7 @@ static void make_member_templates(ast_t* entity, ast_t* p, pass_opt_t* opt)
     if(!is_method(m))
       continue;
 
-    ast_t* copy = ast_dup_closed(m);
+    ast_t* copy = dup_method_without_body(m);
 
     // A method the entity takes from another trait has its names bound already.
     if(program_is_local_method(entity, m))
@@ -4455,9 +4388,11 @@ static void make_member_templates(ast_t* entity, ast_t* p, pass_opt_t* opt)
   }
 }
 
-// Keep a closed copy of each method of a trait or interface, taken once its
+// Keep a bodyless closed copy of each method of a trait or interface (with
+// AST_FLAG_PROVIDED_BODY when the method has a body), taken once the type's
 // methods are complete, before any check of them. Every type that provides the
-// trait takes its signatures from these, so each compares the same text.
+// trait takes its signatures from these templates, so each compares the same
+// text.
 static void make_templates(ast_t* entity, pass_opt_t* opt)
 {
   ast_t* members = ast_childidx(entity, 4);
@@ -4548,25 +4483,17 @@ static bool trait_entity(ast_t* entity, pass_opt_t* opt)
     r = check_unguarded_declarations(entity, opt);
 
   if(r && ((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE)))
-  {
     make_templates(entity, opt);
 
-    // A trait keeps the copies of the methods it is provided until the
-    // checked ones are attached: the templates made from its methods above
-    // show the types that provide it which methods have a body. Each method
-    // is checked once, in the trait it is written in.
-    mark_provided_methods(entity, opt);
-    unbind_provided_defaults(entity, opt);
-  }
-
-  // A concrete type takes its provided methods' signatures now and their
-  // bodies, checked once where they are written, after the expr pass. A class
-  // made from a literal written in a trait's methods does so even when its
-  // traits pass failed: its bodies would report the trait's errors again.
-  if(is_trait_literal_class(entity, opt) || (r && is_concrete_entity(entity)))
+  // A type takes its provided methods' signatures now and their bodies,
+  // checked once where they are written, after the expr pass. For a class made
+  // from a literal written in a trait's methods, mark provided methods and
+  // unbind their defaults even when its traits pass failed, so later passes do
+  // not report the trait's errors again.
+  if(r || is_trait_literal_class(entity, opt))
   {
     mark_provided_methods(entity, opt);
-    strip_provided_bodies(entity);
+    unbind_provided_defaults(entity, opt);
   }
 
   ast_clearflag(entity, AST_FLAG_RECURSE_1);
@@ -4892,7 +4819,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
   if(ast_id(member) != TK_METHODGROUP)
   {
     ast_t* reified = reify_provides_type(entity, provided_template(member),
-      trait_ref, false, opt);
+      trait_ref, REIFY_METHOD_UNCHECKED_SIG, opt);
 
     if(reified == NULL)
       return PER_TRAIT_ERROR;
@@ -4904,7 +4831,8 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
   ast_t* raw_default = ast_child(member);
   ast_t* r_default = reify_provides_type(entity,
-    provided_template(raw_default), trait_ref, false, opt);
+    provided_template(raw_default), trait_ref, REIFY_METHOD_UNCHECKED_SIG,
+    opt);
 
   if(r_default == NULL)
     return PER_TRAIT_ERROR;
@@ -4929,7 +4857,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
   for(ast_t* m = first_spec; m != NULL; m = ast_sibling(m))
   {
     ast_t* r_spec = reify_provides_type(entity, provided_template(m),
-      trait_ref, false, opt);
+      trait_ref, REIFY_METHOD_UNCHECKED_SIG, opt);
 
     if(r_spec == NULL)
     {
@@ -5010,7 +4938,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       }
       else if(rel == GUARD_REL_YES)
       {
-        if((e == IFTYPE_TRUE) && (ast_id(ast_childidx(r_spec, 7)) != TK_NONE))
+        if((e == IFTYPE_TRUE) && method_has_body(r_spec))
           covered = true;
         else
           shadowed = true;
@@ -5087,10 +5015,10 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
         if(covered)
           ast_setflag(r_spec, AST_FLAG_COVERED_SHARED);
 
-        // Keep child 0's template body intact so a narrower subtype that later
-        // drops a bodyless covered fallback can restore it. With
-        // AST_FLAG_OVERRIDDEN_DEFAULT set, body-requirement checks skip child
-        // 0 and attach_body omits its body.
+        // Keep AST_FLAG_PROVIDED_BODY on child 0 so a narrower subtype that
+        // later drops a bodyless covered fallback can restore child 0's
+        // default body. With AST_FLAG_OVERRIDDEN_DEFAULT set, body-requirement
+        // checks skip child 0 and attach_body omits child 0's body.
         if(out->unguarded.method != NULL)
           ast_setflag(out->unguarded.method, AST_FLAG_OVERRIDDEN_DEFAULT);
 
@@ -5108,26 +5036,6 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
   }
 
   return PER_TRAIT_OK;
-}
-
-static bool is_simplifiable_entity(ast_t* entity)
-{
-  if(entity == NULL)
-    return false;
-
-  switch(ast_id(entity))
-  {
-    case TK_CLASS:
-    case TK_ACTOR:
-    case TK_PRIMITIVE:
-    case TK_STRUCT:
-    case TK_TRAIT:
-    case TK_INTERFACE:
-      return true;
-
-    default:
-      return false;
-  }
 }
 
 static bool is_purely_local_methodgroup(ast_t* entity, ast_t* member)
@@ -5537,9 +5445,10 @@ static bool check_deferred_constructable_clash(ast_t* entity, ast_t* method,
       entity_frame_t ef = push_entity_frame(entity, opt);
       program_push_suppress_cap_canon(entity);
       ast_t* first_r = reify_provides_type(entity, first_tpl, sources->entry,
-        false, opt);
+        REIFY_METHOD_UNCHECKED_SIG, opt);
       ast_t* r = (first_r != NULL) ?
-        reify_provides_type(entity, s_tpl, s->entry, false, opt) : NULL;
+        reify_provides_type(entity, s_tpl, s->entry,
+          REIFY_METHOD_UNCHECKED_SIG, opt) : NULL;
       program_pop_suppress_cap_canon(entity);
 
       if((first_r != NULL) && (r != NULL))
@@ -6010,17 +5919,10 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
     stamp_pass_recursive(rebuilt, PASS_TRAITS);
 
     if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
-    {
       make_member_templates(entity, rebuilt, opt);
-      mark_provided_member(entity, rebuilt, opt);
-      unbind_provided_member_defaults(rebuilt, opt);
-    }
 
-    if(is_trait_literal_class(entity, opt) || is_concrete_entity(entity))
-    {
-      mark_provided_member(entity, rebuilt, opt);
-      strip_provided_member_bodies(entity, rebuilt);
-    }
+    mark_provided_member(entity, rebuilt, opt);
+    unbind_provided_member_defaults(rebuilt, opt);
   }
 
   program_member_simplify_end(entity, name);
@@ -6317,13 +6219,14 @@ static bool direct_sources_exact_agree(ast_t* entity, ast_t* method,
   program_push_suppress_cap_canon(entity);
 
   ast_t* first_r = reify_provides_type(entity,
-    provided_template(sources->member), sources->entry, false, opt);
+    provided_template(sources->member), sources->entry,
+    REIFY_METHOD_UNCHECKED_SIG, opt);
   bool agree = (first_r != NULL);
 
   for(method_source_t* s = sources->next; agree && (s != NULL); s = s->next)
   {
     ast_t* r = reify_provides_type(entity, provided_template(s->member),
-      s->entry, false, opt);
+      s->entry, REIFY_METHOD_UNCHECKED_SIG, opt);
 
     if((r == NULL) || !same_inherited_signature(first_r, r,
       COMPARE_EXACT_CAP_CHANGES, true, opt))
@@ -6772,7 +6675,7 @@ static bool check_multisource_agreement(ast_t* entity, ast_t* method,
   {
     program_push_suppress_cap_canon(entity);
     ast_t* r = reify_provides_type(entity, provided_template(s->member),
-      s->entry, false, opt);
+      s->entry, REIFY_METHOD_UNCHECKED_SIG, opt);
     program_pop_suppress_cap_canon(entity);
 
     if(r == NULL)
@@ -6893,7 +6796,7 @@ static bool update_provided_method_in_place(ast_t* entity, ast_t* method,
   {
     program_push_suppress_cap_canon(entity);
     ast_t* reified = reify_provides_type(entity, provided_template(src->member),
-      src->entry, false, opt);
+      src->entry, REIFY_METHOD_UNCHECKED_SIG, opt);
     program_pop_suppress_cap_canon(entity);
 
     if(reified == NULL)
@@ -7006,9 +6909,9 @@ static bool update_provided_method_in_place(ast_t* entity, ast_t* method,
     guard_refresh_method_typeparam_caps(ast_childidx(method, 4), m_tps);
   }
 
-  // Check and canonicalize only signature children (typeparams, params, return
-  // type, guard), skipping child 7 (the unchecked provided body on traits and
-  // interfaces, which is checked on the donor trait and re-attached later).
+  // Check and canonicalize signature children (typeparams, params, return
+  // type, guard). Provided methods have TK_NONE at child 7 until
+  // attach_provided_bodies attaches the checked body from the donor trait.
   for(size_t ci = 2; ci <= 5; ci++)
   {
     if(!canonicalize_and_check_caps_ex(ast_childidx(method, ci),
@@ -7160,7 +7063,7 @@ static bool canonicalize_entity_declared_caps(ast_t* entity,
         {
           if(is_trait_or_iface)
           {
-            program_set_template(entity, m, ast_dup_closed(m));
+            program_set_template(entity, m, dup_method_without_body(m));
             canon_source_set_add(changed_sources, m);
           }
 

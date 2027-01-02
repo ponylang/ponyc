@@ -83,8 +83,8 @@ primitive PassFlatten
 
 primitive PassTraits
   """
-  Adds methods inherited from traits and interfaces,
-  including default bodies.
+  Adds signatures of methods inherited from traits and interfaces.
+  Default method bodies are attached after `PassExpr`, before `PassFlow`.
   """
   fun apply(): I32 => 8
 
