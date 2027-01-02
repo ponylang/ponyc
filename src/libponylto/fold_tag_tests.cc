@@ -141,8 +141,29 @@ static bool is_descriptor(const Value* value)
   return (variable != nullptr) && variable->hasMetadata(PONY_MD_DESCRIPTOR);
 }
 
+// The pointer that this instruction stores, or nullptr if it stores something
+// else. When LLVM splits up an object on the stack, it can store a pointer as
+// an integer.
+static Value* stored_pointer(const StoreInst& store)
+{
+  const Value* value = store.getValueOperand();
+
+  if(Operator::getOpcode(value) == Instruction::PtrToInt)
+  {
+    const Value* pointer = cast<Operator>(value)->getOperand(0);
+    const DataLayout& DL = store.getModule()->getDataLayout();
+
+    if(DL.getTypeSizeInBits(value->getType()) ==
+      DL.getPointerTypeSizeInBits(pointer->getType()))
+      value = pointer;
+  }
+
+  return value->getType()->isPointerTy() ? const_cast<Value*>(value) : nullptr;
+}
+
 // The descriptor that is stored at this offset from a new object before `use`,
-// or nullptr if that isn't known.
+// or nullptr if that isn't known. `object` can also be a phi, a select or a
+// freeze of new objects.
 static Constant* stored_descriptor(const Value* object, const APInt& offset,
   const Use& use, const DataLayout& DL,
   function_ref<const DominatorTree&()> dominators)
@@ -167,24 +188,23 @@ static Constant* stored_descriptor(const Value* object, const APInt& offset,
           std::make_pair(object, offset)))
         continue;
 
-      const Value* value = store->getValueOperand();
+      Value* value = stored_pointer(*store);
 
       if(is_descriptor(value) && dominators().dominates(store, use))
-        return const_cast<Constant*>(cast<Constant>(value));
+        return cast<Constant>(value);
     }
   }
 
   return nullptr;
 }
 
-// The value that this function stores in the pointer field at this offset in a
-// new object, if that is the value of the field whenever something reads it
-// through `join`, which has the object as an input. Otherwise nullptr, also if
-// the object itself is stored somewhere.
-static Value* only_stored_pointer(const Value* object, int64_t field,
-  const Use& join, const DataLayout& DL,
-  function_ref<const DominatorTree&()> dominators, unsigned& uses,
-  unsigned& budget)
+// The only store in this function that can write to the pointer field at this
+// offset in a new object. Returns nullptr if there isn't exactly one, or if it
+// doesn't store a pointer. Also returns nullptr if the object itself is stored
+// somewhere. Sets `is_read` if something other than `load` can read the field.
+static const StoreInst* only_pointer_store(const Value* object, int64_t field,
+  const LoadInst& load, const DataLayout& DL, unsigned& uses, unsigned& budget,
+  bool& is_read)
 {
   const int64_t field_end = field + DL.getPointerSize();
   SmallVector<std::pair<const Value*, int64_t>, 8> addresses{{object, 0}};
@@ -207,7 +227,13 @@ static Value* only_stored_pointer(const Value* object, int64_t field,
 
       auto user = cast<Instruction>(use.getUser());
 
-      if(isa<LoadInst, ICmpInst>(user) || user->isLifetimeStartOrEnd())
+      if(isa<LoadInst>(user))
+      {
+        is_read |= (user != &load);
+        continue;
+      }
+
+      if(isa<ICmpInst>(user) || user->isLifetimeStartOrEnd())
         continue;
 
       if(!choices_of(user).empty())
@@ -235,6 +261,7 @@ static Value* only_stored_pointer(const Value* object, int64_t field,
           !call->doesNotCapture(call->getArgOperandNo(&use)))
           return nullptr;
 
+        is_read = true;
         continue;
       }
 
@@ -254,7 +281,7 @@ static Value* only_stored_pointer(const Value* object, int64_t field,
         ((offset + (int64_t)size.getFixedValue()) <= field))
         continue;
 
-      if((offset != field) || !type->isPointerTy() ||
+      if((offset != field) || (stored_pointer(*store) == nullptr) ||
         ((only_store != nullptr) && (only_store != store)))
         return nullptr;
 
@@ -262,29 +289,36 @@ static Value* only_stored_pointer(const Value* object, int64_t field,
     }
   }
 
+  return only_store;
+}
+
+// Whether the field that `store` writes in this new object has the stored value
+// whenever something reads it through `join`, which has the object as an input.
+// The function must not have another store to the field.
+static bool is_stored_before_join(const StoreInst& store, const Value* object,
+  const Use& join, const DataLayout& DL,
+  function_ref<const DominatorTree&()> dominators, unsigned& budget)
+{
   // The store must be to the object itself. A store through a phi only writes
   // to one of the phi's objects.
-  if((only_store == nullptr) ||
-    (split_address(only_store->getPointerOperand(), DL).first != object) ||
-    !dominators().dominates(only_store, join))
-    return nullptr;
+  if((split_address(store.getPointerOperand(), DL).first != object) ||
+    !dominators().dominates(&store, join))
+    return false;
 
   // In a loop, the store can run again after the join. That is fine if it then
   // writes to a new object, but not if it changes the object that the join has.
-  const unsigned blocks = only_store->getFunction()->size();
+  const unsigned blocks = store.getFunction()->size();
 
   if(budget < blocks)
-    return nullptr;
+    return false;
 
   budget -= blocks;
 
   SmallPtrSet<Instruction*, 1> allocation;
   allocation.insert(const_cast<Instruction*>(cast<Instruction>(object)));
 
-  if(reachesAvoiding(cast<Instruction>(join.getUser()), only_store, allocation))
-    return nullptr;
-
-  return const_cast<Value*>(only_store->getValueOperand());
+  return !reachesAvoiding(cast<Instruction>(join.getUser()), &store,
+    allocation);
 }
 
 // A string literal or a primitive is a global.
@@ -371,8 +405,10 @@ Value* numbers_of_join(Instruction& root)
 // Replaces a load of a pointer field, if the address is a phi, a select or a
 // freeze of new objects, and the function stores one value in the field of each
 // object, before the object gets there and not again after that. The value is
-// then a phi, a select or a freeze of the stored values. LLVM doesn't do this
-// if there is a call in between that could write to the objects.
+// then a phi, a select or a freeze of the stored values. If LLVM turned the
+// stores into one store through the same phi, select or freeze, the value is
+// what that stores. LLVM doesn't replace the load itself if there is a call in
+// between that could write to the objects.
 static bool forward_joined_field(LoadInst& load, const DataLayout& DL,
   function_ref<const DominatorTree&()> dominators, unsigned& budget)
 {
@@ -390,6 +426,8 @@ static bool forward_joined_field(LoadInst& load, const DataLayout& DL,
   SmallDenseMap<Address, Value*, 8> values;
   SmallVector<Address, 8> joins{root};
   values[root] = nullptr;
+  const StoreInst* joined_store = nullptr;
+  bool is_read = false;
   unsigned inputs = 0;
   unsigned uses = 0;
 
@@ -406,13 +444,36 @@ static bool forward_joined_field(LoadInst& load, const DataLayout& DL,
 
       if(is_new_object(input.first))
       {
-        // Each use needs its own check of when the store runs.
-        Value* value = only_stored_pointer(input.first, input.second, choice,
-          DL, dominators, uses, budget);
+        const StoreInst* store = only_pointer_store(input.first, input.second,
+          load, DL, uses, budget, is_read);
+
+        if(store == nullptr)
+          return false;
+
+        Value* value = stored_pointer(*store);
 
         // Loads of descriptors are folded separately.
-        if((value == nullptr) || (value->getType() != load.getType()) ||
-          is_descriptor(value))
+        if((value->getType() != load.getType()) || is_descriptor(value))
+          return false;
+
+        // If this store dominates the load, then each time the address changes,
+        // the store runs before the load. It then writes to the object that the
+        // load reads.
+        if(resolve(store->getOperandUse(store->getPointerOperandIndex()), 0,
+          DL) == root)
+        {
+          if(!dominators().dominates(store, &load))
+            return false;
+
+          // The collector can read the field of an object on the heap.
+          is_read |= !isa<AllocaInst>(input.first);
+          joined_store = store;
+          continue;
+        }
+
+        // Each use needs its own check of when the store runs.
+        if(!is_stored_before_join(*store, input.first, choice, DL, dominators,
+          budget))
           return false;
 
         values[input] = value;
@@ -427,9 +488,22 @@ static bool forward_joined_field(LoadInst& load, const DataLayout& DL,
     }
   }
 
-  rebuild_joins(joins, load.getType(), DL, values);
-  load.replaceAllUsesWith(values[root]);
+  // A store through the address can write to each of the objects, so it is the
+  // only store for all of them.
+  if(joined_store != nullptr)
+  {
+    load.replaceAllUsesWith(stored_pointer(*joined_store));
+  } else {
+    rebuild_joins(joins, load.getType(), DL, values);
+    load.replaceAllUsesWith(values[root]);
+  }
+
   load.eraseFromParent();
+
+  // HeapToStack can't move an object that is stored through a phi, a select or
+  // a freeze.
+  if((joined_store != nullptr) && !is_read && !joined_store->isVolatile())
+    const_cast<StoreInst*>(joined_store)->eraseFromParent();
   return true;
 }
 
@@ -527,6 +601,21 @@ static bool object_descriptors(const LoadInst& load,
 
   if(!find_origins(address.get(), &address, MAX_CHOICES, DL, origins))
     return false;
+
+  // LLVM can turn a store in each branch of an `if` into one store behind it.
+  const auto [base, offset] = split_address(address.get(), DL);
+
+  if(!choices_of(base).empty())
+  {
+    Constant* descriptor = stored_descriptor(base, offset, address, DL,
+      dominators);
+
+    if((descriptor != nullptr) && (descriptor->getType() == load.getType()))
+    {
+      descriptors.insert(descriptor);
+      return true;
+    }
+  }
 
   const APInt start(DL.getIndexTypeSizeInBits(address->getType()), 0);
 

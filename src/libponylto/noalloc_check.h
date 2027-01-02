@@ -67,14 +67,12 @@ private:
 // (lto_attributes.h).
 //
 // The rules above are the first stage. The second stage is a separate run of
-// the pass right after HeapToStack. In every checked function, it records the
-// targets that it finds for indirect calls (PONY_MD_KNOWN_TARGET). It makes all
-// other changes only in user-noinline functions, because LLVM may stop inlining
-// any other function if it grows. There it applies the rules above, and it also
-// evaluates comparisons, branches and arithmetic on constants, and loads of the
-// descriptors of new objects and constant globals. If an address can belong to
-// several objects, it evaluates a test of their descriptors if the result is
-// the same for all of them:
+// the pass right after HeapToStack. It only changes user-noinline functions,
+// because LLVM may stop inlining any other function if it grows. There it
+// applies the rules above, and it also evaluates comparisons, branches and
+// arithmetic on constants, and loads of the descriptors of new objects and
+// constant globals. If an address can belong to several objects, it evaluates a
+// test of their descriptors if the result is the same for all of them:
 // - It releases and inlines a marked call that forwards a parameter, if the
 //   reachable targets in the callee then resolve. It keeps the hold if that
 //   could add a new object that HeapToStack has to leave on the heap. It leaves
@@ -123,16 +121,18 @@ private:
   std::unique_ptr<CheckedCopyLookup> copy_lookup;
 };
 
-// Makes calls with PONY_MD_KNOWN_TARGET direct. Strips remaining
-// PONY_ATTR_TARGET_REACH_NOINLINE and call-site noinline attributes from
-// marked direct calls under the rules in PONY_ATTR_TARGET_REACH_NOINLINE
+// Puts back the constants that KeepImportedConstants kept and runs
+// FoldTagTests, which has to wait until LLVM is done inlining. Then runs
+// HeapToStack again on each function that ponyc generated, because FoldTagTests
+// or an LLVM pass can have removed what kept an object. Strips remaining
+// PONY_ATTR_TARGET_REACH_NOINLINE and call-site noinline attributes from marked
+// direct calls under the rules in PONY_ATTR_TARGET_REACH_NOINLINE
 // (lto_attributes.h). Redirects uninlined direct calls in checked code onto
-// exact internal copies
-// (PONY_MD_NOALLOC_CHECKED_COPY or PONY_MD_NOALLOC_VERSION), skipping
-// \noalloc\ copies that expose calls NoAllocCheck records or rejects. Runs
-// HeapToStack on affected allocating checked functions, then removes
-// temporary ThinLTO checked-copy attributes and metadata after CGSCC
-// optimization.
+// exact internal copies (PONY_MD_NOALLOC_CHECKED_COPY or
+// PONY_MD_NOALLOC_VERSION), skipping \noalloc\ copies that expose calls
+// NoAllocCheck records or rejects. If it redirected a call, runs HeapToStack
+// once more. Then removes temporary ThinLTO checked-copy attributes and
+// metadata.
 class ResolveCheckedCalls : public llvm::PassInfoMixin<ResolveCheckedCalls>
 {
 public:

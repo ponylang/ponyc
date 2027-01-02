@@ -1,9 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 
 # ctest wrapper: link programs that use \noalloc\ in each mode that runs the
-# link-time check, except the accepted programs that ThinLTO rejects. Link the
-# accepted programs in debug mode too, which doesn't run it. Run the programs
-# that link.
+# link-time check. Link the accepted programs in debug mode too, which doesn't
+# run it. Run the programs that link.
 #
 # Args (passed with -D): COMPILER (ponyc), OUTPUT (a scratch directory for the
 # builds), TEST_SRC (test/noalloc-link).
@@ -250,7 +249,16 @@ string(CONCAT _output_accepted-branch-objects
 string(CONCAT _output_accepted-dead-cases
     "new_object 23\ntrait_call 21 22\nother_number 32 51\n"
     "unknown_number 37 51\nfield 21 22\nfield_in_loop 48\n"
+    "merged_field 22 21\nmatched_object 2 1\n"
+    "shared_helper 23 4\nvirtual_target 23\nvirtual_target 34\n"
     "kept 101 101 101\nlooped 331232131\n")
+string(CONCAT _output_accepted-copied-target
+    "virtual_target 25\nvirtual_target 1\nvirtual_target 2\n"
+    "virtual_target 3\nvirtual_target 4\nvirtual_target 5\n"
+    "known_target 25\nkept 101\n")
+string(CONCAT _output_accepted-imported-types
+    "by_trait 22 21\nby_class 22 21\nprimitive_value 20\n"
+    "later_case 22 22\nkept 203\n")
 set(_output_accepted-number-or-object
     "inner_match 9 5 5 4\nlater_trait 7 6 7 3 11\nreplaced_number 5 2 9 12\n")
 set(_output_accepted-two-step "step 11\nnoalloc_step 12\nsum 1795\n")
@@ -296,15 +304,10 @@ foreach(mode full thin)
 endforeach()
 
 foreach(program accepted accepted-branch-objects accepted-dead-cases
-    accepted-known-receiver accepted-match accepted-number-match
-    accepted-number-or-object accepted-two-step)
-    set(_modes full thin debug)
-    # ThinLTO rejects these, because a case that can't run keeps an object
-    # (https://github.com/ponylang/ponyc/issues/9792).
-    if(program MATCHES "^accepted-(branch-objects|dead-cases)$")
-        set(_modes full debug)
-    endif()
-    foreach(mode IN LISTS _modes)
+    accepted-copied-target accepted-imported-types accepted-known-receiver
+    accepted-match accepted-number-match accepted-number-or-object
+    accepted-two-step)
+    foreach(mode full thin debug)
         compile(${program} ${mode})
         if(NOT rc EQUAL 0)
             message(FATAL_ERROR "${program} (${mode}): ponyc failed\n${output}")

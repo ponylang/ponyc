@@ -25793,7 +25793,7 @@ Those threads now have stacks of the size that you set, rounded up to a whole nu
 
 ## Fix valid `\noalloc\` methods rejected when the receiver of a call is fixed
 
-In a release build, `ponyc` rejected some valid `\noalloc\` methods with a heap allocation error. In this example, `ponyc` rejected `Example.run`:
+With `--thin-lto`, `ponyc` rejected some valid `\noalloc\` methods with a heap allocation error. In this example, `ponyc` rejected `Example.run`:
 
 ```pony
 use "jobs"
@@ -25811,11 +25811,11 @@ primitive Example
 
 `ponyc` rejected such a program when a `\noinline\` method, such as `Forward`, passed an object to a `\noalloc\` method, and one of these was also true:
 
-- You compiled without `--thin-lto`, and the object was in a tuple with the receiver, as in the example.
-- You compiled with `--thin-lto`, and the `\noalloc\` method also made a call through an interface that a number type of 32 bits or less, such as `U32`, provides.
-- You compiled with `--thin-lto`, and the `\noalloc\` method called a method that made another trait or interface call on one of its arguments. The `\noinline\` method always passed the same value for that argument.
+- The object was in a tuple with the receiver, as in the example.
+- The `\noalloc\` method also made a call through an interface that a number type of 32 bits or less, such as `U32`, provides.
+- The `\noalloc\` method called a method that made another trait or interface call on one of its arguments. The `\noinline\` method always passed the same value for that argument.
 
-`ponyc` also rejected a `\noalloc\` method, with or without `--thin-lto`, when a `match` on a value that is either an object or a number of 32 bits or less, such as `(Tag | U32)`, chose the object whose method received the new object. This didn't need a `\noinline\` method.
+`ponyc` also rejected a `\noalloc\` method when a `match` on a value that is either an object or a number of 32 bits or less, such as `(Tag | U32)`, chose the object whose method received the new object. This didn't need a `\noinline\` method.
 
 `ponyc` now accepts these programs if it inlines every method between the one that chooses the receiver and the trait or interface call that receives the object. It still rejects a program if it doesn't inline one of those methods. For example, it never inlines a method marked `\noinline\`.
 
@@ -26323,7 +26323,7 @@ This gives the error "type parameter constraint has no valid capability". Write 
 
 ## Fix valid `\noalloc\` methods rejected when they match on a new object
 
-A release build could reject a valid `\noalloc\` method that passes a new object to a method that matches on its type. In this example, `Job` is a trait that several primitives implement, and `Box` is a class:
+With `--thin-lto`, a release build could reject a valid `\noalloc\` method that passes a new object to a method that matches on its type. In this example, `Job` is a trait that several primitives implement, and `Box` is a class:
 
 ```pony
 primitive Calls
@@ -26340,9 +26340,9 @@ primitive Calls
     j.run(Box(10))
 ```
 
-`k` is always a `Box` here, so the call always runs `Job3.run`. If that method doesn't allocate or keep the box, neither `Box` needs the heap. But the compiler could report that `go` performs a heap allocation. Whether it did depended on the number and order of the cases in the match, and `--thin-lto` rejected more of these methods.
+`k` is always a `Box` here, so the call always runs `Job3.run`. If that method doesn't allocate or keep the box, neither `Box` needs the heap. But the compiler could report that `go` performs a heap allocation. Whether it did depended on the cases in the match.
 
-The compiler now accepts this method. With `--thin-lto`, it can still reject a method if a match case that can't run keeps an object, for example if `Job2.run` adds its argument to a list.
+The compiler now accepts this method, with and without `--thin-lto`.
 
 ## Check the type arguments of an alias in a provides list
 
@@ -26604,7 +26604,7 @@ Now memory use levels off after the first compiles. Any other program that compi
 
 ## Fix valid `\noalloc\` methods rejected when they match an object against a number
 
-A release build could reject a valid `\noalloc\` method that passes a new object to a method that also takes a number. In this example, `Box` is a class:
+With `--thin-lto`, a release build could reject a valid `\noalloc\` method that passes a new object to a method that also takes a number. In this example, `Box` is a class:
 
 ```pony
 primitive Calls
@@ -26617,7 +26617,7 @@ primitive Calls
     end
 ```
 
-`k` is always a `Box` here, and nothing keeps it after the call, so it doesn't need the heap. But with `--thin-lto`, the compiler reported that `go` performs a heap allocation. Without `--thin-lto`, it did that only if `_pick` was a method that the compiler doesn't inline, such as one that calls itself twice.
+`k` is always a `Box` here, and nothing keeps it after the call, so it doesn't need the heap. But the compiler reported that `go` performs a heap allocation.
 
 The compiler now accepts this method, with and without `--thin-lto`. Release builds also put more of these objects on the stack in methods that aren't `\noalloc\`.
 
@@ -26703,7 +26703,7 @@ The time no longer doubles with each level. The same program now compiles in abo
 
 ## Fix valid `\noalloc\` methods rejected when each branch of an `if` makes the matched object
 
-A release build could reject a valid `\noalloc\` method that makes an object in each branch of an `if` and passes it to a method that matches on its type. In this example, `Box` is a class, and `Keeper` adds its argument to a list:
+With `--thin-lto`, a release build could reject a valid `\noalloc\` method that makes an object in each branch of an `if` and passes it to a method that matches on its type. In this example, `Box` is a class, and `Keeper` adds its argument to a list:
 
 ```pony
 primitive Calls
@@ -26717,9 +26717,9 @@ primitive Calls
     end
 ```
 
-`k` is always a `Box` here, so `Keeper` never runs, and no object needs the heap. But the compiler reported that `go` performs a heap allocation. Without `--thin-lto`, the compiler accepted the method if `go` made only one `Box` to match on. The problem also affected objects that a loop makes, string literals, and branches that make objects of different types.
+`k` is always a `Box` here, so `Keeper` never runs, and no object needs the heap. But the compiler reported that `go` performs a heap allocation. The problem also affected objects that a loop makes, string literals, and branches that make objects of different types.
 
-The compiler now accepts this method in the default release build. With `--thin-lto`, the compiler still rejects this method, because the case that never runs keeps an object. It does so even if `go` makes only one `Box` to match on.
+The compiler now accepts this method, with and without `--thin-lto`.
 
 ## Fix compiler crash when a recursive type alias passes itself through several aliases
 

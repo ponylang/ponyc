@@ -92,16 +92,6 @@
 // ResolveCheckedCalls removes the metadata.
 #define PONY_MD_SECOND_STAGE "pony.second_stage"
 
-// Call metadata. The second stage of InlineHeldCheckedTargets puts it on each
-// indirect call whose target it finds, if ponyc generated the target. The stage
-// makes only some of these calls direct itself. LLVM can inline a direct call,
-// and the function could then become too large to be inlined into a caller that
-// needs that. The operand is the target.
-// ResolveCheckedCalls runs after the inliner. It makes the call direct and
-// removes the metadata. The target can't be found then, because LLVM has
-// already dropped the contents of imported objects.
-#define PONY_MD_KNOWN_TARGET "pony.known_target"
-
 // Call metadata. Marks a constructor call whose receiver the call site
 // created.
 #define PONY_MD_NEWCALL "pony.newcall"
