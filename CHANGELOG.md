@@ -918,6 +918,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject methods that give C the address of a field that a consumed field was reached through ([PR #9842](https://github.com/ponylang/ponyc/pull/9842))
 - Fix `--thin-lto` rejecting `\noalloc\` methods because of a match case that can't run ([PR #9854](https://github.com/ponylang/ponyc/pull/9854))
 - Fix rejected method calls on a tuple element of a consumed `iso` or `trn` ([PR #9855](https://github.com/ponylang/ponyc/pull/9855))
+- Recover constructor calls when unions in several constraints decide the capability ([PR #9858](https://github.com/ponylang/ponyc/pull/9858))
 
 ### Added
 
