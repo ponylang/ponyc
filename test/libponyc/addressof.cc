@@ -85,6 +85,17 @@ protected:
     TEST_COMPILE(src.c_str());
   }
 
+  // Each `addressof` in `src`, one in each of two methods, has a receiver that
+  // can't call the method.
+  void does_not_recover(const std::string& src)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* error = "receiver type is not a subtype of target type";
+    TEST_ERRORS_2(src.c_str(), error, error);
+  }
+
   void fails(const std::string& src, const char* error)
   {
     SCOPED_TRACE(src);
@@ -598,6 +609,114 @@ TEST_F(AddressofTest, BareLambdaIsNoOtherTypeForAnyTypeArgument)
     "    @sink(addressof a.apply)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n")));
+}
+
+
+// With `P: first` and a guard for `first or second`, P is never a `second` if
+// the two are different types for each type argument.
+TEST_F(AddressofTest, BareLambdaThatNoTypeArgumentGives)
+{
+  auto src = [this](const char* typeparam, const char* first,
+    const char* second)
+  {
+    std::string params = std::string("[") + typeparam + ", P: " + first +
+      "](b: P)";
+    return program(std::string("interface I\n"
+      "  fun i()\n"
+      "class W[X: Any #any]\n"
+      "type Opt[X: Any #any] is (X | None)\n"
+      "primitive G\n"
+      "  fun g") + params + " => None\n"
+      "  fun g" + params + "\n"
+      "    iftype P <: " + first + " or P <: " + second + "\n"
+      "  =>\n"
+      "    @sink(addressof b.apply)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n");
+  };
+
+  const char* q = "Q: (U8 | U16)";
+  const char* never[][3] =
+  {
+    {q, "@{(Q): U8}", "@{(String): U8}"},
+    {q, "@{(U8): Q}", "@{(U8): String}"},
+    {q, "@{(Q, U8): U8}", "@{(U8, U32): U8}"},
+    {"Q: I val", "@{(Q): U8}", "@{(U8): U8}"},
+    {"Q: (U8 | U16), V: (U32 | U64)", "@{(Q): U8}", "@{(V): U8}"},
+
+    // A None is a value of both types.
+    {q, "@{(Opt[Q]): U8}", "@{(Opt[String]): U8}"},
+    {q, "@{(): Opt[Q]}", "@{(): Opt[String]}"},
+
+    // Q can be each of the types, but not both at once.
+    {q, "@{(Q): Q}", "@{(U8): U16}"},
+    {q, "@{(Q, Q)}", "@{(U8, U16)}"},
+    {q, "@{(W[Q]): W[Q]}", "@{(W[U8]): W[U16]}"},
+
+    {q, "@{((Q, U8)): U8}", "@{((String, U8)): U8}"},
+    {q, "@{(W[Q]): U8}", "@{(W[String]): U8}"},
+    {q, "@{(@{(Q)}): U8}", "@{(@{(String)}): U8}"},
+  };
+
+  for(auto& t : never)
+    DO(compiles(src(t[0], t[1], t[2])));
+
+  const char* possible[][3] =
+  {
+    {q, "@{(Q): U8}", "@{(U8): U8}"},
+    {q, "@{(U8): Q}", "@{(U8): U16}"},
+    {q, "@{(Q): Q}", "@{(U8): U8}"},
+    {"Q: (U8 | U16), V: (U8 | U16)", "@{(Q): V}", "@{(U8): U16}"},
+    {q, "@{(): Q}", "@{(): U8}"},
+    {"Q: Any #any", "@{(Q): U8}", "@{(String): U8}"},
+    {"Q: (U8 | U16), V: (U16 | U32)", "@{(Q): U8}", "@{(V): U8}"},
+    {q, "@{(Opt[Q]): U8}", "@{(Opt[U8]): U8}"},
+    {q, "@{((Q, U8)): U8}", "@{((U8, U8)): U8}"},
+    {q, "@{(W[Q]): U8}", "@{(W[U8]): U8}"},
+    {q, "@{(@{(Q)}): U8}", "@{(@{(U8)}): U8}"},
+  };
+
+  for(auto& t : possible)
+    DO(fails(src(t[0], t[1], t[2]),
+      "can't take the address of 'apply': the receiver can be a bare lambda "
+      "with other parameter types or another result type than the function "
+      "pointer"));
+}
+
+
+// An iso or a trn can recover to call a `ref` method if each argument is safe
+// to store in it. C passes what the parameter's type says. It isn't aliased
+// again, which would make a trn a box.
+TEST_F(AddressofTest, ReceiverThatRecoversForTheParameter)
+{
+  auto src = [this](const std::string& receiver, const std::string& param)
+  {
+    return program("class Store\n"
+      "  fun ref set(x: " + param + ") => None\n"
+      "primitive G\n"
+      "  fun g(s: Store " + receiver + ") => @sink(addressof s.set)\n"
+      "  fun h[A: Store " + receiver + "](a: A) => @sink(addressof a.set)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n");
+  };
+
+  for(const char* param : {"C iso", "C val", "C tag", "(C val | None)"})
+  {
+    DO(compiles(src("iso", param)));
+    DO(compiles(src("trn", param)));
+  }
+
+  for(const char* param : {"C trn", "(C trn | None)", "(C trn, U8)"})
+  {
+    DO(compiles(src("trn", param)));
+    DO(does_not_recover(src("iso", param)));
+  }
+
+  for(const char* param : {"C ref", "C box"})
+  {
+    DO(does_not_recover(src("iso", param)));
+    DO(does_not_recover(src("trn", param)));
+  }
 }
 
 

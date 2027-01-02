@@ -1653,12 +1653,14 @@ static bool same_type(ast_t* a, ast_t* b, pass_opt_t* opt)
 }
 
 // False only if `a` and `b` are different types for all type arguments. If one
-// of them has a type parameter in it, this doesn't compare them.
+// of them has a type parameter in it, false only if no value has both types.
 static bool can_be_same_type(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
+  if(type_mentions_typeparam(a) || type_mentions_typeparam(b))
+    return could_overlap(a, b, opt) != OVERLAP_NO;
+
   bool stopped = false;
-  return type_mentions_typeparam(a) || type_mentions_typeparam(b) ||
-    is_eqtype_exact_noting_guard(a, b, &stopped, opt) || stopped;
+  return is_eqtype_exact_noting_guard(a, b, &stopped, opt) || stopped;
 }
 
 // Whether the result types and the types of each parameter of `def`, a method,
@@ -1685,8 +1687,28 @@ static bool check_signature_types(deferred_reification_t* def, ast_t* params,
   return ok;
 }
 
+// A Pointer to a tuple of the result type of `fun`, a method, and the types of
+// its parameters, or to the result type if it has no parameters. NULL after an
+// error.
+static ast_t* pointer_to_signature_types(ast_t* fun, pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(fun, cap, id, typeparams, params, result);
+
+  if(ast_child(params) == NULL)
+    return type_pointer_to(opt, result);
+
+  ast_t* types = ast_from(result, TK_TUPLETYPE);
+  ast_append(types, result);
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+    ast_append(types, ast_childidx(p, 1));
+
+  return type_pointer_to(opt, types);
+}
+
 // False only if the bare lambda types `a` and `b` are different types for all
-// type arguments.
+// type arguments. Types that differ only in a capability can count as the same
+// if one of them has a type parameter in it.
 static bool bare_types_can_be_same(addressof_check_t* c, ast_t* a, ast_t* b)
 {
   if(!lookup_has_method(a, c->name) || !lookup_has_method(b, c->name))
@@ -1702,10 +1724,26 @@ static bool bare_types_can_be_same(addressof_check_t* c, ast_t* a, ast_t* b)
 
     if(can_be)
     {
-      ast_t* fun = deferred_reify_method_def(b_def, b_def->ast, c->opt);
-      can_be = check_signature_types(a_def, ast_childidx(fun, 3),
-        ast_childidx(fun, 4), can_be_same_type, c->opt);
-      ast_free_unattached(fun);
+      ast_t* b_fun = deferred_reify_method_def(b_def, b_def->ast, c->opt);
+      can_be = check_signature_types(a_def, ast_childidx(b_fun, 3),
+        ast_childidx(b_fun, 4), can_be_same_type, c->opt);
+
+      if(can_be)
+      {
+        // Different types can share a value, as (A | None) and (B | None) do. A
+        // Pointer to one is never a Pointer to the other. All the types are in
+        // one check, because a type parameter is the same type in each of them.
+        ast_t* a_fun = deferred_reify_method_def(a_def, a_def->ast, c->opt);
+        ast_t* a_ptr = pointer_to_signature_types(a_fun, c->opt);
+        ast_t* b_ptr = pointer_to_signature_types(b_fun, c->opt);
+        can_be = (a_ptr == NULL) || (b_ptr == NULL) ||
+          (could_overlap(a_ptr, b_ptr, c->opt) != OVERLAP_NO);
+        ast_free_unattached(a_ptr);
+        ast_free_unattached(b_ptr);
+        ast_free_unattached(a_fun);
+      }
+
+      ast_free_unattached(b_fun);
     }
   }
 
