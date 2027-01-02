@@ -930,6 +930,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix type argument inference for unions of equivalent tuples ([PR #9883](https://github.com/ponylang/ponyc/pull/9883))
 - Accept a type argument that fits because of another type parameter ([PR #9884](https://github.com/ponylang/ponyc/pull/9884))
 - Fix compiler hang on a constructor that creates several objects of its own type ([PR #9873](https://github.com/ponylang/ponyc/pull/9873))
+- Fix `iftype` guards that always hold because two type parameters are the same ([PR #9888](https://github.com/ponylang/ponyc/pull/9888))
 
 ### Added
 
