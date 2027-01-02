@@ -1916,3 +1916,45 @@ class AB22Main
       "to_vv=val\nto_vr_t=box\nto_vr_v=box\n" +
       "chain=trn:box\nchain=box:box\ndispatch=ok\n"
     gate.ready(exp)
+
+trait tag AB23Receiver
+  be take(a: U8, done: {(U32)} val)
+
+actor AB23First is AB23Receiver
+  be take(a: (U8 | None), done: {(U32)} val) =>
+    match a
+    | let n: U8 => done(n.u32() + 10)
+    | None => done(0)
+    end
+
+actor AB23Second is AB23Receiver
+  be take(a: (U8 | String), done: {(U32)} val) =>
+    match a
+    | let n: U8 => done(n.u32() + 20)
+    | let s: String => done(s.size().u32())
+    end
+
+actor AB23Main
+  let _runner: _Runner
+  let _idx: USize
+  let _sink: _LineSink
+  var _sum: U32 = 0
+  var _replies: U32 = 0
+
+  new create(runner: _Runner, idx: USize) =>
+    _runner = runner
+    _idx = idx
+    _sink = _LineSink
+    let self: AB23Main tag = this
+    for r in [as (AB23First | AB23Second): AB23First; AB23Second].values() do
+      r.take(1, {(n: U32) => self.reply(n) })
+    end
+
+  be reply(n: U32) =>
+    _sum = _sum + n
+    _replies = _replies + 1
+
+    if _replies == 2 then
+      _sink.print("replies " + _sum.string())
+      _sink.finish("replies 32\n", _runner, _idx)
+    end

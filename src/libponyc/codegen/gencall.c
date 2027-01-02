@@ -696,8 +696,8 @@ static bool has_boxed_param_mismatch(reach_method_t* m,
   return false;
 }
 
-// Check whether a concrete subtype's method is safe for devirtualization.
-// Returns the subtype's method, or NULL if the candidate must be skipped.
+// Returns `sub`'s own method if it can be called directly with `m`'s
+// signature, or NULL if a direct call must try the vtable slot method instead.
 static reach_method_t* devirt_candidate_method(compile_t* c,
   reach_type_t* sub, reach_method_t* m, const char* method_name)
 {
@@ -727,42 +727,149 @@ static reach_method_t* devirt_candidate_method(compile_t* c,
   return m_sub;
 }
 
-static LLVMValueRef devirt_candidate_func(compile_t* c, reach_type_t* sub,
-  reach_method_t* m, const char* method_name)
+// Whether struct_cast can convert a value of type `from` to `to`.
+static bool same_shape(LLVMTypeRef from, LLVMTypeRef to)
 {
-  // The function in the vtable takes only the arguments that the call has. The
-  // vtable of a boxed value has a wrapper instead, which unboxes the receiver.
-  if(m->omits)
-  {
-    reach_method_t* slot = sub->can_be_boxed ? NULL :
-      reach_method_for_slot(sub, method_name, m);
+  if(from == to)
+    return true;
 
-    return (slot != NULL) ? codegen_resolve_function(c,
-      ((compile_method_t*)slot->c_method)->func) : NULL;
+  if((LLVMGetTypeKind(from) != LLVMStructTypeKind) ||
+    (LLVMGetTypeKind(to) != LLVMStructTypeKind) ||
+    LLVMIsOpaqueStruct(from) || LLVMIsOpaqueStruct(to) ||
+    (LLVMCountStructElementTypes(from) != LLVMCountStructElementTypes(to)))
+    return false;
+
+  for(unsigned i = 0; i < LLVMCountStructElementTypes(from); i++)
+  {
+    if(!same_shape(LLVMStructGetTypeAtIndex(from, i),
+      LLVMStructGetTypeAtIndex(to, i)))
+      return false;
   }
 
-  reach_method_t* m_sub = devirt_candidate_method(c, sub, m, method_name);
+  return true;
+}
+
+static bool same_signature_shape(LLVMTypeRef from, LLVMTypeRef to)
+{
+  unsigned count = LLVMCountParamTypes(from);
+
+  if((count != LLVMCountParamTypes(to)) ||
+    !same_shape(LLVMGetReturnType(from), LLVMGetReturnType(to)))
+    return false;
+
+  if(count == 0)
+    return true;
+
+  size_t size = count * 2 * sizeof(LLVMTypeRef);
+  LLVMTypeRef* params = (LLVMTypeRef*)ponyint_pool_alloc_size(size);
+  LLVMGetParamTypes(from, params);
+  LLVMGetParamTypes(to, params + count);
+  bool same = true;
+
+  for(unsigned i = 0; same && (i < count); i++)
+    same = same_shape(params[i], params[count + i]);
+
+  ponyint_pool_free_size(size, params);
+  return same;
+}
+
+static LLVMValueRef struct_cast(compile_t* c, LLVMValueRef value,
+  LLVMTypeRef type)
+{
+  if(LLVMTypeOf(value) == type)
+    return value;
+
+  LLVMValueRef result = LLVMGetUndef(type);
+
+  for(unsigned i = 0; i < LLVMCountStructElementTypes(type); i++)
+  {
+    LLVMValueRef element = struct_cast(c,
+      LLVMBuildExtractValue(c->builder, value, i, ""),
+      LLVMStructGetTypeAtIndex(type, i));
+    result = LLVMBuildInsertValue(c->builder, result, element, i, "");
+  }
+
+  return result;
+}
+
+// Calls `func` with its own LLVM function type, converting struct-shaped
+// arguments and the return value to match `type`. Each tuple type has its own
+// LLVM struct type, and LLVM can fail to inline a call whose type differs from
+// the callee's.
+static LLVMValueRef call_candidate(compile_t* c, LLVMTypeRef type,
+  LLVMValueRef func, LLVMValueRef* args, size_t count, bool pony_abi)
+{
+  LLVMTypeRef func_type = LLVMGlobalGetValueType(func);
+
+  if(func_type == type)
+    return codegen_call(c, type, func, args, count, pony_abi);
+
+  pony_assert(same_signature_shape(func_type, type));
+
+  size_t size = count * sizeof(LLVMValueRef);
+  LLVMValueRef* values = (LLVMValueRef*)ponyint_pool_alloc_size(size);
+  LLVMTypeRef* params = (LLVMTypeRef*)ponyint_pool_alloc_size(size);
+  LLVMGetParamTypes(func_type, params);
+
+  for(size_t i = 0; i < count; i++)
+    values[i] = struct_cast(c, args[i], params[i]);
+
+  LLVMValueRef result = codegen_call(c, func_type, func, values, count,
+    pony_abi);
+  ponyint_pool_free_size(size, params);
+  ponyint_pool_free_size(size, values);
+  return struct_cast(c, result, LLVMGetReturnType(type));
+}
+
+// The function that a direct call to method m runs on an object of the type
+// `sub`, or NULL if the call must go through the vtable. Sets `needs_test` to
+// true if the caller has to test that the receiver is a `sub`, and leaves it
+// alone otherwise.
+static LLVMValueRef devirt_candidate_func(compile_t* c, reach_type_t* sub,
+  reach_method_t* m, const char* method_name, bool* needs_test)
+{
+  LLVMTypeRef type = ((compile_method_t*)m->c_method)->func_type;
+  reach_method_t* m_sub = m->omits ? NULL :
+    devirt_candidate_method(c, sub, m, method_name);
 
   if(m_sub != NULL)
   {
-    compile_method_t* c_m_sub = (compile_method_t*)m_sub->c_method;
-    return codegen_resolve_function(c, c_m_sub->func);
+    LLVMValueRef raw_func = ((compile_method_t*)m_sub->c_method)->func;
+
+    if((m->cap == TK_AT) ||
+      same_signature_shape(LLVMGlobalGetValueType(raw_func), type))
+      return codegen_resolve_function(c, raw_func);
   }
 
-  // A bare method has no receiver and never uses an unbox wrapper, so a
-  // concrete subtype's vtable slot holds the slot method's function directly.
+  // The vtable of a boxed value has a wrapper that unboxes the receiver. A bare
+  // method has no receiver.
+  if(sub->can_be_boxed && (m->cap != TK_AT))
+    return NULL;
+
+  reach_method_t* slot = reach_method_for_slot(sub, method_name, m);
+  compile_method_t* c_slot = (slot != NULL) ?
+    (compile_method_t*)slot->c_method : NULL;
+
+  if((c_slot == NULL) || (c_slot->func == NULL))
+    return NULL;
+
   if(m->cap == TK_AT)
   {
-    reach_method_t* slot = reach_method_for_slot(sub, method_name, m);
-    compile_method_t* c_slot = (slot != NULL) ?
-      (compile_method_t*)slot->c_method : NULL;
-
-    if((c_slot != NULL) && (c_slot->func != NULL) &&
-      (slot->representation_name == m->representation_name))
-      return codegen_resolve_function(c, c_slot->func);
+    return (m->omits ||
+      (slot->representation_name == m->representation_name)) ?
+      codegen_resolve_function(c, c_slot->func) : NULL;
   }
 
-  return NULL;
+  if(!same_signature_shape(LLVMGlobalGetValueType(c_slot->func), type))
+    return NULL;
+
+  // c_slot->func is a forwarding method, or the type's own method if m has a
+  // tuple parameter. LLVM can inline a direct call to a forwarding method, and
+  // then HeapToStack can remove a box that only the conversion needs.
+  if(!m->omits)
+    *needs_test = true;
+
+  return codegen_resolve_function(c, c_slot->func);
 }
 
 static void return_call(compile_t* c, LLVMValueRef call)
@@ -1029,10 +1136,11 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   // dispatch has a vtable call, RemoveIdlePolls (src/libponylto/idle_polls.cc)
   // keeps the polls of every copy that calls the dispatch.
   const char* method_name = ast_name(ast_childidx(m->fun->ast, 1));
-  // With few subtypes, no type outside t->subtypes can get here.
-  // gen_guarded_devirt_call relies on that too. With more, ordinary calls use
-  // the vtable, so here it stays the default.
+  // With few subtypes, no type outside t->subtypes should get here. See
+  // gen_guarded_devirt_call. With more, ordinary calls use the vtable, so here
+  // it stays the default.
   bool needs_vtable = !few;
+  bool needs_test = false;
   size_t i = HASHMAP_BEGIN;
   reach_type_t* sub;
   while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
@@ -1045,7 +1153,7 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
     // If gencall_gc_concrete gives no method, the type's forwarding method for
     // m can still have a function to call directly.
     LLVMValueRef slot = (arm.target == NULL) ?
-      devirt_candidate_func(c, sub, m, method_name) : NULL;
+      devirt_candidate_func(c, sub, m, method_name, &needs_test) : NULL;
     if((arm.target == NULL) && (slot == NULL))
     {
       needs_vtable = true;
@@ -1058,7 +1166,7 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
     LLVMPositionBuilderAtEnd(c->builder, branch);
     LLVMValueRef call = (arm.target != NULL) ?
       call_target(c, sub, &arm, m, args) :
-      codegen_call(c, ordinary, slot, args, n, true);
+      call_candidate(c, ordinary, slot, args, n, true);
     // A recursive copy polls before it returns.
     bool polled = arm.calls_copy && gengc_method_recursive(arm.target);
     // If the dispatch is inlined, this becomes the caller's tail call.
@@ -1074,6 +1182,8 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
     LLVMValueRef call = codegen_call(c, ordinary, fn, args, n, true);
     mark_virtual_call(c, t, m, method_name, fn, call);
     return_arm(c, call, m, tail);
+  } else if(needs_test) {
+    codegen_trap(c);
   } else {
     LLVMBuildUnreachable(c->builder);
   }
@@ -1115,7 +1225,12 @@ static LLVMValueRef try_single_subtype_devirt(compile_t* c,
   if((concrete_count != 1) || (only_sub == NULL))
     return NULL;
 
-  return devirt_candidate_func(c, only_sub, m, method_name);
+  bool needs_test = false;
+  LLVMValueRef func = devirt_candidate_func(c, only_sub, m, method_name,
+    &needs_test);
+
+  // Nothing tests the type of the receiver before func runs.
+  return needs_test ? NULL : func;
 }
 
 
@@ -1126,16 +1241,17 @@ typedef struct guarded_devirt_candidate_t
 } guarded_devirt_candidate_t;
 
 // Collect concrete subtypes eligible for guarded devirtualization. Returns
-// the number of candidates found (0 means guarded devirt should not fire).
+// the number of candidates found (0 means guarded devirt should not fire). Sets
+// `needs_test` to true if devirt_candidate_func does so for one of them.
 static size_t collect_guarded_devirt_candidates(compile_t* c,
   reach_type_t* t, reach_method_t* m, const char* method_name,
-  guarded_devirt_candidate_t* candidates)
+  guarded_devirt_candidate_t* candidates, bool* needs_test)
 {
   size_t concrete_count = devirt_count(t);
   size_t candidate_count = 0;
   size_t si;
   reach_type_t* sub;
-  if(concrete_count < 2 || concrete_count > GUARDED_DEVIRT_MAX)
+  if((concrete_count == 0) || (concrete_count > GUARDED_DEVIRT_MAX))
     return 0;
 
   si = HASHMAP_BEGIN;
@@ -1148,7 +1264,8 @@ static size_t collect_guarded_devirt_candidates(compile_t* c,
       case TK_CLASS:
       case TK_ACTOR:
       {
-        LLVMValueRef func = devirt_candidate_func(c, sub, m, method_name);
+        LLVMValueRef func = devirt_candidate_func(c, sub, m, method_name,
+          needs_test);
 
         if(func == NULL)
           return 0;
@@ -1168,18 +1285,25 @@ static size_t collect_guarded_devirt_candidates(compile_t* c,
 }
 
 // Emit a guarded devirtualization cascade for 2–GUARDED_DEVIRT_MAX concrete
-// subtypes. The last candidate has no guard. Returns the call result, or NULL
-// if guarded devirt is not applicable.
+// subtypes, or for one if devirt_candidate_func sets `needs_test`. Returns the
+// call result, or NULL if guarded devirt is not applicable.
+//
+// Every type of the receiver should be in t's subtypes. But if is_subtype is
+// wrong, a type can be missing. If `needs_test` is true, each candidate has a
+// guard, and the call traps for a missing type. Otherwise the last candidate
+// has no guard, and its method runs.
 static LLVMValueRef gen_guarded_devirt_call(compile_t* c, reach_type_t* t,
   reach_method_t* m, LLVMValueRef l_value, const char* method_name,
   LLVMTypeRef func_type, LLVMValueRef* args, size_t arg_count, bool set_noalias)
 {
   guarded_devirt_candidate_t candidates[GUARDED_DEVIRT_MAX];
 
+  bool needs_test = false;
   size_t count = collect_guarded_devirt_candidates(c, t, m, method_name,
-    candidates);
+    candidates, &needs_test);
 
-  if(count < 2)
+  // try_single_subtype_devirt makes a direct call without a guard.
+  if((count == 0) || ((count == 1) && !needs_test))
     return NULL;
 
   LLVMValueRef desc = gentagged_fetch_desc_or_heap(c, l_value, t, "gdevirt");
@@ -1194,7 +1318,7 @@ static LLVMValueRef gen_guarded_devirt_call(compile_t* c, reach_type_t* t,
   {
     LLVMBasicBlockRef call_block = codegen_block(c, "gdevirt_hit");
 
-    if(i < count - 1)
+    if(needs_test || (i < (count - 1)))
     {
       LLVMBasicBlockRef next_block = codegen_block(c, "gdevirt_next");
 
@@ -1206,7 +1330,7 @@ static LLVMValueRef gen_guarded_devirt_call(compile_t* c, reach_type_t* t,
       LLVMMoveBasicBlockAfter(call_block,
         LLVMGetInsertBlock(c->builder));
       LLVMPositionBuilderAtEnd(c->builder, call_block);
-      results[i] = codegen_call(c, func_type, candidates[i].func, args,
+      results[i] = call_candidate(c, func_type, candidates[i].func, args,
         arg_count, set_noalias);
       from_blocks[i] = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, merge_block);
@@ -1216,20 +1340,23 @@ static LLVMValueRef gen_guarded_devirt_call(compile_t* c, reach_type_t* t,
     }
     else
     {
-      // Last candidate: no guard needed, it must match.
+      // Last candidate: no guard.
       LLVMBuildBr(c->builder, call_block);
 
       LLVMMoveBasicBlockAfter(call_block,
         LLVMGetInsertBlock(c->builder));
       LLVMPositionBuilderAtEnd(c->builder, call_block);
-      results[i] = codegen_call(c, func_type, candidates[i].func, args,
+      results[i] = call_candidate(c, func_type, candidates[i].func, args,
         arg_count, set_noalias);
       from_blocks[i] = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, merge_block);
     }
   }
 
-  LLVMMoveBasicBlockAfter(merge_block, from_blocks[count - 1]);
+  if(needs_test)
+    codegen_trap(c);
+
+  LLVMMoveBasicBlockAfter(merge_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, merge_block);
 
   LLVMValueRef result;
@@ -1717,6 +1844,9 @@ LLVMValueRef gencall_ordinary(compile_t* c, reach_type_t* t, reach_method_t* m,
   LLVMSetCurrentDebugLocation2(c->builder, NULL);
   LLVMValueRef func = dispatch_function(c, t, m, args[0], method_name);
   LLVMSetCurrentDebugLocation2(c->builder, location);
+
+  if(LLVMIsAFunction(func) != NULL)
+    return call_candidate(c, func_type, func, args, n, true);
 
   LLVMValueRef r = codegen_call(c, func_type, func, args, n, true);
   mark_virtual_call(c, t, m, method_name, func, r);

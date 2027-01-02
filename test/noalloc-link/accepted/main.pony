@@ -417,12 +417,25 @@ primitive Shapes
       false
     end
 
-// These calls go through the vtable with fewer implementers.
+// The calls on Checked and Paired go through the vtable because each has more
+// types than ponyc calls directly.
 trait val Checked
   fun \noalloc\ check(x: U64): U64 ?
 
 class val Unchecked is Checked
   fun \noalloc\ check(x: U64): U64 => x + 1
+
+class val Unchecked2 is Checked
+  fun \noalloc\ check(x: U64): U64 => x + 2
+
+class val Unchecked3 is Checked
+  fun \noalloc\ check(x: U64): U64 => x + 3
+
+class val Unchecked4 is Checked
+  fun \noalloc\ check(x: U64): U64 => x + 4
+
+class val Unchecked5 is Checked
+  fun \noalloc\ check(x: U64): U64 => x + 5
 
 trait val Bare
   fun \noalloc\ @bare(x: U64): U64
@@ -441,6 +454,15 @@ class val First is Paired
 
 class val Second is Paired
   fun \noalloc\ pair(p: (U64, U64)): U64 => p._2
+
+class val Third is Paired
+  fun \noalloc\ pair(p: (U64, U64)): U64 => p._1 + p._2
+
+class val Fourth is Paired
+  fun \noalloc\ pair(p: (U64, U64)): U64 => p._1 * p._2
+
+class val Fifth is Paired
+  fun \noalloc\ pair(p: (U64, U64)): U64 => p._1 xor p._2
 
 // Nothing implements this.
 trait val Unused
@@ -604,10 +626,25 @@ actor Main
       env.out.print("in intersection " + Shapes.in_intersection(shape).string())
     end
     env.out.print("plot " + Plot.area(n).string())
-    env.out.print("check " + Few.check(Unchecked, n).string())
+    let checked: Checked =
+      match n
+      | 1 => Unchecked
+      | 2 => Unchecked2
+      | 3 => Unchecked3
+      | 4 => Unchecked4
+      else Unchecked5
+      end
+    env.out.print("check " + Few.check(checked, n).string())
     let bare: Bare = if n > 4 then Bare1 else Bare2 end
     env.out.print("bare " + Few.bare(bare, n).string())
-    let paired: Paired = if n > 4 then First else Second end
+    let paired: Paired =
+      match n
+      | 1 => Second
+      | 2 => First
+      | 3 => Third
+      | 4 => Fourth
+      else Fifth
+      end
     env.out.print("pair " + Few.pair(paired, n).string())
     env.out.print("unused " + Few.unused(None).string())
     env.out.print("first step " + Steps.first(n).string() + " " +

@@ -295,12 +295,12 @@ static void set_inline_policy(compile_t* c, reach_type_t* t, reach_method_t* m,
     return;
   }
 
-  // Inline a forwarding method that omits arguments into its callers, so that
-  // the inline policy of the method that it calls decides there, as in a call
-  // with all the arguments. The methods that evaluate the default arguments
-  // aren't always inlined: a default argument can call methods with default
-  // arguments, and each level of that would multiply the size of the code.
-  if(m->omits && m->forwarding && c->opt->release)
+  // Inline a non-bare forwarding method into its callers so HeapToStack can
+  // promote a box the caller doesn't keep and LLVM can optimize across the
+  // conversion. Bare forwarding methods keep their own inline policy.
+  // Default-argument helpers aren't forwarding methods, so they aren't always
+  // inlined and nested default arguments don't multiply code size.
+  if(m->forwarding && c->opt->release && (m->cap != TK_AT))
   {
     LLVM_DECLARE_ATTRIBUTEREF(inline_attr, alwaysinline, 0);
     LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, inline_attr);

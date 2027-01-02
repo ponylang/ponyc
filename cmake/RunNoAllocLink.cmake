@@ -80,6 +80,9 @@ set(_methods_rejected-virtual
     "Callers[$][a-z]+_call_hidden_|a heap allocation"
     "Callers[$][a-z]+_call_face_|a heap allocation"
     "Callers[$][a-z]+_call_trait_face_|a heap allocation")
+set(_methods_rejected-boxed-results
+    "Calls[$][a-z]+_kept_|a heap allocation"
+    "Calls[$][a-z]+_five_|a heap allocation in Fifth.parse|a heap allocation in Fourth.parse|a heap allocation in Named.parse|a heap allocation in Third.parse|a heap allocation in Unnamed.parse")
 set(_methods_rejected-virtual-import
     "Caller[$][a-z]+_call_|a heap allocation in lib$Stores.put"
     "Caller[$][a-z]+_run_twice_|a heap allocation in lib$PutTwice.twice"
@@ -125,9 +128,10 @@ set(_methods_rejected-runtime
     "_record_make_|a heap allocation"
     "_grow_|a heap allocation")
 
-foreach(program rejected rejected-virtual rejected-virtual-import
-    rejected-cross-thin rejected-known-receiver rejected-live-cases
-    rejected-virtual-copy rejected-recursive rejected-runtime)
+foreach(program rejected rejected-boxed-results rejected-virtual
+    rejected-virtual-import rejected-cross-thin rejected-known-receiver
+    rejected-live-cases rejected-virtual-copy rejected-recursive
+    rejected-runtime)
     foreach(mode full thin)
         compile(${program} ${mode})
         if(rc EQUAL 0)
@@ -199,13 +203,13 @@ string(CONCAT _output_accepted
     "in union 12\n"
     "in intersection 12\nin intersection 13\nin intersection 14\n"
     "in intersection 15\nin intersection 16\n"
-    "plot 4\ncheck 5\nbare 24\npair 5\nunused 3\n"
+    "plot 4\ncheck 8\nbare 24\npair 20\nunused 3\n"
     "first step 13 13\nstep 13\nstep 14\nstep 15\nstep 16\nstep 17\nopaque 4\n"
     "inlined 9\n"
     "converted 11 12 13 14 15\n"
     "defaults 8 3 0 0 5\n"
     "wider 1 2 1 2 1\n"
-    "recovered 9\n"
+    "recovered 9 nothing 9 nothing 9\n"
     "folded 6 14\nlent 15 15\nborrow 5 5\nborrow 8 8\nborrow 1 1\n"
     "borrow 4 4\nborrow 0 0\nborrow 15 15\n"
     "job 5\njob 6\njob 7\njob 8\njob 9\n"
@@ -242,6 +246,10 @@ string(CONCAT _output_accepted-number-match
     "whole 23\nembedded 24\neither 24 23\nselected 7\nin_tuple 10\n"
     "recursive 2127\ncompared 2\nflag 7\nfloat 7\nidentity 2\n"
     "numbers 9 9 10 45 1 1 9 1\n")
+string(CONCAT _output_accepted-boxed-results
+    "1573257469829227605\n0\n1573257469829227605\n0\n4\n5\n200\n90\n"
+    "8\n9\n8 5 10 99 64 6\n9 0 20 99 192 9\n10 0 30 30 320 12\n"
+    "11 6 40 40 448 15\n")
 string(CONCAT _output_accepted-branch-objects
     "either 23 23\nembedded 24 24\nmixed 23 23\nafter_branch 24 24\n"
     "string 23 23\ntwo_types 22 23\nother_traits 22 21\nvirtual_call 22 21\n"
@@ -303,10 +311,10 @@ foreach(mode full thin)
     endif()
 endforeach()
 
-foreach(program accepted accepted-branch-objects accepted-dead-cases
-    accepted-copied-target accepted-imported-types accepted-known-receiver
-    accepted-match accepted-number-match accepted-number-or-object
-    accepted-two-step)
+foreach(program accepted accepted-boxed-results accepted-branch-objects
+    accepted-copied-target accepted-dead-cases accepted-imported-types
+    accepted-known-receiver accepted-match accepted-number-match
+    accepted-number-or-object accepted-two-step)
     foreach(mode full thin debug)
         compile(${program} ${mode})
         if(NOT rc EQUAL 0)

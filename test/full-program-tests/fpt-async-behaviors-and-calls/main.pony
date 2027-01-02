@@ -56,7 +56,7 @@ actor _Runner
     _idx = _idx + 1
     if not _launch() then
       _finished = true
-      let expected: USize = 22
+      let expected: USize = 23
       if _idx != expected then
         _failed = true
         _log(
@@ -136,6 +136,9 @@ actor _Runner
     | 21 =>
       _start("open-dispatched-this-runtime")
       AB22Main(this, _idx)
+    | 22 =>
+      _start("behavior-converts-parameter-of-each-type")
+      AB23Main(this, _idx)
     else
       return false
     end
