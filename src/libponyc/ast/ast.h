@@ -74,9 +74,10 @@ enum
   // On a TK_IFTYPE_SET only (disjoint from types and TK_THIS): an iftype (or
   // a nested iftype in a non-jumping branch of one) passed as a direct call
   // argument to a parameter whose type is an intersection that isn't valid or
-  // can't be consumed, checked against each member without retyping. Reach and
-  // codegen use the taken branch's type and value instead of the iftype's
-  // overall type.
+  // can't be consumed, checked against each member without retyping. Or an
+  // iftype that is destructured with a `_` for an element, which can be without
+  // a type outside of its branch. Reach and codegen use the taken branch's type
+  // and value instead of the iftype's overall type.
   AST_FLAG_IFTYPE_TAKEN_BRANCH = AST_FLAG_INCOMPLETE,
   // On a TK_TYPEARGS only (disjoint from types, TK_THIS and TK_IFTYPE_SET): the
   // type arguments that a call writes for a method, if ponyc can't tell whether

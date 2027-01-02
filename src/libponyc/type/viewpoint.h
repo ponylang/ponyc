@@ -373,6 +373,29 @@ ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
 ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt);
 
 /**
+ * viewpoint_view_as for `right_end`, an element of a tuple that is an upper
+ * bound of the type parameter at the right end of `type`. `beside` is whether
+ * another element of that tuple is never sendable (viewpoint_never_sendable).
+ * Then `right_end` always downgrades where it isn't sendable itself.
+ */
+ast_t* viewpoint_view_as_element(ast_t* type, ast_t* right_end, bool beside,
+  pass_opt_t* opt);
+
+/**
+ * Whether each type argument that fits `bound` has a part that isn't sendable.
+ * False if this can't be shown.
+ */
+bool viewpoint_never_sendable(ast_t* bound, pass_opt_t* opt);
+
+/**
+ * Whether an iso^ or a trn^ viewpoint gives a val for each part that isn't
+ * sendable, and the same as a val viewpoint for the others, in each type
+ * argument that fits `bound`. That's the case if at least two parts aren't
+ * sendable and none is an iso. False if this can't be shown.
+ */
+bool viewpoint_always_downgrades(ast_t* bound, pass_opt_t* opt);
+
+/**
  * Whether the capability of `type` depends on a downgrade that varies: `type`
  * is an arrow whose downgrade is VIEWPOINT_DOWNGRADE_VARIES or
  * VIEWPOINT_DOWNGRADE_EXCEPT_ISO, or has one in a side, an element or a member,

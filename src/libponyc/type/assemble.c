@@ -2729,9 +2729,7 @@ static void cover_capsets(pass_opt_t* opt, ast_t** typep)
   }
 }
 
-// Whether `type` has a capability set without a type in it, outside of type
-// arguments.
-static bool has_bare_cap_set(ast_t* type)
+bool has_bare_cap_set(ast_t* type)
 {
   if(ast_id(type) == TK_ARROW)
     type = viewpoint_right_end(type);
@@ -2855,18 +2853,62 @@ static bool can_be_only_tuples(ast_t* type, astlist_t** seen,
 // `elem`, an element of a tuple that the type parameter in `view` stands for,
 // seen through the viewpoint `view`. Each element of a tuple in it is seen on
 // its own, because only the ones that can be non-sendable can be a val where
-// two parts are non-sendable. NULL if it can't be seen through `view`.
-static ast_t* view_element(pass_opt_t* opt, ast_t* view, ast_t* elem)
+// two parts are non-sendable. `beside` is whether a part of the tuple outside
+// of `elem` is never sendable. NULL if it can't be seen through `view`.
+static ast_t* view_element(pass_opt_t* opt, ast_t* view, ast_t* elem,
+  bool beside)
 {
   if(ast_id(elem) != TK_TUPLETYPE)
-    return viewpoint_view_as(view, elem, opt);
+    return viewpoint_view_as_element(view, elem, beside, opt);
+
+  // How many elements are never sendable, and the last one of them.
+  size_t never = 0;
+  ast_t* last = NULL;
+
+  for(ast_t* child = ast_child(elem); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(viewpoint_never_sendable(child, opt))
+    {
+      never++;
+      last = child;
+    }
+  }
 
   ast_t* viewed = ast_from(elem, TK_TUPLETYPE);
 
   for(ast_t* child = ast_child(elem); child != NULL;
     child = ast_sibling(child))
   {
-    ast_t* v = view_element(opt, view, child);
+    ast_t* v = view_element(opt, view, child,
+      beside || (never > 1) || ((never == 1) && (last != child)));
+
+    if(v == NULL)
+    {
+      ast_free_unattached(viewed);
+      return NULL;
+    }
+
+    ast_append(viewed, v);
+  }
+
+  return viewed;
+}
+
+ast_t* type_view_tuples(pass_opt_t* opt, ast_t* view, ast_t* bound)
+{
+  if(ast_id(bound) == TK_TUPLETYPE)
+    return view_element(opt, view, bound, false);
+
+  if(ast_id(bound) != TK_UNIONTYPE)
+    return viewpoint_view_as(view, bound, opt);
+
+  ast_t* viewed = ast_from(bound, TK_UNIONTYPE);
+
+  for(ast_t* child = ast_child(bound); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* v = type_view_tuples(opt, view, child);
 
     if(v == NULL)
     {
@@ -2893,25 +2935,11 @@ static ast_t* tuple_alts(pass_opt_t* opt, ast_t* type)
     if(alts == NULL)
       return NULL;
 
-    ast_t* viewed = ast_from(type, TK_UNIONTYPE);
-    bool ok = true;
-
-    for(ast_t* alt = ast_child(alts); ok && (alt != NULL);
-      alt = ast_sibling(alt))
-    {
-      ast_t* v = view_element(opt, type, alt);
-      ok = (v != NULL);
-
-      if(ok)
-        ast_append(viewed, v);
-    }
-
+    ast_t* viewed = type_view_tuples(opt, type, alts);
     ast_free_unattached(alts);
 
-    if(ok)
+    if(viewed != NULL)
       return viewed;
-
-    ast_free_unattached(viewed);
   }
 
   ast_t* alts = type_condition_alts(opt, type, COND_PARAMS_BOUND, NULL);
@@ -2998,8 +3026,266 @@ ast_t* type_tuple_bound(pass_opt_t* opt, ast_t* type)
   return result;
 }
 
+// Whether a type in `type`, outside of type arguments, has a capability set
+// that stands for more than one capability.
+static bool has_several_caps(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_several_caps(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_NOMINAL:
+      return is_cap_set(type_cap(type));
+
+    default:
+      return false;
+  }
+}
+
+// The element to look for: the one that the indexes lead to, or any element if
+// `any` is true.
+typedef struct
+{
+  const size_t* path;
+  size_t depth;
+  bool any;
+} elem_query_t;
+
+static elem_query_t next_elem(elem_query_t query)
+{
+  elem_query_t next = {query.path + 1, query.depth - 1, query.any};
+  return next;
+}
+
+// The tuples that `bound` can be, as a union that can have only one member. Of
+// tuples that are the same type, one is left, and equivalent ones are joined if
+// they can be. NULL if `bound` can be something else. The caller frees it.
+static ast_t* joined_alts(pass_opt_t* opt, ast_t* bound)
+{
+  ast_t* alts = maybe_only_tuples(bound) ?
+    type_condition_alts(opt, bound, COND_PARAMS_BOUND, NULL) : NULL;
+
+  if(alts == NULL)
+    return NULL;
+
+  ast_t* joined = NULL;
+
+  if(type_join_equivalent_tuples(opt, JOIN_EXACT, false, alts, &joined) ==
+    GUARD_REL_YES)
+  {
+    ast_free_unattached(alts);
+    alts = joined;
+  }
+
+  // Combining conditions can give the same tuple more than once, also written
+  // in two ways. The join leaves those as they are.
+  merge_same_members(&alts, NULL, opt);
+
+  if(ast_id(alts) == TK_UNIONTYPE)
+    merge_agreeing_members(opt, &alts);
+
+  if(ast_id(alts) == TK_UNIONTYPE)
+    return alts;
+
+  ast_t* only = ast_from(alts, TK_UNIONTYPE);
+  ast_append(only, alts);
+  return only;
+}
+
+// Whether the viewpoint gives a val for each part that isn't sendable in each
+// of the tuples `alts`.
+static bool all_downgrade(pass_opt_t* opt, ast_t* alts)
+{
+  for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+  {
+    if(!viewpoint_always_downgrades(alt, opt))
+      return false;
+  }
+
+  return true;
+}
+
+// type_elem_needs_match for `bound`, which the type parameter behind an
+// ephemeral viewpoint stands for, or an element of that. `several` is whether
+// there is more than one tuple around `bound`, and `varies` whether the
+// viewpoint downgrades for some type arguments only.
+static bool bound_elem_needs_match(pass_opt_t* opt, ast_t* bound, bool several,
+  bool varies, elem_query_t query)
+{
+  if((query.depth == 0) && !query.any)
+    return several && (varies || has_several_caps(bound));
+
+  ast_t* alts = joined_alts(opt, bound);
+
+  if(alts == NULL)
+    return false;
+
+  several = several || (ast_childcount(alts) > 1);
+  bool needs = false;
+
+  if(query.any)
+  {
+    needs = several && (varies || has_several_caps(alts));
+  } else {
+    ast_t* elems = ast_from(bound, TK_UNIONTYPE);
+
+    for(ast_t* alt = ast_child(alts); alt != NULL; alt = ast_sibling(alt))
+    {
+      ast_t* elem = (ast_id(alt) == TK_TUPLETYPE) ?
+        ast_childidx(alt, query.path[0]) : NULL;
+
+      if(elem != NULL)
+        ast_append(elems, ast_dup(elem));
+    }
+
+    needs = (ast_child(elems) != NULL) &&
+      bound_elem_needs_match(opt, elems, several, varies, next_elem(query));
+    ast_free_unattached(elems);
+  }
+
+  ast_free_unattached(alts);
+  return needs;
+}
+
+// type_elem_needs_match. `seen` has the aliases that are already opened, one
+// memo for each number of indexes that are left, because an alias can occur
+// again with other indexes.
+static bool elem_needs_match(pass_opt_t* opt, ast_t* type, elem_query_t query,
+  alias_memo_t** seen)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(elem_needs_match(opt, child, query, seen))
+          return true;
+      }
+
+      return false;
+
+    case TK_TUPLETYPE:
+    {
+      if(query.depth == 0)
+        return false;
+
+      ast_t* elem = ast_childidx(type, query.path[0]);
+
+      return (elem != NULL) &&
+        elem_needs_match(opt, elem, next_elem(query), seen);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      const void* ignored;
+
+      if(alias_memo_get(seen[query.depth], type, &ignored))
+        return false;
+
+      alias_memo_put(seen[query.depth], type, NULL);
+      ast_t* unfolded = typealias_unfold_nested(type);
+      bool needs = (unfolded != NULL) &&
+        elem_needs_match(opt, unfolded, query, seen);
+      ast_free_unattached(unfolded);
+      return needs;
+    }
+
+    case TK_ARROW:
+    {
+      ast_t* end = viewpoint_right_end(type);
+
+      if(!maybe_only_tuples(end))
+        return false;
+
+      bool ephemeral = false;
+
+      for(ast_t* a = type; !ephemeral && (ast_id(a) == TK_ARROW);
+        a = ast_childidx(a, 1))
+        ephemeral = viewpoint_left_is_ephemeral_isolated(ast_child(a), NULL,
+          opt);
+
+      if(!ephemeral)
+        return false;
+
+      // This combines the conditions, which `end` has one by one.
+      ast_t* alts = joined_alts(opt, end);
+      bool downgrades = (alts != NULL) && all_downgrade(opt, alts);
+      ast_free_unattached(alts);
+
+      if(downgrades)
+        return false;
+
+      return bound_elem_needs_match(opt, end, false,
+        viewpoint_varies(type, opt), query);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool any_or_elem_needs_match(pass_opt_t* opt, ast_t* type,
+  elem_query_t query)
+{
+  if(!maybe_only_tuples(type))
+    return false;
+
+  size_t size = (query.depth + 1) * sizeof(alias_memo_t*);
+  alias_memo_t** seen = (alias_memo_t**)ponyint_pool_alloc_size(size);
+
+  for(size_t i = 0; i <= query.depth; i++)
+    seen[i] = alias_memo_create();
+
+  bool needs = elem_needs_match(opt, type, query, seen);
+
+  for(size_t i = 0; i <= query.depth; i++)
+    alias_memo_free(seen[i]);
+
+  ponyint_pool_free_size(size, seen);
+  return needs;
+}
+
+bool type_elem_needs_match(pass_opt_t* opt, ast_t* type, const size_t* path,
+  size_t depth)
+{
+  elem_query_t query = {path, depth, false};
+  return any_or_elem_needs_match(opt, type, query);
+}
+
+bool type_any_elem_needs_match(pass_opt_t* opt, ast_t* type)
+{
+  elem_query_t query = {NULL, 0, true};
+  return any_or_elem_needs_match(opt, type, query);
+}
+
+void explain_elem_needs_match(pass_opt_t* opt, ast_t* pos, ast_t* type)
+{
+  ast_error_continue(opt->check.errors, pos,
+    "the type of the value is %s, and what the viewpoint gives can depend on "
+    "which tuple it is", ast_print_type(type, opt->strtab));
+  ast_error_continue(opt->check.errors, pos,
+    "use a match on the value, or a tuple pattern with a `_` for this element");
+}
+
 void explain_no_tuple(pass_opt_t* opt, ast_t* pos, ast_t* type)
 {
+  if(type_any_elem_needs_match(opt, type))
+  {
+    explain_elem_needs_match(opt, pos, type);
+    return;
+  }
+
   if(((ast_id(type) != TK_TYPEPARAMREF) && (ast_id(type) != TK_ARROW)) ||
     !type_may_have_tuple(type))
     return;

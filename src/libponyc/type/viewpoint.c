@@ -2704,6 +2704,28 @@ static unsigned int whole_bound_non_sendable_leaves(ast_t* type,
   return type_can_be_tuple_visited(type, visited, opt) ? 2 : 1;
 }
 
+// Whether `type` can only have sendable capabilities. False if they can't be
+// listed.
+static bool caps_all_sendable(ast_t* type, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt))
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    cap_aliasing(&caps[i], &ephs[i]);
+
+    if(!cap_sendable(caps[i]))
+      return false;
+  }
+
+  return count > 0;
+}
+
 static unsigned int narrowed_non_sendable_leaves(ast_t* def,
   const type_visit_t* visited, pass_opt_t* opt);
 
@@ -2810,7 +2832,13 @@ static unsigned int bound_non_sendable_leaves(ast_t* bound,
     case TK_TYPEPARAMREF:
     {
       if(!cap_series_empty(bound))
+      {
+        // With another capability, like a `B val`.
+        if(caps_all_sendable(bound, opt))
+          return 0;
+
         break;
+      }
 
       ast_t* root = typeparam_root((ast_t*)ast_data(bound));
       ast_t* constraint = ast_childidx(root, 1);
@@ -5306,9 +5334,10 @@ static ast_t* arrow_leaf(ast_t* arrow)
 // `orig`. `new_right` is that side with another type in place of the type
 // parameter at its right end, adapted through any inner arrows. If
 // `sendable_end` isn't NULL, it's that other type, and it's sendable. If it's
-// NULL, the downgrade depends on the type parameter.
+// NULL, the downgrade depends on the type parameter, or always happens if
+// `beside` is true (see viewpoint_view_as_element).
 static ast_t* rebuild_with_end(ast_t* orig, ast_t* new_right,
-  ast_t* sendable_end, pass_opt_t* opt)
+  ast_t* sendable_end, bool beside, pass_opt_t* opt)
 {
   pony_assert(ast_id(orig) == TK_ARROW);
   AST_GET_CHILDREN(orig, left, right);
@@ -5339,6 +5368,9 @@ static ast_t* rebuild_with_end(ast_t* orig, ast_t* new_right,
   if(leaf != slot)
     ast_replace(&slot, ast_dup(leaf));
 
+  if(beside)
+    view_ctx_force(ctx);
+
   if(create)
     ast_arrow_set_view_ctx(counted, ctx);
 
@@ -5350,26 +5382,28 @@ static ast_t* rebuild_with_end(ast_t* orig, ast_t* new_right,
 ast_t* viewpoint_rebuild_with_bound(ast_t* orig, ast_t* bound,
   pass_opt_t* opt)
 {
-  return rebuild_with_end(orig, bound, NULL, opt);
+  return rebuild_with_end(orig, bound, NULL, false, opt);
 }
 
 static ast_t* view_as(ast_t* type, ast_t* right_end, ast_t* sendable_end,
-  pass_opt_t* opt)
+  bool beside, pass_opt_t* opt)
 {
   if(ast_id(type) != TK_ARROW)
     return ast_dup(right_end);
 
-  ast_t* right = view_as(ast_childidx(type, 1), right_end, sendable_end, opt);
+  ast_t* right = view_as(ast_childidx(type, 1), right_end, sendable_end, beside,
+    opt);
 
   if(right == NULL)
     return NULL;
 
-  ast_t* view = rebuild_with_end(type, right, sendable_end, opt);
+  ast_t* view = rebuild_with_end(type, right, sendable_end, beside, opt);
   ast_free_unattached(right);
   return view;
 }
 
-ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt)
+ast_t* viewpoint_view_as_element(ast_t* type, ast_t* right_end, bool beside,
+  pass_opt_t* opt)
 {
   if(ast_id(type) != TK_ARROW)
     return ast_dup(right_end);
@@ -5383,7 +5417,8 @@ ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt)
     for(ast_t* child = ast_child(right_end); child != NULL;
       child = ast_sibling(child))
     {
-      if(!append_adapted(result, viewpoint_view_as(type, child, opt)))
+      if(!append_adapted(result,
+        viewpoint_view_as_element(type, child, beside, opt)))
         return NULL;
     }
 
@@ -5392,7 +5427,201 @@ ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt)
   }
 
   bool sendable = count_non_sendable_leaves(right_end, opt) == 0;
-  return view_as(type, right_end, sendable ? right_end : NULL, opt);
+  return view_as(type, right_end, sendable ? right_end : NULL,
+    beside && !sendable, opt);
+}
+
+ast_t* viewpoint_view_as(ast_t* type, ast_t* right_end, pass_opt_t* opt)
+{
+  return viewpoint_view_as_element(type, right_end, false, opt);
+}
+
+// The smallest number of parts that aren't sendable, saturating at 2, in a type
+// argument that fits `bound`. 0 if this can't be determined. The largest number
+// is from bound_non_sendable_leaves. A type argument fits one member of a
+// union, so the member with the fewest parts counts.
+static unsigned int least_non_sendable(ast_t* bound,
+  const type_visit_t* visited, pass_opt_t* opt)
+{
+  switch(ast_id(bound))
+  {
+    case TK_NOMINAL:
+    {
+      cap_member_t members[CAP_MEMBERS_MAX];
+      int n = cap_series_empty(bound) ?
+        cap_members(type_cap(bound), TK_NONE, members) : 0;
+
+      for(int i = 0; i < n; i++)
+      {
+        if(cap_sendable(members[i].cap))
+          return 0;
+      }
+
+      return (n > 0) ? 1 : 0;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      unsigned int total = 0;
+
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+        total += least_non_sendable(child, visited, opt);
+
+      return (total < 2) ? total : 2;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      // A type argument fits each member of an `&`.
+      bool is_union = ast_id(bound) == TK_UNIONTYPE;
+      unsigned int count = is_union ? 2 : 0;
+
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        unsigned int c = least_non_sendable(child, visited, opt);
+
+        if(is_union ? (c < count) : (c > count))
+          count = c;
+      }
+
+      return count;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(bound);
+      ast_t* constraint = ast_childidx(def, 1);
+
+      if(!cap_series_empty(bound))
+      {
+        // With another capability, like a `B ref`, whatever B is.
+        cap_list_t list;
+        cap_list_of(&list, bound, opt);
+        return (list.listed && caps_all_non_sendable(list.caps, list.count)) ?
+          1 : 0;
+      }
+
+      if((ast_id(constraint) == TK_NONE) ||
+        type_visit_contains_node(visited, def))
+        return 0;
+
+      type_visit_t next = { def, visited };
+      return least_non_sendable(constraint, &next, opt);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(type_visit_contains_alias(visited, bound))
+        return 0;
+
+      ast_t* unfolded = typealias_unfold(bound);
+
+      if(unfolded == NULL)
+        return 0;
+
+      type_visit_t next = { bound, visited };
+      unsigned int count = least_non_sendable(unfolded, &next, opt);
+      ast_free_unattached(unfolded);
+      return count;
+    }
+
+    default:
+      return 0;
+  }
+}
+
+// Whether a type argument that fits `bound` can have an iso or an iso^ part.
+// True if this can't be determined.
+static bool bound_may_hold_iso(ast_t* bound, const type_visit_t* visited,
+  pass_opt_t* opt)
+{
+  switch(ast_id(bound))
+  {
+    case TK_NOMINAL:
+    {
+      cap_member_t members[CAP_MEMBERS_MAX];
+      int n = cap_series_empty(bound) ?
+        cap_members(type_cap(bound), TK_NONE, members) : 0;
+
+      for(int i = 0; i < n; i++)
+      {
+        if(members[i].cap == TK_ISO)
+          return true;
+      }
+
+      return n == 0;
+    }
+
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(bound_may_hold_iso(child, visited, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!bound_may_hold_iso(child, visited, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(bound);
+      ast_t* constraint = ast_childidx(def, 1);
+
+      if(!cap_series_empty(bound))
+        return leaf_may_hold_iso(bound, opt);
+
+      if((ast_id(constraint) == TK_NONE) ||
+        type_visit_contains_node(visited, def))
+        return true;
+
+      type_visit_t next = { def, visited };
+      return bound_may_hold_iso(constraint, &next, opt);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(type_visit_contains_alias(visited, bound))
+        return true;
+
+      ast_t* unfolded = typealias_unfold(bound);
+
+      if(unfolded == NULL)
+        return true;
+
+      type_visit_t next = { bound, visited };
+      bool may = bound_may_hold_iso(unfolded, &next, opt);
+      ast_free_unattached(unfolded);
+      return may;
+    }
+
+    default:
+      return true;
+  }
+}
+
+bool viewpoint_never_sendable(ast_t* bound, pass_opt_t* opt)
+{
+  return least_non_sendable(bound, NULL, opt) > 0;
+}
+
+bool viewpoint_always_downgrades(ast_t* bound, pass_opt_t* opt)
+{
+  return (least_non_sendable(bound, NULL, opt) >= 2) &&
+    !bound_may_hold_iso(bound, NULL, opt);
 }
 
 static ast_t* consume_type_owned(ast_t* r_type, pass_opt_t* opt)

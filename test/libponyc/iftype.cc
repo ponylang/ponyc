@@ -1618,6 +1618,32 @@ TEST_F(IftypeTest, ElementOfAViewpointKeepsItsModifiers)
     {trn, "(C ref, C #read)", "v", "_1", "(%s, _)", "box", "val"},
     {"[B, A: Any #any](h: Cell[A] iso)", "(C ref, B)", "v", "_1", "(%s, _)",
       "tag", "val"},
+    // If the other element is never sendable, this one is always a val. It's a
+    // tag if the other one can be sendable.
+    {iso, "(C ref, C ref)", "v", "_1", "(%s, _)", "val", "ref"},
+    {iso, "(C #read, C ref)", "v", "_1", "(%s, _)", "val", "ref"},
+    {iso, "(C #read, C ref)", "v", "_2", "(_, %s)", "tag", "val"},
+    {iso, "(C ref, Any box)", "v", "_1", "(%s, _)", "val", "ref"},
+    {iso, "(C ref, (C ref | C box))", "v", "_1", "(%s, _)", "val", "ref"},
+    {iso, "((C ref, U8), C ref)", "v", "_1._1", "((%s, _), _)", "val", "ref"},
+    {iso, "((C ref, C ref), U8)", "v", "_1._2", "((_, %s), _)", "val", "ref"},
+    {trn, "(C ref, C ref)", "v", "_1", "(%s, _)", "val", "ref"},
+    {"[B: C ref, A: Any #any](h: Cell[A] iso)", "(C ref, B)", "v", "_1",
+      "(%s, _)", "val", "ref"},
+    {"[B: C #read, A: Any #any](h: Cell[A] iso)", "(C ref, B)", "v", "_1",
+      "(%s, _)", "tag", "val"},
+    {iso, "((C ref, U8), C ref)", "v", "_2", "(_, %s)", "val", "ref"},
+    {iso, "(C ref, (C ref, U8))", "v", "_1", "(%s, _)", "val", "ref"},
+    {iso, "(C ref, (C #read, U8))", "v", "_1", "(%s, _)", "tag", "val"},
+    {iso, "(C ref, RefC)", "v", "_1", "(%s, _)", "val", "ref"},
+    {iso, "(C ref, (C ref & I ref))", "v", "_1", "(%s, _)", "val", "ref"},
+    {iso, "(C ref, (C #read & I #read))", "v", "_1", "(%s, _)", "tag", "val"},
+    {"[D: C ref, B: D, A: Any #any](h: Cell[A] iso)", "(C ref, B)", "v", "_1",
+      "(%s, _)", "val", "ref"},
+    {"[B: C val, A: Any #any](h: Cell[A] iso)", "(C ref, B ref)", "v", "_1",
+      "(%s, _)", "val", "ref"},
+    {"[B: C ref, A: Any #any](h: Cell[A] iso)", "(C ref, B val)", "v", "_1",
+      "(%s, _)", "tag", "val"},
     // The modifiers around a written viewpoint.
     {"[A: Any #any](a: val->(IsoTo[A]!))", "(C ref, U8)", "a", "_1", "(%s, _)",
       "tag", "val"},
@@ -1648,7 +1674,9 @@ TEST_F(IftypeTest, ElementOfAViewpointKeepsItsModifiers)
         ((c.value[0] == '(') ? " = consume y" : " = y")})
       {
         std::string src = std::string(
+          "interface I\n"
           "class C\n"
+          "type RefC is C ref\n"
           "class Cell[A]\n"
           "  var f: A\n"
           "  new create(a: A) => f = consume a\n"
@@ -1733,30 +1761,47 @@ TEST_F(IftypeTest, SendableElementOfAViewpointStaysIsolated)
   {
     for(const char* cap : {"iso", "trn"})
     {
-      const char* element = (condition[1] == '(') ? "_1._1" : "_1";
-      std::string src = std::string(
-        "class C\n"
-        "class Cell[A]\n"
-        "  var f: A\n"
-        "  new create(a: A) => f = consume a\n"
-        "primitive P\n"
-        "  fun f[A: Any #any](h: Cell[A] ") + cap + ") =>\n"
-        "    iftype A <: " + condition + " then\n"
-        "      let x: C iso = (consume h).f." + element + "\n"
-        "    end\n";
-      SCOPED_TRACE(src);
-      TearDown();
-      SetUp();
-      DO(test_compile(src.c_str(), "expr"));
+      bool nested = condition[1] == '(';
+      bool three = strchr(condition, ',') != strrchr(condition, ',');
+      const char* uses[] =
+      {
+        nested ? "let x: C iso = (consume h).f._1._1" :
+          "let x: C iso = (consume h).f._1",
+        nested ? "((let x: C iso, _), _) = (consume h).f" :
+          three ? "(let x: C iso, _, _) = (consume h).f" :
+          "(let x: C iso, _) = (consume h).f"
+      };
+
+      for(const char* use : uses)
+      {
+        std::string src = std::string(
+          "class C\n"
+          "class Cell[A]\n"
+          "  var f: A\n"
+          "  new create(a: A) => f = consume a\n"
+          "primitive P\n"
+          "  fun f[A: Any #any](h: Cell[A] ") + cap + ") =>\n"
+          "    iftype A <: " + condition + " then\n"
+          "      " + use + "\n"
+          "    end\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        DO(test_compile(src.c_str(), "expr"));
+      }
     }
   }
 }
 
 
-// An element of a union of tuples is from each of them. `v._1` needs a single
-// tuple, and a C iso and a C val don't make one of these two.
-TEST_F(IftypeTest, ElementOfAViewpointOnAUnionOfTuples)
+// An ephemeral viewpoint on a condition with several tuples. An element needs a
+// match if it has a capability set in one of them, or if the downgrade to a val
+// depends on the type argument. A `_` can always take it. `v._1` needs a single
+// tuple, and a (U8, C iso^) and a (U8, C val) don't combine into one.
+TEST_F(IftypeTest, ElementOfAViewpointOnSeveralTuples)
 {
+  const char* unknown = "can't read this element, because the value comes from "
+    "an iso^ or a trn^ viewpoint and can be one of several tuples";
   const struct
   {
     const char* condition;
@@ -1764,23 +1809,64 @@ TEST_F(IftypeTest, ElementOfAViewpointOnAUnionOfTuples)
     const char* error;
   } cases[] =
   {
-    {"((C ref, U8) | (C ref, C #read))", "(let y, _) = v; let x: C tag = y",
+    {"((C #read, U8) | (C iso, U8))", "(_, let x: U8) = v", NULL},
+    {"((C #read, U8) | (C iso, U8))", "(let _, let x: U8) = v", NULL},
+    {"((C #read, U8) | (C iso, U8))", "(let x, _) = v", unknown},
+    {"((C #read, U8) | (C iso, U8))", "(let x: C tag, _) = v", unknown},
+    {"((C #read, U8) | (C iso, U8))", "(let _: C tag, _) = v", unknown},
+    {"((C #read, U8) | (C iso, U8))", "(o.f, _) = v", unknown},
+    {"((C #read, U8) | (C iso, U8))", "let x: U8 = v._2", "couldn't find '_2'"},
+    {"(((C #read, U8), U8) | ((C iso, U8), U8))", "((_, let x: U8), _) = v",
       NULL},
-    {"((C ref, U8) | (C ref, C #read))", "(let y, _) = v; let x: C val = y",
-      "right side must be a subtype of left side"},
+    {"(((C #read, U8), U8) | ((C iso, U8), U8))", "((let x, _), _) = v",
+      unknown},
+    {"(((C #read, U8), U8) | ((C iso, U8), U8))", "(let x, _) = v", unknown},
+    // Only an element has several tuples.
+    {"(((C #read, U8) | (C iso, U8)), U8)", "((let x: C tag, _), _) = v",
+      unknown},
+    {"(((C #read, U8) | (C iso, U8)), U8)", "((_, let x: U8), _) = v", NULL},
+    // The value can come from other places too.
+    {"((C #read, U8) | (C iso, U8))",
+      "(let x: C tag, _) = if true then v else (C, 1) end", unknown},
+    {"((C #read, U8) | (C iso, U8))",
+      "(let x: C tag, _) = try error else v end", unknown},
+    // Here it depends on the type argument whether the tuple has two parts that
+    // aren't sendable.
+    {"((C ref, U8) | (C ref, C #read))", "(let x: C tag, _) = v", unknown},
+    {"((C ref, U8) | (C ref, C #read))", "(_, _) = v", NULL},
+    {"((C ref, C ref) | (C val, C box))", "(let x: C tag, _) = v", unknown},
+    // It always has two, so each of them is a val.
+    {"((C ref, C ref) | (C box, C ref))", "(let x: C val, _) = v", NULL},
+    {"((C ref, C ref) | (C box, C ref))", "let x: C val = v._1", NULL},
+    {"((C #read, C ref, C ref) | (C box, C ref, C ref))",
+      "(let x: C val, _, _) = v", NULL},
+    {"(((C ref, C ref), U8) | ((C box, C ref), U8))", "(_, let x: U8) = v",
+      NULL},
+    {"((RefC, C ref) | (C box, C ref))", "(let x: C val, _) = v", NULL},
+    {"(((C ref & I ref), C ref) | (C box, C ref))", "(let x: C val, _) = v",
+      NULL},
+    // An iso stays an iso.
+    {"((C iso, C ref, C ref) | (C box, C ref, C ref))",
+      "(let x: C tag, _, _) = v", unknown},
+    // Only one part isn't sendable, so nothing downgrades.
     {"((U8, C ref) | (U8, C val))", "(let x: U8, _) = v", NULL},
+    {"((U8, C ref) | (U8, C val))", "(_, let x: C tag) = v", NULL},
+    {"((U8, C ref) | (U8, C val))", "(_, let x: C val) = v",
+      "right side must be a subtype of left side"},
     {"((U8, C ref) | (U8, C val))", "let x: U8 = v._1", "couldn't find '_1'"}
   };
 
   for(const auto& c : cases)
   {
     std::string src = std::string(
+      "interface I\n"
       "class C\n"
+      "type RefC is C ref\n"
       "class Cell[A]\n"
       "  var f: A\n"
       "  new create(a: A) => f = consume a\n"
       "primitive P\n"
-      "  fun f[A: Any #any](h: Cell[A] iso) =>\n"
+      "  fun f[A: Any #any](h: Cell[A] iso, o: Cell[C tag] iso) =>\n"
       "    iftype A <: ") + c.condition + " then\n"
       "      let v = (consume h).f\n"
       "      " + c.use + "\n"
@@ -1795,6 +1881,427 @@ TEST_F(IftypeTest, ElementOfAViewpointOnAUnionOfTuples)
     } else {
       DO(test_error(src.c_str(), "expr"));
       EXPECT_TRUE(errors_contain(opt.check.errors, c.error));
+    }
+  }
+}
+
+
+// The type parameter with several tuples can also be an element itself, or the
+// value can come from a branch of an iftype. A viewpoint that isn't ephemeral
+// never needs a match.
+TEST_F(IftypeTest, ElementOnSeveralTuplesInAnotherPlace)
+{
+#define SEVERAL "((C #read, U8) | (C iso, U8))"
+  const char* unknown = "can't read this element, because the value comes from "
+    "an iso^ or a trn^ viewpoint and can be one of several tuples";
+  const struct
+  {
+    const char* signature;
+    const char* body;
+    const char* error;
+  } cases[] =
+  {
+    {"[A: Any #any, D: Any #any](h: Cell[(A, D)] iso)", "iftype A <: " SEVERAL
+      " then let v = (consume h).f; ((let x, _), _) = v end", unknown},
+    {"[A: Any #any, D: Any #any](h: Cell[(A, D)] trn)", "iftype A <: " SEVERAL
+      " then let v = (consume h).f; ((let x: C tag, _), _) = v end", unknown},
+    // D can be non-sendable, so it isn't known if the other parts downgrade.
+    {"[A: Any #any, D: Any #any](h: Cell[(A, D)] iso)", "iftype A <: " SEVERAL
+      " then let v = (consume h).f; ((_, let x: U8), _) = v end", unknown},
+    {"[A: Any #any](h: Cell[(A, U8)] iso)", "iftype A <: " SEVERAL
+      " then let v = (consume h).f; ((_, let x: U8), _) = v end", NULL},
+    {"[A: Any #any](h: Cell[(A, U8)] iso)", "iftype A <: " SEVERAL
+      " then let v = (consume h).f; ((let x: C tag, _), _) = v end", unknown},
+    // Each condition on A counts.
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((C ref, C #read) | "
+      "(C box, C #read)) then iftype A <: (Any #any, C ref) then "
+      "(let x: C tag, _) = (consume h).f end end", NULL},
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((C ref, C #read) | "
+      "(C box, C #read)) then (let x: C tag, _) = (consume h).f end", unknown},
+    // The capability that is written for B counts, and not the one of B.
+    {"[B: C #any, A: Any #any](h: Cell[A] iso)", "iftype A <: ((C ref, B val) "
+      "| (C box, B val)) then (let x: C tag, _) = (consume h).f end", NULL},
+    {"[B: C #any, A: Any #any](h: Cell[A] iso)", "iftype A <: ((C ref, B box) "
+      "| (C box, B box)) then (let x: C val, _) = (consume h).f end", NULL},
+    {"[B: C #any, A: Any #any](h: Cell[A] iso)", "iftype A <: ((C ref, B) | "
+      "(C box, B)) then (let x: C tag, _) = (consume h).f end", unknown},
+    // B can be an iso, unless its constraint says something else.
+    {"[B, A: Any #any](h: Cell[A] iso)", "iftype A <: ((B, C ref, C ref) | "
+      "(B, C box, C ref)) then (let x, _, _) = (consume h).f end", unknown},
+    {"[B: C ref, A: Any #any](h: Cell[A] iso)", "iftype A <: ((B, C ref) | "
+      "(B, C box)) then (_, let x: C val) = (consume h).f end", NULL},
+    // As an element, B stays as it is.
+    {"[B: C #read, A: Any #any](h: Cell[A] iso)", "iftype A <: ((B, U8) | "
+      "(C iso, U8)) then (let x: C tag, _) = (consume h).f end", NULL},
+    // Two equivalent tuples are one.
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, AB) | "
+      "(Any ref, BA)) then (let x, _) = (consume h).f end", NULL},
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, AB) | "
+      "(Any ref, U8)) then (let x, _) = (consume h).f end", unknown},
+    // So are two that are the same, also if that's from two conditions.
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, U8) | "
+      "(Any ref, U8)) then (_, let x: U8) = (consume h).f end", NULL},
+    {"[B: C #read, A: Any #any](h: Cell[A] iso)", "iftype A <: ((C ref, B) | "
+      "(C ref, B)) then (let x: C tag, _) = (consume h).f end", NULL},
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, U8) | "
+      "(Any ref, (U8 | None))) then iftype A <: (Any ref, U8) then "
+      "(_, let x: U8) = (consume h).f end end", NULL},
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, U8) | "
+      "(Any ref, (U8 | None))) then iftype A <: (Any ref, U8) then "
+      "let x: U8 = (consume h).f._2 end end", NULL},
+    // Or if they're the same type, but written in two ways.
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, (U8 | U8)) | "
+      "(Any ref, U8)) then (_, let x: U8) = (consume h).f end", NULL},
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, (U8 | Any val)) "
+      "| (Any ref, U8)) then iftype A <: (Any ref, U8) then "
+      "(_, let x: Any tag) = (consume h).f end end", NULL},
+    {"[A](h: Cell[A] iso)", "iftype A <: ((((Any ref, U8) | (Any ref, U8)), "
+      "U8) | ((Any ref, U8), U8)) then (_, let x: U8) = (consume h).f end",
+      NULL},
+    // A box fits both, but the first one can also be something else.
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((C #read, U8) | "
+      "(C box, U8)) then (_, let x: U8) = (consume h).f end", NULL},
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((C #read, U8) | "
+      "(C box, U8)) then (let x: C tag, _) = (consume h).f end", unknown},
+    // Two equivalent structs can't be joined, so these are two.
+    {"[A](h: Cell[A] iso)", "iftype A <: ((Any ref, S[AB] val) | "
+      "(Any ref, S[BA] val)) then (let x: Any tag, _) = (consume h).f end",
+      unknown},
+    // A tuple counts although it's a subtype of the other one.
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((C #read, U8) | (C box, "
+      "U8)) then (let x: C tag, _) = (consume h).f end", unknown},
+    {"[A: Any #any](h: Cell[A] trn)", "iftype A <: " SEVERAL
+      " then (let x: C tag, _) = (consume h).f end", unknown},
+    {"[A: Any #any](h: Cell[A] ref)", "iftype A <: " SEVERAL
+      " then (let x: C tag, _) = h.f end", NULL},
+    {"[A: Any #any](h: Cell[A] box)", "iftype A <: " SEVERAL
+      " then (let x: C tag, _) = h.f end", NULL},
+    {"[W: C ref, T: C iso, A: Any #any](v: W->T^->A)", "iftype A <: " SEVERAL
+      " then (let x: C tag, _) = v end", unknown},
+    {"[A: Any #any, B](h: Cell[A] iso, b: B)", "iftype A <: " SEVERAL
+      " then (let x, _) = iftype B <: (C tag, #read) then b "
+      "else (consume h).f end end", unknown},
+    {"[A: Any #any, B](h: Cell[A] iso, b: B)", "iftype A <: " SEVERAL
+      " then (let x: C tag, _) = iftype B <: (C tag, U8) then b "
+      "else (consume h).f end end", unknown},
+    {"[A: Any #any, B](h: Cell[A] iso, b: B)", "iftype A <: " SEVERAL
+      " then (let x: C tag, _) = iftype B <: U8 then (consume h).f "
+      "else (C, 1) end end", unknown},
+    {"[A: Any #any, B](h: Cell[A] iso, b: B)", "iftype A <: " SEVERAL
+      " then (_, let x: U8) = iftype B <: (C tag, U8) then b "
+      "else (consume h).f end end", NULL}
+  };
+#undef SEVERAL
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "interface val AB\n"
+      "  fun a(): U8\n"
+      "  fun b(): U8\n"
+      "interface val BA\n"
+      "  fun b(): U8\n"
+      "  fun a(): U8\n"
+      "struct S[X: Any val]\n"
+      "class C\n"
+      "class Cell[A]\n"
+      "  var f: A\n"
+      "  new create(a: A) => f = consume a\n"
+      "primitive P\n"
+      "  fun f") + c.signature + " =>\n"
+      "    " + c.body + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors, c.error));
+    }
+  }
+}
+
+
+// The viewpoint can be in an alias, or in a union with a tuple.
+TEST_F(IftypeTest, ElementOfAnAliasedViewpointOnSeveralTuples)
+{
+  const char* unknown = "can't read this element, because the value comes from "
+    "an iso^ or a trn^ viewpoint and can be one of several tuples";
+  const struct
+  {
+    const char* type;
+    const char* use;
+    const char* error;
+  } cases[] =
+  {
+    {"View[T, A]!", "(_, let x: U8) = v", NULL},
+    {"View[T, A]!", "(let x: C tag, _) = v", unknown},
+    {"View[T, A]!", "let x: C tag = v._1", "couldn't find '_1'"},
+    {"Same[T, A]", "(let x: C tag, _) = v", unknown},
+    {"(View[T, A]! | (C tag, U8))", "(_, let x: U8) = v", NULL},
+    {"(View[T, A]! | (C tag, U8))", "(let x: C tag, _) = v", unknown}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "type View[T: C iso, A: Any #any] is T^->A\n"
+      "type Same[T: C iso, A: Any #any] is View[T, A]!\n"
+      "primitive P\n"
+      "  fun f[T: C iso, A: Any #any](v: ") + c.type + ") =>\n"
+      "    iftype A <: ((C #read, U8) | (C iso, U8)) then " + c.use + " end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors, c.error));
+    }
+  }
+}
+
+
+// A whole tuple behind a viewpoint has the same types as its elements.
+TEST_F(IftypeTest, TupleBehindAViewpointFitsATuple)
+{
+  const char* one = "(C #read, C ref)";
+  const char* nested = "((C #read, C ref), U8)";
+  const char* both = "((C ref, C ref) | (C box, C ref))";
+  const char* some = "((C ref, C ref) | (C #read, C ref))";
+  const char* three = "(C iso, C ref, C ref)";
+  const char* none = "((C #read, C ref) | None)";
+
+  const struct
+  {
+    const char* cap;
+    const char* condition;
+    const char* use;
+    bool valid;
+  } cases[] =
+  {
+    {"iso", one, "let x: (C val, C tag) = v", true},
+    {"iso", one, "let x: (C val, C val) = v", false},
+    {"trn", one, "let x: (C val, C box) = v", true},
+    {"trn", one, "let x: (C val, C val) = v", false},
+    {"iso", one, "take(v)", true},
+    {"iso", one, "let x: (C val, C tag) = if true then v else (c, c) end",
+      true},
+    {"iso", one, "(let x: C val, _) = iftype B <: (C val, #read) then b "
+      "else v end", true},
+    {"iso", one, "(_, let x: C val) = iftype B <: (#read, C val) then b "
+      "else v end", false},
+    {"iso", nested, "let x: ((C val, C tag), U8) = v", true},
+    {"iso", nested, "let x: ((C val, C val), U8) = v", false},
+    {"iso", both, "let x: (C val, C val) = v", true},
+    {"iso", some, "let x: (C val, C tag) = v", true},
+    {"iso", some, "let x: (C val, C val) = v", false},
+    {"iso", three, "let x: (C iso, C val, C val) = consume v", true},
+    {"iso", none, "let x: ((C val, C tag) | None) = v", true},
+    {"iso", none, "let x: ((C val, C val) | None) = v", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "class Cell[A]\n"
+      "  var f: A\n"
+      "  new create(a: A) => f = consume a\n"
+      "primitive P\n"
+      "  fun take(t: (C val, C tag)) => None\n"
+      "  fun f[A: Any #any, B](h: Cell[A] ") + c.cap + ", b: B, c: C val) =>\n"
+      "    iftype A <: " + c.condition + " then\n"
+      "      let v = (consume h).f\n"
+      "      " + c.use + "\n"
+      "    end\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.valid)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors,
+        "right side must be a subtype of left side"));
+    }
+  }
+}
+
+
+// Each target of a tuple pattern takes its element from each branch of an
+// iftype. So an element that goes to a `_` doesn't need a type outside of it.
+TEST_F(IftypeTest, DiscardedElementOfAnIftypeNeedsNoType)
+{
+  const struct
+  {
+    const char* use;
+    const char* error;
+  } cases[] =
+  {
+    {"(let x, _) = iftype A <: (U8, #read) then a else (U8(0), \"\") end; "
+      "let y: U8 = x", NULL},
+    {"(let x, _) = iftype A <: (String val, #read) then a else (U8(0), \"\") "
+      "end; let y: (U8 | String) = x", NULL},
+    {"(let x, _) = iftype A <: (U8, #read) then a elseif A <: (#read, U8) then "
+      "(U8(1), a) else (U8(0), \"\") end; let y: U8 = x", NULL},
+    {"((let x, _), _) = iftype A <: ((U8, #read), #any) then a else "
+      "((U8(0), \"\"), U8(1)) end; let y: U8 = x", NULL},
+    {"(let x, _) = iftype A <: (U8, #read) then a else return end; "
+      "let y: U8 = x", NULL},
+    {"(let x, _) = iftype A <: (U8, #read) then iftype B <: (U8, #any) then b "
+      "else a end else (U8(0), \"\") end; let y: U8 = x", NULL},
+    {"(_, let x) = iftype A <: (#read, U8) then a else (\"\", U8(0)) end; "
+      "let y: U8 = x", NULL},
+    {"(let x, let _) = (iftype A <: (U8, #read) then a else (U8(0), \"\") "
+      "end); let y: U8 = x", NULL},
+    {"(let x, _) = iftype A <: (U8, #read) then a else iftype B <: (U8, #read) "
+      "then b else (U8(0), \"\") end end; let y: U8 = x", NULL},
+    {"(let x, _) = iftype A <: (S1 val, #read) then a else (S2, \"\") end",
+      "a struct can't be a member of"},
+    {"(o.f, _) = iftype A <: (C val, #read) then a else (c, \"\") end", NULL},
+    {"(o.f, _) = iftype A <: (C ref, #read) then a else (c, \"\") end",
+      "not safe to write right side to left side"},
+    {"(let x, let y) = iftype A <: (U8, #read) then a else (U8(0), \"\") end",
+      "this element has no type"},
+    {"(let x, _) = iftype A <: (C #read, #send) then a else (c, U8(1)) end; "
+      "let y: C val = x", "right side must be a subtype of left side"},
+    {"(let x, _) = iftype A <: (U8, #read) then a else U8(1) end",
+      "could not infer type of local"}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "struct S1\n"
+      "struct S2\n"
+      "  new val create() => None\n"
+      "class Cell[A]\n"
+      "  var f: A\n"
+      "  new create(a: A) => f = consume a\n"
+      "primitive P\n"
+      "  fun f[A, B](a: A, b: B, c: C val, o: Cell[C box] iso): None =>\n"
+      "    ") + c.use + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors, c.error));
+    }
+  }
+}
+
+
+// Codegen has no type for the whole value of such an iftype.
+TEST_F(IftypeTest, DiscardedElementOfAnIftypeHasCode)
+{
+  for(const char* use : {"(let x, _) = ", "(let x: U8, _) = ", "(c.f, _) = ",
+    "(let x, let _) = ", "_ = "})
+  {
+    for(const char* other : {"(U8(7), None)", "return",
+      "iftype A <: (#read, U8) then (U8(1), a) else (U8(7), None) end"})
+    {
+      std::string src = std::string(
+        "class C\n"
+        "  var f: U8 = 0\n"
+        "primitive P\n"
+        "  fun f[A](a: A, c: C): None =>\n"
+        "    ") + use + "iftype A <: (U8, #read) then a else " + other +
+        " end\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    P.f[(U8, C)]((1, C), C)\n"
+        "    P.f[(U8, (U8, None))]((1, (2, None)), C)\n"
+        "    P.f[None](None, C)\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "ir"));
+    }
+  }
+}
+
+
+// Each of these types has the one before twice, and the pattern is as deep.
+TEST_F(IftypeTest, DeepPatternOnAliasesThatRepeatTakesLittleWork)
+{
+  const size_t depth = 30;
+  std::string src = "type P0 is ((U8, U8) | (U16, U8))\n";
+  std::string pattern = "(let x, _)";
+
+  for(size_t i = 1; i < depth; i++)
+  {
+    std::string last = "P" + std::to_string(i - 1);
+    src += "type P" + std::to_string(i) + " is ((" + last + ", U8) | (" + last +
+      ", U16))\n";
+    pattern = "(" + pattern + ", _)";
+  }
+
+  src += "primitive P\n"
+    "  fun f(v: P" + std::to_string(depth - 1) + ") => " + pattern + " = v\n";
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+
+// A struct can't be in a union. So a field write checks each struct that the
+// element can be.
+TEST_F(IftypeTest, FieldWriteOfAnElementThatIsOneOfSeveralStructs)
+{
+  const struct
+  {
+    const char* type;
+    const char* value;
+    bool valid;
+  } cases[] =
+  {
+    {"Box[W]", "((Box[W] val, U8) | (Box[H] val, U8))", true},
+    {"Box[W]", "((Box[W] val, Box[W] val) | (Box[W] val, Other val))", true},
+    {"Box[W]", "((Box[W] ref, U8) | (Box[H] val, U8))", false},
+    {"Other", "((Other ref, U8) | (Other val, U8))", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "interface val W\n"
+      "  fun a(): U8\n"
+      "  fun b(): U8\n"
+      "interface val H\n"
+      "  fun b(): U8\n"
+      "  fun a(): U8\n"
+      "struct Box[X: Any val]\n"
+      "struct Other\n"
+      "class Cell\n"
+      "  var f: ") + c.type + " box\n"
+      "  new create(a: " + c.type + " box) => f = a\n"
+      "primitive P\n"
+      "  fun f(o: Cell iso, v: " + c.value + ") => (o.f, _) = v\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.valid)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors,
+        "not safe to write right side to left side"));
     }
   }
 }

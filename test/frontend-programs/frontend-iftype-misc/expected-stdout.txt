@@ -79,4 +79,8 @@ iftype-value-that-stays-inside-the-branch: baz77
 iftype-argument-without-type-argument: only k; only k, u8 9; only k; only k
 iftype-argument-without-type-argument: u8 1; u16 5, u8 9; u8 3; u8 4
 iftype-argument-without-type-argument: u8 1; u8 2, u8 9; u8 3; u8 4
+iftype-with-a-discarded-element: 1, 2, 7
+iftype-with-a-discarded-element: five, none
+iftype-with-a-discarded-element: then, else
+iftype-with-a-discarded-element: 3 5, 1 2, 9 10
 iftype-as-operand-in-trait-literal: field: U8
