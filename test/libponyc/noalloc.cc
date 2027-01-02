@@ -14469,8 +14469,8 @@ TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsLeavesCallThatAddsObject)
 
   // When F itself is an imported \noalloc, noinline\ checked copy that exposes
   // a recorded call, Stage::Second capture analysis must not resolve
-  // .noalloc_version or non-\noalloc\ checked copies (unlike a local \noalloc\
-  // function), while target-reach stepping still resolves
+  // .noalloc_version or non-\noalloc\ checked copies (unlike a local
+  // \noalloc\ function), while target-reach stepping still resolves
   // PONY_ATTR_HELD_CHECKED and detached imported targets (holding calls whose
   // detached target still has a recorded call).
   for(bool exposed_copy : {false, true})
@@ -19631,8 +19631,8 @@ TEST_F(NoAllocIRTest, ResolveCheckedCallsInspectsExposedNoAllocCopies)
     has_call("checked_held_caller", "local_held.noalloc_checked_copy"));
   EXPECT_FALSE(has_alloc("checked_held_caller"));
 
-  // Part 2: Module where no calls are redirected (only imported \noalloc\
-  // copies with recorded calls), including a !pony.newcall call to an
+  // Part 2: Module where no calls are redirected (only imported
+  // \noalloc\ copies with recorded calls), including a !pony.newcall call to an
   // available_externally imported function that must not be inlined.
   parse(
     "declare ptr @pony_alloc_small(ptr, i32)\n"

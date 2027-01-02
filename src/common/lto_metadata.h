@@ -68,9 +68,9 @@
 // Function metadata. KeepNoAllocCalls puts it on an internal checked copy of an
 // imported function so InlineHeldCheckedTargets can inspect detached target
 // bodies and ResolveCheckedCalls can redirect uninlined direct calls from
-// checked code onto an exact definition. For inspectable imported \noalloc\
-// functions (non-interposable, non-noipa, non-PONY_ATTR_NEEDS_FFI Pony
-// functions), ResolveCheckedCalls also lets HeapToStack inspect the copy
+// checked code onto an exact definition. For inspectable imported
+// \noalloc\ functions (non-interposable, non-noipa, non-PONY_ATTR_NEEDS_FFI
+// Pony functions), ResolveCheckedCalls also lets HeapToStack inspect the copy
 // without redirecting, including when the copy exposes calls NoAllocCheck
 // records or rejects. The operand is the original function.
 // ResolveCheckedCalls removes it.
