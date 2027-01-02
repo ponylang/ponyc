@@ -2902,26 +2902,56 @@ static bool concrete_answered(ast_t* typeparam, ast_t* typearg,
   return ok;
 }
 
-// Whether `typearg` satisfies `typeparam`'s constraint with `typeargs` for
-// `typeparams`, and is concrete if it has to be.
-static bool typearg_is_valid(ast_t* typeparam, ast_t* typearg,
-  ast_t* typeparams, ast_t* typeargs, question_t** questions, pass_opt_t* opt)
+// Whether the constraints of the type parameters around `pos` together make
+// `typearg` valid for `typeparam` (typearg_fits_by_constraints). `typeargs` are
+// for `typeparams`. `pos` is as for infer_call_t.
+static bool valid_by_constraints(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, ast_t* pos, pass_opt_t* opt)
 {
+  if(pos == NULL)
+    return false;
+
+  ast_t* constraint = reify(ast_childidx(typeparam, 1), typeparams, typeargs,
+    opt, true);
+  bool valid = typearg_fits_by_constraints(typeparam, typearg, constraint, pos,
+    opt) == GUARD_REL_YES;
+  ast_free_unattached(constraint);
+  return valid;
+}
+
+// Whether `typearg` satisfies `typeparam`'s constraint at `pos` with `typeargs`
+// for `typeparams`, and is concrete if it has to be.
+static bool typearg_is_valid(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, ast_t* pos, question_t** questions,
+  pass_opt_t* opt)
+{
+  question_t* before = *questions;
+
   // The constraint comes first because it rejects what can't be a type
   // argument, such as the type of a method that isn't called. is_concrete
   // asserts on that.
-  return meets_constraint_answered(typeparam, typearg, typeparams, typeargs,
-    questions, opt) && concrete_answered(typeparam, typearg, questions, opt);
+  if(meets_constraint_answered(typeparam, typearg, typeparams, typeargs,
+    questions, opt) && concrete_answered(typeparam, typearg, questions, opt))
+    return true;
+
+  if(!valid_by_constraints(typeparam, typearg, typeparams, typeargs, pos, opt))
+    return false;
+
+  // The answers to these make no difference.
+  free_questions_after(questions, before);
+  return true;
 }
 
-// Whether `typearg` is valid as the type argument after the decided `typeargs`.
+// Whether `typearg` is valid at `pos` as the type argument after the decided
+// `typeargs`.
 static bool candidate_is_valid(ast_t* typeparam, ast_t* typearg,
-  ast_t* typeparams, ast_t* typeargs, question_t** questions, pass_opt_t* opt)
+  ast_t* typeparams, ast_t* typeargs, ast_t* pos, question_t** questions,
+  pass_opt_t* opt)
 {
   ast_t* trial = ast_dup(typeargs);
   ast_append(trial, ast_dup(typearg));
-  bool ok = typearg_is_valid(typeparam, typearg, typeparams, trial, questions,
-    opt);
+  bool ok = typearg_is_valid(typeparam, typearg, typeparams, trial, pos,
+    questions, opt);
   ast_free_unattached(trial);
   return ok;
 }
@@ -2930,8 +2960,8 @@ static bool candidate_is_valid(ast_t* typeparam, ast_t* typearg,
 // `arg` can be passed as that and it can be the type argument for the type
 // parameter. Otherwise returns NULL.
 static ast_t* widen_viewpoints(ast_t* type, ast_t* typeparam,
-  ast_t* typeparams, ast_t* typeargs, ast_t* arg, question_t** questions,
-  pass_opt_t* opt)
+  ast_t* typeparams, ast_t* typeargs, ast_t* arg, ast_t* pos,
+  question_t** questions, pass_opt_t* opt)
 {
   bool changed = false;
   alias_memo_t* plain = NULL;
@@ -2959,7 +2989,7 @@ static ast_t* widen_viewpoints(ast_t* type, ast_t* typeparam,
 
     if((wp != NULL) &&
       is_subtype_answered(ast_type(arg), wp, questions, opt) &&
-      candidate_is_valid(typeparam, wider, typeparams, typeargs, questions,
+      candidate_is_valid(typeparam, wider, typeparams, typeargs, pos, questions,
         opt) && !caps_undecided(wider, arg, questions, opt))
       result = wider;
     else
@@ -3007,8 +3037,8 @@ static int most_specific_cap(const token_id* caps, size_t count,
 // does `[A: String #read]` called with a `(String ref | String val)`, because A
 // needs a concrete type.
 static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
-  ast_t* typeparams, ast_t* typeargs, ast_t* arg, question_t** questions,
-  pass_opt_t* opt)
+  ast_t* typeparams, ast_t* typeargs, ast_t* arg, ast_t* pos,
+  question_t** questions, pass_opt_t* opt)
 {
   ast_t* constraint = ast_childidx(typeparam, 1);
   ast_t* arg_type = ast_type(arg);
@@ -3021,13 +3051,14 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     ast_childcount(typeargs) + 1) != NULL)
     return NULL;
 
-  if(candidate_is_valid(typeparam, type, typeparams, typeargs, questions, opt))
+  if(candidate_is_valid(typeparam, type, typeparams, typeargs, pos, questions,
+    opt))
     return NULL;
 
   // First try each viewpoint at a wider type, which keeps the capabilities of
   // the type's other members.
   ast_t* upper = widen_viewpoints(type, typeparam, typeparams, typeargs, arg,
-    questions, opt);
+    pos, questions, opt);
 
   if(upper != NULL)
     return upper;
@@ -3051,8 +3082,8 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     ast_t* wp = consume_type(fits[i], TK_NONE, false, NULL, opt);
 
     if((wp == NULL) || !is_subtype_answered(arg_type, wp, questions, opt) ||
-      !candidate_is_valid(typeparam, fits[i], typeparams, typeargs, questions,
-        opt))
+      !candidate_is_valid(typeparam, fits[i], typeparams, typeargs, pos,
+        questions, opt))
     {
       ast_free_unattached(fits[i]);
       fits[i] = NULL;
@@ -3126,6 +3157,10 @@ typedef struct newref_fit_t
 // What is the same for every type parameter and argument of one call.
 typedef struct
 {
+  // The constraints of the type parameters around this can make a type argument
+  // valid. NULL if none can (see infer_names_t.partial_app).
+  ast_t* pos;
+
   ast_t* typeparams;
 
   // A constructor's own type parameters, or NULL. They are inferred later,
@@ -3241,14 +3276,27 @@ static ast_t* required_trial_type(infer_call_t* call, ast_t* trial,
   return wp;
 }
 
-// Whether `arg_type` fits `param_type` with the type arguments in `trial`.
+// Whether the constraints of the type parameters around `pos` together make
+// `arg_type` fit `wp`. If nothing can satisfy them, every type would fit, so
+// the answer is no then.
+static bool arg_fits_by_constraints(infer_call_t* call, ast_t* arg_type,
+  ast_t* wp, ast_t* pos, pass_opt_t* opt)
+{
+  return (call->pos != NULL) &&
+    (fits_by_constraints(arg_type, wp, pos, NULL, opt) == GUARD_REL_YES) &&
+    (type_has_unsatisfiable_typeparam(arg_type, pos, opt) != GUARD_REL_YES) &&
+    (type_has_unsatisfiable_typeparam(wp, pos, opt) != GUARD_REL_YES);
+}
+
+// Whether `arg_type` fits `param_type` with the type arguments in `trial`, also
+// if that's because of the constraints of the type parameters around `pos`.
 // Only the parts of `param_type` that name `typeparam` count, and only if every
 // type parameter that they name has a type. When `narrow_from` is non-NULL,
 // narrows the consumed parameter type by enclosing `iftype` then-branches
 // between `narrow_from` and `narrow_stop`.
 static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
-  ast_t* param_type, ast_t* arg_type, ast_t* narrow_from, ast_t* narrow_stop,
-  pass_opt_t* opt)
+  ast_t* param_type, ast_t* arg_type, ast_t* pos, ast_t* narrow_from,
+  ast_t* narrow_stop, pass_opt_t* opt)
 {
   if(!type_mentions_one_typeparam(param_type, typeparam))
     return true;
@@ -3265,7 +3313,7 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
     bool fits = arg_fits_trial(call, typeparam, trial,
       unfold_param ? unfolded : param_type, unfold_param ? arg_type : unfolded,
-      narrow_from, narrow_stop, opt);
+      pos, narrow_from, narrow_stop, opt);
     ast_free_unattached(unfolded);
     return fits;
   }
@@ -3279,8 +3327,8 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
     while(p_elem != NULL)
     {
-      if(!arg_fits_trial(call, typeparam, trial, p_elem, a_elem, narrow_from,
-        narrow_stop, opt))
+      if(!arg_fits_trial(call, typeparam, trial, p_elem, a_elem, pos,
+        narrow_from, narrow_stop, opt))
         return false;
 
       p_elem = ast_sibling(p_elem);
@@ -3295,8 +3343,21 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
 
   ast_t* wp = required_trial_type(call, trial, param_type, narrow_from,
     narrow_stop, opt);
+  question_t** questions = call->questions;
+  question_t* before = (questions != NULL) ? *questions : NULL;
   bool fits = (wp != NULL) &&
-    is_subtype_answered(arg_type, wp, call->questions, opt);
+    is_subtype_answered(arg_type, wp, questions, opt);
+
+  if(!fits && (wp != NULL) &&
+    arg_fits_by_constraints(call, arg_type, wp, pos, opt))
+  {
+    // The answer to a new question makes no difference.
+    if(questions != NULL)
+      free_questions_after(questions, before);
+
+    fits = true;
+  }
+
   ast_free_unattached(wp);
   return fits;
 }
@@ -3318,7 +3379,7 @@ static bool arg_fits_trial_leaving(infer_call_t* call, ast_t* typeparam,
 {
   ast_t* outside = type_at_outer(opt, type, expr, outer);
   bool fits = (outside != NULL) && arg_fits_trial(call, typeparam, trial,
-    param_type, outside, narrow_from, narrow_stop, opt);
+    param_type, outside, expr, narrow_from, narrow_stop, opt);
 
   if(outside != type)
     ast_free_unattached(outside);
@@ -3405,8 +3466,7 @@ static bool newref_fits_trial(infer_call_t* call, ast_t* typeparam,
     trial, param_type, expr, f->recovered, outer, narrow_from, narrow_stop,
     opt);
 
-  // Like newref_recovered_fits without the constraints, passing
-  // call->questions to subtype checking.
+  // Like newref_recovered_fits, passing call->questions to subtype checking.
   if(!fits && (f->recovered != NULL) && (f->resolved != NULL))
   {
     ast_t* outside = type_at_outer(opt, f->recovered, expr, outer);
@@ -3748,7 +3808,7 @@ static fit_t inferred_fit(infer_call_t* call, infer_record_t* rec,
   if(trial_covers_type(ast_childidx(rec->typeparam, 1), call->all_typeparams,
     trial))
     fit = typearg_is_valid(rec->typeparam, inferred, call->all_typeparams,
-      trial, call->questions, opt) ? FIT_YES : FIT_NO;
+      trial, call->pos, call->questions, opt) ? FIT_YES : FIT_NO;
 
   ast_free_unattached(trial);
   return fit;
@@ -3959,7 +4019,7 @@ static bool reject_invalid_default(infer_call_t* call, ast_t* typeargs,
     infer_record_t* rec = &call->records[i];
     rec->default_violates = rec->default_kept &&
       !typearg_is_valid(rec->typeparam, typearg, call->typeparams, typeargs,
-        call->questions, opt);
+        call->pos, call->questions, opt);
   }
 
   infer_record_t* rejected = NULL;
@@ -4013,9 +4073,11 @@ static bool default_is_ruled_out(infer_call_t* call, infer_record_t* rec,
   ast_t* trial = build_trial_typeargs(call, defarg, typeargs);
   bool stopped = false;
   bool ok = typearg_meets_constraint_noting_guard(rec->typeparam, defarg,
-    call->all_typeparams, trial, &stopped, opt);
+    call->all_typeparams, trial, &stopped, opt) || stopped ||
+    valid_by_constraints(rec->typeparam, defarg, call->all_typeparams, trial,
+      call->pos, opt);
   ast_free_unattached(trial);
-  return !ok && !stopped;
+  return !ok;
 }
 
 // literal_arg_misfits, but an argument that comes before a misfit can add
@@ -4292,7 +4354,7 @@ report_unbound_label:
     if(!resolved_is_owned && (rec->state == REC_BOUND) &&
       (rec->bound.arg != NULL))
       ta = widen_direct_cap(resolved, tp_node, typeparams, typeargs,
-        rec->bound.arg, call->questions, opt);
+        rec->bound.arg, call->pos, call->questions, opt);
 
     if(ta == NULL)
       ta = ast_dup(resolved);
@@ -4461,7 +4523,7 @@ static bool typeargs_are_valid(infer_call_t* call, ast_t* typeargs,
 
     if((fault == TYPEARG_UNDECIDED) || (fault == TYPEARG_CONCRETE_UNDECIDED))
       valid = typearg_is_valid(typeparam, typearg, call->typeparams, typeargs,
-        call->questions, opt);
+        call->pos, call->questions, opt);
 
     typearg = ast_sibling(typearg);
   }
@@ -5556,6 +5618,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
   infer_call_t call;
   memset(&call, 0, sizeof(infer_call_t));
+  call.pos = names->partial_app ? NULL : error_at;
   call.typeparams = typeparams;
   call.other_typeparams = other_typeparams;
   call.all_typeparams = all_typeparams;
