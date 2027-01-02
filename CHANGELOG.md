@@ -1169,6 +1169,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report an error if `ponyc` can't tell whether an `iso` or a `trn` can use a method ([PR #9823](https://github.com/ponylang/ponyc/pull/9823))
 - Change what a viewpoint of a viewpoint does to a tuple ([PR #9813](https://github.com/ponylang/ponyc/pull/9813))
 - Report an error if `ponyc` can't tell whether tuples in a union are equivalent ([PR #9866](https://github.com/ponylang/ponyc/pull/9866))
+- Reject a recursive type alias that contains itself inside an intersection type ([PR #9874](https://github.com/ponylang/ponyc/pull/9874))
 
 ## [0.78.2] - 2026-11-12
 
