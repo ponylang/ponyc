@@ -83,4 +83,5 @@ iftype-with-a-discarded-element: 1, 2, 7
 iftype-with-a-discarded-element: five, none
 iftype-with-a-discarded-element: then, else
 iftype-with-a-discarded-element: 3 5, 1 2, 9 10
+iftype-with-a-discarded-element: 1, 300
 iftype-as-operand-in-trait-literal: field: U8

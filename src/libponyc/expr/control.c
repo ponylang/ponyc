@@ -1200,7 +1200,7 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
 
   // The literals in an elseif can take a type from every branch of the chain.
   // So only the `if` or the `ifdef` at its start does this.
-  if(!control_is_elseif(ast) && !literal_unify_control(ast, opt))
+  if(!control_is_elseif(ast) && !literal_unify_control(ast, NULL, opt))
     return false;
 
   if(ast_id(ast) == TK_IFDEF)
@@ -2511,6 +2511,11 @@ static bool has_undeclared_part(ast_t* type)
   }
 
   return false;
+}
+
+bool has_undeclared_element(ast_t* type)
+{
+  return (ast_id(type) == TK_TUPLETYPE) && has_undeclared_part(type);
 }
 
 bool has_declared_part(ast_t* type)
@@ -3948,21 +3953,67 @@ typedef struct part_fault_t
   struct part_fault_t* next;
 } part_fault_t;
 
+static ast_t* write_parts_outside(pass_opt_t* opt, ast_t* type, ast_t* owner,
+  ast_t* pattern, part_fault_t** undecided);
+
+// As write_parts_outside with a `pattern`, for a `type` that isn't a tuple
+// type, but can only stand for tuples in the branch, such as an `A` with the
+// condition `A <: (U8, #read)`. This returns those tuples, each written for use
+// outside, because an `A` says less about its elements there. NULL if `type`
+// can be something else.
+static ast_t* write_tuples_outside(pass_opt_t* opt, ast_t* type, ast_t* owner,
+  ast_t* pattern, part_fault_t** undecided)
+{
+  ast_t* tuples = type_tuple_bound(opt, type);
+
+  if(tuples == NULL)
+    return NULL;
+
+  ast_t* parts = NULL;
+
+  if(ast_id(tuples) == TK_TUPLETYPE)
+  {
+    parts = write_parts_outside(opt, tuples, owner, pattern, undecided);
+  } else {
+    parts = ast_from(type, TK_UNIONTYPE);
+
+    for(ast_t* t = ast_child(tuples); t != NULL; t = ast_sibling(t))
+      ast_append(parts, write_parts_outside(opt, t, owner, pattern, undecided));
+  }
+
+  ast_free_unattached(tuples);
+  return parts;
+}
+
 // `type`, the type of a value in the then branch of the iftype `owner`, written
 // for use outside the branch as far as possible. A tuple element that has no
 // type outside becomes a `_`. A type or an element that ponyc can't decide
 // about becomes a TK_NONE. If `undecided` isn't NULL, this adds why to it, and
-// the data of the TK_NONE is that entry. NULL if nothing of the type is left.
-// The caller frees the result.
+// the data of the TK_NONE is that entry. `pattern` is as for
+// control_sibling_types. NULL if nothing of the type is left. The caller frees
+// the result.
 static ast_t* write_parts_outside(pass_opt_t* opt, ast_t* type, ast_t* owner,
-  part_fault_t** undecided)
+  ast_t* pattern, part_fault_t** undecided)
 {
   // An outer iftype can't change that.
   if(ast_id(type) == TK_NONE)
     return ast_dup(type);
 
+  // Written as a whole, an element that is a type parameter would stay one,
+  // also if the pattern takes it apart.
+  bool apart = (pattern != NULL) && (ast_id(type) == TK_TUPLETYPE);
+
+  if((pattern != NULL) && !apart)
+  {
+    ast_t* parts = write_tuples_outside(opt, type, owner, pattern, undecided);
+
+    if(parts != NULL)
+      return parts;
+  }
+
   leaving_fault_t fault = LEAVING_FAULT_NONE;
-  ast_t* written = typeparam_write_outside(type, owner, &fault, opt);
+  ast_t* written = apart ? NULL :
+    typeparam_write_outside(type, owner, &fault, opt);
 
   if(written != NULL)
     return written;
@@ -3973,7 +4024,7 @@ static ast_t* write_parts_outside(pass_opt_t* opt, ast_t* type, ast_t* owner,
 
     if((unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE))
     {
-      written = write_parts_outside(opt, unfolded, owner, undecided);
+      written = write_parts_outside(opt, unfolded, owner, pattern, undecided);
       ast_free_unattached(unfolded);
       return written;
     }
@@ -4007,10 +4058,15 @@ static ast_t* write_parts_outside(pass_opt_t* opt, ast_t* type, ast_t* owner,
 
   written = ast_from(type, TK_TUPLETYPE);
 
+  ast_t* target = apart ? ast_child(pattern) : NULL;
+
   for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
   {
+    ast_t* inner = ((target != NULL) && has_undeclared_element(target)) ?
+      target : NULL;
     ast_t* part = (ast_id(elem) == TK_DONTCARETYPE) ? NULL :
-      write_parts_outside(opt, elem, owner, undecided);
+      write_parts_outside(opt, elem, owner, inner, undecided);
+    target = (target != NULL) ? ast_sibling(target) : NULL;
     ast_append(written,
       (part != NULL) ? part : ast_from(elem, TK_DONTCARETYPE));
   }
@@ -4057,6 +4113,9 @@ typedef struct sibling_types_t
 
   // As for literal_drop_number_supertypes.
   size_t depth;
+
+  // As for control_sibling_types.
+  ast_t* pattern;
 
   // A union of the types so far.
   ast_t* types;
@@ -4111,7 +4170,8 @@ static bool add_branch_types(pass_opt_t* opt, ast_t* branch,
     (p != NULL) && (written != NULL);
     p = typeparam_then_iftype(p, siblings->control))
   {
-    ast_t* outer = write_parts_outside(opt, written, p, NULL);
+    ast_t* outer = write_parts_outside(opt, written, p, siblings->pattern,
+      NULL);
     ast_free_unattached(written);
     written = outer;
   }
@@ -4125,10 +4185,10 @@ static bool add_branch_types(pass_opt_t* opt, ast_t* branch,
   return true;
 }
 
-ast_t* control_sibling_types(pass_opt_t* opt, ast_t* control)
+ast_t* control_sibling_types(pass_opt_t* opt, ast_t* control, ast_t* pattern)
 {
   // Only a literal in an array literal looks at the element type of an Array.
-  sibling_types_t siblings = {control, array_literal_depth(control),
+  sibling_types_t siblings = {control, array_literal_depth(control), pattern,
     ast_from(control, TK_UNIONTYPE)};
   for_each_control_branch(opt, control, add_branch_types, &siblings);
 
@@ -4149,6 +4209,9 @@ typedef struct undecided_parts_t
   ast_t* owner;
   leaving_fault_t fault;
 
+  // As for control_sibling_types.
+  ast_t* pattern;
+
   // Only a value for whose type this returns true counts.
   undecided_part_fn needs;
   void* env;
@@ -4164,11 +4227,11 @@ static void keep_undecided_part(ast_t** type, const part_fault_t* keep)
     return;
   }
 
-  if(ast_id(*type) != TK_TUPLETYPE)
+  if((ast_id(*type) != TK_TUPLETYPE) && (ast_id(*type) != TK_UNIONTYPE))
     return;
 
-  for(ast_t* elem = ast_child(*type); elem != NULL; elem = ast_sibling(elem))
-    keep_undecided_part(&elem, keep);
+  for(ast_t* part = ast_child(*type); part != NULL; part = ast_sibling(part))
+    keep_undecided_part(&part, keep);
 }
 
 static bool add_undecided_parts(pass_opt_t* opt, ast_t* branch,
@@ -4199,7 +4262,8 @@ static bool add_undecided_parts(pass_opt_t* opt, ast_t* branch,
     (written != NULL) && (p != NULL);
     p = typeparam_then_iftype(p, parts->control))
   {
-    ast_t* outer = write_parts_outside(opt, written, p, &faults);
+    ast_t* outer = write_parts_outside(opt, written, p, parts->pattern,
+      &faults);
     ast_free_unattached(written);
     written = outer;
   }
@@ -4238,12 +4302,13 @@ static bool add_undecided_parts(pass_opt_t* opt, ast_t* branch,
   return true;
 }
 
-bool control_report_undecided(pass_opt_t* opt, ast_t* control, ast_t* literal,
-  undecided_part_fn needs, void* env)
+bool control_report_undecided(pass_opt_t* opt, ast_t* control, ast_t* pattern,
+  ast_t* literal, undecided_part_fn needs, void* env)
 {
   undecided_parts_t parts;
   memset(&parts, 0, sizeof(undecided_parts_t));
   parts.control = control;
+  parts.pattern = pattern;
   parts.needs = needs;
   parts.env = env;
   for_each_control_branch(opt, control, add_undecided_parts, &parts);
@@ -4327,6 +4392,26 @@ bool iftype_has_peer(ast_t* ast)
 
     ast = parent;
   }
+}
+
+// The `pattern` of control_sibling_types for the iftype `ast`, which can be the
+// value of a branch of another iftype.
+static ast_t* pattern_for_iftype(ast_t* ast)
+{
+  ast_t* parent = ast_parent(ast);
+
+  while((ast_id(parent) == TK_IFTYPE) || (ast_id(parent) == TK_IFTYPE_SET) ||
+    ((ast_id(parent) == TK_SEQ) && (ast_childlast(parent) == ast)))
+  {
+    ast = parent;
+    parent = ast_parent(ast);
+  }
+
+  if((ast_id(parent) != TK_ASSIGN) || (ast_childidx(parent, 1) != ast))
+    return NULL;
+
+  ast_t* type = ast_type(ast_child(parent));
+  return ((type != NULL) && has_undeclared_element(type)) ? type : NULL;
 }
 
 bool expr_iftype(pass_opt_t* opt, ast_t* ast)
@@ -4415,7 +4500,7 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  return literal_unify_control(ast, opt);
+  return literal_unify_control(ast, pattern_for_iftype(ast), opt);
 }
 
 // Returns `ok`, the result of the check of `loop`, unless an error leaves a
@@ -4473,7 +4558,7 @@ static bool type_while(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_settype(ast, type);
-  return literal_unify_control(ast, opt);
+  return literal_unify_control(ast, NULL, opt);
 }
 
 bool expr_while(pass_opt_t* opt, ast_t* ast)
@@ -4550,7 +4635,7 @@ static bool type_repeat(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_settype(ast, type);
-  return literal_unify_control(ast, opt);
+  return literal_unify_control(ast, NULL, opt);
 }
 
 bool expr_repeat(pass_opt_t* opt, ast_t* ast)
@@ -4616,7 +4701,7 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
 
   ast_settype(ast, type);
 
-  return literal_unify_control(ast, opt);
+  return literal_unify_control(ast, NULL, opt);
 }
 
 bool expr_disposing_block(pass_opt_t* opt, ast_t* ast)
@@ -4652,7 +4737,7 @@ bool expr_disposing_block(pass_opt_t* opt, ast_t* ast)
 
   ast_settype(ast, type);
 
-  return literal_unify_control(ast, opt);
+  return literal_unify_control(ast, NULL, opt);
 }
 
 bool expr_recover(pass_opt_t* opt, ast_t* ast)

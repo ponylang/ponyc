@@ -2207,6 +2207,90 @@ TEST_F(IftypeTest, DiscardedElementOfAnIftypeNeedsNoType)
 }
 
 
+// A literal in another branch gets its type from the same element, also if the
+// whole value has no number type outside of the iftype.
+TEST_F(IftypeTest, LiteralNextToADiscardedElementOfAnIftype)
+{
+  const char* none = "could not infer literal type, no valid types found";
+  const char* several = "Multiple possible types for literal";
+
+  const struct
+  {
+    const char* use;
+    const char* error;
+  } cases[] =
+  {
+    {"(let x, _) = iftype A <: (U8, #read) then a else (3, \"\") end; "
+      "let y: U8 = x", NULL},
+    {"(let x, _) = iftype A <: (F32, #read) then a else (3.5, \"\") end; "
+      "let y: F32 = x", NULL},
+    {"(_, let x) = iftype A <: (#read, U8) then a else (\"\", 3) end; "
+      "let y: U8 = x", NULL},
+    {"((let x, _), let y) = iftype A <: ((U8, #read), U16) then a else "
+      "((3, \"\"), 4) end; let z: (U8, U16) = (x, y)", NULL},
+    {"iftype A <: (B, String) then ((let x, _), _) = iftype B <: (U8, #read) "
+      "then a else ((3, \"\"), \"\") end; let y: U8 = x end", NULL},
+    {"(let x, _) = iftype A <: (U8, #read) then a elseif A <: (U8, #send) "
+      "then a else (3, \"\") end; let y: U8 = x", NULL},
+    {"(let x, _) = iftype A <: ((U8, #read) | (U8, #send)) then a else "
+      "(3, \"\") end; let y: U8 = x", NULL},
+    {"(let x, _) = iftype A <: ((U8, #read) | (U16, #read)) then a else "
+      "(3, \"\") end", several},
+    {"(let x, _) = iftype A <: (U8, #read) then a elseif A <: (U16, #read) "
+      "then a else (3, \"\") end", several},
+    {"(let x, _) = iftype A <: (U8, #read) then a else (300, \"\") end",
+      "Literal value is out of range for type (U8)"},
+    // The element for the `_` gives no number type either.
+    {"(let x, _) = iftype A <: (U8, #read) then a else (U8(3), 4) end", none},
+    // Some elements have a declared type.
+    {"(let x: U8, let y, _) = iftype A <: (U8, U16, #read) then a else "
+      "(3, 4, \"\") end; let z: U16 = y", NULL},
+    {"((let x, _), let y: U16) = iftype A <: ((U8, #read), U16) then a else "
+      "((3, \"\"), 4) end; let z: U8 = x", NULL},
+    // The other branch counts too.
+    {"(let x, _) = iftype A <: (U8, #read) then a elseif A <: None then "
+      "(U16(1), \"\") else (300, \"\") end", several},
+    {"(let x: Any val, _) = iftype A <: (U8, #read) then a elseif A <: None "
+      "then (U16(1), \"\") else (300, \"\") end", several},
+    {"(let x, _) = iftype A <: (U8, #read) then a else iftype B <: "
+      "(U8, #read) then b elseif B <: None then (U16(1), \"\") else "
+      "(300, \"\") end end", several},
+    // An inner iftype's own branches go first.
+    {"(let x, _) = iftype A <: (U8, #read) then a else iftype B <: "
+      "(U16, #read) then b else (300, \"\") end end; let y: (U8 | U16) = x",
+      NULL},
+    // Nothing takes this value apart, or this element.
+    {"let x = iftype A <: (U8, #read) then a else (3, \"\") end", none},
+    {"(let x, _) = iftype B <: (U8, #read) then (b, \"\") else "
+      "((3, \"\"), \"\") end", none},
+    {"(let x, _) = iftype B <: (U8, #read) then (b, \"\") elseif B <: None "
+      "then ((U16(1), \"\"), \"\") else ((300, \"\"), \"\") end", NULL},
+    {"(let x: String, let y) = iftype B <: (U8, #share) then (\"\", b) "
+      "elseif B <: None then (\"\", (U16(1), \"\")) else "
+      "(\"\", (300, \"\")) end", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f[A, B](a: A, b: B): None =>\n"
+      "    ") + c.use + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      EXPECT_TRUE(errors_contain(opt.check.errors, c.error));
+    }
+  }
+}
+
+
 // Codegen has no type for the whole value of such an iftype.
 TEST_F(IftypeTest, DiscardedElementOfAnIftypeHasCode)
 {

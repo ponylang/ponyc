@@ -608,6 +608,12 @@ ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set);
 bool has_declared_part(ast_t* type);
 
 /**
+ * Whether `type`, the type of an assignment's target, is a tuple with an
+ * element, at any depth, that has no declared type, such as a `_`.
+ */
+bool has_undeclared_element(ast_t* type);
+
+/**
  * Whether `ast` is an `elseif` of an iftype, with what follows it. That's a
  * TK_IFTYPE_SET of its own. An iftype in an `else` is in a TK_SEQ.
  */
@@ -641,8 +647,13 @@ bool iftype_has_peer(ast_t* ast);
  * have no value. The members of the union can be equivalent, or not valid
  * together, so it's only good for a check of each member. NULL if there are
  * none. The caller frees the result with ast_free_unattached.
+ *
+ * `pattern` is the type of the tuple that the value of `control` is assigned
+ * to, if has_undeclared_element is true for it, or NULL. Where it has a tuple,
+ * a type parameter that stands for a tuple in a branch gives the types of that
+ * tuple's elements. Everywhere else it gives its own type outside.
  */
-ast_t* control_sibling_types(pass_opt_t* opt, ast_t* control);
+ast_t* control_sibling_types(pass_opt_t* opt, ast_t* control, ast_t* pattern);
 
 /**
  * Whether `type`, the type of a value with a part that ponyc can't decide,
@@ -653,13 +664,14 @@ typedef bool (*undecided_part_fn)(pass_opt_t* opt, ast_t* type, void* env);
 /**
  * Reports an error for `literal`, which gets its type from the other values of
  * `control`, if ponyc can't decide the type that one of those has outside an
- * iftype. Only a part for which `needs` returns true counts. `needs` gets the
- * type of the value with a `_` for each other part that ponyc can't decide.
+ * iftype. `pattern` is as for control_sibling_types. Only a part for which
+ * `needs` returns true counts. `needs` gets the type of the value with a `_`
+ * for each other part that ponyc can't decide.
  * Returns false, and reports nothing, if there is none. Returns true without an
  * error if the part is from the value of a `break` that has that error already.
  */
-bool control_report_undecided(pass_opt_t* opt, ast_t* control, ast_t* literal,
-  undecided_part_fn needs, void* env);
+bool control_report_undecided(pass_opt_t* opt, ast_t* control, ast_t* pattern,
+  ast_t* literal, undecided_part_fn needs, void* env);
 
 /**
  * Selects which branches of `iftype_set` to inspect (`*first` and `*second`,
