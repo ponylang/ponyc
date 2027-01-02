@@ -38,7 +38,8 @@ static size_t reach_ct_scan_batches = 0;
 // Pairs that the scan sites check, also when the definitions alone give the
 // answer.
 static size_t reach_ct_subtype_check_calls = 0;
-// Cap-variant fan-out entries (each queues 2-3 rmethods).
+// How often reachable_method_for adds the versions of a method for the other
+// capabilities of the receiver.
 static size_t reach_ct_cap_variant_batches_box = 0;
 static size_t reach_ct_cap_variant_batches_tag = 0;
 static size_t reach_ct_cap_variant_batches_prim = 0;
@@ -105,6 +106,8 @@ static reach_type_t* add_stored_type(reach_t* r, ast_t* type,
 
 static reach_type_t* add_unused_type(reach_t* r, ast_t* type,
   pass_opt_t* opt);
+
+static bool version_needs_ffi(reach_type_t* t, token_id cap);
 
 static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt);
 
@@ -437,6 +440,15 @@ static void reach_mangled_free(reach_method_t* m)
 
 DEFINE_HASHMAP(reach_mangled, reach_mangled_t, reach_method_t,
   reach_mangled_hash, reach_mangled_cmp, reach_mangled_free);
+
+// Frees m, which isn't in a table and owns the types of its parameters.
+static void free_new_method(reach_method_t* m)
+{
+  for(size_t i = 0; i < m->param_count; i++)
+    ast_free_unattached(m->params[i].ast);
+
+  reach_mangled_free(m);
+}
 
 static size_t reach_method_name_hash(reach_method_name_t* n)
 {
@@ -2073,6 +2085,7 @@ static ast_t* default_arg_method_ast(reach_t* r, ast_t* ast, size_t index)
 static void add_default_arg_method(reach_t* r, reach_type_t* t,
   reach_method_t* own, size_t index, pass_opt_t* opt)
 {
+  own = reach_method_canonical(own);
   pony_assert(omitted_default(own, index) != NULL);
 
   if(own->default_args == NULL)
@@ -2215,6 +2228,9 @@ static ast_t* omitting_ast(reach_t* r, ast_t* whole, size_t count,
 static reach_method_t* add_omitting_version(reach_t* r, reach_type_t* t,
   reach_method_t* own, size_t count, const size_t* present, pass_opt_t* opt)
 {
+  // Only a partial application's lambda has such versions, and its method is
+  // never a fun tag.
+  pony_assert(own->subordinate_of == NULL);
   reach_method_t* v = find_omitting_version(own, count, present);
 
   if(v != NULL)
@@ -2368,6 +2384,8 @@ reach_method_t* reach_method_canonical(reach_method_t* m)
 reach_method_t* reach_runs_for(reach_method_t* own, reach_method_t* m,
   pass_opt_t* opt)
 {
+  own = reach_method_canonical(own);
+
   if((own == NULL) || (!m->omits && !omits_for(own, m)))
     return own;
 
@@ -2922,6 +2940,21 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   if(m != NULL)
     return m;
 
+  // `this` is a tag in the body of a fun tag for each capability of the
+  // receiver, so a concrete type has one function for all of them. But a
+  // version that needs the FFI has its own, because a function that other calls
+  // can run can't have PONY_ATTR_NEEDS_FFI.
+  reach_method_t* head = NULL;
+
+  if((n->id == TK_FUN) && (n->cap == TK_TAG) && (cap != TK_TAG) &&
+    !is_abstract(t) && !version_needs_ffi(t, cap))
+  {
+    head = add_rmethod(r, t, n, TK_TAG, typeargs, opt, internal);
+
+    if(head == NULL)
+      return NULL;
+  }
+
   m = POOL_ALLOC(reach_method_t);
   memset(m, 0, sizeof(reach_method_t));
   m->name = name;
@@ -3074,6 +3107,17 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     return m;
   }
 
+  // The signature of m can have t's own type under another name. Adding that
+  // type can give t the methods of another supertype of t, and m can be one of
+  // them. Adding the head can do that too.
+  reach_method_t* added = reach_rmethod(n, name);
+
+  if(added != NULL)
+  {
+    free_new_method(m);
+    return added;
+  }
+
   make_mangled_name(m, opt);
   m->full_name = genname_method(t->name, m->mangled_name, opt->strtab);
 
@@ -3081,17 +3125,23 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   reach_methods_put(&n->r_methods, m);
   reach_mangled_put(&n->r_mangled, m);
 
+  if(head != NULL)
+  {
+    m->subordinate_of = head;
+    m->subordinate = head->subordinate;
+    head->subordinate = m;
+  }
+
   if(!internal)
   {
     // Bound worklist recursion: a generic method that instantiates itself with
     // an ever-larger type argument (the issue #1544 shape) grows the worklist
-    // without bound. m is fully built and in the tables, so callers that link
-    // it (e.g. reachable_method's subordinate chaining) stay valid; we just
-    // refuse to trace its body or propagate it to subtypes, which is what would
-    // queue the next, larger instantiation. We also bail if the flag was set
-    // while building m's own types (set_method_types above add_type's the param
-    // and result types, which can trip the limit on a result/param that is
-    // itself the ever-growing generic).
+    // without bound. m is fully built and in the tables, so callers can use it;
+    // we just refuse to trace its body or propagate it to subtypes, which is
+    // what would queue the next, larger instantiation. We also bail if the flag
+    // was set while building m's own types (set_method_types above add_type's
+    // the param and result types, which can trip the limit on a result/param
+    // that is itself the ever-growing generic).
     check_typeargs_limit(r, m->fun->ast, typeargs, opt);
 
     if(r->limit_exceeded)
@@ -3100,12 +3150,13 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     // Put on a stack of reachable methods to trace. The body of an abstract
     // type's method is never generated, so leave out one that isn't valid for
     // the type arguments. For a conflicting bare method of an intersection,
-    // that can be the body of a member's method that no call uses.
-    if(!is_abstract(t) ||
+    // that can be the body of a member's method that no call uses. A
+    // subordinate runs the body of its head.
+    if((head == NULL) && (!is_abstract(t) ||
       (!needs_concrete_typearg(ast_childidx(m->fun->ast, 2), m->typeargs,
         m->fun->type_typeparams, m->fun->type_typeargs, opt) &&
       ((cap != TK_AT) || !has_isect(t->ast) ||
-        typeargs_meet_fun_constraints(m->fun, m->typeargs, opt))))
+        typeargs_meet_fun_constraints(m->fun, m->typeargs, opt)))))
       r->method_stack = reach_method_stack_push(r->method_stack, m);
 
     // Add the method to any subtypes.
@@ -4686,6 +4737,8 @@ static void add_gc_callee(reach_method_t* m, reach_type_t* t,
 static void record_default_args(reach_method_t* m, reach_type_t* t,
   reach_method_t* callee, ast_t* positional)
 {
+  callee = reach_method_canonical(callee);
+
   if(callee->default_args == NULL)
     return;
 
@@ -4940,8 +4993,8 @@ static void reachable_call(reach_t* r, reach_method_t* m,
     }
   }
 
-  if(!opt->mutate || m->intrinsic || (m->subordinate_of != NULL) ||
-    r->limit_exceeded || !ast_checkflag(ast, AST_FLAG_OBJECT_LITERAL) ||
+  if(!opt->mutate || m->intrinsic || r->limit_exceeded ||
+    !ast_checkflag(ast, AST_FLAG_OBJECT_LITERAL) ||
     (receiver->literal_mutation_exclusions == MUTATE_OP_ALL) ||
     (ast_id(reify->thistype) != TK_NOMINAL))
     return;
@@ -5304,20 +5357,6 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
   }
 }
 
-static reach_method_t* add_subordinate(reach_method_t* head,
-  reach_method_t* m, reach_method_t* m2)
-{
-  if(m2 == NULL)
-    return m;
-
-  pony_assert((head != NULL) && (m != NULL) && (head != m2) &&
-    (head->subordinate_of == NULL));
-  m2->subordinate_of = head;
-  m->subordinate = m2;
-
-  return m2;
-}
-
 static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
   ast_t* type, const char* name, ast_t* typeargs, pass_opt_t* opt)
 {
@@ -5358,7 +5397,7 @@ static reach_type_t* reachable_method_for(reach_t* r, ast_t* type, token_id cap,
     return t;
   }
 
-  reach_method_t* m = add_rmethod(r, t, n, n->cap, typeargs, opt, false);
+  add_rmethod(r, t, n, n->cap, typeargs, opt, false);
 
   if((n->id == TK_FUN) && ((n->cap == TK_BOX) || (n->cap == TK_TAG)))
   {
@@ -5370,12 +5409,6 @@ static reach_type_t* reachable_method_for(reach_t* r, ast_t* type, token_id cap,
       return t;
     }
 
-    // TODO: if it doesn't use this-> in a constructor, we could reuse the
-    // function, which means always reuse in a fun tag
-    bool subordinate = (n->cap == TK_TAG) && !is_abstract(t);
-    reach_method_t* head = m;
-    reach_method_t* m2;
-
 #ifdef USE_REACH_INSTRUMENT
     if(t->underlying == TK_PRIMITIVE)
       reach_ct_cap_variant_batches_prim++;
@@ -5385,32 +5418,19 @@ static reach_type_t* reachable_method_for(reach_t* r, ast_t* type, token_id cap,
       reach_ct_cap_variant_batches_box++;
 #endif
 
-    // Without the FFI, no primitive is a ref when the program runs. But a call
-    // with such a receiver still has to compile, so add the ref version if this
-    // call uses it. Always add it for a fun tag. Its versions share one
-    // function through a list that each call of reachable_method builds again,
-    // and a version that is left out of the list gets no function.
-    if((t->underlying != TK_PRIMITIVE) || subordinate ||
-      (method_entry_cap(n, cap) == TK_REF))
-    {
-      m2 = add_rmethod(r, t, n, TK_REF, typeargs, opt, false);
+    token_id entry_cap = method_entry_cap(n, cap);
 
-      if(subordinate)
-        m = add_subordinate(head, m, m2);
-    }
+    // Without the FFI, no primitive is a ref when the program runs, and no
+    // actor is a val. But a call with such a receiver still has to compile, so
+    // add that version if this call uses it.
+    if(!version_needs_ffi(t, TK_REF) || (entry_cap == TK_REF))
+      add_rmethod(r, t, n, TK_REF, typeargs, opt, false);
 
-    m2 = add_rmethod(r, t, n, TK_VAL, typeargs, opt, false);
-
-    if(subordinate)
-      m = add_subordinate(head, m, m2);
+    if(!version_needs_ffi(t, TK_VAL) || (entry_cap == TK_VAL))
+      add_rmethod(r, t, n, TK_VAL, typeargs, opt, false);
 
     if(n->cap == TK_TAG)
-    {
-      m2 = add_rmethod(r, t, n, TK_BOX, typeargs, opt, false);
-
-      if(subordinate)
-        m = add_subordinate(head, m, m2);
-    }
+      add_rmethod(r, t, n, TK_BOX, typeargs, opt, false);
   }
 
   if(can_lack_method(t) && (cap != TK_NONE) && !r->limit_exceeded &&
@@ -7177,10 +7197,7 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     if(!r->finished)
       share_result(r, existing, f, args != NULL, opt);
 
-    for(size_t i = 0; i < f->param_count; i++)
-      ast_free_unattached(f->params[i].ast);
-
-    reach_mangled_free(f);
+    free_new_method(f);
     f = existing;
 
     if(r->finished)
@@ -7500,11 +7517,18 @@ bool reach_can_have_receiver(ast_t* def, token_id cap)
   }
 }
 
-bool reach_method_needs_ffi(reach_type_t* t, reach_method_t* m)
+// Whether only a program that uses the FFI can run the version of a method of t
+// for the receiver capability `cap`.
+static bool version_needs_ffi(reach_type_t* t, token_id cap)
 {
   // A bare method has no receiver.
-  return (ast_id(t->ast) == TK_NOMINAL) && (m->cap != TK_AT) &&
-    !reach_can_have_receiver((ast_t*)ast_data(t->ast), m->cap);
+  return (ast_id(t->ast) == TK_NOMINAL) && (cap != TK_AT) &&
+    !reach_can_have_receiver((ast_t*)ast_data(t->ast), cap);
+}
+
+bool reach_method_needs_ffi(reach_type_t* t, reach_method_t* m)
+{
+  return version_needs_ffi(t, m->cap);
 }
 
 reach_method_t* reach_method_for_slot(reach_type_t* t, const char* name,

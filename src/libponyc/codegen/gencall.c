@@ -283,6 +283,7 @@ static LLVMValueRef call_method(compile_t* c, ast_t* site, reach_type_t* t,
 LLVMValueRef gencall_default_arg(compile_t* c, reach_type_t* t,
   reach_method_t* m, size_t index)
 {
+  m = reach_method_canonical(m);
   pony_assert((m->default_args != NULL) && (m->default_args[index] != NULL));
   reach_method_t* default_arg = m->default_args[index];
 

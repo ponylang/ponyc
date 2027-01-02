@@ -4275,45 +4275,200 @@ TEST_F(ReachTest, RecursiveUnionOfManyOrdersOfTypeArguments)
 }
 
 
-TEST_F(ReachTest, PrimitiveMethodIsReachedForRefIfACallNeedsIt)
+TEST_F(ReachTest, MethodThatNeedsTheFFIIsReachedIfACallNeedsIt)
 {
-  // The match gives a P ref, and only calls one method on it. The versions of a
-  // fun tag share one function, so on_tag has a ref version without a call that
-  // needs it.
-  const char* src =
-    "trait T\n"
+  // Without the FFI, no primitive is a ref and no actor is a val. In each
+  // program, the match gives such a P. The only methods called on it are called
+  // and called_tag.
+  struct
+  {
+    const char* def;
+    const char* cap;
+    token_id needs_ffi;
+    token_id other;
+  } programs[] =
+  {
+    {"primitive P is T\n", "ref", TK_REF, TK_VAL},
+    {"actor P is T\n"
+     "  new create() =>\n"
+     "    called(); not_called(); called_tag(); not_called_tag()\n",
+     "val", TK_VAL, TK_REF}
+  };
 
-    "primitive P is T\n"
-    "  fun called() => None\n"
-    "  fun not_called() => None\n"
-    "  fun tag on_tag() => None\n"
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.def);
+    std::string cap = program.cap;
+    std::string src =
+      "trait T\n" +
+      std::string(program.def) +
+      "  fun called() => None\n"
+      "  fun not_called() => None\n"
+      "  fun tag called_tag() => None\n"
+      "  fun tag not_called_tag() => None\n"
 
-    "class C is T\n"
+      "class C is T\n"
 
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: T ref = C\n"
-    "    match t\n"
-    "    | let p: P ref => p.called()\n"
-    "    end\n"
-    "    P.called()\n"
-    "    P.not_called()\n"
-    "    P.on_tag()";
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let t: T " + cap + " = recover C end\n"
+      "    match t\n"
+      "    | let p: P " + cap + " => p.called(); p.called_tag()\n"
+      "    end\n" +
+      (program.needs_ffi == TK_REF ?
+        "    P.called(); P.not_called(); P.called_tag(); P.not_called_tag()" :
+        "    P");
 
-  TEST_COMPILE(src, "ir");
+    TEST_COMPILE(src.c_str(), "ir");
 
-  reach_type_t* p = reach_type_name(compile->reach, "P", &opt);
-  ASSERT_NE((void*)NULL, p);
+    reach_type_t* p = reach_type_name(compile->reach, "P", &opt);
+    ASSERT_NE((void*)NULL, p);
 
-  const char* called = stringtab(opt.strtab, "called");
-  const char* not_called = stringtab(opt.strtab, "not_called");
-  const char* on_tag = stringtab(opt.strtab, "on_tag");
+    for(const char* name : {"called", "not_called", "called_tag",
+      "not_called_tag"})
+    {
+      SCOPED_TRACE(name);
+      const char* method = stringtab(opt.strtab, name);
+      reach_method_t* m = reach_method(p, program.needs_ffi, method, NULL,
+        &opt);
+      EXPECT_NE((void*)NULL,
+        reach_method(p, program.other, method, NULL, &opt));
 
-  ASSERT_NE((void*)NULL, reach_method(p, TK_REF, called, NULL, &opt));
-  ASSERT_NE((void*)NULL, reach_method(p, TK_VAL, called, NULL, &opt));
-  ASSERT_EQ((void*)NULL, reach_method(p, TK_REF, not_called, NULL, &opt));
-  ASSERT_NE((void*)NULL, reach_method(p, TK_VAL, not_called, NULL, &opt));
-  ASSERT_NE((void*)NULL, reach_method(p, TK_REF, on_tag, NULL, &opt));
+      if(strncmp(name, "not_", 4) == 0)
+      {
+        EXPECT_EQ((void*)NULL, m);
+      } else {
+        // The function has PONY_ATTR_NEEDS_FFI, so it can't be the function for
+        // the other capabilities.
+        ASSERT_NE((void*)NULL, m);
+        EXPECT_EQ((void*)NULL, m->subordinate_of);
+      }
+    }
+  }
+}
+
+
+TEST_F(ReachTest, VersionsOfFunTagHaveOneHead)
+{
+  // A call through an interface's `fun box` adds only the ref, val and box
+  // versions. Only the head's body is traced, so only the head has callees.
+  struct { const char* name; const char* calls; } programs[] =
+  {
+    {"direct", "d.f()"},
+    {"interface", "i.f()"},
+    {"fun box interface", "b.f()"},
+    {"direct and interface", "d.f(); i.f()"},
+    {"interface and direct", "i.f(); d.f()"}
+  };
+
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program.name);
+    std::string src = std::string(
+      "interface I\n"
+      "  fun tag f()\n"
+
+      "interface B\n"
+      "  fun f()\n"
+
+      "class D is (I & B)\n"
+      "  fun tag f() => g()\n"
+      "  fun tag g() => None\n"
+
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let d: D ref = D\n"
+      "    let i: I ref = d\n"
+      "    let b: B ref = d\n"
+      "    ") + program.calls;
+
+    TEST_COMPILE(src.c_str(), "reach");
+
+    reach_type_t* d = reach_type_name(compile->reach, "D", &opt);
+    ASSERT_NE((void*)NULL, d);
+
+    const char* f = stringtab(opt.strtab, "f");
+    reach_method_t* head = reach_method(d, TK_TAG, f, NULL, &opt);
+    ASSERT_NE((void*)NULL, head);
+    EXPECT_EQ((void*)NULL, head->subordinate_of);
+    EXPECT_NE((void*)NULL, head->gc_callees);
+
+    for(token_id cap : {TK_REF, TK_VAL, TK_BOX})
+    {
+      SCOPED_TRACE(token_id_desc(cap));
+      reach_method_t* m = reach_method(d, cap, f, NULL, &opt);
+      ASSERT_NE((void*)NULL, m);
+      EXPECT_EQ(head, m->subordinate_of);
+      EXPECT_EQ((void*)NULL, m->gc_callees);
+
+      size_t in_list = 0;
+
+      for(reach_method_t* s = head->subordinate; s != NULL; s = s->subordinate)
+        in_list += (s == m) ? 1 : 0;
+
+      EXPECT_EQ(1u, in_list);
+    }
+  }
+}
+
+
+TEST_F(ReachTest, MethodWhoseTypesAddItAgain)
+{
+  // D[Q1] and D[Q2] are the same type. Reach adds f to D[Q1] for one trait, and
+  // that adds f's result type, D[Q2]. Adding D[Q2] gives D[Q1] the methods of
+  // the other trait, which include f. The traits omit f's argument, so each D
+  // needs one method for the default argument.
+  for(const char* cap : {"tag", "box"})
+  {
+    for(const char* calls : {"a.f()\n    b.f()", "b.f()\n    a.f()"})
+    {
+      SCOPED_TRACE(std::string(cap) + " " + calls);
+      std::string src = std::string(
+        "interface Q1\n"
+        "  fun q(): U32\n"
+        "interface Q2\n"
+        "  fun q(): U32\n"
+        "trait T1\n"
+        "  fun ") + cap + " f(): Any tag\n"
+        "trait T2\n"
+        "  fun " + cap + " f(): Any tag\n"
+        "class D[X] is (T1 & T2)\n"
+        "  fun " + cap + " f(n: U64 = 4): D[Q2] tag => D[Q2]\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let d: D[Q1] ref = D[Q1]\n"
+        "    let a: T1 = d\n"
+        "    let b: T2 = d\n"
+        "    " + calls;
+
+      TEST_COMPILE(src.c_str(), "ir");
+
+      const char* f = stringtab(opt.strtab, "f");
+      size_t classes = 0;
+      size_t i = HASHMAP_BEGIN;
+      reach_type_t* t;
+
+      while((t = reach_types_next(&compile->reach->types, &i)) != NULL)
+      {
+        if((t->underlying != TK_CLASS) || (reach_method_name(t, f) == NULL))
+          continue;
+
+        classes++;
+
+        for(token_id c : {TK_REF, TK_VAL, TK_BOX})
+        {
+          reach_method_t* m = reach_method(t, c, f, NULL, &opt);
+          ASSERT_NE((void*)NULL, m);
+          reach_method_t* head = reach_method_canonical(m);
+          EXPECT_EQ(strcmp(cap, "tag") == 0, head != m);
+          EXPECT_EQ(head, reach_method(t, head->cap, f, NULL, &opt));
+          EXPECT_NE((void*)NULL, head->default_args);
+        }
+      }
+
+      EXPECT_EQ(2u, classes);
+    }
+  }
 }
 
 

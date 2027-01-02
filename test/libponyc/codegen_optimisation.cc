@@ -12201,10 +12201,11 @@ TEST_F(CodegenOptimisationTest, DispatchTracesArgumentsAsItsTargetsDeclareThem)
   EXPECT_EQ(expected, frames);
 }
 
-TEST_F(CodegenOptimisationTest, TagReceiverIsTracedAsATagInABoxVersion)
+TEST_F(CodegenOptimisationTest, TagReceiverIsTracedAsATagInACallForABox)
 {
   // Another actor can be changing the Owned. The union's other member makes the
-  // call use the box version of f. f collects while it still needs `this`.
+  // call use the box version of f, which has the function of the tag version.
+  // f collects while it still needs `this`.
   const char* src =
     "primitive Helper\n"
     "  fun poll(): U64 =>\n"
@@ -12227,7 +12228,7 @@ TEST_F(CodegenOptimisationTest, TagReceiverIsTracedAsATagInABoxVersion)
     "  be go(x: (Owned tag | Shared val)) => x.f()";
   TEST_COMPILE(src);
   EXPECT_EQ((std::vector<std::vector<uint64_t>>{{PONY_TRACE_OPAQUE}}),
-    frame_modes("Owned$box_f_", ".gc"));
+    frame_modes("Owned$tag_f_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, DispatchTracesATagReceiverAsATag)
@@ -16894,7 +16895,7 @@ TEST_F(CodegenOptimisationTest, FunTagDirectCallWithOmittedDefaultGetsCopy)
   TEST_COMPILE(src);
   EXPECT_TRUE(has_copy("C$tag_churn_"));
   EXPECT_TRUE(functions_named("C$ref_churn_", ".gc").empty());
-  EXPECT_FALSE(functions_named("C$ref_churn$$d0", "").empty());
+  EXPECT_FALSE(functions_named("C$tag_churn$$d0", "").empty());
 
   auto callers = functions_named("Main$ref_call_default_", ".gc");
   ASSERT_EQ(1u, callers.size());
@@ -16916,6 +16917,48 @@ TEST_F(CodegenOptimisationTest, FunTagDirectCallWithOmittedDefaultGetsCopy)
   }
   EXPECT_EQ(1u, default_calls);
   EXPECT_EQ(1u, gc_calls);
+}
+
+TEST_F(CodegenOptimisationTest, FunTagReachedThroughInterfaceHasOneFunction)
+{
+  // No call reaches churn directly on D. For each receiver capability, one call
+  // passes the argument and one omits it.
+  const char* src =
+    "interface I\n"
+    "  fun tag churn(n: U64 = 4): U64\n"
+    "class D is I\n"
+    "  fun tag churn(n: U64 = 4): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "actor Main\n"
+    "  var _sum: U64 = 0\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let d: D ref = D\n"
+    "    let ir: I ref = d\n"
+    "    let iv: I val = recover val D end\n"
+    "    let ib: I box = ir\n"
+    "    let it: I tag = ir\n"
+    "    let r1 = ir.churn(n) + iv.churn(n) + ib.churn(n) + it.churn(n)\n"
+    "    let r2 = ir.churn() + iv.churn() + ib.churn() + it.churn()\n"
+    "    _sum = r1 + r2";
+
+  TEST_COMPILE(src);
+  EXPECT_EQ(2u, functions_named("D$tag_churn_", "").size());
+  EXPECT_EQ(1u, functions_named("D$tag_churn_", ".gc").size());
+  EXPECT_EQ(1u, functions_named("D$tag_churn$$d0", "").size());
+
+  for(const char* cap : {"ref", "val", "box"})
+  {
+    SCOPED_TRACE(cap);
+    std::string method = std::string("D$") + cap + "_churn";
+    EXPECT_TRUE(functions_named((method + "_").c_str(), "").empty());
+    EXPECT_TRUE(functions_named((method + "$$d0").c_str(), "").empty());
+  }
 }
 
 TEST_F(CodegenOptimisationTest, FunTagRecursionThroughNonTagReceivers)
@@ -17089,7 +17132,6 @@ TEST_F(CodegenOptimisationTest, FunTagThroughInterfaceAndUnionGetsDispatch)
     "    let c: C ref = C\n"
     "    let d: D ref = D\n"
     "    let e: E ref = E\n"
-    "    // Direct call on C makes C$ref/val/box_churn subordinates.\n"
     "    let r0 = c.churn(n)\n"
     "    let ir: ITag ref = if n > 1 then c else d end\n"
     "    let iv: ITag val = recover val C end\n"
@@ -17112,6 +17154,9 @@ TEST_F(CodegenOptimisationTest, FunTagThroughInterfaceAndUnionGetsDispatch)
   EXPECT_TRUE(functions_named("C$ref_churn_", ".gc").empty());
   EXPECT_TRUE(functions_named("C$val_churn_", ".gc").empty());
   EXPECT_TRUE(functions_named("C$box_churn_", ".gc").empty());
+  EXPECT_TRUE(functions_named("D$ref_churn_", ".gc").empty());
+  EXPECT_TRUE(functions_named("D$val_churn_", ".gc").empty());
+  EXPECT_TRUE(functions_named("D$box_churn_", ".gc").empty());
 
   auto calls_c_tag_gc = [&](llvm::Function* fn)
   {

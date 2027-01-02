@@ -47,8 +47,7 @@ bool gencall_is_concrete(reach_type_t* t);
 // collecting dispatch for m can call it without converting an argument or the
 // result. Otherwise NULL. It can have more parameters than m; see
 // reach_fills_defaults. Doesn't check whether the method gets a collecting
-// copy. Returns the instantiation for m->cap rather than its head instantiation
-// because `default_args` are stored per capability.
+// copy. Returns the head instantiation.
 reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
   reach_method_t* m);
 

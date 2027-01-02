@@ -902,11 +902,10 @@ LLVMValueRef gengc_owned_value(compile_t* c, LLVMValueRef value, ast_t* type)
 }
 
 // The static type of `this` in the body of m, a function of t. In a `fun tag`,
-// it can be another actor's object, also if m->cap isn't `tag`.
+// it can be another actor's object.
 static ast_t* this_type(reach_type_t* t, reach_method_t* m)
 {
-  bool is_tag = ast_id(ast_child(m->fun->ast)) == TK_TAG;
-  return replace_cap_and_ephemeral(t->ast, is_tag ? TK_TAG : m->cap, TK_NONE);
+  return replace_cap_and_ephemeral(t->ast, m->cap, TK_NONE);
 }
 
 LLVMValueRef gengc_owned_receiver(compile_t* c, LLVMValueRef value,
@@ -1100,9 +1099,7 @@ static bool value_is_name(compile_t* c, ast_t* ast, const char* name)
 }
 
 // The method that call runs, if it's the only one that it can run and it is
-// written in Pony. Otherwise NULL. Returns the instantiation for the call's
-// receiver capability rather than its head instantiation because
-// `default_args` are stored per capability.
+// written in Pony. Otherwise NULL.
 static reach_method_t* known_method(compile_t* c, ast_t* call)
 {
   ast_t* postfix = ast_child(call);
@@ -1112,11 +1109,11 @@ static reach_method_t* known_method(compile_t* c, ast_t* call)
   deferred_reification_t* reify = c->frame->reify;
   reach_method_ref_t ref = reach_method_ref(reify, postfix, c->opt);
   reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
-  reach_method_t* m = (t == NULL) ? NULL : reach_method(t,
-    ref.this_cap, ref.name, ref.typeargs, c->opt);
+  reach_method_t* m = (t == NULL) ? NULL : reach_method_canonical(
+    reach_method(t, ref.this_cap, ref.name, ref.typeargs, c->opt));
   reach_method_ref_free(&ref);
-  return ((m != NULL) && gencall_is_concrete(t) &&
-    !reach_method_canonical(m)->intrinsic && (m->fun != NULL)) ? m : NULL;
+  return ((m != NULL) && gencall_is_concrete(t) && !m->intrinsic &&
+    (m->fun != NULL)) ? m : NULL;
 }
 
 // True if ast allocates nothing, except to box a value, can't raise an error,
@@ -2131,7 +2128,6 @@ static gc_node_t* successors(compile_t* c, reach_method_t* m)
           list = push_node(list, sub, default_arg);
       }
 
-      concrete = reach_method_canonical(concrete);
       if(base_eligible(c, sub, concrete))
         list = push_node(list, sub, concrete);
     }
@@ -2486,7 +2482,7 @@ static bool can_run(compile_t* c, reach_type_t* t, reach_method_t* m,
   while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
   {
     reach_method_t* target = gengc_arm_copy(c, sub, m);
-    if((target != NULL) && test(c, reach_method_canonical(target)))
+    if((target != NULL) && test(c, target))
       return true;
   }
   return false;
