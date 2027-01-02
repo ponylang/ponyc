@@ -59,6 +59,13 @@ static constexpr unsigned MAX_CALLEE_STEPS = 512;
 static constexpr unsigned MAX_TAG_TEST_BLOCKS = 4;
 static constexpr unsigned MAX_TAGGED_NUMBER_USES = 16;
 
+// Inlining a recursive constructor can bring more objects that move to the
+// stack, whose constructors can be inlined too, so without a limit it could go
+// on forever. Once the copies have added this many instructions to a function,
+// the pass leaves its other recursive constructor calls alone for the rest of
+// that run. An object that keeps 32 others of its own type fits.
+static constexpr size_t MAX_RECURSIVE_CONSTRUCTOR_INSTS = 4000;
+
 // The alloca's alignment must match the runtime's heap guarantee. The
 // `align` attribute on pony_alloc, pony_alloc_small and
 // pony_alloc_small_shared_start carries that value; it is set in
@@ -1784,6 +1791,11 @@ bool callCapturesArg(const CallBase &call, const Function *callee,
   return callCapturesPath(call, callee, arg_i, path_id, cache, resolver);
 }
 
+static bool isConstructorCall(const Instruction &inst)
+{
+  return inst.getMetadata(PONY_MD_NEWCALL) != nullptr;
+}
+
 static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
   SmallVectorImpl<CallInst*> &tail,
   SmallSetVector<Instruction*, 4> &new_calls, FunctionEscapeCache &cache,
@@ -1868,7 +1880,7 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
         // substituted copy: InlineFunction ignores noinline, noduplicate, and
         // noipa on a defined callee.
         if(is_scalar && (offset == PtrOffset::NONE) &&
-          (inst->getMetadata(PONY_MD_NEWCALL) != nullptr) &&
+          isConstructorCall(*inst) &&
           !readsWithoutUsingAddress(call, arg_i) &&
           (!resolve_body || (resolve_body(callee) == callee)))
           new_calls.insert(inst);
@@ -1980,9 +1992,91 @@ static bool canStackAlloc(Instruction *alloc, DominatorTree &dt,
   return true;
 }
 
+// Whether the constructor calls itself, directly or through the constructors
+// that it calls.
+static bool isRecursiveConstructor(const Function &ctor)
+{
+  SmallPtrSet<const Function*, 8> visited;
+  SmallVector<const Function*, 8> work{&ctor};
+
+  while(!work.empty())
+  {
+    for(const Instruction &inst : instructions(*work.pop_back_val()))
+    {
+      if(!isConstructorCall(inst))
+        continue;
+
+      const Function *callee = cast<CallBase>(inst).getCalledFunction();
+
+      if(callee == &ctor)
+        return true;
+
+      if((callee != nullptr) && visited.insert(callee).second)
+        work.push_back(callee);
+    }
+  }
+
+  return false;
+}
+
+// Inlines constructors into a function, up to a limit for recursive ones.
+class ConstructorInliner
+{
+public:
+  explicit ConstructorInliner(Function &f) : f(f)
+  {
+  }
+
+  void run(CallBase &call)
+  {
+    const Function *ctor = call.getCalledFunction();
+
+    if(ctor == nullptr)
+      return;
+
+    InlineFunctionInfo ifi{};
+
+    if(!isRecursive(*ctor))
+    {
+      InlineFunction(call, ifi);
+      return;
+    }
+
+    if(budget == 0)
+      return;
+
+    // A constant argument can remove most of the copy, so this counts what the
+    // copy adds and not the size of the constructor. The last copy can add more
+    // than what is left.
+    size_t before = f.getInstructionCount();
+    InlineFunction(call, ifi);
+    size_t after = f.getInstructionCount();
+    size_t added = (after > before) ? (after - before) : 1;
+    budget -= std::min(budget, added);
+  }
+
+private:
+  // Inlining constructor calls can't make a constructor recursive, so the
+  // answer holds for the whole run.
+  bool isRecursive(const Function &ctor)
+  {
+    auto entry = recursive.try_emplace(&ctor, false);
+
+    if(entry.second)
+      entry.first->second = isRecursiveConstructor(ctor);
+
+    return entry.first->second;
+  }
+
+  Function &f;
+  size_t budget = MAX_RECURSIVE_CONSTRUCTOR_INSTS;
+  DenseMap<const Function*, bool> recursive;
+};
+
 static bool runOnInstruction(IRBuilder<> &builder, Instruction *inst,
   DominatorTree &dt, FunctionEscapeCache &cache,
-  function_ref<const Function*(const Function*)> resolve_body)
+  function_ref<const Function*(const Function*)> resolve_body,
+  ConstructorInliner &inliner)
 {
   auto call_base = dyn_cast<CallBase>(inst);
   if(!call_base)
@@ -2084,13 +2178,7 @@ static bool runOnInstruction(IRBuilder<> &builder, Instruction *inst,
 
   for(auto new_call: new_calls)
   {
-    InlineFunctionInfo ifi{};
-
-    auto new_call_base = dyn_cast<CallBase>(new_call);
-    if(new_call_base)
-    {
-      InlineFunction(*new_call_base, ifi);
-    }
+    inliner.run(cast<CallBase>(*new_call));
   }
 
   printTransform(replace, "stack allocation");
@@ -2114,6 +2202,7 @@ static bool runHeapToStackOnFunctionImpl(Function &f,
   bool changed = false;
   bool restart;
   FunctionEscapeCache cache;
+  ConstructorInliner inliner(f);
 
   do
   {
@@ -2128,7 +2217,7 @@ static bool runHeapToStackOnFunctionImpl(Function &f,
       {
         Instruction *inst = &(*iter);
 
-        if(runOnInstruction(builder, inst, dt, cache, resolve_body))
+        if(runOnInstruction(builder, inst, dt, cache, resolve_body, inliner))
         {
           changed = restart = true;
           cache.callee_cache.clear();
