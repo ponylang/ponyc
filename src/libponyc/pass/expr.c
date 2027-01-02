@@ -1099,17 +1099,7 @@ static bool fold_union(pass_opt_t* opt, ast_t** astp)
     return fold_union(opt, astp) && decided;
   }
 
-  ast_t* child = ast_child(ast);
-
-  if(ast_sibling(child) == NULL)
-  {
-    ast_setflag(child, AST_FLAG_WRITTEN_AS_UNION);
-    ast_replace(astp, child);
-
-    if(keeps_not_constructable(*astp))
-      ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
-  }
-
+  union_replace_only_member(astp);
   return decided;
 }
 

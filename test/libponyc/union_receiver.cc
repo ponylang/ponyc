@@ -1568,6 +1568,345 @@ TEST_F(UnionReceiverTest, TypeParameterWithACapabilityForEachMember)
 }
 
 
+// With `A: (ST iso | RT ref)`, a `B: A!` can be an `ST tag`, and a `B: A ref`
+// can be an `ST ref`. So a call on a `B` has to fit `ST`'s method too.
+TEST_F(UnionReceiverTest, TypeParameterWithAnotherCapabilityThanItsConstraint)
+{
+  const char* decls =
+    "trait ST\n"
+    "  fun tag m(): String tag\n"
+    "  fun tag take(x: String): U8\n"
+    "  fun tag gen[T: U8](x: T): U8\n"
+    "  fun tag part(): U8 ?\n"
+    "  fun tag opt(): (U8 | None)\n"
+    "trait SB\n"
+    "  fun box m(): String tag\n"
+    "trait NT\n"
+    "  fun tag m(): U8\n"
+    "trait NB\n"
+    "  fun box m(): U8\n"
+    "trait NV\n"
+    "  fun val m(): U8\n"
+    "trait E\n"
+    "  fun e()\n"
+    "trait RT\n"
+    "  fun ref m(): U8\n"
+    "  fun ref take(x: U8): U8\n"
+    "  fun ref gen[T: Any #any](x: T): U8\n"
+    "  fun ref part(): U8\n"
+    "  fun ref opt(): U8\n"
+    "trait RX\n"
+    "  fun ref m(): U8\n"
+    "type Same[T: Any #any] is T\n"
+    "type U is (ST iso | RT ref)\n";
+
+  auto program = [&](const std::string& params, const std::string& type,
+    const std::string& body)
+  {
+    return std::string(decls) +
+      "primitive P[" + params + "]\n"
+      "  fun f(x: " + type + ") => let y: U8 = " + body + "\n";
+  };
+
+  const char* result = "right side must be a subtype of left side";
+  const char* receiver = "receiver type is not a subtype of target type";
+  const char* argument = "can't get a type for this argument from the 'take' "
+    "methods of B #alias: they take types for parameter 1 that can't be "
+    "combined into one type";
+  const char* partial = "can't partially apply 'take' of B #alias: the 'take' "
+    "methods take types for parameter 1 that can't be combined into one type";
+
+  const struct { const char* params; const char* type; const char* body;
+    const char* error; } cases[] =
+  {
+    {"A: (ST iso | RT ref), B: A!", "B", "x.m()", result},
+    {"A: (RT ref | ST iso), B: A!", "B", "x.m()", result},
+    {"A: (SB trn | RT ref), B: A!", "B", "x.m()", result},
+    {"A: (ST iso | RT ref), B: A!, C: B", "C", "x.m()", result},
+    {"A: (ST iso | RT ref), B: A, C: B!", "C", "x.m()", result},
+    {"A: (ST iso | RT ref), B: Same[A!]", "B", "x.m()", result},
+    {"A: ST iso, B: (A | RT ref), C: B!", "C", "x.m()", result},
+    {"A: (ST iso | RT ref), B: A!", "(B | NT tag)", "x.m()", result},
+
+    // `U` is next to `A`, not in its constraint. So the constraint of `A`
+    // can't rule out a member of `U`.
+    {"A: RX ref, B: (A | U)", "B", "x.m()", result},
+    {"A: RX ref", "(A | U)", "x.m()", result},
+
+    {"A: (ST iso | RT ref), B: A ref", "B", "x.m()", result},
+    {"A: (ST iso | RT ref), B: A ref!", "B", "x.m()", result},
+    {"A: (ST iso | NT tag), B: A tag", "B", "x.m()", result},
+    {"A: (ST iso | NT tag), B: Same[A] tag", "B", "x.m()", result},
+
+    // Other parts of a call that the methods have to agree on.
+    {"A: (ST iso | RT ref), B: A!", "B", "x.take(1)", argument},
+    {"A: (ST iso | RT ref), B: A!", "B", "(x.>take(1); 0)", argument},
+    {"A: (ST iso | RT ref), B: A!", "B", "x.gen[String](\"a\")", CONSTRAINT},
+    {"A: (ST iso | RT ref), B: A!", "B", "(x~m())()", result},
+    {"A: (ST iso | RT ref), B: A!", "B", "(x~take())(1)", partial},
+    {"A: (ST iso | RT ref), B: A!", "B",
+      "match x.opt() | let z: U8 => z | None => 0 end", NULL},
+
+    // A tag can't call a `fun box`, and a ref can't call a `fun val`.
+    {"A: (NB iso | NT ref), B: A!", "B", "x.m()", receiver},
+    {"A: (NB trn | RT ref), B: A!", "B", "x.m()", NULL},
+    {"A: (NV iso | RT ref), B: A ref", "B", "x.m()", receiver},
+
+    {"A: (NT iso | RT ref), B: A!", "B", "x.m()", NULL},
+    {"A: (RT ref | NT iso), B: A!", "B", "x.m()", NULL},
+    {"A: (NT iso | RT ref), B: A ref", "B", "x.m()", NULL},
+
+    // The same union without a `B`.
+    {"A: (ST iso | RT ref)", "A!", "x.m()", result},
+
+    // TODO(#9558): `C` can only be an `RT ref`, so these should compile. The
+    // lookup for the method's signature doesn't use the rest of the
+    // intersection to leave out members of the union.
+    {"A: (ST iso | RT ref), C: (A & Any ref)", "C", "x.m()", result},
+    {"A: (ST iso | RT ref), B: A!, C: (B & Any ref)", "C", "x.m()", result},
+    {"C: (U & Any ref)", "C", "x.m()", result}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = program(c.params, c.type, c.body);
+
+    if(c.error == NULL)
+      compiles(src);
+    else
+      fails(src, c.error);
+  }
+
+  // A member without the method.
+  for(const char* params : {"A: (E iso | RT ref), B: A!",
+    "A: (RT ref | E iso), B: A!"})
+  {
+    std::string src = program(params, "B", "x.m()");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"couldn't find 'm' in 'E'",
+      "couldn't find m in E iso", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+
+  // Only `ST`'s `part` can raise an error.
+  {
+    std::string src = program("A: (ST iso | RT ref), B: A!", "B",
+      "try x.part()? else 0 end");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  {
+    std::string src = program("A: (ST iso | RT ref), B: A!", "B", "x.part()");
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"call is not partial but the method is",
+      "function signature is not marked as partial", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+
+// A call doesn't have to fit the method of a member that no type argument can
+// be. Here that's only known inside the `iftype`.
+TEST_F(UnionReceiverTest, TypeParameterWithAnImpossibleMember)
+{
+  const char* decls =
+    "trait ST\n"
+    "  fun tag m(): String tag\n"
+    "  fun tag take(x: String): U8\n"
+    "trait NT\n"
+    "  fun tag m(): U8\n"
+    "trait RT\n"
+    "  fun ref m(): U8\n"
+    "  fun ref take(x: U8): U8\n"
+    "class C1\n"
+    "  fun ref m(): String tag => \"\"\n"
+    "class C2\n"
+    "class G[T: Any #any]\n"
+    "  fun ref m(): U8 => 0\n"
+    "  fun ref m(): U8 iftype T <: RT ref => 1\n"
+    "type U[Z: Any #any] is ((Z & ST val) | RT ref)\n"
+    "type V[Z: Any #any] is ((Z & ST val) | NT iso)\n"
+    "type Q[Z: Any #any] is ((Z & ST val) | (Z & NT val))\n";
+
+  const char* result = "right side must be a subtype of left side";
+
+  const struct { const char* params; const char* type; const char* z;
+    const char* body; const char* error; } cases[] =
+  {
+    {"A: ((Z & ST val) | RT ref)", "A", "Any ref", "x.m()", NULL},
+    {"A: (RT ref | (Z & ST val))", "A", "Any ref", "x.m()", NULL},
+    {"A: ((Z & ST val) | RT ref)", "A", "Any ref", "x.take(1)", NULL},
+    {"A: ((Z & C1 ref) | RT ref)", "A", "C2 ref", "x.m()", NULL},
+    {"A: ((Z & ST val) | RT ref), B: A", "B", "Any ref", "x.m()", NULL},
+    {"A: ((Z & ST val) | RT ref), B: A!", "B", "Any ref", "x.m()", NULL},
+
+    // The member is possible here.
+    {"A: ((Z & ST val) | RT ref)", "A", "Any val", "x.m()", result},
+    {"A: ((Z & ST iso) | RT ref), B: A!", "B", "Any iso", "x.m()", result},
+
+    // The receiver isn't the type parameter as it's declared.
+    {"A: U[Z]", "A!", "Any ref", "x.m()", NULL},
+    {"A: ((Z & ST val) | NT tag)", "A box", "Any ref", "x.m()", NULL},
+    {"A: ((Z & ST val) | NT tag)", "box->A", "Any ref", "x.m()", NULL},
+
+    // ponyc can't tell which `m` of `G` the call runs.
+    {"A: ((Z & ST val) | G[Z] ref)", "A", "Any ref", "x.m()", NULL},
+    {"A: ((Z & ST val) | G[Z] ref), B: A!", "B", "Any ref", "x.m()", NULL},
+
+    // TODO(#8002): this branch never runs. Every member counts if they're all
+    // impossible.
+    {"A: ((Z & ST val) | (Z & NT val))", "A", "Any ref", "x.m()", result},
+    {"A: Q[Z]", "A", "Any ref", "x.m()", result},
+
+    // TODO(#9558): this should compile. `NT` is the only possible member.
+    {"A: (NT iso | (Z & Any tag)), B: A", "B", "Any iso", "(x~m())()",
+      "can't partially apply 'm'"},
+
+    // TODO(#9558): these should compile. The lookup for the method's signature
+    // doesn't leave out members of a union that is a member of the constraint
+    // by way of an alias, unless the constraint is an alias too.
+    {"A: (U[Z] | NT tag)", "A", "Any ref", "x.m()", result},
+    {"A: (V[Z] | RT ref)", "A", "Any ref", "x.m()", result},
+    {"A: (V[Z] | RT ref), B: A!", "B", "Any ref", "x.m()", result},
+    {"A: (V[Z] | RT ref), B: A ref", "B", "Any ref", "x.m()", result}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(decls) +
+      "primitive P\n"
+      "  fun f[Z: Any #any, " + c.params + "](x: " + c.type + ") =>\n"
+      "    let y: U8 = iftype Z <: " + c.z + " then " + c.body +
+      " else 0 end\n";
+
+    if(c.error == NULL)
+      compiles(src);
+    else
+      fails(src, c.error);
+  }
+}
+
+
+// For a value, `(ST iso | ST tag)` is the same as `ST tag`. For a type argument
+// it isn't. So whether a type argument can be a member of an alias depends on
+// the alias as it's written.
+TEST_F(UnionReceiverTest, TypeParameterWithAnAliasOfRedundantMembers)
+{
+  const char* decls =
+    "trait ST\n"
+    "  fun tag m(): String tag\n"
+    "  fun tag n(a: U8, b: U8): U8\n"
+    "  fun tag g[X: E val](): U8\n"
+    "trait NT\n"
+    "  fun tag m(): U8\n"
+    "  fun tag n(b: U8, a: U8): U8\n"
+    "  fun tag g[X: Any val](): U8\n"
+    "trait E\n"
+    "class D\n"
+    "type Id[X: Any #any] is X\n"
+    "type U is (NT tag | ((ST iso | ST tag) & E iso))\n"
+    "type V[Z: Any #any] is ((Z & ST val) | NT val | NT box)\n"
+    "type W[Z: Any #any] is (((Z & ST val) | NT ref) & Any ref)\n"
+    "type J is ((ST tag | NT ref | NT box) & Any box)\n"
+    "type K is (ST tag | NT ref | NT box)\n"
+    "type L is (K & Any box)\n"
+    "type M is ((ST iso | NT val | NT box) & E box)\n"
+    "type N is (M | NT iso)\n"
+    "type O is (E box | E ref)\n"
+    "type Q[Z: Any #any] is (((Z & ST val) | NT ref | NT box) & O)\n"
+    "type S[Z: Any #any] is (Q[Z] | NT tag)\n"
+    "type Y[Z: Any #any] is ((((Z & ST val) | NT ref | NT box) & E ref) | "
+    "NT tag)\n";
+
+  const char* result = "function body isn't the result type";
+  const char* name = "don't agree on which parameter has that name";
+  const char* typearg = "type argument is outside its constraint";
+  const char* m = "x.m()";
+  const char* n = "x.n(where a = 1, b = 2)";
+  const char* chain = "(x.>n(where a = 1, b = 2); 0)";
+  const char* part = "x~n(where a = 1)(2)";
+  const char* g = "x.g[D val]()";
+
+  const struct { const char* params; const char* type; const char* body;
+    const char* error; } cases[] =
+  {
+    // For a value, the second member of U is `(ST tag & E iso)`. Nothing is
+    // that, but an `A` can be an `(ST iso & E iso)`.
+    {"A: U", "A", m, result},
+    {"A: U", "A", n, name},
+    {"A: U", "A", g, typearg},
+    {"A: U", "A!", m, result},
+    {"A: U", "A!", n, name},
+    {"A: U, B: A", "B", m, result},
+    {"A: U, B: A!", "B", m, result},
+    {"A: U, B: A!", "B", chain, name},
+    {"A: U, B: A!", "B", part, name},
+    {"A: U, B: A ref", "B", m, result},
+    {"A: U, B: A ref", "B", n, name},
+    {"A: U, B: A ref", "B", g, typearg},
+
+    // These calls are inside an `iftype Z <: Any ref`, where no type argument
+    // can be the member with ST.
+    {"Z: Any #any, A: V[Z]", "A", m, NULL},
+    {"Z: Any #any, A: V[Z]", "A", n, NULL},
+    {"Z: Any #any, A: W[Z]", "A", n, NULL},
+    {"Z: Any #any, A: Y[Z]", "A", n, NULL},
+    {"Z: Any #any, A: Id[(V[Z] | NT ref)]", "A", m, NULL},
+    {"Z: Any #any, A: Id[(V[Z] | NT ref)]", "A", n, NULL},
+    {"Z: Any #any, A: Id[(V[Z] | NT ref)]", "A", g, NULL},
+
+    // An alias, and then a union that loses a member too.
+    {"Z: Any #any, A: (V[Z] & ((Z & ST val) | NT box))", "A", n, NULL},
+    {"Z: Any #any, A: (Id[Any ref] & ((Z & ST val) | NT ref))", "A", n, NULL},
+
+    // A union that loses a member, and then an alias that loses none.
+    {"Z: Any #any, A: S[Z]", "A", n, NULL},
+
+    // Each `ST` member is in an intersection with a box, and it isn't a box
+    // itself. So an `A` can't be one.
+    {"A: J", "A", n, NULL},
+    {"A: L", "A", n, NULL},
+    {"A: (K & Any box)", "A", n, NULL},
+    {"A: Id[(M | NT tag)]", "A", n, NULL},
+    {"A: (N & E box)", "A", n, NULL},
+    {"A: L, B: A", "B", n, NULL},
+
+    // The alias stands for a type parameter with a constraint of its own.
+    {"Z: Any #any, B: ((Z & ST val) | NT ref), A: Id[B]", "A", m, NULL},
+    {"Z: Any #any, B: ((Z & ST val) | NT ref), A: Id[B]", "A", n, NULL},
+
+    // TODO(#9558): these should compile. The lookup for the method's signature
+    // doesn't leave out members of a union that is in an intersection.
+    {"Z: Any #any, A: W[Z]", "A", m, result},
+    {"Z: Any #any, A: Y[Z]", "A", m, result}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string body = c.body;
+
+    if(c.params[0] == 'Z')
+      body = "iftype Z <: Any ref then " + body + " else 0 end";
+
+    std::string src = std::string(decls) +
+      "primitive P\n"
+      "  fun f[" + c.params + "](x: " + c.type + "): U8 => " + body + "\n";
+
+    if(c.error == NULL)
+      compiles(src);
+    else
+      fails(src, c.error);
+  }
+}
+
+
 // An `iftype` can leave some of the capabilities in a set. The method has to
 // accept a receiver with each one that is left.
 TEST_F(UnionReceiverTest, TypeParameterWithSomeCapabilitiesOfASet)
