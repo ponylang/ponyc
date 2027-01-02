@@ -517,13 +517,6 @@ ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
 
 /**
- * Like deferred_reify_keep_isects, for a detached copy of a type whose
- * original AST sat in a constraint `&` position (such as a method guard RHS).
- */
-ast_t* deferred_reify_constraint(deferred_reification_t* deferred, ast_t* ast,
-  pass_opt_t* opt);
-
-/**
  * reify_method_def for `deferred`. The result declares no type parameter that
  * the type arguments or the `thistype` of `deferred` mention.
  */

@@ -178,8 +178,7 @@ bool isect_types_valid(ast_t* type, pass_opt_t* opt);
 
 /**
  * The same as isect_types_valid, but the type arguments of nominal types, and
- * the signatures of lambda types, can have any intersection, and primitive
- * `this`-as-`ref` type-argument constraint checks are skipped.
+ * the signatures of lambda types, can have any intersection.
  */
 bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt);
 

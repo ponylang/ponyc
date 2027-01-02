@@ -10213,8 +10213,8 @@ TEST_F(BadPonyTest, AddressOfThisViewNoteOnlyWhenALocalHelps)
     "  var d: D = D\n"
     "  fun go() => @fix(addressof d)\n",
 
-    // In a primitive, the method sees `this->C ref` as `C val`.
-    "use @fix[None](f: @{(C box): None})\n"
+    // In a primitive, `this` is a val, but x can't be assigned to a `C val`.
+    "use @fix[None](f: @{(C val): None})\n"
     "class C\n"
     "  fun m() => None\n"
     "primitive P\n"
@@ -10257,14 +10257,13 @@ TEST_F(BadPonyTest, AddressOfThisViewFits)
     "  fun variadic() => @sink(addressof this.m, addressof d.m)\n"
     "  fun ref ref_method() => @fix_ref(addressof d.m)\n",
 
-    // In a primitive, `this` is never ref.
     "class H\n"
     "  fun put[X: Any #any*](x: X!) => None\n"
     "  fun @bput[X: Any #any*](x: X!) => None\n"
     "primitive C\n"
     "  fun m() => None\n"
-    "  fun param(x: this->D ref) => @fix_val(addressof x.m)\n"
-    "  fun iso_param(x: this->D iso) => @sink(addressof (consume x).t)\n"
+    "  fun param(x: this->D ref) => @sink(addressof x.m)\n"
+    "  fun val_param(x: val->D ref) => @fix_val(addressof x.m)\n"
     "  fun type_arg(h: H val) => @sink(addressof h.put[this->D iso^])\n"
     "  fun bare_arg(h: H val) => @sink(addressof h.bput[this->D iso^])\n"
     "  fun self() => @sink(addressof this.m)\n",
@@ -11731,17 +11730,17 @@ TEST_F(BadPonyTest, AddressOfNonEphemeralAndNonUniqueReceiversCompile)
 
     "primitive PrimConcreteView\n"
     "  fun box f_iso(x: this->C iso) =>\n"
-    "    @sink(addressof (consume x).noop)\n"
+    "    @sink(addressof x.noop)\n"
     "  fun box f_trn(x: this->C trn) =>\n"
-    "    @sink(addressof (consume x).noop)\n"
+    "    @sink(addressof x.noop)\n"
 
     "primitive PrimView[A: C #send]\n"
     "  fun box f(x: this->A) =>\n"
-    "    @sink(addressof (consume x).noop)\n"
+    "    @sink(addressof x.noop)\n"
 
     "primitive PrimIsoView[A: C iso]\n"
     "  fun box f(x: this->A) =>\n"
-    "    @sink(addressof (consume x).noop)\n"
+    "    @sink(addressof x.noop)\n"
 
     "primitive P\n"
     "  fun send_unconsumed[A: C #send](x: A) => @sink(addressof x.noop)\n"
@@ -13205,21 +13204,44 @@ TEST_F(BadPonyTest, AddressOfFixedTypeWithNarrowedTypeArgument)
 }
 
 
-TEST_F(BadPonyTest, AddressOfInPrimitiveSeesResultThroughVal)
+TEST_F(BadPonyTest, AddressOfThisViewIsCheckedForRefInAPrimitive)
 {
-  const char* src =
-    "use @fix[None](f: @{(H[D val] ref): D val})\n"
-    "class D\n"
-    "class H[X: Any #read]\n"
-    "  let x: X\n"
-    "  new create(x': X) => x = x'\n"
-    "  fun ref m(): X => x\n"
-    "primitive P\n"
-    "  fun go(h: H[this->D ref]) => @fix(addressof h.m)\n"
-    "actor Main\n"
-    "  new create(env: Env) => None\n";
+  // `this->D ref` isn't a D val if `this` is a ref, and `this->D iso` is an iso
+  // then.
+  const struct
+  {
+    const char* method;
+    const char* err;
+  } cases[] = {
+    {"  fun go(h: H[this->D ref]) => @fix(addressof h.m)\n",
+      "argument not assignable to parameter"},
+    {"  fun go(x: this->D iso) => @sink(addressof (consume x).t)\n",
+      "invalid receiver type for addressof: this->D iso^"}
+  };
 
-  TEST_COMPILE(src);
+  for(auto& c : cases)
+  {
+    for(const char* entity : {"class", "primitive"})
+    {
+      std::string src = std::string(
+        "use @fix[None](f: @{(H[D val] ref): D val})\n"
+        "use @sink[None](...)\n"
+        "class D\n"
+        "  fun tag t() => None\n"
+        "class H[X: Any #read]\n"
+        "  let x: X\n"
+        "  new create(x': X) => x = x'\n"
+        "  fun ref m(): X => x\n") +
+        entity + " P\n" + c.method +
+        "actor Main\n"
+        "  new create(env: Env) => None\n";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), c.err);
+    }
+  }
 }
 
 

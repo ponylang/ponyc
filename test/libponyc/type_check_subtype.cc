@@ -4501,8 +4501,8 @@ TEST_F(SubTypeTest, FunSubFunUnconsumableParam)
 
 TEST_F(SubTypeTest, PrimitiveSubInterfaceWithThisArrowResultKeepsRef)
 {
-  // While subtyping compares two method signatures, `this` can be ref even
-  // inside a primitive.
+  // `this` can be ref, so P's this->X box result can't match I's this->X ref
+  // result.
   const char* src =
     "class X\n"
     "interface I\n"
@@ -4605,41 +4605,6 @@ TEST_F(SubTypeTest,
     "  fun h(): U8 => 1\n"
     "primitive P\n"
     "  fun apply[X1: (C ref & J ref)](c: X1): I => c";
-
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
-TEST_F(SubTypeTest, CachedThisArrowResultInPrimitiveNotReusedForMethods)
-{
-  // The type arguments nest deep enough for the compiler to use cached subtype
-  // results, and the intersection with the empty interface Q keeps the check
-  // from collecting error frames, so the cache is used. The type arguments
-  // compare this->X box with this->X ref where `this` can't be ref, and then
-  // I1 ref with I2 ref compares the same types where `this` can be ref.
-  const char* src =
-    "class X\n"
-    "interface I1\n"
-    "  fun box get(): this->X box\n"
-    "interface I2\n"
-    "  fun box get(): this->X ref\n"
-    "trait G0[T]\n"
-    "trait G1[T]\n"
-    "trait G2[T]\n"
-    "trait G3[T]\n"
-    "trait G4[T]\n"
-    "trait G5[T]\n"
-    "trait G6[T]\n"
-    "trait G7[T]\n"
-    "trait G8[T]\n"
-    "trait G9[T]\n"
-    "interface Q\n"
-    "primitive P\n"
-    "  fun box f(\n"
-    "    v: (G9[G8[G7[G6[G5[G4[G3[G2[G1[G0[(this->X box, I1 ref)]]]]]]]]]] ref & Q ref))\n"
-    "    : G9[G8[G7[G6[G5[G4[G3[G2[G1[G0[(this->X ref, I2 ref)]]]]]]]]]] ref\n"
-    "  =>\n"
-    "    v";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -7829,9 +7794,9 @@ TEST_F(SubTypeTest, WorkLimitDoesNotStopIsolatedChecks)
   TEST_COMPILE(src);
 
   subtype_work_limit_t outer = subtype_limit_work(1);
-  subtype_isolated_state_t saved = subtype_isolate_begin(&opt);
+  subtype_isolated_state_t saved = subtype_isolate_begin();
   bool in_isolation = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
-  subtype_isolate_end(saved, &opt);
+  subtype_isolate_end(saved);
   bool after = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
 
   ASSERT_TRUE(subtype_unlimit_work(outer));
@@ -8825,26 +8790,6 @@ TEST_F(SubTypeTest, ClassSubInterfaceWithTypeArgThisForEveryReceiver)
     "    i.get()\n";
 
   TEST_COMPILE(src);
-}
-
-TEST_F(SubTypeTest, PrimitiveTypeArgThisStillCoversRef)
-{
-  // In P's method, `this` is val or box, but the nested check of again()
-  // matches the outer check as an assumption, and there `this` can be ref.
-  // Leaving ref out would let b.again().get() return a String ref.
-  const char* src =
-    "interface B[R]\n"
-    "  fun box get(): R\n"
-    "  fun box again(): B[this->String ref] box\n"
-    "class A\n"
-    "  fun box get(): String val => \"hello\"\n"
-    "  fun box again(): A box => this\n"
-    "primitive P\n"
-    "  fun box launder(a: A ref): String ref =>\n"
-    "    let b: B[this->String ref] ref = a\n"
-    "    b.again().get()\n";
-
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(SubTypeTest, ClassNotSubInterfaceWhenNestedTypeArgThisDiffers)

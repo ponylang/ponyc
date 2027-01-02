@@ -456,51 +456,6 @@ static bool tp_def_has_narrowed_graph(ast_t* def)
   return tp_def_has_narrowed_graph_at(def, NULL, NULL);
 }
 
-#define NEVER_REF_MAX 4
-
-typedef struct never_ref_assign_t
-{
-  ast_t* defs[NEVER_REF_MAX];
-  token_id caps[NEVER_REF_MAX];
-  size_t count;
-  bool overflow;
-} never_ref_assign_t;
-
-static void never_ref_assign_add(never_ref_assign_t* nr, ast_t* def)
-{
-  if((nr == NULL) || (def == NULL))
-    return;
-
-  for(size_t i = 0; i < nr->count; i++)
-  {
-    if(nr->defs[i] == def)
-      return;
-  }
-
-  if(nr->count < NEVER_REF_MAX)
-  {
-    nr->defs[nr->count] = def;
-    nr->caps[nr->count] = TK_NONE;
-    nr->count++;
-  } else {
-    nr->overflow = true;
-  }
-}
-
-static token_id never_ref_assign_cap(const never_ref_assign_t* nr, ast_t* def)
-{
-  if((nr == NULL) || (def == NULL))
-    return TK_NONE;
-
-  for(size_t i = 0; i < nr->count; i++)
-  {
-    if(nr->defs[i] == def)
-      return nr->caps[i];
-  }
-
-  return TK_NONE;
-}
-
 static void tp_clone_map_push(tp_clone_map_t* map, ast_t* orig, ast_t* clone)
 {
   if(map->count == map->capacity)
@@ -585,53 +540,15 @@ ast_t* type_bare_cap_set(ast_t* from, token_id cap, pass_opt_t* opt)
 }
 
 static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
-  const never_ref_assign_t* nr, bool narrowed_only,
-  tp_clone_restrict_t* cap_restrict, ast_t* pos, pass_opt_t* opt,
-  tp_clone_map_t* map);
+  bool narrowed_only, tp_clone_restrict_t* cap_restrict, ast_t* pos,
+  pass_opt_t* opt, tp_clone_map_t* map);
 
 static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
-  token_id this_cap, const never_ref_assign_t* nr, bool narrowed_only,
-  tp_clone_restrict_t* cap_restrict, ast_t* pos, pass_opt_t* opt,
-  tp_clone_map_t* map)
+  token_id this_cap, bool narrowed_only, tp_clone_restrict_t* cap_restrict,
+  ast_t* pos, pass_opt_t* opt, tp_clone_map_t* map)
 {
   if(node == NULL)
     return;
-
-  if((ast_id(node) == TK_ARROW) && (nr != NULL) && (nr->count > 0))
-  {
-    AST_GET_CHILDREN(node, left, right);
-
-    if((ast_id(left) == TK_TYPEPARAMREF) && (ast_data(left) != NULL))
-    {
-      strtable_t* strtab = (opt != NULL) ? opt->strtab : NULL;
-      ast_t* l_def = (ast_t*)ast_data(left);
-      ast_t* l_target = declared_only ?
-        viewpoint_declared_typeparam_def(l_def) :
-        resolve_active_tp_def(l_def, pos, strtab);
-      token_id nrc = never_ref_assign_cap(nr, l_target);
-
-      if(nrc != TK_NONE)
-      {
-        rebind_cloned_tp_refs(right, declared_only, this_cap, nr,
-          narrowed_only, cap_restrict, pos, opt, map);
-        ast_t* vctx = ast_arrow_view_ctx(node);
-
-        if(vctx != NULL)
-          rebind_cloned_tp_refs(vctx, declared_only, this_cap, nr,
-            narrowed_only, cap_restrict, pos, opt, map);
-
-        right = ast_childidx(node, 1);
-        ast_t* with_cap = ast_from(left, nrc);
-        ast_t* viewed = viewpoint_rebuild_arrow(node, with_cap, right, opt);
-        ast_free_unattached(with_cap);
-
-        if(viewed != NULL)
-          ast_replace(&node, viewed);
-
-        return;
-      }
-    }
-  }
 
   if(ast_id(node) == TK_TYPEPARAMREF)
   {
@@ -640,7 +557,7 @@ static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
     if((r_def != NULL) &&
       (!narrowed_only || tp_def_has_narrowed_graph(r_def)))
     {
-      ast_t* r_clone = clone_tp_graph(r_def, declared_only, this_cap, nr,
+      ast_t* r_clone = clone_tp_graph(r_def, declared_only, this_cap,
         narrowed_only, cap_restrict, pos, opt, map);
 
       if(r_clone != NULL)
@@ -665,8 +582,8 @@ static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
         ast_t* next = ast_sibling(arg);
 
         if(typealias_param_paths(def, idx) != 0)
-          rebind_cloned_tp_refs(arg, declared_only, this_cap, nr,
-            narrowed_only, cap_restrict, pos, opt, map);
+          rebind_cloned_tp_refs(arg, declared_only, this_cap, narrowed_only,
+            cap_restrict, pos, opt, map);
 
         arg = next;
       }
@@ -678,16 +595,15 @@ static void rebind_cloned_tp_refs(ast_t* node, bool declared_only,
   for(ast_t* child = ast_child(node); child != NULL; )
   {
     ast_t* next = ast_sibling(child);
-    rebind_cloned_tp_refs(child, declared_only, this_cap, nr, narrowed_only,
+    rebind_cloned_tp_refs(child, declared_only, this_cap, narrowed_only,
       cap_restrict, pos, opt, map);
     child = next;
   }
 }
 
 static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
-  const never_ref_assign_t* nr, bool narrowed_only,
-  tp_clone_restrict_t* cap_restrict, ast_t* pos, pass_opt_t* opt,
-  tp_clone_map_t* map)
+  bool narrowed_only, tp_clone_restrict_t* cap_restrict, ast_t* pos,
+  pass_opt_t* opt, tp_clone_map_t* map)
 {
   strtable_t* strtab = (opt != NULL) ? opt->strtab : NULL;
   ast_t* target = declared_only ?
@@ -715,22 +631,13 @@ static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
     typeparam_declared_constraint(target) : ast_childidx(target, 1);
   ast_t* temp = ast_from(target, TK_TYPEPARAM);
 
-  if(ast_checkflag(target, AST_FLAG_THIS_NEVER_REF))
-    ast_setflag(temp, AST_FLAG_THIS_NEVER_REF);
-
   ast_append(temp, ast_dup(ast_child(target)));
   ast_t* con_copy = NULL;
-  token_id nrc = never_ref_assign_cap(nr, target);
 
   if((con != NULL) && (ast_id(con) != TK_NONE))
   {
-    if(nrc != TK_NONE)
+    if(this_cap != TK_NONE)
     {
-      con_copy = ast_dup(con);
-
-      if(ast_id(con_copy) == TK_NOMINAL)
-        ast_setid(ast_childidx(con_copy, 3), nrc);
-    } else if(this_cap != TK_NONE) {
       ast_t* with_cap = ast_from(target, this_cap);
       con_copy = viewpoint_replacethis(con, with_cap, true, opt);
       ast_free_unattached(with_cap);
@@ -769,7 +676,7 @@ static ast_t* clone_tp_graph(ast_t* def, bool declared_only, token_id this_cap,
   ast_append(temp, con_copy);
   ast_append(temp, ast_from(target, TK_NONE));
   tp_clone_map_push(map, target, temp);
-  rebind_cloned_tp_refs(ast_childidx(temp, 1), declared_only, this_cap, nr,
+  rebind_cloned_tp_refs(ast_childidx(temp, 1), declared_only, this_cap,
     narrowed_only, cap_restrict, pos, opt, map);
   return temp;
 }
@@ -810,8 +717,8 @@ static guard_rel_t typeparam_def_is_unsatisfiable(ast_t* def, ast_t* pos,
       tp_clone_map_t map;
       tp_clone_map_init(&map);
       subtype_temp_typeparam_enter();
-      ast_t* temp = clone_tp_graph(def, false, TK_NONE, NULL, pos == NULL,
-        NULL, pos, opt, &map);
+      ast_t* temp = clone_tp_graph(def, false, TK_NONE, pos == NULL, NULL,
+        pos, opt, &map);
       guard_rel_t n_rel = (temp != NULL) ?
         guard_constraint_capset_unsat(temp, opt) : GUARD_REL_NO;
 
@@ -2173,10 +2080,8 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
     case TK_ISO:
     case TK_TRN:
     case TK_REF:
-      return true;
-
     case TK_THISTYPE:
-      return viewpoint_this_node_can_be_ref(type, opt);
+      return true;
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
@@ -3664,14 +3569,12 @@ guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
 }
 
 static void tp_graph_scan_this_node(ast_t* node, bool declared_only,
-  ast_t* pos, strtable_t* strtab, bool* has_this, never_ref_assign_t* nr,
-  astlist_t** visited);
+  ast_t* pos, strtable_t* strtab, bool* has_this, astlist_t** visited);
 
 static void tp_graph_scan_this_def(ast_t* def, bool declared_only, ast_t* pos,
-  strtable_t* strtab, bool* has_this, never_ref_assign_t* nr,
-  astlist_t** visited)
+  strtable_t* strtab, bool* has_this, astlist_t** visited)
 {
-  if((def == NULL) || (*has_this && nr->overflow))
+  if((def == NULL) || *has_this)
     return;
 
   if(astlist_find(*visited, def) != NULL)
@@ -3694,27 +3597,20 @@ static void tp_graph_scan_this_def(ast_t* def, bool declared_only, ast_t* pos,
     *visited = astlist_push(*visited, target);
   }
 
-  if(ast_checkflag(target, AST_FLAG_THIS_NEVER_REF))
-  {
-    never_ref_assign_add(nr, target);
-    return;
-  }
-
   ast_t* con = declared_only ?
     typeparam_declared_constraint(target) : ast_childidx(target, 1);
 
   if((con == NULL) || (ast_id(con) == TK_NONE))
     return;
 
-  tp_graph_scan_this_node(con, declared_only, pos, strtab, has_this, nr,
+  tp_graph_scan_this_node(con, declared_only, pos, strtab, has_this,
     visited);
 }
 
 static void tp_graph_scan_this_node(ast_t* node, bool declared_only,
-  ast_t* pos, strtable_t* strtab, bool* has_this, never_ref_assign_t* nr,
-  astlist_t** visited)
+  ast_t* pos, strtable_t* strtab, bool* has_this, astlist_t** visited)
 {
-  if((node == NULL) || (*has_this && nr->overflow))
+  if((node == NULL) || *has_this)
     return;
 
   if(ast_id(node) == TK_THISTYPE)
@@ -3726,7 +3622,7 @@ static void tp_graph_scan_this_node(ast_t* node, bool declared_only,
   if(ast_id(node) == TK_TYPEPARAMREF)
   {
     tp_graph_scan_this_def((ast_t*)ast_data(node), declared_only, pos, strtab,
-      has_this, nr, visited);
+      has_this, visited);
     return;
   }
 
@@ -3746,9 +3642,9 @@ static void tp_graph_scan_this_node(ast_t* node, bool declared_only,
         if(typealias_param_paths(def, idx) != 0)
         {
           tp_graph_scan_this_node(arg, declared_only, pos, strtab, has_this,
-            nr, visited);
+            visited);
 
-          if(*has_this && nr->overflow)
+          if(*has_this)
             return;
         }
       }
@@ -3759,10 +3655,10 @@ static void tp_graph_scan_this_node(ast_t* node, bool declared_only,
 
   for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
   {
-    tp_graph_scan_this_node(child, declared_only, pos, strtab, has_this, nr,
+    tp_graph_scan_this_node(child, declared_only, pos, strtab, has_this,
       visited);
 
-    if(*has_this && nr->overflow)
+    if(*has_this)
       return;
   }
 }
@@ -3915,9 +3811,9 @@ static void accum_capset_bounds(capset_t exact_i, capset_t possible_i,
 }
 
 static bool connected_sibs_unsat_in_map(const connected_sibs_t* cs,
-  token_id this_cap, const never_ref_assign_t* nr, ast_t* pos,
-  tp_clone_restrict_t* cap_restrict, bool reverse_only, size_t* probe_budget,
-  tp_clone_map_t* map, bool* indet, pass_opt_t* opt)
+  token_id this_cap, ast_t* pos, tp_clone_restrict_t* cap_restrict,
+  bool reverse_only, size_t* probe_budget, tp_clone_map_t* map, bool* indet,
+  pass_opt_t* opt)
 {
   const bool* mask = reverse_only ? cs->reaches_base : cs->in_comp;
 
@@ -3937,8 +3833,8 @@ static bool connected_sibs_unsat_in_map(const connected_sibs_t* cs,
       (*probe_budget)--;
     }
 
-    ast_t* sib_temp = clone_tp_graph(cs->active_sibs[i], false, this_cap, nr,
-      false, cap_restrict, pos, opt, map);
+    ast_t* sib_temp = clone_tp_graph(cs->active_sibs[i], false, this_cap, false,
+      cap_restrict, pos, opt, map);
 
     if(sib_temp == NULL)
       continue;
@@ -3963,10 +3859,9 @@ static bool connected_sibs_unsat_in_map(const connected_sibs_t* cs,
 
 static void refine_capset_with_connected_sibs(ast_t* ref,
   const connected_sibs_t* cs, ast_t* cap_def, token_id this_cap,
-  const never_ref_assign_t* nr, ast_t* pos, capset_t exact_in,
-  capset_t possible_in, bool exact_known, capset_t prior_exact,
-  size_t* probe_budget, capset_t* out_exact, capset_t* out_possible,
-  pass_opt_t* opt)
+  ast_t* pos, capset_t exact_in, capset_t possible_in, bool exact_known,
+  capset_t prior_exact, size_t* probe_budget, capset_t* out_exact,
+  capset_t* out_possible, pass_opt_t* opt)
 {
   ast_t* active_def = cs->active_sibs[cs->base_idx];
 
@@ -4026,9 +3921,9 @@ static void refine_capset_with_connected_sibs(ast_t* ref,
     tp_clone_restrict_t cap_restrict = {
       active_def, cs->base, cap_def, members[i].cap, members[i].eph
     };
-    clone_tp_graph(active_def, false, this_cap, nr, false, &cap_restrict, pos,
-      opt, &map);
-    bool sib_unsat = connected_sibs_unsat_in_map(cs, this_cap, nr, pos,
+    clone_tp_graph(active_def, false, this_cap, false, &cap_restrict, pos, opt,
+      &map);
+    bool sib_unsat = connected_sibs_unsat_in_map(cs, this_cap, pos,
       &cap_restrict, true, probe_budget, &map, &sib_indet, opt);
     subtype_temp_typeparam_leave();
     tp_clone_map_free(&map);
@@ -4063,10 +3958,8 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
 
   strtable_t* strtab = (opt != NULL) ? opt->strtab : NULL;
   bool has_this = false;
-  never_ref_assign_t nr;
-  memset(&nr, 0, sizeof(nr));
   astlist_t* visited = NULL;
-  tp_graph_scan_this_def(def, declared_only, pos, strtab, &has_this, &nr,
+  tp_graph_scan_this_def(def, declared_only, pos, strtab, &has_this,
     &visited);
 
   if(!declared_only && (cs != NULL))
@@ -4075,19 +3968,15 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
     {
       if(cs->in_comp[i] && (i != cs->base_idx))
         tp_graph_scan_this_def(cs->active_sibs[i], false, pos, strtab,
-          &has_this, &nr, &visited);
+          &has_this, &visited);
     }
   }
 
   astlist_free(visited);
 
-  if(nr.overflow)
-    return GUARD_REL_INDETERMINATE;
-
-  bool has_never_ref = nr.count > 0;
   bool comp_sat_indet = false;
 
-  if(!declared_only && !has_this && !has_never_ref)
+  if(!declared_only && !has_this)
   {
     if(comp_unsat != NULL)
     {
@@ -4165,7 +4054,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
   bool any_sat_yes = false;
   bool any_sat_indet = false;
 
-  if(!has_this && !has_never_ref)
+  if(!has_this)
   {
     capset_t exact_i = CAPSET_NONE;
     capset_t possible_i = CAPSET_NONE;
@@ -4176,8 +4065,8 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
       tp_clone_map_t map;
       tp_clone_map_init(&map);
       subtype_temp_typeparam_enter();
-      ast_t* temp = clone_tp_graph(def, false, TK_NONE, NULL, false, NULL, pos,
-        opt, &map);
+      ast_t* temp = clone_tp_graph(def, false, TK_NONE, false, NULL, pos, opt,
+        &map);
 
       if(temp != NULL)
         guard_constraint_capset_bounds(temp, &exact_i, &possible_i, &sat_i,
@@ -4192,8 +4081,8 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
     if(can_refine_sibs && (possible_i != CAPSET_NONE) &&
       ((replay_capset_to_base_mask(ref, possible_i) &
         BASE_CAP_MASK_LIFTING) != 0))
-      refine_capset_with_connected_sibs(ref, cs, bare_cap_def, TK_NONE, NULL,
-        pos, exact_i, possible_i, !sat_i, all_exact, &probe_budget, &exact_i,
+      refine_capset_with_connected_sibs(ref, cs, bare_cap_def, TK_NONE, pos,
+        exact_i, possible_i, !sat_i, all_exact, &probe_budget, &exact_i,
         &possible_i, opt);
 
     if(possible_i != CAPSET_NONE)
@@ -4201,80 +4090,68 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
         &all_undecided, &any_sat_yes, &any_sat_indet);
   } else {
     static const token_id this_all[3] = {TK_REF, TK_VAL, TK_BOX};
-    int t_start = has_this ? (viewpoint_this_can_be_ref(opt) ? 0 : 1) : 0;
-    int t_end = has_this ? 3 : 1;
-    size_t nr_combos = (size_t)1 << nr.count;
     bool ruled_out = false;
 
-    for(int ti = t_start; (ti < t_end) && !ruled_out; ti++)
+    for(int ti = 0; (ti < 3) && !ruled_out; ti++)
     {
-      token_id tc = has_this ? this_all[ti] : TK_NONE;
+      token_id tc = this_all[ti];
+      capset_t exact_i = CAPSET_NONE;
+      capset_t possible_i = CAPSET_NONE;
+      bool sat_i = false;
+      bool iter_unsat = false;
+      bool iter_indet = false;
 
-      for(size_t mask = 0; (mask < nr_combos) && !ruled_out; mask++)
+      tp_clone_map_t map;
+      tp_clone_map_init(&map);
+      subtype_temp_typeparam_enter();
+      ast_t* temp = clone_tp_graph(def, declared_only, tc, false, NULL, pos,
+        opt, &map);
+
+      if((temp != NULL) && !declared_only)
       {
-        for(size_t k = 0; k < nr.count; k++)
-          nr.caps[k] = (((mask >> k) & 1u) != 0) ? TK_BOX : TK_VAL;
+        ast_t* tcon = ast_childidx(temp, 1);
 
-        capset_t exact_i = CAPSET_NONE;
-        capset_t possible_i = CAPSET_NONE;
-        bool sat_i = false;
-        bool iter_unsat = false;
-        bool iter_indet = false;
-
-        tp_clone_map_t map;
-        tp_clone_map_init(&map);
-        subtype_temp_typeparam_enter();
-        ast_t* temp = clone_tp_graph(def, declared_only, tc,
-          has_never_ref ? &nr : NULL, false, NULL, pos, opt, &map);
-
-        if((temp != NULL) && !declared_only)
+        if((tcon != NULL) && (ast_id(tcon) != TK_NONE))
         {
-          ast_t* tcon = ast_childidx(temp, 1);
+          guard_rel_t trel = guard_constraint_unsatisfiable_rel(tcon, opt);
 
-          if((tcon != NULL) && (ast_id(tcon) != TK_NONE))
-          {
-            guard_rel_t trel = guard_constraint_unsatisfiable_rel(tcon, opt);
-
-            if(trel == GUARD_REL_YES)
-              iter_unsat = true;
-            else if(trel == GUARD_REL_INDETERMINATE)
-              iter_indet = true;
-          }
-
-          if(!iter_unsat && (cs != NULL))
-            iter_unsat = connected_sibs_unsat_in_map(cs, tc,
-              has_never_ref ? &nr : NULL, pos, NULL, false, NULL, &map,
-              &iter_indet, opt);
-        }
-
-        if((temp != NULL) && !iter_unsat)
-          guard_constraint_capset_bounds(temp, &exact_i, &possible_i, &sat_i,
-            opt);
-
-        subtype_temp_typeparam_leave();
-        tp_clone_map_free(&map);
-
-        if(!iter_unsat && can_refine_sibs && (possible_i != CAPSET_NONE))
-        {
-          refine_capset_with_connected_sibs(ref, cs, bare_cap_def, tc,
-            has_never_ref ? &nr : NULL, pos, exact_i, possible_i,
-            !(sat_i || iter_indet), all_exact, &probe_budget, &exact_i,
-            &possible_i, opt);
-
-          if(possible_i == CAPSET_NONE)
+          if(trel == GUARD_REL_YES)
             iter_unsat = true;
+          else if(trel == GUARD_REL_INDETERMINATE)
+            iter_indet = true;
         }
 
-        if(iter_unsat)
-          continue;
-
-        accum_capset_bounds(exact_i, possible_i, sat_i || iter_indet,
-          &all_exact, &all_undecided, &any_sat_yes, &any_sat_indet);
-
-        if(base_mask_rules_out_all_lifting(
-          replay_capset_to_base_mask(ref, all_exact)))
-          ruled_out = true;
+        if(!iter_unsat && (cs != NULL))
+          iter_unsat = connected_sibs_unsat_in_map(cs, tc, pos, NULL, false,
+            NULL, &map, &iter_indet, opt);
       }
+
+      if((temp != NULL) && !iter_unsat)
+        guard_constraint_capset_bounds(temp, &exact_i, &possible_i, &sat_i,
+          opt);
+
+      subtype_temp_typeparam_leave();
+      tp_clone_map_free(&map);
+
+      if(!iter_unsat && can_refine_sibs && (possible_i != CAPSET_NONE))
+      {
+        refine_capset_with_connected_sibs(ref, cs, bare_cap_def, tc, pos,
+          exact_i, possible_i, !(sat_i || iter_indet), all_exact,
+          &probe_budget, &exact_i, &possible_i, opt);
+
+        if(possible_i == CAPSET_NONE)
+          iter_unsat = true;
+      }
+
+      if(iter_unsat)
+        continue;
+
+      accum_capset_bounds(exact_i, possible_i, sat_i || iter_indet,
+        &all_exact, &all_undecided, &any_sat_yes, &any_sat_indet);
+
+      if(base_mask_rules_out_all_lifting(
+        replay_capset_to_base_mask(ref, all_exact)))
+        ruled_out = true;
     }
 
     if(ruled_out)
@@ -4477,9 +4354,6 @@ static void forced_copies(const forced_typeargs_t* f, ast_t** copies,
     ast_t* constraint = forced_constraint(f, i, opt);
     ast_clearflag(constraint, AST_FLAG_SYNTHESIZED);
     copies[i] = ast_from(def, TK_TYPEPARAM);
-
-    if(ast_checkflag(def, AST_FLAG_THIS_NEVER_REF))
-      ast_setflag(copies[i], AST_FLAG_THIS_NEVER_REF);
 
     ast_append(copies[i], ast_dup(ast_child(def)));
     ast_append(copies[i], constraint);

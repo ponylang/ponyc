@@ -128,10 +128,6 @@ typedef struct isect_check_t
 
   walk_mode_t mode;
 
-  // Skip primitive `this`-as-`ref` type-argument checks on intersection
-  // members.
-  bool skip_ref_this;
-
   // Defer post-viewpoint checking of any arrow that mentions an alias type
   // parameter (including lifted alias-lambda parameters) to each use of the
   // alias. A constraint isn't part of a use.
@@ -952,94 +948,6 @@ static bool isect_error(isect_check_t* check, ast_t* isect, const char* fmt,
   return false;
 }
 
-// Whether the type arguments of `ref`, a nominal type or an alias reference,
-// fit their constraints. With `this_can_be_ref`, any `{val, box}`-restricted
-// `this` binding (own in a primitive or enclosing from a primitive) can be a
-// ref.
-static bool typeargs_fit(ast_t* ref, bool this_can_be_ref, pass_opt_t* opt)
-{
-  ast_t* typeparams = ast_childidx((ast_t*)ast_data(ref), 1);
-  ast_t* typeargs = ast_childidx(ref, (ast_id(ref) == TK_NOMINAL) ? 2 : 1);
-  bool saved = opt->check.in_isect_norm;
-  opt->check.in_isect_norm = this_can_be_ref;
-  bool ok = check_constraints(NULL, typeparams, typeargs, false, opt);
-  opt->check.in_isect_norm = saved;
-  return ok;
-}
-
-// Finds a type in `type`, a member of an intersection type with a
-// `{val, box}`-restricted `this` binding, that has a type argument outside its
-// constraint only if `this` is a ref. Returns NULL if there is none. An
-// intersection type inside `type` is checked on its own.
-static ast_t* fails_for_ref_this_rec(ast_t* type, astlist_t** seen,
-  pass_opt_t* opt)
-{
-  if(ast_id(type) == TK_ISECTTYPE)
-    return NULL;
-
-  if(((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEALIASREF)) &&
-    typeargs_fit(type, false, opt) && !typeargs_fit(type, true, opt))
-    return type;
-
-  if(ast_id(type) == TK_NOMINAL)
-  {
-    ast_t* def = (ast_t*)ast_data(type);
-
-    if(viewpoint_entity_has_this_never_ref(def) &&
-      (astlist_find(*seen, def) == NULL))
-    {
-      *seen = astlist_push(*seen, def);
-      ast_t* found = fails_for_ref_this_rec(ast_childidx(def, 1), seen, opt);
-
-      if(found != NULL)
-        return found;
-
-      ast_t* members = ast_childidx(def, 4);
-
-      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-      {
-        if((ast_id(m) == TK_FUN) || (ast_id(m) == TK_BE) ||
-          (ast_id(m) == TK_NEW))
-        {
-          found = fails_for_ref_this_rec(ast_childidx(m, 2), seen, opt);
-
-          if(found != NULL)
-            return found;
-
-          found = fails_for_ref_this_rec(ast_childidx(m, 3), seen, opt);
-
-          if(found != NULL)
-            return found;
-
-          found = fails_for_ref_this_rec(ast_childidx(m, 4), seen, opt);
-
-          if(found != NULL)
-            return found;
-        }
-      }
-    }
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    ast_t* found = fails_for_ref_this_rec(child, seen, opt);
-
-    if(found != NULL)
-      return found;
-  }
-
-  return NULL;
-}
-
-static ast_t* fails_for_ref_this(ast_t* type, pass_opt_t* opt)
-{
-  astlist_t* seen = NULL;
-  ast_t* found = fails_for_ref_this_rec(type, &seen, opt);
-  astlist_free(seen);
-  return found;
-}
-
 static bool check_isect(isect_check_t* check, ast_t* isect)
 {
   pass_opt_t* opt = check->opt;
@@ -1047,10 +955,7 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
   ast_t* members = ast_from(isect, TK_ISECTTYPE);
   ast_t* last = NULL;
   alias_memo_t* seen = alias_memo_create();
-  bool saved_collect_isect = opt->check.in_isect_norm;
-  opt->check.in_isect_norm = true;
   collect_members(check, isect, members, &last, seen);
-  opt->check.in_isect_norm = saved_collect_isect;
   alias_memo_free(seen);
 
   bool ok = true;
@@ -1070,40 +975,16 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
       break;
     }
 
-    // An intersection type is normalized for each capability of `this`,
-    // including `ref` for `{val, box}`-restricted `this` bindings (own in a
-    // primitive or enclosing from a primitive). So its members must be valid
-    // with a ref.
-    if(!check->skip_ref_this &&
-      (viewpoint_contains_restricted_this(m, opt) ||
-        viewpoint_entity_has_this_never_ref(opt->check.frame->type)))
-    {
-      ast_t* fails = fails_for_ref_this(m, opt);
-
-      if((fails != NULL) &&
-        ((check->at == NULL) || !guard_never_runs(check->at, fails, NULL, opt)))
-      {
-        ok = isect_error(check, isect, "%s can't be in an intersection type: "
-          "its type argument is outside its constraint if %s is a ref", fails,
-          "this", "in an intersection type, this can be a ref in a primitive "
-          "too");
-        break;
-      }
-    }
-
     if(check->mode.rules != RULES_ALL)
       continue;
 
     token_id caps[CAP_SPLIT_MAX];
     token_id ephs[CAP_SPLIT_MAX];
     int count = 0;
-    bool saved_isect = opt->check.in_isect_norm;
-    opt->check.in_isect_norm = true;
 
     if((ast_id(m) == TK_ARROW) &&
       !viewpoint_possible_caps(m, caps, ephs, &count, opt))
     {
-      opt->check.in_isect_norm = saved_isect;
       ok = isect_error(check, isect, "%s can't be a member of an intersection "
         "type: its viewpoint can be tag, which can't read %s", m,
         ast_print_type(ast_childidx(m, 1), opt->strtab), NULL);
@@ -1116,8 +997,6 @@ static bool check_isect(isect_check_t* check, ast_t* isect)
       ok = isect_error(check, isect, "%s and %s can't be members of the same "
         "intersection type: every member must have the same capability and "
         "ephemerality", first, ast_print_type(m, opt->strtab), NULL);
-
-    opt->check.in_isect_norm = saved_isect;
   }
 
   ast_free_unattached(members);
@@ -1355,8 +1234,6 @@ static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
   for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg), j++)
   {
     bool arg_used = !is_alias || (t == NULL) ||
-      (!con_ref && st.in_rel &&
-        viewpoint_entity_has_restricted_this(ctx->check->opt)) ||
       ((j < t->param_count) && t->param_used[j]);
 
     if(!arg_used)
@@ -1393,9 +1270,7 @@ static bool rel_propagate_ref(rel_walk_ctx_t* ctx, ast_t* node, bool is_alias,
       if(!promote || st.in_rel || tm->relevant[k])
         continue;
 
-      bool arg_used = !is_alias ||
-        (!con_ref && viewpoint_entity_has_restricted_this(ctx->check->opt)) ||
-        t->param_used[k];
+      bool arg_used = !is_alias || t->param_used[k];
 
       if(!arg_used)
         continue;
@@ -2433,8 +2308,6 @@ static ast_t* reduce_active_typeargs(ast_t* typeargs, rel_def_t* rel,
 
   ast_t* out = ast_from(typeargs, TK_TYPEARGS);
   ast_t* last = NULL;
-  bool saved_isect = opt->check.in_isect_norm;
-  opt->check.in_isect_norm = true;
   i = 0;
 
   for(ast_t* arg = ast_child(typeargs);
@@ -2454,7 +2327,6 @@ static ast_t* reduce_active_typeargs(ast_t* typeargs, rel_def_t* rel,
     }
   }
 
-  opt->check.in_isect_norm = saved_isect;
   return out;
 }
 
@@ -3532,7 +3404,6 @@ bool isect_types_valid_outside_typeargs(ast_t* type, pass_opt_t* opt)
 {
   isect_check_t check = new_check(opt, NULL);
   check.mode.skip_typeargs = true;
-  check.skip_ref_this = true;
   return walk_with_memos(&check, type, ISECT_AMP_TYPE);
 }
 

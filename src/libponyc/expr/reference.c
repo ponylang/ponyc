@@ -1278,33 +1278,19 @@ ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type)
   return tag_type;
 }
 
-// The capabilities that `this` can have in a this-> viewpoint. A this-> binds
-// to the receiver of a box method, which ranges over ref, val and box; a call
-// on an iso or trn receiver dispatches it as one of those. A primitive's this
-// is val or box, and val stands for both here because both adapt every
-// capability to one that keeps its capability when aliased.
-static token_id this_caps(pass_opt_t* opt)
-{
-  if(!viewpoint_this_can_be_ref(opt))
-    return TK_VAL;
-
-  return TK_CAP_READ;
-}
-
 // A value_test_t: whether an alias of a value of `type` has the capability of
 // the value. That isn't so if one of the capabilities that the type can have,
 // after resolving any `!`, is iso or trn, or, for a type whose capabilities
-// can't be listed, if its alias differs from it. `env` points at the capability
-// or capability set of `this` in a this-> viewpoint.
+// can't be listed, if its alias differs from it.
 static guard_rel_t keeps_cap_when_aliased(ast_t* type, void* env,
   pass_opt_t* opt)
 {
+  (void)env;
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(viewpoint_possible_caps_this(type, *(token_id*)env, caps, ephs, &count,
-    opt) && (count > 0))
+  if(viewpoint_possible_caps(type, caps, ephs, &count, opt) && (count > 0))
   {
     for(int i = 0; i < count; i++)
     {
@@ -1330,10 +1316,7 @@ static guard_rel_t keeps_cap_when_aliased(ast_t* type, void* env,
 
 guard_rel_t loses_cap_when_aliased(pass_opt_t* opt, ast_t* type)
 {
-  token_id this_cap = this_caps(opt);
-
-  return guard_rel_not(value_all_hold(type, keeps_cap_when_aliased, &this_cap,
-    opt));
+  return guard_rel_not(value_all_hold(type, keeps_cap_when_aliased, NULL, opt));
 }
 
 // Whether no types can satisfy both `guard` and the iftypes around `ast`, which
@@ -2057,21 +2040,6 @@ static bool check_addressof_members(addressof_check_t* c, ast_t* type)
   return false;
 }
 
-// A copy of `type`, a type in the signature of an `addressof`, for the sugar
-// pass to lower.
-static ast_t* addressof_part_type(ast_t* type, pass_opt_t* opt)
-{
-  // A primitive's `this` is val or box. In the lowered type, `this` ranges over
-  // ref, val and box, and with ref the type can be illegal.
-  if(!type_contains_thistype(type) || viewpoint_this_can_be_ref(opt))
-    return sanitise_type(type, opt);
-
-  ast_t* viewed = viewpoint_this_as_receiver(type, opt);
-  ast_t* part = sanitise_type(viewed, opt);
-  ast_free_unattached(viewed);
-  return part;
-}
-
 bool expr_addressof(pass_opt_t* opt, ast_t* ast)
 {
   // Check that this is the value of an FFI argument.
@@ -2260,7 +2228,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         while(param != NULL)
         {
           ast_t* param_type = ast_childidx(param, 1);
-          ast_append(lambdatype_params, addressof_part_type(param_type, opt));
+          ast_append(lambdatype_params, sanitise_type(param_type, opt));
           param = ast_sibling(param);
         }
       }
@@ -2269,7 +2237,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       {
         ast_setid(lambdatype_params, TK_PARAMS);
         ast_add(lambdatype_params,
-          addressof_part_type(ast_type(receiver), opt));
+          sanitise_type(ast_type(receiver), opt));
       }
 
       BUILD_NO_DECL(type, ast_type(expr),
@@ -2278,7 +2246,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
           NONE // id
           NONE // type parameters
           TREE(lambdatype_params)
-          TREE(addressof_part_type(result, opt))
+          TREE(sanitise_type(result, opt))
           NONE // partial
           NODE(TK_VAL) // object cap
           NONE)); // object cap mod

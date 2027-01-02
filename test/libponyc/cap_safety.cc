@@ -899,30 +899,284 @@ TEST_F(CapSafetyTest, TypeParamFieldReadThroughBoxInIftypeIsAnError)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(CapSafetyTest, PrimitiveBoxMethodAliasesThisArrowTypeParam)
+TEST_F(CapSafetyTest, ThisArrowHasTheSameRangeInAPrimitiveAndAClass)
 {
-  // A primitive is never ref, so `this->A` here is val->A or box->A, and both
-  // keep their capability when aliased.
-  const char* src =
-    "primitive P\n"
-    "  fun box ret_ok[A: Any #any](x: this->A): this->A =>\n"
-    "    let y: this->A = x\n"
-    "    y";
+  // `this->` in a fun box is checked for ref, val and box, also in a primitive.
+  const char* out_of_constraint = "type argument is outside its constraint";
+  const char* wrong_right_side = "right side must be a subtype of left side";
+  const char* wrong_result = "function body isn't the result type";
 
-  TEST_COMPILE(src);
+  const struct
+  {
+    const char* method;
+    const char* err;
+  } cases[] = {
+    {"  fun box f(x: this->String ref): this->String ref => x\n", NULL},
+    {"  fun box f[A: String #read](x: A): A => consume x\n"
+     "  fun box g(x: this->String ref): this->String ref =>\n"
+     "    f[this->String ref](x)\n", NULL},
+    {"  fun box f(x: this->String ref): String box => x\n", NULL},
+    {"  fun box f(): this->String ref => \"ok\"\n", wrong_result},
+    {"  fun box f[A: Any #any](x: this->A): this->A =>\n"
+     "    let y: this->A = x\n"
+     "    y\n", wrong_right_side},
+    {"  fun box f(s: String val) =>\n"
+     "    let x: this->String ref = s\n", wrong_right_side},
+    {"  fun box f(x: Shared[this->String iso] box) => None\n",
+      out_of_constraint},
+    {"  fun box f(): None =>\n"
+     "    let g: {(): this->String ref} = {(): String val => \"ok\"}\n",
+      wrong_right_side},
+    {"  fun box f(g: {(this->String ref): None}) =>\n"
+     "    let h: {(String val): None} = g\n", wrong_right_side},
+    {"  fun box f(h: HasGet[String val]) =>\n"
+     "    let g: HasGet[this->String ref] = h\n", wrong_right_side}
+  };
+
+  for(auto& c : cases)
+  {
+    for(const char* entity : {"class", "primitive"})
+    {
+      std::string src = std::string(
+        "class Shared[A: String #share]\n"
+        "interface HasGet[A]\n"
+        "  fun get(): A\n") + entity + " P\n" + c.method;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(c.err == NULL)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        const char* errs[] = {c.err, NULL};
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      }
+    }
+  }
 }
 
-TEST_F(CapSafetyTest, ClassBoxMethodAliasingThisArrowTypeParamRejected)
+TEST_F(CapSafetyTest, ThisIsValInAPrimitivesOwnBoxMethod)
 {
-  // A class's `this` can be ref, and ref->A can be iso, whose alias is not iso.
-  const char* src =
-    "class C\n"
-    "  fun box ret_ok[A: Any #any](x: this->A): this->A =>\n"
-    "    let y: this->A = x\n"
-    "    y";
+  const char* returns_self =
+    "trait ReturnsSelf\n"
+    "  fun box myself(): this->ReturnsSelf => this\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  // In the trait, `this` is a this->ReturnsSelf.
+  std::string inherited = std::string(returns_self) +
+    "primitive P is ReturnsSelf\n"
+    "  fun box me(): P val => this\n"
+    "primitive Q\n"
+    "  fun f(): ReturnsSelf val => P.myself()\n";
+  TEST_COMPILE(inherited.c_str());
+
+  const char* wrong_result[] = {"function body isn't the result type", NULL};
+
+  TearDown();
+  SetUp();
+  std::string local = std::string(returns_self) +
+    "primitive P is ReturnsSelf\n"
+    "  fun box myself(): this->ReturnsSelf => this\n";
+  DO(test_expected_errors(local.c_str(), "verify", wrong_result));
+
+  // An object literal without fields is a primitive.
+  TearDown();
+  SetUp();
+  std::string literal = std::string(returns_self) +
+    "class C\n"
+    "  fun f() =>\n"
+    "    object is ReturnsSelf\n"
+    "      fun box myself(): this->ReturnsSelf => this\n"
+    "    end\n";
+  DO(test_expected_errors(literal.c_str(), "verify", wrong_result));
+
+  // The call's receiver is a val, so the parameter is a String val.
+  TearDown();
+  SetUp();
+  const char* delegate =
+    "primitive P\n"
+    "  fun box pass(x: this->String ref): this->String ref => x\n"
+    "  fun box f(x: this->String ref): this->String ref => this.pass(x)\n";
+  const char* not_assignable[] = {"argument not assignable to parameter", NULL};
+  DO(test_expected_errors(delegate, "verify", not_assignable));
+}
+
+// An object literal without fields is a primitive. A literal in one of its
+// methods sees a captured `this->` value as a box, as it does in a class.
+TEST_F(CapSafetyTest, LiteralInAFieldlessLiteralCapturesThisArrowValue)
+{
+  for(const char* field : {"", "      let pad: U8 = 1\n"})
+  {
+    for(const char* cap : {"box", "val", "ref"})
+    {
+      std::string src = std::string("class Cell\n"
+        "primitive P\n"
+        "  fun f() =>\n"
+        "    object\n") + field +
+        "      fun box go(x: this->Cell ref) =>\n"
+        "        object\n"
+        "          fun box look(): Cell " + cap + " => x\n"
+        "        end\n"
+        "    end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(strcmp(cap, "box") == 0)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        const char* errs[] = {"function body isn't the result type", NULL};
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      }
+    }
+  }
+}
+
+TEST_F(CapSafetyTest, AddressOfThroughThisHintIsTheSameInAPrimitive)
+{
+  for(const char* kind : {"primitive", "class"})
+  {
+    std::string src = std::string("use @foo[None](f: @{(Cell box)})\n"
+      "class Cell\n"
+      "  fun box m() => None\n") + kind + " T\n"
+      "  fun box f(x: this->Cell ref) =>\n"
+      "    @foo(addressof x.m)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+
+    bool found = false;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+        found = found || (strstr(f->msg, "assign it to a local of type Cell "
+          "box and take the address through the local") != NULL);
+    }
+
+    EXPECT_TRUE(found);
+  }
+}
+
+TEST_F(CapSafetyTest, ThisArrowInMethodsThatTheRuntimeOrCCalls)
+{
+  // They run with a val, but their bodies are checked for ref, val and box.
+  for(const char* method : {"fun _init()", "fun _final()", "fun exported()"})
+  {
+    std::string src = std::string("primitive \\c_api\\ P\n  ") + method +
+      " =>\n"
+      "    let x: this->String ref = \"s\"\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(CapSafetyTest, PrimitiveProvidesAMethodWithItsOwnTupleUnionResult)
+{
+  // With `this` as a val or a box, the two tuples are the same type. With a
+  // ref, they aren't. The method and the interface have to agree on that.
+  for(const char* entity : {"class", "primitive"})
+  {
+    std::string src = std::string(
+      "class C\n"
+      "interface I\n"
+      "  fun box f(): ((this->C ref, U8) | (this->C trn, U8))\n") +
+      entity + " P is I\n"
+      "  fun box f(): ((this->C ref, U8) | (this->C trn, U8)) => (C, 0)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(CapSafetyTest, ErrorSaysThatThisArrowIsOnlyInvalidForRef)
+{
+  const char* note = "'this->' in a 'fun box' method has to be valid for every "
+    "'fun box' receiver capability: ref, val and box. This check fails only "
+    "for ref";
+
+  const struct
+  {
+    const char* method;
+    bool has_note;
+  } cases[] = {
+    {"  fun box f(): this->String ref => \"ok\"\n", true},
+    {"  fun box f(b: Bool, x: this->String ref): this->String ref =>\n"
+     "    if b then return \"ok\" end\n"
+     "    x\n", true},
+    {"  fun box f(s: String val) =>\n"
+     "    let x: this->String ref = s\n", true},
+    {"  fun box f(s: String val) => g[this->String ref](s)\n"
+     "  fun box g[A: Any #read](a: A) => None\n", true},
+    {"  fun box f[A: Any #any](x: this->A): this->A =>\n"
+     "    let y: this->A = x\n"
+     "    y\n", true},
+    {"  fun box f(x: Shared[this->String iso] box) => None\n", true},
+
+    // The `this->` in the lambda's type is that of `f`.
+    {"  fun box f(): {(): this->String ref} => {() => \"ok\"}\n", true},
+    {"  fun box f(): @{(): this->String ref} val => @{() => \"ok\"}\n", true},
+    {"  fun box f(): {(): this->String ref} => {() => String box}\n", false},
+
+    // Two methods are around the inner literal. Only the `this` of `h` matters.
+    {"  fun box f(x: Put[this->String ref] box) =>\n"
+     "    object box\n"
+     "      let x': Any box = x\n"
+     "      fun box h(y: Put[this->String ref] box) =>\n"
+     "        {()(x, y) =>\n"
+     "          let r: (Any box, Put[String val] box) = (x, y)}\n"
+     "    end\n", true},
+
+    // The `this->` is in the constraint.
+    {"  fun box f[A: Put[this->String ref] box](a: A): Put[String val] box =>\n"
+     "    a\n", true},
+
+    // It's valid for box, and for neither ref nor val.
+    {"  fun box f(s: String tag): this->String iso => s\n", false},
+
+    // It's valid for each capability on its own, and not for all of them.
+    {"  fun box f(s: Array[this->String ref]):\n"
+     "    (Array[String ref] | Array[String val] | Array[String box])\n"
+     "  =>\n"
+     "    s\n", false},
+
+    // These are invalid for box too, or for each capability.
+    {"  fun box f(s: this->String ref): String val => s\n", false},
+    {"  fun box f(s: this->String ref): U8 => s\n", false},
+
+    // There is no `this->` here.
+    {"  fun box f(s: String val): String ref => s\n", false}
+  };
+
+  for(auto& c : cases)
+  {
+    for(const char* entity : {"class", "primitive"})
+    {
+      std::string src = std::string(
+        "class Shared[A: String #share]\n"
+        "interface Put[A]\n"
+        "  fun put(a: A)\n") + entity + " P\n" + c.method;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_error(src.c_str(), "verify"));
+      size_t found = 0;
+
+      for(errormsg_t* f = errors_get_first(opt.check.errors); f != NULL;
+        f = f->frame)
+        found += (strcmp(f->msg, note) == 0) ? 1 : 0;
+
+      EXPECT_EQ(c.has_note ? (size_t)1 : (size_t)0, found);
+    }
+  }
 }
 
 TEST_F(CapSafetyTest,
@@ -959,9 +1213,7 @@ TEST_F(CapSafetyTest,
 
 TEST_F(CapSafetyTest, FieldlessObjectLiteralKeepsRefForCapturedTypeParam)
 {
-  // An object literal with no fields is a primitive, whose own `this` is never
-  // ref. A's constraint holds C's `this`, which can be ref, so a.v can be
-  // Foo ref.
+  // A's constraint holds C's `this`, which can be ref, so a.v can be a Foo ref.
   const char* src =
     "class Foo\n"
     "class Cell[T]\n"
@@ -1975,7 +2227,7 @@ TEST_F(CapSafetyTest, ReceiverErrorHintForTypeParameterField)
     ASSERT_EQ((const char*)NULL, strstr(f->msg, "ref function"));
 }
 
-// `this` is never ref in a primitive.
+// The value of a primitive is a val in a ref function too.
 TEST_F(CapSafetyTest, ReceiverErrorHintInAPrimitiveDoesNotSuggestRef)
 {
   const char* src =
@@ -1993,6 +2245,30 @@ TEST_F(CapSafetyTest, ReceiverErrorHintInAPrimitiveDoesNotSuggestRef)
   };
   const char** frames[] = { frame0, NULL };
   DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// A trait's method can have another receiver than a primitive.
+TEST_F(CapSafetyTest, ReceiverErrorHintInATraitOfAPrimitiveSuggestsRef)
+{
+  const char* src =
+    "class Box\n"
+    "  fun ref zero() => None\n"
+    "trait T\n"
+    "  fun box b(): this->Box ref\n"
+    "  fun box f() => b().zero()\n"
+    "primitive P is T\n"
+    "  fun box b(): this->Box ref => Box\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+  bool hint = false;
+
+  for(errormsg_t* f = errors_get_first(opt.check.errors); f != NULL;
+    f = f->frame)
+    hint = hint || (strstr(f->msg, "possible in a ref function") != NULL);
+
+  ASSERT_TRUE(hint);
 }
 
 // A _final method must be box.
@@ -3269,16 +3545,15 @@ TEST_F(CapSafetyTest, RefArrowToAnyEphemeralParamRejected)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(CapSafetyTest, PrimitiveThisArrowToAnyEphemeralParamAllowed)
+TEST_F(CapSafetyTest, PrimitiveThisArrowToAnyEphemeralParamRejected)
 {
+  // this->T^ can be an iso^ if `this` is a ref.
   const char* src =
     "primitive P\n"
-    "  fun box take[T: Any #any](x: this->T^) => None\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.take[String iso](recover String end)\n";
+    "  fun box take[T: Any #any](x: this->T^) => None\n";
 
-  DO(test_compile(src, "verify"));
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(CapSafetyTest, NoEphemeralOuterArrowOverSendParam)

@@ -61,15 +61,6 @@ typedef struct typecheck_t
   // nested check then turned that result into AST_ERROR or false. The expr
   // pass stops on every later node of the same program.
   bool expr_fatal;
-  // When true, an unmarked TK_THISTYPE uses {ref, val, box} even inside a
-  // primitive, while AST_FLAG_ENCLOSING_THIS and AST_FLAG_THIS_NEVER_REF keep
-  // the enclosing method's range.
-  bool comparing_methods;
-  // True inside value-type intersection normalization or checking: every
-  // `this` binding (own, AST_FLAG_ENCLOSING_THIS, and AST_FLAG_THIS_NEVER_REF)
-  // uses {ref, val, box} regardless of the enclosing entity.
-  bool in_isect_norm;
-
   /// True once the compiler couldn't decide whether a type parameter's
   /// constraint allows only one capability (see capset_status_t).
   bool undecided_caps;

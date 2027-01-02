@@ -40,26 +40,6 @@ static bool thistype_is_enclosing(ast_t* node)
     ast_checkflag(node, AST_FLAG_ENCLOSING_THIS);
 }
 
-bool viewpoint_this_binding_can_be_ref(bool is_enclosing, pass_opt_t* opt)
-{
-  if((opt == NULL) || opt->check.in_isect_norm)
-    return true;
-
-  if(is_enclosing)
-  {
-    ast_t* entity = (opt->check.frame != NULL) ? opt->check.frame->type : NULL;
-    return (entity == NULL) || (ast_id(entity) != TK_PRIMITIVE) ||
-      method_written_in_trait(entity, opt->check.frame->method);
-  }
-
-  return viewpoint_this_can_be_ref(opt);
-}
-
-bool viewpoint_this_node_can_be_ref(ast_t* node, pass_opt_t* opt)
-{
-  return viewpoint_this_binding_can_be_ref(thistype_is_enclosing(node), opt);
-}
-
 static bool is_plain_cap_token(ast_t* node)
 {
   switch(ast_id(node))
@@ -1982,10 +1962,8 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left,
       return true;
 
     case TK_REF:
-      return true;
-
     case TK_THISTYPE:
-      return viewpoint_this_node_can_be_ref(left, opt);
+      return true;
 
     case TK_TYPEALIASREF:
     {
@@ -4354,11 +4332,6 @@ static ast_t* evaluate_views(ast_t* type, pass_opt_t* opt)
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      bool saved_isect = (opt != NULL) && opt->check.in_isect_norm;
-
-      if((opt != NULL) && (ast_id(type) == TK_ISECTTYPE))
-        opt->check.in_isect_norm = true;
-
       ast_t* r = ast_from(type, ast_id(type));
 
       for(ast_t* child = ast_child(type); child != NULL;
@@ -4370,9 +4343,6 @@ static ast_t* evaluate_views(ast_t* type, pass_opt_t* opt)
           break;
         }
       }
-
-      if(opt != NULL)
-        opt->check.in_isect_norm = saved_isect;
 
       return r;
     }
@@ -4839,12 +4809,6 @@ static ast_t* dispatch_view_left(ast_t* l_type, ast_t* r_type,
 
       // Distribute union and intersection left viewpoints (such as when
       // reifying T^->... with T = (Pair iso | Pair val)) across their members.
-      bool isect = ast_id(l_type) == TK_ISECTTYPE;
-      bool saved_isect = (opt != NULL) && opt->check.in_isect_norm;
-
-      if((opt != NULL) && isect)
-        opt->check.in_isect_norm = true;
-
       ast_t* type = ast_from(l_type, ast_id(l_type));
 
       for(ast_t* child = ast_child(l_type); child != NULL;
@@ -4856,9 +4820,6 @@ static ast_t* dispatch_view_left(ast_t* l_type, ast_t* r_type,
           break;
         }
       }
-
-      if(opt != NULL)
-        opt->check.in_isect_norm = saved_isect;
 
       return type;
     }
@@ -4938,12 +4899,6 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     {
-      bool isect = ast_id(r_type) == TK_ISECTTYPE;
-      bool saved_isect = (opt != NULL) && opt->check.in_isect_norm;
-
-      if((opt != NULL) && isect)
-        opt->check.in_isect_norm = true;
-
       ast_t* type = ast_from(r_type, ast_id(r_type));
 
       for(ast_t* child = ast_child(r_type); child != NULL;
@@ -4956,9 +4911,6 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
           break;
         }
       }
-
-      if(opt != NULL)
-        opt->check.in_isect_norm = saved_isect;
 
       return type;
     }
@@ -5084,10 +5036,6 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
       // siblings.
       bool isect = ast_id(r_type) == TK_ISECTTYPE;
       bool tuple = ast_id(r_type) == TK_TUPLETYPE;
-      bool saved_isect = (opt != NULL) && opt->check.in_isect_norm;
-
-      if((opt != NULL) && isect)
-        opt->check.in_isect_norm = true;
 
       view_parts_t parts = { NULL, 0, 0, 0, 0 };
       view_path_t inside = { path, isect ? r_type : NULL, &parts, 0 };
@@ -5111,9 +5059,6 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
 
         inside.elem++;
       }
-
-      if(opt != NULL)
-        opt->check.in_isect_norm = saved_isect;
 
       view_parts_free(&parts);
       return type;
@@ -5221,12 +5166,6 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      bool isect = ast_id(r_type) == TK_ISECTTYPE;
-      bool saved_isect = (opt != NULL) && opt->check.in_isect_norm;
-
-      if((opt != NULL) && isect)
-        opt->check.in_isect_norm = true;
-
       ast_t* type = ast_from(r_type, ast_id(r_type));
 
       for(ast_t* child = ast_child(r_type); child != NULL;
@@ -5238,9 +5177,6 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
           break;
         }
       }
-
-      if(opt != NULL)
-        opt->check.in_isect_norm = saved_isect;
 
       return type;
     }
@@ -6046,12 +5982,13 @@ typedef enum
   POSSIBLE_CAPS_SKIP_UNREADABLE,
 
   // As POSSIBLE_CAPS_EXACT, but without the iftypes and guards that narrow a
-  // type parameter: the capabilities that its declared constraint allows, with
-  // `this` always {ref, val, box}.
+  // type parameter: the capabilities that its declared constraint allows.
   POSSIBLE_CAPS_DECLARED,
 
-  // Like POSSIBLE_CAPS_DECLARED for type parameters, but uses the active
-  // `this` capability range (such as {val, box} in a primitive method body).
+  // Like POSSIBLE_CAPS_DECLARED, to decide whether a viewpoint can be written
+  // more simply. It also replaces each narrowed type parameter reference in the
+  // type with its declared one, and evaluates a view context again after `this`
+  // is replaced.
   POSSIBLE_CAPS_DECLARED_SIMPLIFY
 } possible_caps_mode_t;
 
@@ -6062,10 +5999,9 @@ typedef struct this_caps_t
 
 typedef struct possible_caps_cache_t
 {
-  token_id initial_this_cap;
   bool used;
   // Indexed by [with_mods ? 1 : 0][own_slot][enc_slot], where each slot is:
-  // 0 = initial_this_cap, 1 = TK_REF, 2 = TK_VAL, 3 = TK_BOX.
+  // 0 = TK_CAP_READ, 1 = TK_REF, 2 = TK_VAL, 3 = TK_BOX.
   alias_memo_t* slots[2][4][4];
   // Indexed by [position][own_slot][enc_slot] for cap_dispatch_mask_eval.
   cap_dispatch_memo_t dispatch_slots[CAP_DISPATCH_POS_COUNT][4][4];
@@ -6104,10 +6040,9 @@ static cap_dispatch_status_t possible_caps_rec(ast_t* type,
   token_id* ephs, int* count, int* split_budget,
   possible_caps_cache_t* cache, pass_opt_t* opt);
 
-static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
-  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  pass_opt_t* opt);
+static bool possible_caps_impl(ast_t* type, const cap_member_t* start,
+  bool with_mods, possible_caps_mode_t mode, const viewpoint_case_t* vcase,
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
 
 static bool typeparam_can_be_union(ast_t* ref, possible_caps_mode_t mode);
 
@@ -6690,7 +6625,7 @@ static ast_t* listed_join(ast_t* arrow, bool upper,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_EXACT,
+  if(!possible_caps_impl(arrow, NULL, true, POSSIBLE_CAPS_EXACT,
     vcase, caps, ephs, &count, opt))
     return NULL;
 
@@ -6720,7 +6655,7 @@ static bool bounds_from_start(ast_t* arrow, ast_t* bound, bool upper,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, &start, true,
+  if(!possible_caps_impl(arrow, &start, true,
     POSSIBLE_CAPS_EXACT, vcase, caps, ephs, &count, opt))
     return false;
 
@@ -7124,7 +7059,7 @@ static ast_t* upper_from_sides(ast_t* type, const viewpoint_case_t* vcase,
       token_id l_ephs[CAP_SPLIT_MAX];
       int l_count = 0;
 
-      if(!possible_caps_impl(left, TK_CAP_READ, NULL, true,
+      if(!possible_caps_impl(left, NULL, true,
         POSSIBLE_CAPS_EXACT, vcase, l_caps, l_ephs, &l_count, opt) ||
         (l_count == 0))
       {
@@ -7365,7 +7300,7 @@ static ast_t* lower_from_sides(ast_t* type, const viewpoint_case_t* vcase,
       token_id l_ephs[CAP_SPLIT_MAX];
       int l_count = 0;
 
-      if(!possible_caps_impl(left, TK_CAP_READ, NULL, true,
+      if(!possible_caps_impl(left, NULL, true,
         POSSIBLE_CAPS_EXACT, vcase, l_caps, l_ephs, &l_count, opt) ||
         (l_count == 0))
       {
@@ -7772,6 +7707,13 @@ ast_t* viewpoint_replacethis_binding(ast_t* ast, ast_t* with,
   return r_ast;
 }
 
+ast_t* viewpoint_replace_enclosing_this(ast_t* type, ast_t* ref, ast_t* with,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_is_enclosing_this(ref));
+  return viewpoint_replace(type, ref, with, true, false, opt);
+}
+
 static ast_t* replace_typeparam(ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt, cap_member_t member)
 {
@@ -7787,22 +7729,15 @@ static ast_t* replace_typeparam(ast_t* type, ast_t* typeparamref,
 
 ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt)
 {
-  ast_t* this_cap = ast_from(type, cap_for_this(&opt->check));
+  // In a primitive, the expression `this` is a val. A `this->` in a type still
+  // stands for each capability that the receiver of the method can have.
+  ast_t* method = opt->check.frame->method;
+  token_id cap = ((method != NULL) && (ast_id(method) == TK_FUN)) ?
+    ast_id(ast_child(method)) : cap_for_this(&opt->check);
+  ast_t* this_cap = ast_from(type, cap);
   ast_t* r_type = viewpoint_replacethis(type, this_cap, true, opt);
   ast_free_unattached(this_cap);
   return r_type;
-}
-
-// Whether `ref` refers to a type parameter that stands for an enclosing `this`
-// that is never ref.
-static bool is_this_never_ref(ast_t* ref, pass_opt_t* opt)
-{
-  if((opt != NULL) && opt->check.in_isect_norm)
-    return false;
-
-  ast_t* def = (ast_t*)ast_data(ref);
-  return (ast_id(ref) == TK_TYPEPARAMREF) && (def != NULL) &&
-    ast_checkflag(def, AST_FLAG_THIS_NEVER_REF);
 }
 
 static bool type_contains_dispatch_this(ast_t* type);
@@ -8236,9 +8171,6 @@ static ast_t* make_witness_arm_def_base(ast_t** witness_defs, ast_t* ref,
 
   ast_t* arm_def = ast_from(orig_def, TK_TYPEPARAM);
 
-  if(ast_checkflag(orig_def, AST_FLAG_THIS_NEVER_REF))
-    ast_setflag(arm_def, AST_FLAG_THIS_NEVER_REF);
-
   ast_append(arm_def, ast_dup(ast_child(orig_def)));
   ast_append(arm_def, con);
   ast_append(arm_def, ast_from(orig_def, TK_NONE));
@@ -8285,8 +8217,6 @@ static bool reifytypeparam_pair_single(ast_t* a, ast_t* b, ast_t* typeparamref,
   int count = cap_members(cap, TK_NONE, members);
   count = keep_allowed_caps(typeparamref, members, count, false);
   bool legal[CAP_MEMBERS_MAX];
-  memset(legal, 0, sizeof(legal));
-  bool any_legal = false;
 
   ast_t* tuple_a = ast_from(a, TK_TUPLETYPE);
   ast_t* tuple_b = (b != NULL) ? ast_from(b, TK_TUPLETYPE) : NULL;
@@ -8294,19 +8224,14 @@ static bool reifytypeparam_pair_single(ast_t* a, ast_t* b, ast_t* typeparamref,
 
   for(int i = 0; i < count; i++)
   {
-    if((cap == TK_CAP_READ) && (members[i].cap == TK_REF) &&
-      is_this_never_ref(typeparamref, opt))
-      continue;
-
     legal[i] = true;
-    any_legal = true;
     ast_append(tuple_a, replace_typeparam(a, typeparamref, opt, members[i]));
 
     if(b != NULL)
       ast_append(tuple_b, replace_typeparam(b, typeparamref, opt, members[i]));
   }
 
-  if(any_legal &&
+  if((count > 0) &&
     (type_contains_dispatch_this(a) || type_contains_dispatch_this(b)) &&
     typeparam_can_be_union(typeparamref, POSSIBLE_CAPS_EXACT))
   {
@@ -9109,10 +9034,6 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
 
   for(int i = 0; !s->split_exceeded && (i < count); i++)
   {
-    if((type_start_cap(ref) == TK_CAP_READ) && (members[i].cap == TK_REF) &&
-      is_this_never_ref(ref, s->opt))
-      continue;
-
     split_choice_t choice;
     memset(&choice, 0, sizeof(choice));
     choice.ref = ref;
@@ -9202,13 +9123,8 @@ static void split_pair(pair_split_t* s, astlist_t* refs, split_choice_t* prev,
 
       for(int i = 0; i < count; i++)
       {
-        if((type_start_cap(ref) == TK_CAP_READ) &&
-          (members[i].cap == TK_REF) && is_this_never_ref(ref, s->opt))
-          other_legal[i] = false;
-        else
-          other_legal[i] = legal[i] ||
-            witness_other_fits_prev(s, ref, members[i], prev);
-
+        other_legal[i] = legal[i] ||
+          witness_other_fits_prev(s, ref, members[i], prev);
         probe_any[i] = legal[i] || other_legal[i];
       }
 
@@ -9380,63 +9296,12 @@ bool viewpoint_reifytypeparam_pair(ast_t* a, ast_t* b, ast_t* typeparamref,
   return true;
 }
 
-bool viewpoint_this_can_be_ref(pass_opt_t* opt)
-{
-  // Without a typechecker frame, `this` might be ref.
-  if((opt == NULL) || (opt->check.frame == NULL) ||
-    opt->check.in_isect_norm || opt->check.comparing_methods)
-    return true;
-
-  // A primitive is never ref, so in its own box methods `this` is val or box.
-  // A trait-inherited method is checked for any implementing type, which may
-  // be ref.
-  ast_t* entity = (opt->check.frame != NULL) ? opt->check.frame->type : NULL;
-  return (entity == NULL) || (ast_id(entity) != TK_PRIMITIVE) ||
-    method_written_in_trait(entity, opt->check.frame->method);
-}
-
-bool viewpoint_entity_has_this_never_ref(ast_t* entity)
-{
-  if(entity == NULL)
-    return false;
-
-  ast_t* typeparams = ast_childidx(entity, 1);
-
-  if((typeparams == NULL) || (ast_id(typeparams) != TK_TYPEPARAMS))
-    return false;
-
-  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp))
-  {
-    if(ast_checkflag(tp, AST_FLAG_THIS_NEVER_REF))
-      return true;
-  }
-
-  return false;
-}
-
-bool viewpoint_entity_has_restricted_this(pass_opt_t* opt)
-{
-  if((opt == NULL) || (opt->check.frame == NULL) || opt->check.in_isect_norm)
-    return false;
-
-  ast_t* entity = opt->check.frame->type;
-
-  if(entity == NULL)
-    return false;
-
-  if(ast_id(entity) == TK_PRIMITIVE)
-    return !method_written_in_trait(entity, opt->check.frame->method);
-
-  return viewpoint_entity_has_this_never_ref(entity);
-}
-
 bool viewpoint_may_simplify_in_scope(pass_opt_t* opt)
 {
   if((opt == NULL) || (opt->check.frame == NULL))
     return false;
 
-  if(viewpoint_entity_has_restricted_this(opt) ||
-    (opt->check.frame->iftype_body != NULL))
+  if(opt->check.frame->iftype_body != NULL)
     return true;
 
   ast_t* method = opt->check.frame->method;
@@ -9465,19 +9330,13 @@ static ast_t* viewpoint_reifythis_impl(ast_t* type, bool match_binding,
   bool is_enclosing, pass_opt_t* opt)
 {
   ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-  bool can_be_ref = match_binding ?
-    viewpoint_this_binding_can_be_ref(is_enclosing, opt) :
-    viewpoint_this_can_be_ref(opt);
 
-  if(can_be_ref)
-  {
-    ast_t* this_ref = ast_from(type, TK_REF);
-    ast_t* r = match_binding ?
-      viewpoint_replacethis_binding(type, this_ref, is_enclosing, true, opt) :
-      viewpoint_replacethis(type, this_ref, true, opt);
-    ast_append(tuple, r);
-    ast_free_unattached(this_ref);
-  }
+  ast_t* this_ref = ast_from(type, TK_REF);
+  ast_t* r = match_binding ?
+    viewpoint_replacethis_binding(type, this_ref, is_enclosing, true, opt) :
+    viewpoint_replacethis(type, this_ref, true, opt);
+  ast_append(tuple, r);
+  ast_free_unattached(this_ref);
 
   ast_t* this_val = ast_from(type, TK_VAL);
   ast_t* v = match_binding ?
@@ -9865,31 +9724,24 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
   return true;
 }
 
-bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
-  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
-{
-  return possible_caps_impl(type, this_cap, NULL, true, POSSIBLE_CAPS_EXACT,
-    NULL, caps, ephs, count, opt);
-}
-
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+  return possible_caps_impl(type, NULL, true,
     POSSIBLE_CAPS_EXACT, NULL, caps, ephs, count, opt);
 }
 
 bool viewpoint_written_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+  return possible_caps_impl(type, NULL, true,
     POSSIBLE_CAPS_WRITTEN, NULL, caps, ephs, count, opt);
 }
 
 bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+  return possible_caps_impl(type, NULL, true,
     POSSIBLE_CAPS_SKIP_UNREADABLE, NULL, caps, ephs, count, opt);
 }
 
@@ -9905,7 +9757,7 @@ bool viewpoint_caps_without_steps(ast_t* a, ast_t* b, token_id* caps,
       NULL) &&
     type_assume_same(a_left, b_left, true) &&
     type_assume_same(a_right, b_right, true) &&
-    possible_caps_impl(a, TK_CAP_READ, NULL, false, POSSIBLE_CAPS_WRITTEN, NULL,
+    possible_caps_impl(a, NULL, false, POSSIBLE_CAPS_WRITTEN, NULL,
       caps, ephs, count, opt);
 }
 
@@ -10123,136 +9975,6 @@ bool viewpoint_spine_contains_any_this(ast_t* type)
   return found;
 }
 
-typedef struct restricted_this_env_t
-{
-  alias_memo_t** seen;
-  astlist_t** seen_defs;
-  pass_opt_t* opt;
-  bool found;
-} restricted_this_env_t;
-
-static bool type_contains_restricted_this_seen(ast_t* type,
-  alias_memo_t** seen, astlist_t** seen_defs, pass_opt_t* opt);
-
-static void restricted_this_in_ctx(ast_t** typep, void* env)
-{
-  restricted_this_env_t* e = (restricted_this_env_t*)env;
-
-  if(!e->found && type_contains_restricted_this_seen(*typep, e->seen,
-    e->seen_defs, e->opt))
-    e->found = true;
-}
-
-static bool type_contains_restricted_this_seen(ast_t* type,
-  alias_memo_t** seen, astlist_t** seen_defs, pass_opt_t* opt)
-{
-  if(type == NULL)
-    return false;
-
-  switch(ast_id(type))
-  {
-    case TK_THISTYPE:
-      return !viewpoint_this_node_can_be_ref(type, opt);
-
-    case TK_TYPEPARAMREF:
-    {
-      if(is_this_never_ref(type, opt))
-        return true;
-
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if((def == NULL) || (ast_id(def) != TK_TYPEPARAM) ||
-        (astlist_find(*seen_defs, def) != NULL))
-        return false;
-
-      *seen_defs = astlist_push(*seen_defs, def);
-      return type_contains_restricted_this_seen(ast_childidx(def, 1), seen,
-        seen_defs, opt);
-    }
-
-    case TK_ARROW:
-    {
-      AST_GET_CHILDREN(type, left, right);
-
-      if(type_contains_restricted_this_seen(left, seen, seen_defs, opt) ||
-        type_contains_restricted_this_seen(right, seen, seen_defs, opt))
-        return true;
-
-      if(ast_arrow_view_ctx(type) != NULL)
-      {
-        restricted_this_env_t env = {seen, seen_defs, opt, false};
-        viewpoint_ctx_each_type(type, restricted_this_in_ctx, &env);
-        return env.found;
-      }
-
-      return false;
-    }
-
-    case TK_NOMINAL:
-      return type_contains_restricted_this_seen(ast_childidx(type, 2), seen,
-        seen_defs, opt);
-
-    case TK_TYPEALIASREF:
-    {
-      if(type_contains_restricted_this_seen(ast_childidx(type, 1), seen,
-        seen_defs, opt))
-        return true;
-
-      const void* cached = NULL;
-
-      if(alias_memo_get(*seen, type, &cached))
-        return cached != NULL;
-
-      alias_memo_add(seen, type, NULL);
-      ast_t* unfolded = typealias_unfold_nested(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool found = type_contains_restricted_this_seen(unfolded, seen,
-        seen_defs, opt);
-      ast_free_unattached(unfolded);
-
-      if(found)
-        alias_memo_put(*seen, type, type);
-
-      return found;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    case TK_TYPEARGS:
-    case TK_DISPATCHTHIS:
-    case TK_DISPATCHTHIS_KEPT:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(type_contains_restricted_this_seen(child, seen, seen_defs, opt))
-          return true;
-      }
-
-      return false;
-
-    default:
-      return false;
-  }
-}
-
-bool viewpoint_contains_restricted_this(ast_t* type, pass_opt_t* opt)
-{
-  if((type == NULL) || !viewpoint_entity_has_restricted_this(opt))
-    return false;
-
-  alias_memo_t* seen = NULL;
-  astlist_t* seen_defs = NULL;
-  bool found = type_contains_restricted_this_seen(type, &seen, &seen_defs,
-    opt);
-  alias_memo_free(seen);
-  astlist_free(seen_defs);
-  return found;
-}
-
 // Set when a check of the constraints for a viewpoint has no answer.
 // view_is_undecided clears it before each run, so it means nothing elsewhere.
 static __pony_thread_local bool undecided_view = false;
@@ -10357,25 +10079,6 @@ static ast_t* viewpoint_simplify_in_type_impl(ast_t* type, bool defer_arrow,
 
   switch(ast_id(type))
   {
-    case TK_ISECTTYPE:
-    {
-      bool saved_isect = (opt != NULL) ? opt->check.in_isect_norm : false;
-      bool set_isect = (opt != NULL) && !saved_isect &&
-        viewpoint_entity_has_restricted_this(opt);
-
-      if(set_isect)
-        opt->check.in_isect_norm = true;
-
-      bool child_defer = defer_arrow && viewpoint_defers_arrow_container(type);
-      ast_t* res = simplify_compound_children(type, child_defer, in_typeargs,
-        opt);
-
-      if(set_isect)
-        opt->check.in_isect_norm = saved_isect;
-
-      return res;
-    }
-
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
@@ -10537,6 +10240,7 @@ static ast_t* viewpoint_simplify_in_type_impl(ast_t* type, bool defer_arrow,
     }
 
     case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
     {
@@ -10552,22 +10256,11 @@ static ast_t* viewpoint_simplify_in_type_impl(ast_t* type, bool defer_arrow,
       if(ast_id(ast_childidx(type, 1)) != TK_TYPEARGS)
         return type;
 
-      bool saved_isect = (opt != NULL) ? opt->check.in_isect_norm : false;
-      bool set_isect = (opt != NULL) && !saved_isect &&
-        viewpoint_entity_has_restricted_this(opt) &&
-        typealias_contains_isect(type);
-
-      if(set_isect)
-        opt->check.in_isect_norm = true;
-
       // The alias might not use an argument, or change its capability. So an
       // undecided viewpoint counts only in what the alias expands to.
       bool saved_undecided = undecided_view;
       ast_t* res = simplify_typeargs_in_ref(type, 1, opt);
       undecided_view = saved_undecided;
-
-      if(set_isect)
-        opt->check.in_isect_norm = saved_isect;
 
       return res;
     }
@@ -10798,19 +10491,10 @@ static cap_dispatch_status_t arrow_possible_caps_split_this(ast_t* arrow,
   token_id* caps, token_id* ephs, int* count, int* split_budget,
   possible_caps_cache_t* cache, pass_opt_t* opt)
 {
-  token_id split_caps[3];
-  int split_count = 0;
-
-  if((mode == POSSIBLE_CAPS_DECLARED) || (mode == POSSIBLE_CAPS_WRITTEN) ||
-    viewpoint_this_binding_can_be_ref(binding == THIS_BINDING_ENCLOSING, opt))
-    split_caps[split_count++] = TK_REF;
-
-  split_caps[split_count++] = TK_VAL;
-  split_caps[split_count++] = TK_BOX;
-
+  static const token_id split_caps[] = {TK_REF, TK_VAL, TK_BOX};
   cap_dispatch_status_t status = CAP_DISPATCH_CYCLE;
 
-  for(int i = 0; i < split_count; i++)
+  for(size_t i = 0; i < (sizeof(split_caps) / sizeof(token_id)); i++)
   {
     this_caps_t next_caps = this_caps;
     next_caps.cap[binding] = split_caps[i];
@@ -11018,8 +10702,6 @@ static cap_dispatch_status_t arrow_possible_caps_split_typeparams(ast_t* arrow,
 
     if(has_temp_defs)
     {
-      local_cache.initial_this_cap = (cache != NULL) ?
-        cache->initial_this_cap : TK_CAP_READ;
       local_cache.used = false;
       use_cache = &local_cache;
     }
@@ -11689,9 +11371,6 @@ static ast_t* decl_tp_map_synth_unwrapped(decl_tp_map_t* map, ast_t* def)
     typeparam_declared_constraint(def) : ast_childidx(def, 1);
   ast_t* temp = ast_from(def, TK_TYPEPARAM);
 
-  if(ast_checkflag(def, AST_FLAG_THIS_NEVER_REF))
-    ast_setflag(temp, AST_FLAG_THIS_NEVER_REF);
-
   ast_append(temp, ast_dup(ast_child(def)));
   ast_t* con_copy = (decl_con != NULL) ?
     ast_dup(decl_con) : ast_from(def, TK_NONE);
@@ -12047,9 +11726,9 @@ static bool decode_cap_pairs(uintptr_t bits, token_id* caps, token_id* ephs,
   return true;
 }
 
-static int possible_caps_this_slot(token_id cap, token_id initial)
+static int possible_caps_this_slot(token_id cap)
 {
-  if(cap == initial)
+  if(cap == TK_CAP_READ)
     return 0;
 
   if(cap == TK_REF)
@@ -12080,10 +11759,9 @@ static alias_memo_t** possible_caps_cache_slot(possible_caps_cache_t* cache,
   if(cache == NULL)
     return NULL;
 
-  int own_slot = possible_caps_this_slot(this_caps.cap[THIS_BINDING_OWN],
-    cache->initial_this_cap);
+  int own_slot = possible_caps_this_slot(this_caps.cap[THIS_BINDING_OWN]);
   int enc_slot = possible_caps_this_slot(
-    this_caps.cap[THIS_BINDING_ENCLOSING], cache->initial_this_cap);
+    this_caps.cap[THIS_BINDING_ENCLOSING]);
 
   if((own_slot < 0) || (enc_slot < 0))
     return NULL;
@@ -12098,10 +11776,9 @@ static cap_dispatch_memo_t* dispatch_this_cache_slot(
   if(cache == NULL)
     return NULL;
 
-  int own_slot = possible_caps_this_slot(this_caps.cap[THIS_BINDING_OWN],
-    cache->initial_this_cap);
+  int own_slot = possible_caps_this_slot(this_caps.cap[THIS_BINDING_OWN]);
   int enc_slot = possible_caps_this_slot(
-    this_caps.cap[THIS_BINDING_ENCLOSING], cache->initial_this_cap);
+    this_caps.cap[THIS_BINDING_ENCLOSING]);
 
   if((own_slot < 0) || (enc_slot < 0))
     return NULL;
@@ -12295,17 +11972,10 @@ static bool vp_dispatch_try_union_split(ast_t* union_node,
       if(((tmask & bit) == 0) || (vp->this_caps.cap[b] != TK_CAP_READ))
         continue;
 
-      bool enc = (b == THIS_BINDING_ENCLOSING);
-      bool skip_ref = (vp->mode != POSSIBLE_CAPS_DECLARED) &&
-        (vp->mode != POSSIBLE_CAPS_WRITTEN) &&
-        !viewpoint_this_binding_can_be_ref(enc, vp->opt);
       static const token_id tcaps[3] = { TK_REF, TK_VAL, TK_BOX };
 
       for(int i = 0; i < 3; i++)
       {
-        if(skip_ref && (tcaps[i] == TK_REF))
-          continue;
-
         sub_vp.this_caps.cap[b] = tcaps[i];
         vp_dispatch_alternative(union_node, pos, active, &sub_vp, status, out);
 
@@ -12343,14 +12013,9 @@ static bool vp_dispatch_try_union_split(ast_t* union_node,
     return false;
 
   *vp->split_budget -= m_count;
-  bool skip_never_ref = (vp->mode != POSSIBLE_CAPS_DECLARED) &&
-    is_this_never_ref(shared_ref, vp->opt);
 
   for(int i = 0; i < m_count; i++)
   {
-    if(skip_never_ref && (members[i].cap == TK_REF))
-      continue;
-
     ast_t* sub_u = replace_typeparam(union_node, shared_ref, vp->opt,
       members[i]);
     vp_dispatch_alternative(sub_u, pos, active, &sub_vp, status, out);
@@ -12411,7 +12076,6 @@ static cap_dispatch_status_t dispatch_this_possible_caps_mask_top(
 
   int split_budget = VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX;
   possible_caps_cache_t cache;
-  cache.initial_this_cap = TK_CAP_READ;
   cache.used = false;
   this_caps_t this_caps = {{TK_CAP_READ, TK_CAP_READ}};
   vp_dispatch_ctx_t vp = {
@@ -12457,15 +12121,9 @@ static cap_dispatch_status_t possible_caps_rec(ast_t* type,
       this_binding_t binding = enc ? THIS_BINDING_ENCLOSING : THIS_BINDING_OWN;
       token_id tc = this_caps.cap[binding];
       int n = cap_members(tc, TK_NONE, members);
-      bool skip_ref = (tc == TK_CAP_READ) &&
-        (mode != POSSIBLE_CAPS_DECLARED) && (mode != POSSIBLE_CAPS_WRITTEN) &&
-        !viewpoint_this_binding_can_be_ref(enc, opt);
 
       for(int i = 0; i < n; i++)
       {
-        if(skip_ref && (members[i].cap == TK_REF))
-          continue;
-
         if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
           return CAP_DISPATCH_UNKNOWN;
       }
@@ -12571,14 +12229,9 @@ static cap_dispatch_status_t possible_caps_rec(ast_t* type,
         }
 
         cap_dispatch_status_t status = CAP_DISPATCH_OK;
-        bool skip_never_ref = (mode != POSSIBLE_CAPS_DECLARED) &&
-          is_this_never_ref(type, opt);
 
         for(int i = 0; i < start_count; i++)
         {
-          if((start_count > 1) && (starts[i].cap == TK_REF) && skip_never_ref)
-            continue;
-
           if(starts[i].eph == TK_NONE)
             starts[i].eph = start_eph;
 
@@ -12872,10 +12525,9 @@ static ast_t* type_with_declared_refs(ast_t* type)
   return copy;
 }
 
-static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  const cap_member_t* start, bool with_mods, possible_caps_mode_t mode,
-  const viewpoint_case_t* vcase, token_id* caps, token_id* ephs, int* count,
-  pass_opt_t* opt)
+static bool possible_caps_impl(ast_t* type, const cap_member_t* start,
+  bool with_mods, possible_caps_mode_t mode, const viewpoint_case_t* vcase,
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
   if((vcase != NULL) && (vcase->count == 0))
     vcase = NULL;
@@ -12885,9 +12537,8 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
 
   int split_budget = VIEWPOINT_POSSIBLE_CAPS_SPLIT_MAX;
   possible_caps_cache_t cache;
-  cache.initial_this_cap = this_cap;
   cache.used = false;
-  this_caps_t this_caps = {{this_cap, this_cap}};
+  this_caps_t this_caps = {{TK_CAP_READ, TK_CAP_READ}};
 
   bool ok = possible_caps_rec(work_type, this_caps, start, with_mods, mode,
     vcase, caps, ephs, count, &split_budget, &cache, opt) == CAP_DISPATCH_OK;
@@ -12965,7 +12616,7 @@ static bool dispatch_origin_all_read_caps(ast_t* origin,
     token_id d_ephs[CAP_SPLIT_MAX];
     int d_count = 0;
 
-    if(!possible_caps_impl(origin, TK_CAP_READ, NULL, true, mode, NULL,
+    if(!possible_caps_impl(origin, NULL, true, mode, NULL,
       d_caps, d_ephs, &d_count, opt) || (d_count == 0))
       return false;
 
@@ -13232,9 +12883,7 @@ static view_guard_state_t view_guard_begin(pass_opt_t* opt)
   in_view_unsat_check = true;
   s.saved_undecided = opt->check.undecided_caps;
   s.saved_undecided_view = undecided_view;
-  s.subtype = subtype_isolate_begin(opt);
-  opt->check.comparing_methods = s.subtype.comparing_methods;
-  opt->check.in_isect_norm = s.subtype.in_isect_norm;
+  s.subtype = subtype_isolate_begin();
   s.viewpoint_assume = type_assume_swap_state(TYPE_ASSUME_VIEWPOINT);
   return s;
 }
@@ -13242,7 +12891,7 @@ static view_guard_state_t view_guard_begin(pass_opt_t* opt)
 static void view_guard_end(view_guard_state_t s)
 {
   type_assume_restore_state(TYPE_ASSUME_VIEWPOINT, s.viewpoint_assume);
-  subtype_isolate_end(s.subtype, s.opt);
+  subtype_isolate_end(s.subtype);
   s.opt->check.undecided_caps = s.saved_undecided;
   undecided_view = s.saved_undecided_view;
   in_view_unsat_check = false;
@@ -14144,7 +13793,7 @@ static bool list_caps_in_mode(ast_t* type, possible_caps_mode_t mode,
   token_id raw_ephs[CAP_SPLIT_MAX];
   int raw_count = 0;
 
-  if(!possible_caps_impl(type, TK_CAP_READ, NULL, true, mode, NULL,
+  if(!possible_caps_impl(type, NULL, true, mode, NULL,
     raw_caps, raw_ephs, &raw_count, opt) || (raw_count == 0))
     return false;
 
@@ -14703,7 +14352,7 @@ static bool arrow_mods_are_identity(ast_t* arrow, possible_caps_mode_t mode,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, NULL, false, mode, NULL, caps,
+  if(!possible_caps_impl(arrow, NULL, false, mode, NULL, caps,
     ephs, &count, opt))
     return false;
 
@@ -14857,6 +14506,9 @@ void viewpoint_returned_note(errorframe_t* errorf, ast_t* pos,
 static const char* const alias_note_text = "is an alias of a value of type";
 static const char* const siblings_note_text =
   "is an element of a tuple. Another element is non-sendable where";
+static const char* const ref_receiver_note_text =
+  "'this->' in a 'fun box' method has to be valid for every 'fun box' receiver "
+  "capability: ref, val and box. This check fails only for ref";
 
 // Whether the error already has a note with `text`. A check against a union, a
 // type alias or each instantiation of a type parameter checks the parts again,
@@ -14870,6 +14522,12 @@ static bool has_note(errorframe_t* errorf, const char* text)
   }
 
   return false;
+}
+
+void viewpoint_ref_receiver_note(errorframe_t* errorf, ast_t* pos)
+{
+  if((errorf != NULL) && !has_note(errorf, ref_receiver_note_text))
+    ast_error_frame(errorf, pos, "%s", ref_receiver_note_text);
 }
 
 void viewpoint_siblings_note(errorframe_t* errorf, ast_t* pos, ast_t* arrow,
@@ -15023,7 +14681,7 @@ void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
 bool viewpoint_possible_caps_in(ast_t* type, const viewpoint_case_t* vcase,
   token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true, POSSIBLE_CAPS_EXACT,
+  return possible_caps_impl(type, NULL, true, POSSIBLE_CAPS_EXACT,
     vcase, caps, ephs, count, opt);
 }
 
@@ -15201,7 +14859,7 @@ ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
 static bool declared_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, NULL, true,
+  return possible_caps_impl(type, NULL, true,
     POSSIBLE_CAPS_DECLARED, NULL, caps, ephs, count, opt);
 }
 

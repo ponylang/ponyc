@@ -318,6 +318,13 @@ void viewpoint_alias_target_note(errorframe_t* errorf, ast_t* sub,
   ast_t* super, pass_opt_t* opt);
 
 /**
+ * Add a frame to `errorf` at `pos` that says which receiver capabilities a
+ * `this->` has to be valid for, and that the check fails only for a ref. An
+ * error gets this frame once.
+ */
+void viewpoint_ref_receiver_note(errorframe_t* errorf, ast_t* pos);
+
+/**
  * Returns `l_type->r_type` adapted as the arrow `orig`, whose sides are being
  * replaced: with its view context, whose types the caller has replaced in the
  * same way, and with its whole-type `!` and `^` steps applied to the result.
@@ -773,8 +780,7 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
  * the capabilities can't be listed, including when a viewpoint in `type`
  * can't be read through.
  *
- * `this` is val or box, plus ref when viewpoint_this_node_can_be_ref is true
- * for that TK_THISTYPE node: a this-> binds to the receiver of a box method,
+ * `this` is ref, val or box: a this-> binds to the receiver of a box method,
  * and a call on an iso or trn receiver dispatches it as one of those. Own and
  * enclosing (AST_FLAG_ENCLOSING_THIS) `this` bindings are correlated
  * separately across an arrow's left side, right side, and view context. Linked
@@ -884,22 +890,11 @@ bool viewpoint_readable_caps(ast_t* type, token_id* caps, token_id* ephs,
 
 /**
  * As viewpoint_possible_caps, except a type parameter in `type` has each
- * capability in the set written on it, `this` is always ref, val, or box,
- * and linked type parameters across arrow sides and view contexts are
- * combined independently.
+ * capability in the set written on it, and linked type parameters across arrow
+ * sides and view contexts are combined independently.
  */
 bool viewpoint_written_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, pass_opt_t* opt);
-
-/**
- * Like viewpoint_possible_caps, with `this` having the capabilities in
- * `this_cap`, a capability or capability set, in place of the default
- * capabilities for `this`. Shared `this` correlation applies for `TK_CAP_READ`
- * and concrete `this_cap`; other capability sets combine sides independently
- * (giving a superset).
- */
-bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
-  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
 
 /**
  * Replace all instances of `this` with some type.
@@ -926,6 +921,13 @@ ast_t* viewpoint_replacethis_binding(ast_t* ast, ast_t* with, bool is_enclosing,
   bool duplicate, pass_opt_t* opt);
 
 /**
+ * Returns a copy of `type` with `with` in place of each reference to the type
+ * parameter of `ref`, a reference for which ast_is_enclosing_this is true.
+ */
+ast_t* viewpoint_replace_enclosing_this(ast_t* type, ast_t* ref, ast_t* with,
+  pass_opt_t* opt);
+
+/**
  * Returns a copy of `type` that views through the current method's receiver
  * capability wherever it views through `this`. Use it when the type moves to
  * a place where `this` means something else and can't be kept apart, such as a
@@ -934,56 +936,11 @@ ast_t* viewpoint_replacethis_binding(ast_t* ast, ast_t* with, bool is_enclosing,
 ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt);
 
 /**
- * Returns whether an unmarked `this` can be ref at this point in the type
- * check. It is false inside a primitive's own method (not one inherited from a
- * trait) unless opt->check.comparing_methods or opt->check.in_isect_norm is
- * true. Use viewpoint_this_binding_can_be_ref or
- * viewpoint_this_node_can_be_ref when AST_FLAG_ENCLOSING_THIS may be present,
- * or viewpoint_contains_restricted_this to check a type for any restricted
- * `this` (including AST_FLAG_THIS_NEVER_REF type parameters). The answer
- * changes within one subtype check, so a cache of results that depend on it
- * must include it in its key.
- */
-bool viewpoint_this_can_be_ref(pass_opt_t* opt);
-
-/**
- * Returns whether `entity` declares a type parameter carrying
- * `AST_FLAG_THIS_NEVER_REF`.
- */
-bool viewpoint_entity_has_this_never_ref(ast_t* entity);
-
-/**
- * Returns whether the selected `this` binding (`is_enclosing` for
- * AST_FLAG_ENCLOSING_THIS, false for an unmarked TK_THISTYPE) can be ref.
- */
-bool viewpoint_this_binding_can_be_ref(bool is_enclosing, pass_opt_t* opt);
-
-/**
- * Like viewpoint_this_binding_can_be_ref, selecting the binding from `node`.
- */
-bool viewpoint_this_node_can_be_ref(ast_t* node, pass_opt_t* opt);
-
-/**
- * Whether the active entity can contain a `this` binding restricted to
- * `{val, box}` (a TK_PRIMITIVE's own method or an entity with a TK_TYPEPARAM
- * carrying AST_FLAG_THIS_NEVER_REF, while in_isect_norm is false).
- */
-bool viewpoint_entity_has_restricted_this(pass_opt_t* opt);
-
-/**
  * Whether the current type-checking scope can newly simplify an existing
- * `this->` viewpoint (a restricted-`this` entity, an active `iftype` body, or
- * a guarded method specialization).
+ * `this->` viewpoint (an active `iftype` body or a guarded method
+ * specialization).
  */
 bool viewpoint_may_simplify_in_scope(pass_opt_t* opt);
-
-/**
- * Whether `type` contains any `this` binding currently restricted to
- * `{val, box}` (a TK_THISTYPE where viewpoint_this_node_can_be_ref is false,
- * or a TK_TYPEPARAMREF whose definition has AST_FLAG_THIS_NEVER_REF while
- * in_isect_norm is false).
- */
-bool viewpoint_contains_restricted_this(ast_t* type, pass_opt_t* opt);
 
 /**
  * Whether `type` contains a TK_THISTYPE or a propagated enclosing-`this`
@@ -994,11 +951,9 @@ bool viewpoint_contains_restricted_this(ast_t* type, pass_opt_t* opt);
 bool viewpoint_spine_contains_any_this(ast_t* type);
 
 /**
- * Re-simplify any reducible `this->` viewpoints inside `type` under the
- * current active `this` capability range, without mutating `type`.
- * Intersections and intersection-containing type-alias arguments are
- * simplified under `{ref, val, box}`. Returns `type` itself when nothing
- * simplifies, or a newly allocated simplified AST that the caller owns.
+ * Re-simplify any reducible `this->` viewpoints inside `type`, without mutating
+ * `type`. Returns `type` itself when nothing simplifies, or a newly allocated
+ * simplified AST that the caller owns.
  */
 ast_t* viewpoint_simplify_in_type(ast_t* type, pass_opt_t* opt);
 

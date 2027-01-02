@@ -120,7 +120,7 @@ ast_t* consumed_chain_type(pass_opt_t* opt, ast_t* call);
  * surviving instantiation after modifiers is `iso^` or `trn^`, else
  * `TK_NONE`) from its declared constraints or the satisfiable active
  * constraints of its connected dependency component at `pos` (see
- * typeparam_single_cap_target) and the active `this->` capability range.
+ * typeparam_single_cap_target).
  * `pos` is the expression AST used for enclosing `iftype` and guard
  * reachability checks, or NULL when none applies. The caller frees the result
  * with ast_free_unattached.

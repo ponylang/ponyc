@@ -675,37 +675,63 @@ primitive P
 
 ## Simplify invariant `this->` viewpoints
 
-`ponyc` now simplifies invariant `this->` viewpoints whenever every capability `this` can take in the originating `fun box` method produces the same adapted type. That simplification covers `this->T` for type parameters constrained to `val`, `tag`, or `#share` (or narrowed to an invariant capability by `iftype`), `this->C iso!` where non-ephemeral `iso!` resolves to `tag`, nested viewpoints such as `val->(this->C ref)`, and `this->` viewpoints that are invariant over `{val, box}` in `primitive` `fun box` method bodies. `ponyc` also removes redundant nested `this->` viewpoints such as `this->(this->C ref)` (simplifying to `this->C ref`) and `this->(val->T)` (simplifying to `val->T`).
+`ponyc` now simplifies invariant `this->` viewpoints whenever every capability `this` can take in the originating `fun box` method produces the same adapted type. That simplification covers `this->T` for type parameters constrained to `val`, `tag`, or `#share` (or narrowed to an invariant capability by `iftype`), `this->C iso!` where non-ephemeral `iso!` resolves to `tag`, and nested viewpoints such as `val->(this->C ref)`. `ponyc` also removes redundant nested `this->` viewpoints such as `this->(this->C ref)` (simplifying to `this->C ref`) and `this->(val->T)` (simplifying to `val->T`).
 
 Previously, `ponyc` left those `this->` viewpoints unsimplified. Object literals and lambdas using those types produced different runtime types for `ref` and `val` callers, so non-capturing lambdas and anonymous primitives compared `false` under `is` across `ref` and `val` receivers. When inferring a lambda signature from a single-method interface, `ponyc` also left those `this->` viewpoints in the inferred signature, so the lambda required a `fun box` receiver instead of allowing `fun tag` or `fun val`.
 
-## Reject `primitive` `fun box` intersection types whose members differ for `this = ref`
+## Check `this->` in a primitive for a `ref` receiver
 
-`ponyc` now checks intersection types containing `this->` viewpoints inside `primitive` `fun box` methods for all three capabilities `ref`, `val`, and `box`, matching `class` `fun box` methods. Previously, `ponyc` checked those intersection types only for `val` and `box`, accepting mixed `this->` intersections such as `(this->A ref & this->B box)` whose members have different capabilities when `this` is `ref`.
-
-Before (now rejected):
+In a `fun box` method, `this->` stands for every `fun box` receiver capability: `ref`, `val` and `box`. Code that uses a `this->` type has to be valid for all three. `ponyc` now checks that in the methods of a primitive too. Before, it accepted some code that isn't valid for a `ref`, such as the assignment to `g` here:
 
 ```pony
-trait A
-trait B
-
 primitive P
-  fun box check(x: (this->A ref & this->B box)): B box => x
+  fun f(): USize =>
+    let g: {(): this->String ref} = {(): String val => "hello"}
+    g().size()
 ```
 
-After (use matching capabilities across the intersection members, or explicit `val`):
+With a `ref`, `this->String ref` is a `String ref`, and a `String val` isn't one. To fix the error, write the capability that you need instead of `this->`:
 
 ```pony
-trait A
-trait B
+primitive P
+  fun f(): USize =>
+    let g: {(): String val} = {(): String val => "hello"}
+    g().size()
+```
+
+A `match` can have this error too. Here, a `Counter val` can't be a `Counter ref`:
+
+```pony
+class Counter
 
 primitive P
-  fun box check(x: (this->A ref & this->B ref)): B box => x
+  fun view(c: Counter val): String =>
+    match c
+    | let v: this->Counter ref => "counter"
+    else
+      "something else"
+    end
 ```
+
+To fix it, capture a `Counter val`:
+
+```pony
+class Counter
+
+primitive P
+  fun view(c: Counter val): String =>
+    match c
+    | let v: Counter val => "counter"
+    end
+```
+
+The members of an intersection need the same capability for a `ref` too. If you have a `(this->A ref & this->B box)`, write `(this->A ref & this->B ref)`.
+
+If a value or a type argument fits for a `val` and a `box` receiver, but not for a `ref`, the error usually says so. A primitive itself is still never a `ref`, and in an expression in its own `fun box` methods, `this` is still a `val`.
 
 ## Fix capability recovery and capability checks for viewpoint-adapted and intersection types
 
-`ponyc` now evaluates linked capabilities across both sides of a viewpoint together instead of combining impossible pairs when `this` or related type parameters appear on both sides. It also omits `ref` for `this` inside primitive methods, where `this` is never `ref`, and recovers intersections containing viewpoints under the same rules as bare viewpoints.
+`ponyc` now evaluates linked capabilities across both sides of a viewpoint together instead of combining impossible pairs when `this` or related type parameters appear on both sides. It also recovers intersections containing viewpoints under the same rules as bare viewpoints.
 
 Valid `recover` blocks and capability checks that previously failed on viewpoint-adapted types, intersections containing viewpoints, and intersections inside tuples now compile.
 
@@ -8986,19 +9012,6 @@ actor Main
     env.out.print(E.f[U8](1).string()) // prints 30; it used to print 10
 ```
 
-## Fix `this->` types in a primitive's `box` method
-
-In a primitive's `box` methods (including a plain `fun`) and constructors, the compiler treated `this->` as if `this` could be `ref`. A primitive is never `ref`, so the compiler rejected valid code, such as aliasing a `this->A` value:
-
-```pony
-primitive P
-  fun box ret_ok[A: Any #any](x: this->A): this->A =>
-    let y: this->A = x
-    y
-```
-
-The compiler reported `right side must be a subtype of left side`. In those methods and constructors, the compiler now treats `this` in `this->` as only `val` or `box`, and the example compiles. A trait's default method is still checked in the trait, where `this` can be `ref`, even when only primitives provide the trait. When the compiler compares two method signatures, for example to check that a primitive provides an interface, it still treats `this` as possibly `ref`.
-
 ## Fix a hang at exit when a pinned actor receives an I/O event during shutdown
 
 A program could hang at exit when an I/O event, such as a signal, reached one of its pinned actors as the program was exiting. One thread spun at full CPU and the process never ended. Programs built with a debug runtime failed an assertion instead.
@@ -9796,7 +9809,7 @@ actor Main
     env.out.print(v)
 ```
 
-This printed `hello mutated`. `ponyc` now requires every capability a viewpoint type argument can give to be in the constraint's capability: the exact capability for a concrete constraint, a member of the set for a capability set. So `Holder[K->String trn]` is a compile error, because with `K = Foo ref` it is a `Holder[String trn]`. The same applies to a `this->` type argument, because `this` can be `ref`, `val` or `box`, and to a capability set: `this->String iso` doesn't satisfy `#share`, because it is a `String iso` when `this` is `ref`. In a primitive, `this` is only `val` or `box`, so `this->String iso` satisfies `#share` there.
+This printed `hello mutated`. `ponyc` now requires every capability a viewpoint type argument can give to be in the constraint's capability: the exact capability for a concrete constraint, a member of the set for a capability set. So `Holder[K->String trn]` is a compile error, because with `K = Foo ref` it is a `Holder[String trn]`. The same applies to a `this->` type argument, because `this` can be `ref`, `val` or `box`, and to a capability set: `this->String iso` doesn't satisfy `#share`, because it is a `String iso` when `this` is `ref`.
 
 When `ponyc` infers a type argument from an argument whose type is a viewpoint, such as a field read in a `fun box` method, it widens the type argument the same way it widens other inferred type arguments. `take_box(_s)` for a `_s: String ref` field and `fun take_box[A: String box](s: A)` infers `A = String box`, and `take(_s)` for an optional `_s: (String ref | None)` field and `[A: (String box | None)]` infers `A = (String box | None)`. A widened type argument is the one the call uses: with `fun id[A: String box](s: A): A`, `id(_s)` now returns a `String box`, not a `this->String ref`.
 
@@ -23097,24 +23110,34 @@ Some programs that compiled before are errors now.
 `ponyc` now finds more matches to be exhaustive. An `else` or a later case in such a `match` is an error, because it can never run. An `as` that always succeeds is an error for the same reason. For example, this compiled before:
 
 ```pony
+class Key
+
 class Counter
   var n: U32 = 0
 
 primitive P
-  fun view(c: Counter val): String =>
-    match c
-    | let v: this->Counter ref => "counter"
+  fun view[K: Key #read](c: Counter val): String =>
+    iftype K <: (Key val | Key box) then
+      match c
+      | let v: K->Counter ref => "counter"
+      else
+        "something else"
+      end
     else
-      "something else"
+      "ref"
     end
 ```
 
-The `this` of a primitive is never a `ref`, so `this->Counter ref` is a `val` or a `box`, and a `Counter val` is always one of these. To fix the error, remove the `else`:
+In the `then` branch, `K` isn't a `ref`, so `K->Counter ref` is a `val` or a `box`, and a `Counter val` is always one of these. To fix the error, remove the `else` of the `match`:
 
 ```pony
-  fun view(c: Counter val): String =>
-    match c
-    | let v: this->Counter ref => "counter"
+  fun view[K: Key #read](c: Counter val): String =>
+    iftype K <: (Key val | Key box) then
+      match c
+      | let v: K->Counter ref => "counter"
+      end
+    else
+      "ref"
     end
 ```
 
@@ -23781,8 +23804,6 @@ primitive P
 ```
 
 The same fix applies to an assignment, a `match` and a type argument.
-
-In a primitive, `this` is only a `val` or a `box`. So with `class Shared[A: Counter #share]`, a `fun box` method of a primitive can now use a `Shared[this->Counter iso]`.
 
 ## Fix a crash when an operator on numbers has a `recover` with another type in it
 
@@ -25331,22 +25352,6 @@ class Example
 
 `ponyc` now canonicalizes substituted type arguments that a type alias ignores instead of letting them grow on each instantiation of a generic class, interface, or method. Valid programs where an interface, class, or generic method passes itself a type argument through an alias that drops it now compile instead of failing subtyping or reachability depth limits.
 
-## Fix `this->` in primitive `fun box` methods checking `this` as `ref`
-
-In a `fun box` method declared directly on a `primitive`, `this` can only be `val` or `box`, never `ref`. Previously, `ponyc` still checked `this` as `ref` when comparing lambda types and structural subtypes containing `this->`, rejecting valid programs such as:
-
-```pony
-primitive P
-  fun f(): USize =>
-    let g: {(): this->String ref} = {(): String val => "hello"}
-    let g2: {(this->String ref): None} = {(x) => None}
-    let h: {(String val): None} = g2
-    h("a")
-    g().size()
-```
-
-`ponyc` now restricts `this->` in a `primitive`'s own `fun box` methods and lambda types to `{val, box}`, while keeping `{ref, val, box}` for `trait`-inherited methods, stateful object-literal methods, intersection types, and supertype or interface comparisons.
-
 ## Fix missing and misplaced inlay hints in pony-lsp
 
 If you put a comment or a line break between a variable name and its type, pony-lsp could show the type twice. It could also repeat a capability you wrote or put a hint inside a comment. The editor now shows the types and capabilities you left out. It also shows the default `None` return type on functions without a body.
@@ -26523,7 +26528,7 @@ class Example
     x.f()
 ```
 
-If `this` is a `ref`, the result would have to be a `ref` and a `val` at the same time. This is an error in a method of a primitive too, even though `this` is never a `ref` there.
+If `this` is a `ref`, the result would have to be a `ref` and a `val` at the same time. This is an error in a method of a primitive too.
 
 In the third kind, the viewpoint's type parameter can't have a type argument, as with `N: (Key val & Boxed val)` for two classes. An `N->I1 ref` doesn't go with an `I2 val` then. It still goes with an `N->I2 ref`, which has the same viewpoint and capability. If `ponyc` can't tell whether there is a type argument, the error says so.
 

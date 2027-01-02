@@ -2206,8 +2206,7 @@ typedef struct entity_frame_t
 } entity_frame_t;
 
 // Push a module-only frame when `entity` has finished PASS_TRAITS so guard
-// queries read module and program pass state without setting `frame->type`
-// (which would restrict `this` on a TK_PRIMITIVE to `{val, box}`).
+// queries read module and program pass state.
 static entity_frame_t push_entity_frame(ast_t* entity, pass_opt_t* opt)
 {
   entity_frame_t f = {false, false};
@@ -5657,7 +5656,7 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
     return SIMPLIFY_OK;
   }
 
-  subtype_isolated_state_t saved_iso = subtype_isolate_begin(opt);
+  subtype_isolated_state_t saved_iso = subtype_isolate_begin();
 
   ast_t* local_decl = NULL;
   bool local_is_spec = false;
@@ -5781,7 +5780,7 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
   {
     pop_entity_frame(ef, opt);
     subtype_temp_typeparam_leave();
-    subtype_isolate_end(saved_iso, opt);
+    subtype_isolate_end(saved_iso);
     bool frame_hit_in_progress = program_member_simplify_end(entity, name);
     bool defer_in_progress = compute_indet && (depth_before > 0) &&
       frame_hit_in_progress;
@@ -5972,7 +5971,7 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
   }
 
   subtype_temp_typeparam_leave();
-  subtype_isolate_end(saved_iso, opt);
+  subtype_isolate_end(saved_iso);
 
   // Always run finish_rebuilt_member so no dangling method_t* remains.
   ast_t* rebuilt = find_method(entity, name);

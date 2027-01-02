@@ -373,18 +373,6 @@ void typealias_precheck_free(typealias_precheck_t* prechecks);
 bool type_in_constraint_position(ast_t* node);
 
 /**
- * Whether `node` is a value-type TK_ISECTTYPE (excluding constraint `&`
- * positions).
- */
-bool type_is_value_isect(ast_t* node);
-
-/**
- * Whether `node` sits inside a value-type intersection (directly or as a type
- * argument of a type alias whose body contains a value-type intersection).
- */
-bool type_in_value_isect(ast_t* node);
-
-/**
  * Whether `ref`, a TK_TYPEALIASREF, expands to a body containing a value-type
  * TK_ISECTTYPE (directly, through nested aliases or their type arguments, or
  * inside an alias-owned lambda interface). Does not inspect `ref`'s own

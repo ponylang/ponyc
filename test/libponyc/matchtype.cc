@@ -8506,8 +8506,6 @@ TEST_F(MatchTypeTest, CantCoverUnionMembers)
   }
 }
 
-// In a method of a class, `this` can be a ref. In one of a primitive, as in
-// coverage_program, it can't.
 // `call`, if it isn't NULL, is the type arguments and arguments for a call of
 // H.f on a ref and on a val in Main.
 static std::string viewpoint_program(const char* const* c, bool is_as,
@@ -9010,11 +9008,9 @@ TEST_F(MatchTypeTest, CantCoverMemberThatNeedsEphemeralOperand)
       "matching Foo iso with #any^ could violate capabilities: iso isn't a "
       "subcap of #any^"},
 
-    // In a primitive method, `this` is never ref, so `this->T` is never a
-    // Foo iso.
+    // `this` can be a ref, and then `this->T` is a T.
     {{"[T]", "this->T", "(Foo box | Foo iso)", false, NULL},
-      "matching val->T #any with (Foo box^ | Foo iso^) could violate "
-      "capabilities"}
+      "matching T #any with (Foo box^ | Foo iso^) could violate capabilities"}
   };
 
   for(const auto& c : cases)
@@ -9028,7 +9024,7 @@ TEST_F(MatchTypeTest, CantCoverMemberThatNeedsEphemeralOperand)
     opt.check.errors = errors_alloc();
   }
 
-  // In a class method, `this` can be ref, and `this->T` is then a T.
+  // The same in a class.
   const char* class_this[3] = {"[T]", "this->T", "(Foo box | Foo iso)"};
   std::string src = viewpoint_program(class_this, false, NULL);
   SCOPED_TRACE(src);
@@ -11906,7 +11902,7 @@ TEST_F(MatchTypeTest, EphemeralCaptureNeverUniqueCompiles)
     "    match consume x\n"
     "    | let y: val->T^ => \"matched\"\n"
     "    end\n"
-    "  fun this_arrow[T: Inner #send](x: T): String =>\n"
+    "  fun this_arrow[T: Inner #share](x: T): String =>\n"
     "    match consume x\n"
     "    | let y: this->T^ => \"matched\"\n"
     "    end\n"
@@ -18276,10 +18272,9 @@ TEST_F(MatchTypeTest, ViewpointPatternMatchAndAs)
     "    | let y: iso->X => \"yes\"\n"
     "    end\n"
     "primitive PrimHolder\n"
-    "  // A primitive is never ref, so `this` is {val, box}.\n"
-    "  fun box val_vs_prim_this_ref(w: C1 val): String =>\n"
+    "  fun box val_vs_prim_this_box(w: C1 val): String =>\n"
     "    match w\n"
-    "    | let y: this->T4 ref => \"yes\"\n"
+    "    | let y: this->T4 box => \"yes\"\n"
     "    end\n";
 
   TEST_COMPILE(ok_src);
@@ -18635,38 +18630,25 @@ TEST_F(MatchTypeTest, ViewpointNarrowedUnionAndNullTypeparamUpper)
   TearDown();
   SetUp();
 
-  // In a primitive, enclosing `this` is never ref ({val, box}), so C1 val
-  // matches this->T4 ref inside a lambda; in a class, the ref split fails.
-  const char* narrowed_src =
-    "trait T4\n"
-    "class C1 is T4\n"
-    "class val Matcher[A]\n"
-    "  fun eq(that: A): Bool => false\n"
-    "  fun ne(that: A): Bool => true\n"
-    "primitive PrimLambda\n"
-    "  fun box make(m: Matcher[this->T4 ref]): {(C1 val): String} =>\n"
-    "    {(w: C1 val): String =>\n"
-    "      match w | m => \"yes\" else \"no\" end\n"
-    "    }\n";
+  // The enclosing `this` can be a ref, and a C1 val doesn't match a T4 ref.
+  for(const char* entity : {"class", "primitive"})
+  {
+    std::string lambda_src = std::string(
+      "trait T4\n"
+      "class C1 is T4\n"
+      "class val Matcher[A]\n"
+      "  fun eq(that: A): Bool => false\n"
+      "  fun ne(that: A): Bool => true\n") +
+      entity + " WithLambda\n"
+      "  fun box make(m: Matcher[this->T4 ref]): {(C1 val): String} =>\n"
+      "    {(w: C1 val): String =>\n"
+      "      match w | m => \"yes\" else \"no\" end\n"
+      "    }\n";
 
-  TEST_COMPILE(narrowed_src);
-
-  TearDown();
-  SetUp();
-
-  const char* class_lambda_src =
-    "trait T4\n"
-    "class C1 is T4\n"
-    "class val Matcher[A]\n"
-    "  fun eq(that: A): Bool => false\n"
-    "  fun ne(that: A): Bool => true\n"
-    "class ClassLambda\n"
-    "  fun box make(m: Matcher[this->T4 ref]): {(C1 val): String} =>\n"
-    "    {(w: C1 val): String =>\n"
-    "      match w | m => \"yes\" else \"no\" end\n"
-    "    }\n";
-
-  TEST_ERRORS_1(class_lambda_src, "this capture violates capabilities");
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(lambda_src.c_str(), "this capture violates capabilities");
+  }
 
   TearDown();
   SetUp();
@@ -20004,9 +19986,9 @@ TEST_F(MatchTypeTest, CaptureOfTypeParamInSeveralUnionsIgnoresWhatOnlyOneHas)
     "[X: D #any, A: (X & (Any #any | I val))](x: (this->X | None)) =>\n"
     "    match consume x | let y: this->A => None else None end",
 
-    // In a primitive, `this` is a val, so this->A is one too.
+    // For each A that can match here, val->A is a val.
     "[A: ((C #any | I #share) & (C #any | I box))](x: I trn) =>\n"
-    "    match consume x | let y: this->A => None else None end",
+    "    match consume x | let y: val->A => None else None end",
 
     // The match with B is needed both inside an intersection pattern and
     // outside one.

@@ -1505,12 +1505,6 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool concrete,
     (defaults && !method_defaults_compatible(sub, super, errorf)))
     return false;
 
-  // `this` in these signatures can belong to the compared types' methods, or
-  // to type arguments and type parameter constraints written in other types.
-  // It does not belong to the method being checked, so it can be ref.
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
-
   ast_t* r_sub = reify_with_super_typeparams(sub, super, NULL, opt);
 
   // The signature of `super` can have capabilities from before a type argument
@@ -1518,8 +1512,6 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool concrete,
   ast_t* r_super = reify_with_super_typeparams(super, super, NULL, opt);
   bool ok = is_reified_fun_sub_fun(r_sub, sub, r_super, concrete, exact,
     errorf, opt);
-
-  opt->check.comparing_methods = saved_comparing;
 
   if(r_sub != sub)
     ast_free_unattached(r_sub);
@@ -1530,10 +1522,6 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool concrete,
   return ok;
 }
 
-// Comparing members compares the signatures and specialization guards of
-// other types' methods. `this` in them can belong to the compared types, or to
-// type arguments and type parameter constraints written in other types, so it
-// can be ref even in a primitive.
 static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* missing_method, errorframe_t* errorf,
   pass_opt_t* opt);
@@ -1681,12 +1669,26 @@ static void replace_this_in_constraints(ast_t* type, ast_t* store, ast_t* with,
     replace_this_in_constraints(child, store, with, is_enclosing, opt);
 }
 
+// `type` with `cap` in place of the selected `this` binding, also in the
+// constraints of its type parameters. The changed type parameters are in
+// `store`. They are temporary (see subtype_temp_typeparam_enter). The caller
+// frees the result, and `store` after it.
+static ast_t* with_this_cap(ast_t* type, token_id cap, bool is_enclosing,
+  ast_t* store, pass_opt_t* opt)
+{
+  ast_t* with = ast_from(type, cap);
+  ast_t* r_type = viewpoint_replacethis_binding(type, with, is_enclosing, true,
+    opt);
+  replace_this_in_constraints(r_type, store, with, is_enclosing, opt);
+  ast_free_unattached(with);
+  settle_caps(r_type);
+  return r_type;
+}
+
 // A `this` in a type argument, an intersection member or the constraint of a
 // type parameter binds to the receiver of the method where it's written, not to
 // the receiver of the compared methods, so the two vary independently. Split
-// one `this` binding at a time over its active capability range; assumption
-// tags include the `this`-range bits so `{val, box}` and `{ref, val, box}`
-// checks stay separate.
+// one `this` binding at a time over ref, val and box.
 //
 // `missing_method` is NULL if `sub` is a nominal type, and otherwise it's for
 // is_isect_sub_interface.
@@ -1696,15 +1698,7 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
 {
   bool is_enclosing = depends_on_this_binding(sub, true) ||
     depends_on_this_binding(super, true);
-  token_id caps[3];
-  size_t cap_count = 0;
-
-  if(viewpoint_this_binding_can_be_ref(is_enclosing, opt))
-    caps[cap_count++] = TK_REF;
-
-  caps[cap_count++] = TK_VAL;
-  caps[cap_count++] = TK_BOX;
-
+  static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
   parts_check_t check = parts_check_start();
 
   // As a check of its own, each capability's answer is kept, so that a
@@ -1715,21 +1709,12 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
     (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE) &&
     (ast_id((ast_t*)ast_data(sub)) != TK_STRUCT);
 
-  for(size_t i = 0; i < cap_count; i++)
+  for(size_t i = 0; i < (sizeof(caps) / sizeof(token_id)); i++)
   {
     subtype_temp_typeparam_enter();
-    ast_t* with = ast_from(sub, caps[i]);
-    ast_t* r_sub = viewpoint_replacethis_binding(sub, with, is_enclosing,
-      true, opt);
-    ast_t* r_super = viewpoint_replacethis_binding(super, with, is_enclosing,
-      true, opt);
-
     ast_t* store = ast_from(sub, TK_TYPEPARAMS);
-    replace_this_in_constraints(r_sub, store, with, is_enclosing, opt);
-    replace_this_in_constraints(r_super, store, with, is_enclosing, opt);
-    ast_free_unattached(with);
-    settle_caps(r_sub);
-    settle_caps(r_super);
+    ast_t* r_sub = with_this_cap(sub, caps[i], is_enclosing, store, opt);
+    ast_t* r_super = with_this_cap(super, caps[i], is_enclosing, store, opt);
     bool ok;
 
     if(own_check)
@@ -1787,13 +1772,10 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
     return r;
   }
 
-  bool saved = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   check_depth += METHODS_DEPTH;
   bool ok = is_isect_sub_interface_members(sub, super, check_cap,
     missing_method, errorf, opt);
   check_depth -= METHODS_DEPTH;
-  opt->check.comparing_methods = saved;
   return ok;
 }
 
@@ -1822,12 +1804,9 @@ static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
   if(has_unsettled_caps(sub) || has_unsettled_caps(super))
     return is_settled_sub_structural(sub, super, errorf, opt);
 
-  bool saved = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   check_depth += METHODS_DEPTH;
   bool ok = is_nominal_sub_structural_members(sub, super, errorf, opt);
   check_depth -= METHODS_DEPTH;
-  opt->check.comparing_methods = saved;
   return ok;
 }
 
@@ -6547,8 +6526,6 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
 
   if(constraints && tp_count_match && (ast_childcount(sub_tps) > 0))
   {
-    bool saved_comparing = opt->check.comparing_methods;
-    opt->check.comparing_methods = true;
     ast_t* r_sub = reify_with_super_typeparams(sub_m, super_m, super_src, opt);
     ast_t* sub_tp = ast_child(ast_childidx(r_sub, 2));
     ast_t* orig_sub_tp = ast_child(sub_tps);
@@ -6613,8 +6590,6 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
 
     if(r_sub != sub_m)
       ast_free_unattached(r_sub);
-
-    opt->check.comparing_methods = saved_comparing;
   }
 }
 
@@ -6705,9 +6680,6 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
   if(definite)
     return GUARD_REL_NO;
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
-
   // The bounds have the narrowings of both guards.
   ast_t* n_sub;
   ast_t* n_super;
@@ -6779,7 +6751,6 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
   search_guard_stops = saved_search;
   subtype_cache_subtree_poisoned_set(saved_poisoned);
 
-  opt->check.comparing_methods = saved_comparing;
   ast_free_unattached(n_sub);
   ast_free_unattached(n_super);
 
@@ -8121,12 +8092,9 @@ static PONY_NOINLINE void group_fails_if_callable(group_check_t* c,
   if(structural)
     return;
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   stops_t before = stops_now();
   fits_t fits = method_fits(c->super_g->raw_default, opt);
   stops_restore(before);
-  opt->check.comparing_methods = saved_comparing;
 
   if(fits == FITS_NONE)
   {
@@ -8303,10 +8271,8 @@ static PONY_NOINLINE bool group_fails_for_some_receiver(group_check_t* c,
     return false;
 
   static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
-  bool saved_comparing = opt->check.comparing_methods;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
   stops_t before = stops_now();
-  opt->check.comparing_methods = true;
   bool fails = false;
 
   for(size_t i = 0; !fails && (i < 3); i++)
@@ -8319,7 +8285,6 @@ static PONY_NOINLINE bool group_fails_for_some_receiver(group_check_t* c,
     ast_free_unattached(this_cap);
   }
 
-  opt->check.comparing_methods = saved_comparing;
   stops_restore(before);
   subtype_cache_subtree_poisoned_set(saved_poisoned);
   return fails;
@@ -12105,7 +12070,7 @@ void subtype_set_rechecks(size_t count)
   rechecks = count;
 }
 
-subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
+subtype_isolated_state_t subtype_isolate_begin(void)
 {
   subtype_isolated_state_t saved;
   saved.assume = type_assume_swap_state(TYPE_ASSUME_SUBTYPE);
@@ -12133,8 +12098,6 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.long_run_can_help = long_run_can_help;
   saved.second_comparisons = second_comparisons;
   saved.stopped_a_part = stopped_a_part;
-  saved.comparing_methods = opt->check.comparing_methods;
-  saved.in_isect_norm = opt->check.in_isect_norm;
   saved.sound_refutation = sound_refutation;
   saved.refuted_has_ref_stop = refuted_has_ref_stop;
   saved.combined_type = combined_constraint.type;
@@ -12167,8 +12130,6 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   top_level_active = false;
   current_run = CHECK_RUN_FIRST;
   short_checks = false;
-  opt->check.comparing_methods = false;
-  opt->check.in_isect_norm = false;
   sound_refutation = false;
   refuted_has_ref_stop = false;
   combined_constraint = (combined_constraint_t){
@@ -12180,7 +12141,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   return saved;
 }
 
-void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
+void subtype_isolate_end(subtype_isolated_state_t saved)
 {
   subtype_cache_restore(saved.cache);
   type_assume_restore_state(TYPE_ASSUME_SUBTYPE, saved.assume);
@@ -12209,8 +12170,6 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   long_run_can_help = saved.long_run_can_help;
   second_comparisons = saved.second_comparisons;
   stopped_a_part = saved.stopped_a_part;
-  opt->check.comparing_methods = saved.comparing_methods;
-  opt->check.in_isect_norm = saved.in_isect_norm;
   sound_refutation = saved.sound_refutation;
   refuted_has_ref_stop = saved.refuted_has_ref_stop;
   combined_constraint.type = saved.combined_type;
@@ -12342,14 +12301,12 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 // The bits of is_part_sub_part's cache mode. The cache mode is also the tag of
 // each subtype assumption, apart from the structure assumptions below.
 #define CACHE_MODE_CHECK_CAP 0x03
-#define CACHE_MODE_IN_ISECT_NORM 0x04
 // Whether closed-query sound refutation is active. Kept in refuted-pair tags
 // so non-sound refutations do not poison sound-refutation queries; stripped
 // from subtype_cache, subtype_kept, and active assumption tags.
 #define CACHE_MODE_SOUND_REFUTATION 0x08
 #define CACHE_MODE_IGNORE_EPH 0x10
 #define CACHE_MODE_UNSHOWN_IS_NO 0x20
-#define CACHE_MODE_THIS_CAN_BE_REF 0x40
 #define CACHE_MODE_DONTCARE_EXACT 0x80
 
 // The tag of an assumption about a nominal type's structure alone, with no
@@ -12378,7 +12335,7 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 #define KEPT_TAG_LIMITED 0x2000
 #define KEPT_TAG_UNLIMITED 0x4000
 
-static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
+static uint8_t get_cache_mode(check_cap_t check_cap)
 {
   pony_assert((uint8_t)check_cap <= CACHE_MODE_CHECK_CAP);
 
@@ -12388,9 +12345,6 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
     (ignore_eph ? CACHE_MODE_IGNORE_EPH : 0) |
     (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
     (unshown_is_no ? CACHE_MODE_UNSHOWN_IS_NO : 0) |
-    (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0) |
-    (((opt != NULL) && opt->check.in_isect_norm) ?
-      CACHE_MODE_IN_ISECT_NORM : 0) |
     (sound_refutation ? CACHE_MODE_SOUND_REFUTATION : 0));
 }
 
@@ -13296,11 +13250,120 @@ static bool kept_usable(const subtype_kept_t* kept)
 }
 
 static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt);
+
+// Adds a reference for each type parameter in `type` that a literal's type has
+// for the `this` of a method around it to `refs`, which has one for each
+// already found.
+static void add_enclosing_this_refs(ast_t* type, astlist_t** refs)
+{
+  if(ast_is_enclosing_this(type))
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(type));
+
+    for(astlist_t* r = *refs; r != NULL; r = astlist_next(r))
+    {
+      if(typeparam_root((ast_t*)ast_data(astlist_data(r))) == root)
+        return;
+    }
+
+    *refs = astlist_append(*refs, type);
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    add_enclosing_this_refs(child, refs);
+}
+
+// Whether a check only fails because one `this` can be a ref: it holds if that
+// `this` is a val and if it's a box, and not if it's a ref. `this_ref` is a
+// reference to the type parameter for that `this`, or NULL for the `this` that
+// `is_enclosing` selects.
+static bool fails_only_for_ref(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  ast_t* this_ref, bool is_enclosing, pass_opt_t* opt)
+{
+  static const token_id caps[] = {TK_VAL, TK_BOX, TK_REF};
+  stops_t before = stops_now();
+  size_t unshown = unshown_count;
+  bool only_ref = true;
+
+  for(size_t i = 0; only_ref && (i < (sizeof(caps) / sizeof(token_id))); i++)
+  {
+    stops_restore(before);
+    subtype_temp_typeparam_enter();
+    ast_t* store = ast_from(sub, TK_TYPEPARAMS);
+    ast_t* r_sub;
+    ast_t* r_super;
+
+    if(this_ref != NULL)
+    {
+      ast_t* with = ast_from(sub, caps[i]);
+      r_sub = viewpoint_replace_enclosing_this(sub, this_ref, with, opt);
+      r_super = viewpoint_replace_enclosing_this(super, this_ref, with, opt);
+      ast_free_unattached(with);
+    } else {
+      r_sub = with_this_cap(sub, caps[i], is_enclosing, store, opt);
+      r_super = with_this_cap(super, caps[i], is_enclosing, store, opt);
+    }
+
+    bool ok = run_whole_check(r_sub, r_super, check_cap, NULL, opt);
+    only_ref = (caps[i] == TK_REF) ? (!ok && !stopped_since(before)) : ok;
+    subtype_temp_typeparam_leave();
+    ast_free_unattached(r_sub);
+    ast_free_unattached(r_super);
+    ast_free_unattached(store);
+  }
+
+  stops_restore(before);
+  unshown_count = unshown;
+  return only_ref;
+}
+
+// The work (see subtype_work_count) that can go into finding out whether an
+// error gets the note of explain_ref_this. Without an answer, it gets none.
+#define REF_NOTE_WORK_LIMIT 10000
+
+// Adds a note if a check only fails because the `this` of a `fun box` method,
+// or of one around a literal, can be a ref. For a literal, that `this` has to
+// be in the types themselves. One that is only in the constraint of a type
+// parameter doesn't count.
+static void explain_ref_this(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(super == NULL)
+    return;
+
+  astlist_t* refs = NULL;
+  add_enclosing_this_refs(super, &refs);
+  bool in_super = (refs != NULL) || depends_on_this(super);
+  add_enclosing_this_refs(sub, &refs);
+  subtype_work_limit_t outer = subtype_limit_work(REF_NOTE_WORK_LIMIT);
+  bool explains = false;
+
+  for(int i = 0; !explains && (i < 2); i++)
+  {
+    bool is_enclosing = (i == 1);
+    explains = (depends_on_this_binding(super, is_enclosing) ||
+      depends_on_this_binding(sub, is_enclosing)) &&
+      fails_only_for_ref(sub, super, check_cap, NULL, is_enclosing, opt);
+  }
+
+  for(astlist_t* r = refs; !explains && (r != NULL); r = astlist_next(r))
+    explains = fails_only_for_ref(sub, super, check_cap, astlist_data(r),
+      false, opt);
+
+  if(!subtype_unlimit_work(outer) && explains)
+    viewpoint_ref_receiver_note(errorf, in_super ? super : sub);
+
+  astlist_free(refs);
+}
+
+static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
   bool can_keep = subtype_kept_active() && (errorf == NULL) &&
     (check_depth == 0) && (super != NULL);
-  int tag = (get_cache_mode(check_cap, opt) & ~CACHE_MODE_SOUND_REFUTATION) |
+  int tag = (get_cache_mode(check_cap) & ~CACHE_MODE_SOUND_REFUTATION) |
     (short_checks ? KEPT_TAG_SHORT : 0);
   int long_run_tag = tag | ((work_end == SIZE_MAX) ? KEPT_TAG_UNLIMITED :
     KEPT_TAG_LIMITED);
@@ -13376,6 +13439,10 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
 
   check_unfolds_done();
   top_level_active = false;
+
+  if(!ok && (errorf != NULL) && !stopped_since(before))
+    explain_ref_this(sub, super, check_cap, errorf, opt);
+
   return ok;
 }
 
@@ -13681,9 +13748,7 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     guard_typeargs_limit_reset();
   }
 
-  // Where `this` can't be ref, a `this->` type has fewer cases, so a cached
-  // result depends on whether `this` can be ref.
-  uint8_t cache_mode = get_cache_mode(check_cap, opt);
+  uint8_t cache_mode = get_cache_mode(check_cap);
   uint8_t lookup_mode = (uint8_t)(cache_mode & ~CACHE_MODE_SOUND_REFUTATION);
 
   // Co-inductive cycle protection at recurrence-prone pairs. Cycles
@@ -13824,8 +13889,7 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     structural = is_capless_assumption(sub, super);
     tag = structural ?
       (ASSUME_TAG_CAPLESS | (lookup_mode &
-        (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_IN_ISECT_NORM |
-          CACHE_MODE_DONTCARE_EXACT | CACHE_MODE_IGNORE_EPH |
+        (CACHE_MODE_DONTCARE_EXACT | CACHE_MODE_IGNORE_EPH |
           CACHE_MODE_UNSHOWN_IS_NO))) :
       lookup_mode;
 

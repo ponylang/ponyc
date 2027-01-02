@@ -340,14 +340,9 @@ static void cap_cases_init(cap_cases_t* c, astlist_t* members, ast_t* shape,
     ast_append(types, ast_dup(astlist_data(m)));
   }
 
-  // In a method of a primitive too, `this` can be a ref in an intersection.
-  bool saved = opt->check.in_isect_norm;
-  opt->check.in_isect_norm = true;
-
   if(!c->none && !c->maybe_none)
     add_cap_cases(c, types);
 
-  opt->check.in_isect_norm = saved;
   ast_free_unattached(types);
 }
 

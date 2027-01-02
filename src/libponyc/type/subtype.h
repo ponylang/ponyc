@@ -260,8 +260,6 @@ typedef struct subtype_isolated_state_t
   bool long_run_can_help;
   size_t second_comparisons;
   bool stopped_a_part;
-  bool comparing_methods;
-  bool in_isect_norm;
   bool sound_refutation;
   bool refuted_has_ref_stop;
   ast_t* combined_type;
@@ -285,12 +283,12 @@ typedef struct subtype_isolated_state_t
  * inherited guard simplification) from any caller's active assumptions and
  * thread-local subtype state.
  */
-subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt);
+subtype_isolated_state_t subtype_isolate_begin(void);
 
 /**
  * Restore the caller's subtype state saved by subtype_isolate_begin.
  */
-void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt);
+void subtype_isolate_end(subtype_isolated_state_t saved);
 
 /**
  * Enter/leave a scope in which temporary unattached TK_TYPEPARAM copies may

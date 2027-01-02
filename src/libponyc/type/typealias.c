@@ -3282,41 +3282,11 @@ bool type_in_constraint_position(ast_t* node)
   return false;
 }
 
-bool type_is_value_isect(ast_t* node)
+// Whether `node` is the intersection type of a value, and not a constraint.
+static bool type_is_value_isect(ast_t* node)
 {
   return (node != NULL) && (ast_id(node) == TK_ISECTTYPE) &&
     !type_in_constraint_position(node);
-}
-
-bool type_in_value_isect(ast_t* node)
-{
-  for(ast_t* p = ast_parent(node); p != NULL; p = ast_parent(p))
-  {
-    switch(ast_id(p))
-    {
-      case TK_ISECTTYPE:
-        if(type_is_value_isect(p))
-          return true;
-        break;
-
-      case TK_TYPEALIASREF:
-        if(typealias_contains_isect(p))
-          return true;
-        break;
-
-      case TK_PRIMITIVE:
-      case TK_CLASS:
-      case TK_ACTOR:
-      case TK_STRUCT:
-      case TK_TRAIT:
-      case TK_INTERFACE:
-        return false;
-
-      default: {}
-    }
-  }
-
-  return false;
 }
 
 bool typealias_param_in(ast_t* type)

@@ -46,6 +46,12 @@
     const char* errs[] = {err, NULL}; \
     DO(test_expected_errors(src, "verify", errs)); }
 
+#define INVALID_TWICE(src, err) \
+  { TearDown(); \
+    SetUp(); \
+    const char* errs[] = {err, err, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
 #define KIND(type, kind) \
   type " is " kind ", so it can't be a member of an intersection type: only " \
   "traits and interfaces can"
@@ -2404,8 +2410,7 @@ TEST_F(IsectTest, AliasLambdaGenericConstraintChain)
     CAPS("I1 tag", "I2 val"));
 #undef PHANTOM_DEFS
 
-  // In a primitive, unused alias type arguments inside `&` stay live because
-  // `fails_for_ref_this` checks their constraints with `this` as `ref`.
+  // The constraint of a type argument that the alias doesn't use counts too.
 #define PRIM_PHANTOM_DEFS \
   "class C\n" \
   "interface I1[Z: Any #any]\n" \
@@ -2420,7 +2425,7 @@ TEST_F(IsectTest, AliasLambdaGenericConstraintChain)
     "  (None | (I1[First[U8, G]] val & I2 val) | {(U8): Array[R[H, G]]})\n"
     "primitive P\n"
     "  fun f(x: R[C val, this->C ref]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
 
   INVALID(PRIM_PHANTOM_DEFS
     "class val K\n"
@@ -2429,7 +2434,7 @@ TEST_F(IsectTest, AliasLambdaGenericConstraintChain)
     "  (None | (T->FirstLam[G] & I2 val) | {(U8): Array[R[T, H, G]]})\n"
     "primitive P\n"
     "  fun f[T: K #read](x: R[T, C val, this->C ref]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
 #undef PRIM_PHANTOM_DEFS
 
   // An `&`-bearing alias appearing only inside the type arguments of a
@@ -3597,15 +3602,16 @@ TEST_F(IsectTest, ViewedAliasWithFoldedUnion)
       "verify", errs));
   }
 
-  // Alias on the left of an arrow in an alias body: primitive `this` check and
-  // viewpoint capability adaptation, plus direct opened-left arrows.
+  // Alias on the left of an arrow in an alias body: a type argument with a
+  // `this->` and viewpoint capability adaptation, plus direct opened-left
+  // arrows.
   INVALID(VIEW_DEFS
     "type AliasK is K val\n"
     "type View[A: Any #any, B: Any #any] is A->B\n"
     "trait VB[A: (C val | C box)]\n"
     "primitive P\n"
     "  fun f(x: View[AliasK, (VB[this->C ref] val & I1 val)]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   VALID(VIEW_DEFS
     "type AliasK is K val\n"
     "type View[A: Any #any, B: Any #any] is A->B\n"
@@ -3630,16 +3636,16 @@ TEST_F(IsectTest, ViewedAliasWithFoldedUnion)
     "  fun f(x: ViewDef[AliasRef]) => None\n" MAIN,
     KIND("(J iso | J ref)", "a union type"));
 
-  // `this` is checked as ref for a viewed union of alias-wrapped traits in a
-  // primitive.
-  INVALID(VIEW_DEFS
+  // A viewed union of alias-wrapped traits. Each has a type argument that is
+  // only outside its constraint if `this` is a ref.
+  INVALID_TWICE(VIEW_DEFS
     "trait VB[A: (C val | C box)]\n"
     "type WrapIso[A: Any #any] is A iso\n"
     "type WrapRef[A: Any #any] is A ref\n"
     "primitive P\n"
     "  fun f(x: val->Both[(WrapIso[VB[this->C ref]] |\n"
     "    WrapRef[VB[this->C ref]]), I1 val]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   VALID(VIEW_DEFS
     "trait VB[A: (C val | C box)]\n"
     "type WrapIso[A: Any #any] is A iso\n"
@@ -3687,7 +3693,7 @@ TEST_F(IsectTest, ViewedAliasWithFoldedUnion)
     "type BadVB[T: K #read, A: Any #any] is (T->WrapVB[A] & T->I1 ref)\n"
     "primitive P\n"
     "  fun f[T: K #read](x: BadVB[T, VB[this->C ref]]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
 
   // Union members folding to a deferred arrow or unexpanded alias are expanded
   // before kind and capability checks.
@@ -5653,20 +5659,20 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
       "class User\n  fun f(x: AliasCon[C]) => None\n" MAIN,
       "verify", errs));
   }
-  INVALID(DEF_DEFS
+  INVALID_TWICE(DEF_DEFS
     "trait VB[A: (C val | C box)]\n"
     "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is B\n"
     "class Box[A: (C val | C box),\n"
     "  B: Any #any = WithDef[Holder[(VB[A] val & I1 val)]]]\n"
     "primitive P\n  fun f(x: Box[this->C ref]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
-  INVALID(DEF_DEFS
+    "type argument is outside its constraint");
+  INVALID_TWICE(DEF_DEFS
     "trait VB[A: (C val | C box)]\n"
     "type WithDef[A: Any #any, B: Any #any = A->Id[I1 val]] is Array[B]\n"
     "class Box[A: (C val | C box),\n"
     "  B: Any #any = WithDef[Holder[(VB[A] val & I1 val)]]]\n"
     "primitive P\n  fun f(x: Box[this->C ref]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   INVALID(DEF_DEFS
     "type WithDefBoth[A: Any #any, B: Any #any = A->Id[I1 val]] is (A | B)\n"
     "class User\n  fun f(x: WithDefBoth[Holder[(C & C)]]) => None\n" MAIN,
@@ -5781,12 +5787,12 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "    iftype T <: C ref then\n"
     "      let x: (val->Both[VB[this->T] val, I1 val] | None) = None\n"
     "    end\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   INVALID(DEF_DEFS
     "trait VB[A: (C val | C box)]\n"
     "primitive P\n"
     "  fun f(x: val->Both[VB[this->C ref] val, I1 val]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   VALID(DEF_DEFS
     "trait VB[A: (C val | C box)]\n"
     "primitive P\n"
@@ -5799,14 +5805,14 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "trait VB[A: (C val | C box)]\n"
     "primitive P\n"
     "  fun f(x: val->(VB[this->C ref] val & Id[I1 val])) => None\n" MAIN,
-    "outside its constraint if this is a ref");
-  INVALID(DEF_DEFS
+    "type argument is outside its constraint");
+  INVALID_TWICE(DEF_DEFS
     "trait VB[A: (C val | C box)]\n"
     "class Box[T: (C val | C box),\n"
     "  U: Any #any = val->Both[VB[T] val, I1 val]]\n"
     "primitive P\n"
     "  fun g(x: Box[this->C ref]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   VALID(DEF_DEFS
     "trait VB[A: (C val | C box)]\n"
     "class Box[T: (C val | C box),\n"
@@ -5838,13 +5844,11 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     ast_t* z_type = type_of("z");
     ast_t* px_type = type_of("px");
     ast_t* py_type = type_of("py");
-    ast_t* prim = lookup_type("P");
     ASSERT_NE(x_type, (void*)NULL);
     ASSERT_NE(y_type, (void*)NULL);
     ASSERT_NE(z_type, (void*)NULL);
     ASSERT_NE(px_type, (void*)NULL);
     ASSERT_NE(py_type, (void*)NULL);
-    ASSERT_NE(prim, (void*)NULL);
     ASSERT_TRUE(ast_checkflag(x_type, AST_FLAG_ISECT_CHECKED));
     ASSERT_TRUE(ast_checkflag(y_type, AST_FLAG_ISECT_CHECKED));
     ast_t* z_alias = ast_child(ast_childidx(z_type, 2));
@@ -5885,11 +5889,9 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     ASSERT_FALSE(isect_types_valid(x_type, &opt));
     ASSERT_TRUE(isect_types_valid(y_type, &opt));
     ASSERT_FALSE(isect_types_valid(z_type, &opt));
-    frame_push(&opt.check, prim);
-    ASSERT_FALSE(isect_types_valid(px_type, &opt));
-    ASSERT_TRUE(isect_types_valid_outside_typeargs(px_type, &opt));
+    // The constraint of a type argument isn't a part of this check.
+    ASSERT_TRUE(isect_types_valid(px_type, &opt));
     ASSERT_TRUE(isect_types_valid(py_type, &opt));
-    frame_pop(&opt.check);
     ASSERT_EQ(errors_get_count(opt.check.errors), (size_t)0);
   }
 
@@ -5994,7 +5996,7 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "type Bad[G: (C val | C box)] is\n"
     "  ((G1[First[U8, G]] val & I2 val) | G1[First[U8, G]] val)\n"
     "primitive P\n  fun f(x: Bad[this->C ref]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   INVALID(DEF_DEFS
     "interface G1[Z: Any #any]\n  fun g1()\n"
     "class Boxed[X: (C val | C box)]\n"
@@ -6002,7 +6004,7 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "type Bad[G: Any #any] is\n"
     "  ((G1[First[U8, G]] val & I2 val) | G1[First[U8, G]] val)\n"
     "primitive P\n  fun f(x: Bad[Boxed[this->C ref]]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   INVALID(DEF_DEFS
     "interface G1[Z: Any #any]\n  fun g1()\n"
     "class Boxed[X: (C val | C box)]\n"
@@ -6010,7 +6012,7 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "type Bad[G: (C val | C box)] is\n"
     "  ((G1[First[U8, Boxed[G]]] val & I2 val) | G1[First[U8, Boxed[G]]] val)\n"
     "primitive P\n  fun f(x: Bad[this->C ref]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   INVALID(DEF_DEFS
     "interface G1[Z: Any #any]\n  fun g1()\n"
     "class Boxed[X: (C val | C box)]\n"
@@ -6018,13 +6020,13 @@ TEST_F(IsectTest, ViewedAliasInDefinitionsDefaultsQualifyAndRecordedSteps)
     "type Wrap[B: Any #any] is G1[Drop1[B]] val\n"
     "type Bad[G: Any #any] is ((Wrap[G] & I2 val) | Wrap[G])\n"
     "primitive P\n  fun f(x: Bad[Boxed[this->C ref]]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   INVALID(DEF_DEFS
     "class Boxed[X: (C val | C box)]\n"
     "type Loop[B: Any #any] is {(U8): Array[Loop[B]]} val\n"
     "type Bad[G: Any #any] is ((Loop[G] & I2 val) | Loop[G])\n"
     "primitive P\n  fun f(x: Bad[Boxed[this->C ref]]) => None\n" MAIN,
-    "outside its constraint if this is a ref");
+    "type argument is outside its constraint");
   INVALID(DEF_DEFS
     "type BothStar[A: Any #any*, B: Any #any] is (A & B)\n"
     "type Bad is (BothStar[(I1 iso^ | I1 val), I2 val] | I2 val)\n"

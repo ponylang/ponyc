@@ -279,19 +279,6 @@ static bool contains_this(ast_t* ast, bool enclosing_only)
   return false;
 }
 
-static ast_t* simplify_this_with_mode(ast_t* type, bool enclosing_only,
-  pass_opt_t* opt)
-{
-  bool saved_comparing = opt->check.comparing_methods;
-
-  if(enclosing_only)
-    opt->check.comparing_methods = true;
-
-  ast_t* simp = viewpoint_simplify_in_type(type, opt);
-  opt->check.comparing_methods = saved_comparing;
-  return simp;
-}
-
 #define DEAD_THIS_ALIAS_UNFOLD_BUDGET 64
 
 static ast_t* drop_dead_this_aliases_impl(ast_t* type, bool enclosing_only,
@@ -378,7 +365,7 @@ static ast_t* try_drop_alias_this(ast_t* cur, bool enclosing_only,
 
   if((unfolded != NULL) && !is_typecheck_error(unfolded))
   {
-    ast_t* simp = simplify_this_with_mode(unfolded, enclosing_only, opt);
+    ast_t* simp = viewpoint_simplify_in_type(unfolded, opt);
 
     if(simp != unfolded)
     {
@@ -424,40 +411,11 @@ static ast_t* drop_dead_this_aliases_impl(ast_t* type, bool enclosing_only,
     case TK_VIEWCTX:
       return type;
 
-    case TK_ISECTTYPE:
-    {
-      bool saved_isect = opt->check.in_isect_norm;
-      bool set_isect = !saved_isect &&
-        viewpoint_entity_has_restricted_this(opt);
-
-      if(set_isect)
-        opt->check.in_isect_norm = true;
-
-      ast_t* res = drop_dead_this_aliases_children(type, enclosing_only,
-        budget, opt);
-
-      if(set_isect)
-        opt->check.in_isect_norm = saved_isect;
-
-      return res;
-    }
-
     case TK_TYPEALIASREF:
     {
-      bool saved_isect = opt->check.in_isect_norm;
-      bool set_isect = !saved_isect &&
-        viewpoint_entity_has_restricted_this(opt) &&
-        typealias_contains_isect(type);
-
-      if(set_isect)
-        opt->check.in_isect_norm = true;
-
       ast_t* cur = drop_dead_this_aliases_children(type, enclosing_only,
         budget, opt);
       ast_t* dropped = try_drop_alias_this(cur, enclosing_only, budget, opt);
-
-      if(set_isect)
-        opt->check.in_isect_norm = saved_isect;
 
       if(dropped != NULL)
       {
@@ -477,7 +435,7 @@ static ast_t* drop_dead_this_aliases_impl(ast_t* type, bool enclosing_only,
 
       if(cur != type)
       {
-        ast_t* simp = simplify_this_with_mode(cur, enclosing_only, opt);
+        ast_t* simp = viewpoint_simplify_in_type(cur, opt);
 
         if(simp != cur)
         {
@@ -1173,11 +1131,8 @@ static ast_t* callable_method(pass_opt_t* opt, ast_t* lambda, ast_t* type,
     ast_replace(&old, typeargs);
   }
 
-  bool saved_comparing = opt->check.comparing_methods;
-  opt->check.comparing_methods = true;
   ast_t* method = effective_method(marked, ast_name(ast_childidx(member, 1)),
     unresolved, opt);
-  opt->check.comparing_methods = saved_comparing;
   ast_free_unattached(marked);
   return method;
 }
@@ -1900,12 +1855,7 @@ static void check_candidate(const lambda_shape_t* shape, candidate_t* c)
 
   if(shape->cap != TK_NONE)
   {
-    // Here, each `this->` in `c->type` is that of the method around the lambda.
-    pass_opt_t* opt = shape->opt;
-    bool saved_comparing = opt->check.comparing_methods;
-    opt->check.comparing_methods = false;
     guard_rel_t has_cap = has_fitting_cap(shape, c);
-    opt->check.comparing_methods = saved_comparing;
     c->fits = guard_rel_and(c->fits, has_cap);
 
     if(has_cap == GUARD_REL_NO)
@@ -2504,11 +2454,6 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     if(!is_partial_app)
       shape.written = written_param_types(opt, ast);
 
-    // The checks compare each interface's own `this->` over {ref, val, box}
-    // while keeping any enclosing `this->` at the enclosing method's range.
-    bool saved_comparing = opt->check.comparing_methods;
-    opt->check.comparing_methods = true;
-
     for(candidate_t* c = candidates; c != NULL; c = c->next)
       check_candidate(&shape, c);
 
@@ -2534,7 +2479,6 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     }
 
     bool decided = choose_candidate(opt, ast, def_args, candidates, &chosen);
-    opt->check.comparing_methods = saved_comparing;
 
     // An error in a written type can be the reason, and says more.
     if(!decided && (is_partial_app || check_written_param_types(opt, ast)))
@@ -4824,8 +4768,7 @@ ast_t* make_enclosing_this_param(pass_opt_t* opt, ast_t* from,
 {
   // A viewpoint through this parameter needs a class in its constraint, and any
   // class works. #read is every capability that the receiver of a fun box can
-  // have. No capability stands for only val and box, so a primitive's gets a
-  // flag.
+  // have.
   BUILD(param, from,
     NODE(TK_TYPEPARAM,
       NICE_ID(name, nice_name)
@@ -4833,9 +4776,6 @@ ast_t* make_enclosing_this_param(pass_opt_t* opt, ast_t* from,
       NONE));
 
   ast_setid(ast_childidx(ast_childidx(param, 1), 3), TK_CAP_READ);
-
-  if(!viewpoint_this_can_be_ref(opt))
-    ast_setflag(param, AST_FLAG_THIS_NEVER_REF);
 
   // find_ref_change tells the programmer to make this method ref. That doesn't
   // help a literal in a recover, which can't read a ref field.
@@ -4876,8 +4816,7 @@ static ast_t* own_this_as_ref(pass_opt_t* opt, ast_t* expr, ast_t* type,
 {
   ast_t* fn = ast_nearest(expr, TK_FUN);
 
-  if((fn == NULL) || !can_be_ref_method(fn) || !type_contains_thistype(type) ||
-    !viewpoint_this_can_be_ref(opt))
+  if((fn == NULL) || !can_be_ref_method(fn) || !type_contains_thistype(type))
     return NULL;
 
   *cap = ast_child(fn);
@@ -4894,7 +4833,7 @@ static ast_t* captured_this_as_ref(pass_opt_t* opt, ast_t* type, ast_t** cap)
 {
   ast_t* param = find_enclosing_this(type);
 
-  if((param == NULL) || ast_checkflag(param, AST_FLAG_THIS_NEVER_REF))
+  if(param == NULL)
     return NULL;
 
   ast_t* enclosing_cap = ast_enclosing_cap(param);

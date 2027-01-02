@@ -9740,8 +9740,8 @@ TEST_F(AliasTest, IntersectionWithARecursiveAliasAsItsOwnTypeArgument)
 TEST_F(AliasTest, IftypeLeavingThisViewpointSubtypesAndPrimitiveCaps)
 {
   // A `this->` type leaving an iftype into the same method remains the
-  // method's own `this`, so return subtyping terminates and primitive
-  // `fun box` excludes `ref` (`this` is only val or box).
+  // method's own `this`, so return subtyping terminates. Through a val, the
+  // field is a val for each capability of `this`.
   const char* src =
     "class Cell\n"
     "class Boxed[X]\n"
@@ -9755,9 +9755,9 @@ TEST_F(AliasTest, IftypeLeavingThisViewpointSubtypesAndPrimitiveCaps)
     "primitive Prim\n"
     "  fun box g[X: Any #any](x: X): (Cell val | None) =>\n"
     "    let y =\n"
-    "      iftype X <: I[Boxed[this->Cell ref] iso^] val then x else None end\n"
+    "      iftype X <: I[Boxed[this->Cell ref] val] val then x else None end\n"
     "    match y\n"
-    "    | let i: I[Boxed[this->Cell ref] iso^] val =>\n"
+    "    | let i: I[Boxed[this->Cell ref] val] val =>\n"
     "      recover val let c = i.get().f; let d = c; d end\n"
     "    else\n"
     "      None\n"
@@ -9766,7 +9766,7 @@ TEST_F(AliasTest, IftypeLeavingThisViewpointSubtypesAndPrimitiveCaps)
   TEST_COMPILE(src);
 }
 
-TEST_F(AliasTest, ViewpointPossibleCapsThisReplacesCtx)
+TEST_F(AliasTest, ViewpointPossibleCapsWithThisInViewContext)
 {
   const char* src =
     "class Cell\n"
@@ -9790,8 +9790,12 @@ TEST_F(AliasTest, ViewpointPossibleCapsThisReplacesCtx)
   token_id ref_caps[CAP_SPLIT_MAX];
   token_id ref_ephs[CAP_SPLIT_MAX];
   int ref_count = 0;
-  ASSERT_TRUE(viewpoint_possible_caps_this(elem_type, TK_REF, ref_caps,
-    ref_ephs, &ref_count, &opt));
+  ast_t* this_ref = ast_from(elem_type, TK_REF);
+  ast_t* through_ref = viewpoint_replacethis(elem_type, this_ref, true, &opt);
+  ast_free_unattached(this_ref);
+  ASSERT_TRUE(viewpoint_possible_caps(through_ref, ref_caps, ref_ephs,
+    &ref_count, &opt));
+  ast_free_unattached(through_ref);
   ASSERT_EQ(1, ref_count);
   ASSERT_EQ(TK_VAL, ref_caps[0]);
 
@@ -9800,8 +9804,12 @@ TEST_F(AliasTest, ViewpointPossibleCapsThisReplacesCtx)
   token_id val_caps[CAP_SPLIT_MAX];
   token_id val_ephs[CAP_SPLIT_MAX];
   int val_count = 0;
-  ASSERT_TRUE(viewpoint_possible_caps_this(elem_type, TK_VAL, val_caps,
-    val_ephs, &val_count, &opt));
+  ast_t* this_val = ast_from(elem_type, TK_VAL);
+  ast_t* through_val = viewpoint_replacethis(elem_type, this_val, true, &opt);
+  ast_free_unattached(this_val);
+  ASSERT_TRUE(viewpoint_possible_caps(through_val, val_caps, val_ephs,
+    &val_count, &opt));
+  ast_free_unattached(through_val);
   ASSERT_EQ(1, val_count);
   ASSERT_EQ(TK_ISO, val_caps[0]);
   ASSERT_EQ(TK_NONE, val_ephs[0]);

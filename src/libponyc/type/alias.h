@@ -357,10 +357,10 @@ void add_undecided_value_note(pass_opt_t* opt, errorframe_t* frame, ast_t* ast,
  * forward-only declared constraints and `ref`'s active constraints within
  * `orig_def`'s connected dependency component at `pos` (including constraints
  * on connected siblings that directly or transitively reference `orig_def`
- * when `orig_def` is constructable), under the active `this->` capability
- * range. If neither gives GUARD_REL_YES, can check the component again with
- * type parameters replaced by the types that they have to be (see
- * guard_forced_typeargs). Only a GUARD_REL_YES from that check counts.
+ * when `orig_def` is constructable). If neither gives GUARD_REL_YES, can check
+ * the component again with type parameters replaced by the types that they have
+ * to be (see guard_forced_typeargs). Only a GUARD_REL_YES from that check
+ * counts.
  *
  * `orig_def` is the active TK_TYPEPARAM definition for `ref`. `comp_unsat`
  * points to an optional precomputed unsatisfiability result for `orig_def` at

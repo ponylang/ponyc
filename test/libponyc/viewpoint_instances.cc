@@ -301,16 +301,16 @@ TEST_F(ViewpointInstancesTest, FitsForEachCapability)
     "fun f[V: D #read, A: (C trn | C val | C box)]() => None\n"
     "  fun g[V: D #read]() => f[V, V->C trn]()",
 
-    // `this` in a primitive is a val or a box.
+    // this->C box is a C val or a C box.
     "primitive Q\n"
-    "  fun f(x: VB[this->C ref] val) => None",
+    "  fun f(x: VB[this->C box] val) => None",
     "primitive Q\n"
-    "  fun f(x: Shared[this->C iso]) => None",
+    "  fun f(x: Shared[this->C val]) => None",
     "primitive Q\n"
-    "  fun f[A: (VB[this->C ref] val & Any val)]() => None",
+    "  fun f[A: (VB[this->C box] val & Any val)]() => None",
     "primitive Q\n"
     "  fun f[A: Any #any]() =>\n"
-    "    iftype A <: (VB[this->C ref] val & Any val) then None end",
+    "    iftype A <: (VB[this->C box] val & Any val) then None end",
 
     // The constraint of A takes the place of A in the viewpoint.
     "fun f[V: D #read, A: G[V] ref](s: V->A): V->G[V] => s",
@@ -343,7 +343,6 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
   const char* assign = "right side must be a subtype of left side";
   const char* capture = "this capture violates capabilities";
   const char* constraint = "type argument is outside its constraint";
-  const char* in_isect = "its type argument is outside its constraint if this";
 
   const struct
   {
@@ -362,26 +361,26 @@ TEST_F(ViewpointInstancesTest, FailsForOneCapability)
     {"fun f[A: (C ref | C val)]() => None\n"
       "  fun g[V: D #read]() => f[V->C ref]()", constraint},
 
-    // `this` in a class can be a ref. In an intersection type, it can be a ref
-    // in a primitive too.
+    // `this` can be a ref, also in a primitive.
     {"fun f(x: VB[this->C ref] val) => None", constraint},
     {"fun f(x: Shared[this->C iso]) => None", constraint},
     {"primitive Q\n"
-      "  fun f(x: (VB[this->C ref] val & Any val)) => None", in_isect},
+      "  fun f(x: (VB[this->C ref] val & Any val)) => None", constraint},
     {"primitive Q\n"
-      "  fun f(x: (Id[VB[this->C ref] val] & Any val)) => None", in_isect},
+      "  fun f(x: (Id[VB[this->C ref] val] & Any val)) => None", constraint},
     {"primitive Q\n"
-      "  fun f(x: (Src[VB[this->C ref] val] val & Any val)) => None", in_isect},
+      "  fun f(x: (Src[VB[this->C ref] val] val & Any val)) => None",
+      constraint},
     {"primitive Q\n"
-      "  fun f(x: AndAny[VB[this->C ref] val]) => None", in_isect},
+      "  fun f(x: AndAny[VB[this->C ref] val]) => None", constraint},
     {"primitive Q\n"
-      "  fun f(x: (None | VBAndAny[this->C ref])) => None", in_isect},
+      "  fun f(x: (None | VBAndAny[this->C ref])) => None", constraint},
     {"primitive Q\n"
       "  fun f[A: Src[(VB[this->C ref] val & Any val)] val]() => None",
-      in_isect},
+      constraint},
     {"primitive Q\n"
       "  fun f() =>\n"
-      "    let x: (None | (VB[this->C ref] val & Any val)) = None", in_isect},
+      "    let x: (None | (VB[this->C ref] val & Any val)) = None", constraint},
 
     // s is still in use, so it isn't an iso^.
     {"fun f[V: D #read](s: V->C iso) =>\n"
@@ -915,18 +914,18 @@ TEST_F(ViewpointInstancesTest, ManyMethodsWithNestedViewpoints)
 TEST_F(ViewpointInstancesTest, NewErrors)
 {
   const char* const programs[][2] = {
-    // `this` of a primitive is a val or a box.
+    // this->C box is a C val or a C box, and a C val fits both.
     {"primitive Q\n"
      "  fun f(c: C val): String =>\n"
-     "    match c | let v: this->C ref => \"a\" else \"b\" end",
+     "    match c | let v: this->C box => \"a\" else \"b\" end",
      "match is exhaustive, the else clause is unreachable"},
     {"primitive Q\n"
      "  fun f(c: C val): String =>\n"
-     "    match c | let v: this->C ref => \"a\" | let t: C tag => \"b\" end",
+     "    match c | let v: this->C box => \"a\" | let t: C tag => \"b\" end",
      "match contains unreachable cases"},
     {"primitive Q\n"
-     "  fun f(c: C val): (this->C ref | None) =>\n"
-     "    try c as this->C ref end",
+     "  fun f(c: C val): (this->C box | None) =>\n"
+     "    try c as this->C box end",
      "Cannot cast to subtype"},
 
     // s is a C ref or a C val, and the pattern takes both.

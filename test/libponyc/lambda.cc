@@ -409,7 +409,7 @@ TEST_F(LambdaTest, InferCapabilityFromViewpointAdaptedType)
     {"class", "fun box", "this->({(U8): U8} box)", TK_VAL},
     {"class", "fun box", "this->({(U8): U8} val)", TK_VAL},
     {"class", "fun box", "this->({(U8): U8} tag)", TK_TAG},
-    {"primitive", "fun box", "this->({(U8): U8} ref)", TK_VAL},
+    {"primitive", "fun box", "this->({(U8): U8} ref)", TK_TRN},
     // No type argument fits A, so the viewpoint gives no capability, and the
     // lambda gets its default.
     {"class[A: (C ref & Other ref)]", "fun box", "A->({(U8): U8} box)",
@@ -2307,13 +2307,14 @@ TEST_F(LambdaTest, InferFromATypeParameterWithACapability)
 }
 
 
-// In a primitive, `this` is a val or a box, and a val fits both.
-TEST_F(LambdaTest, WrittenCapabilityForAViewpointInAPrimitive)
+// `this` can be a ref, and a val doesn't fit that.
+TEST_F(LambdaTest, WrittenCapabilityHasToFitAViewpointForRef)
 {
-  TEST_COMPILE(
+  TEST_ERRORS_1(
     "primitive P\n"
     "  fun f() =>\n"
-    "    let l: this->({(U8): U8} ref) = {(x) => x} val");
+    "    let l: this->({(U8): U8} ref) = {(x) => x} val",
+    "a lambda parameter must specify a type or be inferable from context");
 }
 
 
@@ -19962,11 +19963,11 @@ TEST_F(LambdaTest, PartialApplicationDefaultArgWithThisViewpointCompiles)
 }
 
 
-TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
+TEST_F(LambdaTest, ThisIsCheckedForRefInLambdaTypesAndSubtype)
 {
   const char* src =
-    "class val ValOrTag[A: (String val | String tag)]\n"
-    "trait val NeedNoRef[X: (String val | String box)]\n"
+    "class val Each[A: (String ref | String val | String box)]\n"
+    "trait val EachT[X: (String ref | String val | String box)]\n"
     "interface HasVal[A]\n"
     "  fun get(): A\n"
     "interface TagI\n"
@@ -19977,36 +19978,33 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
     "  fun get(): A => _a\n"
     "  fun tag t() => None\n"
     "primitive P\n"
-    "  fun f(): U64 =>\n"
-    "    let g: {(): this->String ref} = {(): String val => \"hello\"}\n"
-    "    let s: String box = g()\n"
-    "    let g2: {(this->String ref): None} = {(x) => None}\n"
-    "    let h: {(String val): None} = g2\n"
-    "    h(\"a\")\n"
-    "    let vt: {(ValOrTag[this->String iso]): None} = {(x) => None}\n"
-    "    vt(ValOrTag[this->String iso])\n"
-    "    let cap_l = {()(x: None =\n"
-    "      (let cf: {(ValOrTag[this->String iso]): None} = {(y) => None}\n"
-    "        cf(ValOrTag[this->String iso]))) => x}\n"
+    "  fun f(x: this->String ref): U64 =>\n"
+    "    let g: {(this->String ref): this->String ref} = {(y) => y}\n"
+    "    let s: String box = g(x)\n"
+    "    let vt: {(Each[this->String ref]): None} = {(y) => None}\n"
+    "    vt(Each[this->String ref])\n"
+    "    let cap_l = {()(y: None =\n"
+    "      (let cf: {(Each[this->String ref]): None} = {(z) => None}\n"
+    "        cf(Each[this->String ref]))) => y}\n"
     "    cap_l()\n"
-    "    let ok_isect: {((NeedNoRef[this->String val] val & Any val)): None} =\n"
-    "      {(x) => None}\n"
+    "    let ok_isect: {((EachT[this->String ref] val & Any val)): None} =\n"
+    "      {(y) => None}\n"
     "    let o = object\n"
     "      let r: None =\n"
-    "        (let fn: {(ValOrTag[this->String iso]): None} = {(y) => None}\n"
-    "          fn(ValOrTag[this->String iso]))\n"
+    "        (let fn: {(Each[this->String ref]): None} = {(y) => None}\n"
+    "          fn(Each[this->String ref]))\n"
     "    end\n"
     "    let isect: (HasVal[String val] & TagI) = BoxHolder[String val](\"a\")\n"
-    "    let isect_sub: HasVal[this->String ref] = isect\n"
+    "    let isect_sub: HasVal[this->String box] = isect\n"
     "    isect_sub.get()\n"
     "    1\n"
     "  fun box spec[A](x: A) => None\n"
     "  fun box spec[A](x: A) iftype A <: U32 =>\n"
-    "    let mg: {(ValOrTag[this->String iso]): None} = {(y) => None}\n"
-    "    mg(ValOrTag[this->String iso])\n"
+    "    let mg: {(Each[this->String ref]): None} = {(y) => None}\n"
+    "    mg(Each[this->String ref])\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    P.f()\n"
+    "    P.f(\"s\")\n"
     "    P.spec[U32](1)\n";
 
   DO(test_compile(src, "ir"));
@@ -20044,7 +20042,7 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
       "      BoxHolder[String val](\"a\")\n"
       "    let isect_sub: HasVal[this->String ref] = isect\n",
       "right side must be a subtype of left side"},
-    {"cache_isolation_primitive_then_class",
+    {"primitive_sub_interface",
       "interface HasVal[A]\n"
       "  fun get(): A\n"
       "class BoxHolder[A: Any val] is HasVal[A]\n"
@@ -20053,10 +20051,18 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
       "  fun get(): A => _a\n"
       "primitive P\n"
       "  fun f() =>\n"
-      "    let h: HasVal[this->String ref] = BoxHolder[String val](\"a\")\n"
-      "class C\n"
-      "  fun f() =>\n"
       "    let h: HasVal[this->String ref] = BoxHolder[String val](\"a\")\n",
+      "right side must be a subtype of left side"},
+    {"primitive_return",
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let g: {(): this->String ref} = {(): String val => \"hello\"}\n",
+      "right side must be a subtype of left side"},
+    {"primitive_param",
+      "primitive P\n"
+      "  fun f() =>\n"
+      "    let g: {(this->String ref): None} = {(x) => None}\n"
+      "    let h: {(String val): None} = g\n",
       "right side must be a subtype of left side"},
     {"trait_inherited_by_primitive",
       "trait T\n"
@@ -20070,7 +20076,7 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
       "  fun box f(g: {((NeedNoRef[this->String ref] val & Any val)): None})\n"
       "  =>\n"
       "    None\n",
-      "can't be in an intersection type"},
+      "type argument is outside its constraint"},
     {"primitive_isect_phantom_alias_in_lambda_type",
       "type PhantomNoRef[X: (String val | String box)] is Any val\n"
       "type Outer[A] is (PhantomNoRef[A] & Any val)\n"
@@ -20087,21 +20093,21 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
       "    g: {((NeedNoRef[A] val & Any val)): None})\n"
       "  =>\n"
       "    None\n",
-      "can't be in an intersection type"},
+      "type argument is outside its constraint"},
     {"primitive_isect_lambda_member_direct",
       "trait val NeedNoRef[X: (String val | String box)]\n"
       "primitive P\n"
       "  fun box f(x: ({(NeedNoRef[this->String ref] val): None} val & Any val))\n"
       "  =>\n"
       "    None\n",
-      "can't be in an intersection type"},
+      "type argument is outside its constraint"},
     {"primitive_isect_lambda_member_via_alias",
       "trait val NeedNoRef[X: (String val | String box)]\n"
       "type Pair[A] is (A & Any val)\n"
       "primitive P\n"
       "  fun box f(x: Pair[{(): NeedNoRef[this->String ref] val} val]) =>\n"
       "    None\n",
-      "can't be in an intersection type"},
+      "type argument is outside its constraint"},
     {"primitive_isect_lambda_method_typeparam",
       "trait val NeedNoRef[X: (String val | String box)]\n"
       "primitive P\n"
@@ -20110,7 +20116,7 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
       "      Any val))\n"
       "  =>\n"
       "    None\n",
-      "can't be in an intersection type"},
+      "type argument is outside its constraint"},
     {"primitive_isect_lambda_captured_typeparam",
       "trait val NeedNoRef[X: (String val | String box)]\n"
       "primitive P\n"
@@ -20118,7 +20124,7 @@ TEST_F(LambdaTest, PrimitiveThisNeverRefInLambdaTypesAndSubtype)
       "    x: ({(A): None} val & Any val))\n"
       "  =>\n"
       "    None\n",
-      "can't be in an intersection type"},
+      "type argument is outside its constraint"},
     {"anon_primitive_coinductive_assumption_isolation",
       "interface Sub[A]\n"
       "  fun box rec(): Sub[this->String ref] ref\n"
@@ -20725,8 +20731,8 @@ TEST_F(LambdaTest, LambdaTypeUsesTheScopeAroundIt)
 }
 
 
-// In a primitive, `this` is never a `ref`, so this->String iso is a `tag` or a
-// `val`. A lambda type in a guard has the same `this` as any other type there.
+// this->String iso can be an iso, also in a primitive. A lambda type in a guard
+// has the same `this` as any other type there.
 TEST_F(LambdaTest, LambdaTypeInGuardUsesTheReceiverOfTheMethod)
 {
   const char* const types[] =
@@ -20740,16 +20746,14 @@ TEST_F(LambdaTest, LambdaTypeInGuardUsesTheReceiverOfTheMethod)
     const char* const def =
       "class val ValOrTag[A: (String val | String tag)]\n";
 
-    SCOPED_TRACE(type);
-    TearDown();
-    SetUp();
-    DO(test_compile((std::string(def) + "primitive P\n" + methods).c_str(),
-      "verify"));
-
-    TearDown();
-    SetUp();
-    TEST_ERRORS_1((std::string(def) + "class P\n" + methods).c_str(),
-      "type argument is outside its constraint");
+    for(const char* entity : {"class", "primitive"})
+    {
+      SCOPED_TRACE(type);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1((std::string(def) + entity + " P\n" + methods).c_str(),
+        "type argument is outside its constraint");
+    }
   }
 }
 
@@ -21788,8 +21792,8 @@ TEST_F(LambdaTest, LambdaTypePartsAreCheckedWhereTheTypeIsWritten)
       "      let l: ({((N[A, this->String ref] val & Any val)): None} val "
         "| None) = None\n"
       "    end\n",
-      "N[A val, this->String ref] val can't be in an intersection type",
-      1, 6, 15
+      "type argument is outside its constraint",
+      1, 6, 19
     },
 
     {

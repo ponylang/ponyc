@@ -459,33 +459,39 @@ TEST_F(EnclosingThisTest, PartialApplicationReturnsTheReceiversView)
   TEST_COMPILE(through_box.c_str());
 }
 
-TEST_F(EnclosingThisTest, LiteralWithoutFieldsIsNeverRef)
+TEST_F(EnclosingThisTest, LiteralWithoutFieldsChecksItsThisForRef)
 {
-  // Such a literal is a primitive, so its own `this` is val or box.
-  const char* match_src =
-    "class Inner\n"
-    "primitive P\n"
-    "  fun f(): Any =>\n"
-    "    object val\n"
-    "      fun apply[T: Inner #send](x: T): Bool =>\n"
-    "        match consume x\n"
-    "        | let y: this->T^ => true\n"
-    "        end\n"
-    "    end";
+  // Such a literal is a primitive. Its own `this->` has the same range as in a
+  // literal with a field, which is a class.
+  for(const char* field : {"", "      let i: U8 = 1\n"})
+  {
+    std::string match_src = std::string(
+      "class Inner\n"
+      "primitive P\n"
+      "  fun f(): Any =>\n"
+      "    object val\n") + field +
+      "      fun apply[T: Inner #send](x: T): Bool =>\n"
+      "        match consume x\n"
+      "        | let y: this->T^ => true\n"
+      "        end\n"
+      "    end";
 
-  TEST_COMPILE(match_src);
+    restart();
+    DO(compile_errors(match_src.c_str(), "this pattern can never match"));
 
-  restart();
-  const char* assign_src =
-    "class Inner\n"
-    "primitive P\n"
-    "  fun f[T: Inner #send](x: T) =>\n"
-    "    object\n"
-    "      fun box g(z: T) =>\n"
-    "        let y: this->T^ = consume z\n"
-    "    end";
+    std::string assign_src = std::string(
+      "class Inner\n"
+      "primitive P\n"
+      "  fun f[T: Inner #send](x: T) =>\n"
+      "    object\n") + field +
+      "      fun box g(z: T) =>\n"
+      "        let y: this->T^ = consume z\n"
+      "    end";
 
-  TEST_COMPILE(assign_src);
+    restart();
+    DO(compile_errors(assign_src.c_str(),
+      "Invalid type for field of assignment: this->T #send ^"));
+  }
 }
 
 TEST_F(EnclosingThisTest, InferredTypesKeepTheEnclosingReceiver)
@@ -520,21 +526,19 @@ TEST_F(EnclosingThisTest, InferredTypeOfTheInterfacesOwnThisIsTheLambdas)
   TEST_COMPILE(src);
 }
 
-TEST_F(EnclosingThisTest, InferredIsoIsConsumedUnlessTheReceiverCantBeRef)
+TEST_F(EnclosingThisTest, InferredIsoIsConsumed)
 {
-  // In a class, `this` can be ref and then `x` is an iso. In a primitive, it's
-  // val or box, and `x` is a val or a tag.
-  const char* method =
-    "  fun box f(): {(this->String iso): (Any tag, Any tag)} =>\n"
-    "    {(x) => (x, x)}";
+  // `this` can be ref, and then `x` is an iso.
+  for(const char* entity : {"class", "primitive"})
+  {
+    std::string src = std::string(entity) + " P\n"
+      "  fun box f(): {(this->String iso): (Any tag, Any tag)} =>\n"
+      "    {(x) => (x, x)}";
 
-  std::string in_primitive = std::string("primitive P\n") + method;
-  TEST_COMPILE(in_primitive.c_str());
-
-  restart();
-  std::string in_class = std::string("class P\n") + method;
-  TEST_ERRORS_1(in_class.c_str(),
-    "can't use a consumed local or field in an expression");
+    restart();
+    TEST_ERRORS_1(src.c_str(),
+      "can't use a consumed local or field in an expression");
+  }
 }
 
 TEST_F(EnclosingThisTest, WrittenThisInLambdaIsntTheOneInItsType)
@@ -758,6 +762,15 @@ TEST_F(EnclosingThisTest, InvariantThisViewpointSimplifies)
     "      end\n"
     "      None\n"
     "    end\n"
+    "  fun box positions[G: Any #read](\n"
+    "    def_p: String val = (let d: val->this->String ref = \"d\"; d))\n"
+    "  =>\n"
+    "    let lam_cap = {()(x = (let c: val->this->String ref = \"c\"; c)) =>\n"
+    "      x} val\n"
+    "    let obj_init = object\n"
+    "      let fld: String val = (let o: val->this->String ref = \"o\"; o)\n"
+    "    end\n"
+    "    iftype G <: GenI[val->this->String ref] val then None end\n"
     "  fun box step2[B: Boxed #read, A: Any #any](\n"
     "    s2_in: B->this->String ref,\n"
     "    s2_a: val->this->A)\n"
@@ -772,6 +785,20 @@ TEST_F(EnclosingThisTest, InvariantThisViewpointSimplifies)
     "    end\n";
 
   TEST_COMPILE(src);
+
+  // In a default argument, a capture's value, a field of a literal and a
+  // condition.
+  for(const char* name : {"d", "c", "o"})
+  {
+    SCOPED_TRACE(name);
+    ASSERT_EQ(TK_NOMINAL, ast_id(type_of(name)));
+    ASSERT_EQ(TK_VAL, type_cap(type_of(name)));
+  }
+
+  ast_t* positions = lookup_member("C", "positions");
+  ast_t* condition = ast_child(ast_childidx(ast_childidx(positions, 7), 2));
+  ASSERT_EQ(TK_IFTYPE, ast_id(condition));
+  ASSERT_FALSE(type_contains_thistype(ast_childidx(condition, 1)));
 
   ASSERT_EQ(TK_NOMINAL, ast_id(type_of("p_val")));
   ASSERT_EQ(TK_VAL, type_cap(type_of("p_val")));
@@ -932,8 +959,7 @@ TEST_F(EnclosingThisTest, DistinctEnclosingAndOwnThisDoNotCollapse)
 
   DO(compile_errors(smi_nested_src, "function body isn't the result type"));
 
-  // Inside a primitive fun box, enclosing `this` is {val, box} while the
-  // interface's own `this` is {ref, val, box}.
+  // The same in a primitive.
   restart();
   const char* prim_two_pol_src =
     "class Cell\n"
@@ -1088,7 +1114,7 @@ TEST_F(EnclosingThisTest, UnsatisfiableIftypeStep1SimplifiesStep2DoesNot)
     "  =>\n"
     "    g_param\n"
     "primitive PrimUnsat\n"
-    "  fun box g[T: Boxed[this->String ref] trn](make: {(): T^} val) =>\n"
+    "  fun box g[T: Boxed[this->String ref] val](make: {(): T^} val) =>\n"
     "    iftype T <: Boxed[this->String ref] iso then\n"
     "      let prim_step1 = (make()).f\n"
     "      None\n"
@@ -1247,8 +1273,8 @@ TEST_F(EnclosingThisTest, SingleMethodInterfaceThisSimplifiesAndKeepsOwnRange)
     "  fun box def_con[B: (String val | U8), C: GetCon[this->B] val](\n"
     "    x: C): C => x\n"
     "class DefChild is DefParent\n"
-    "interface SplitRange[T: Boxed trn, A]\n"
-    "  fun box apply(): T^->A\n"
+    "interface ThroughParam[T: Boxed #read, A]\n"
+    "  fun box apply(): T->A\n"
     "interface val IdFn[A]\n"
     "  fun box apply(x: A): A\n"
     "class NarrowSmi[R: Any #read]\n"
@@ -1291,11 +1317,11 @@ TEST_F(EnclosingThisTest, SingleMethodInterfaceThisSimplifiesAndKeepsOwnRange)
     "    let f_iso_alias: Mix[String iso!] val = {tag(x) => x} val\n"
     "    let f_parent: Parent val = {tag[B: (String val | U8)](x) => x} val\n"
     "    let f_child: Child val = {tag[B: (String val | U8)](x) => x} val\n"
-    "  fun box prim_enclosing_simplifies[T: Boxed trn]() =>\n"
-    "    let ok_split: SplitRange[T, this->String ref] val =\n"
+    "  fun box prim_enclosing_simplifies[T: Boxed val]() =>\n"
+    "    let ok_view: ThroughParam[T, this->String ref] val =\n"
     "      {tag() => \"ok\"} val\n"
-    "  fun box prim_plain_a[T: Boxed trn]():\n"
-    "    IdFn[T^->this->String ref] val\n"
+    "  fun box prim_plain_a[T: Boxed val]():\n"
+    "    IdFn[T->this->String ref] val\n"
     "  =>\n"
     "    {(x) => x} val\n";
 
@@ -1402,186 +1428,93 @@ TEST_F(EnclosingThisTest, SingleMethodInterfaceThisSimplifiesAndKeepsOwnRange)
   DO(compile_errors(both_src, "function body isn't the result type"));
 }
 
-TEST_F(EnclosingThisTest,
-  PrimitiveBodySimplifiesOverValBoxSignatureKeepsFullRange)
+TEST_F(EnclosingThisTest, PrimitiveAndClassBodiesKeepTheSameViewpoints)
 {
-  const char* src =
-    "class Boxed[X]\n"
-    "  var f: X\n"
-    "  new create(f': X) => f = consume f'\n"
-    "interface val GetI[A]\n"
-    "  fun box get(): A\n"
-    "interface val GetIStar[A: #any*]\n"
-    "  fun box get(): A\n"
-    "class val Wrap[A: Any #share]\n"
-    "  let _v: A\n"
-    "  new val create(v: A) => _v = v\n"
-    "  fun box get(): A => _v\n"
-    "class val Holder[A: #any*]\n"
-    "  new val create() => None\n"
-    "class val Two[A, B]\n"
-    "  new val create() => None\n"
-    "type IdAlias[A] is A\n"
-    "type WrapIsect[A: #any*] is (GetIStar[A] val & Any val)\n"
-    "type RecAlias[A] is (Holder[RecAlias[A]] val | A)\n"
-    "type RecS is (None | Holder[box->RecS] val)\n"
-    "type LamCon[A] is {[Y: (GetI[A] val & Any val)](A): Y}\n"
-    "type ApplyLeft[L, R] is L->R\n"
-    "interface val MakeOpt[U: Boxed[String ref] trn, A]\n"
-    "  fun box apply(): (Holder[U^->A] val | None)\n"
-    "trait HasSig\n"
-    "  fun box sig[T: Boxed[this->String ref] trn]():\n"
-    "    T^->this->String ref ?\n"
-    "primitive Prim is HasSig\n"
-    "  fun box sig[T: Boxed[this->String ref] trn]():\n"
-    "    T^->this->String ref ?\n"
-    "  =>\n"
-    "    error\n"
-    "  fun box struct_sub[T: Boxed[this->String ref] trn](\n"
-    "    x: Wrap[T^->this->String ref] val): GetI[T^->this->String ref] val\n"
-    "  =>\n"
-    "    x\n"
-    "  fun box opt_smi[T: Boxed[String ref] trn]() =>\n"
-    "    let ok_opt: MakeOpt[T, this->String ref] = {() => None}\n"
-    "  fun box guard_full[T: Boxed[this->String ref] trn, G: Any #read]() =>\n"
-    "    None\n"
-    "  fun box guard_full[T: Boxed[this->String ref] trn, G: Any #read]()\n"
-    "    iftype G <: GetI[T^->this->String ref] val => None\n"
-    "  fun box rec_typearg(x: Holder[this->RecS] val) =>\n"
-    "    let rec_ta_read = x\n"
-    "  fun box body_val[T: Boxed[this->String ref] trn, IG: Any #read](\n"
-    "    make: {(): T^} val,\n"
-    "    p_sig: T^->this->String ref,\n"
-    "    p_tup: (T^->this->String ref, U8),\n"
-    "    p_uni: (T^->this->String ref | None),\n"
-    "    p_two: Two[T^->this->String ref, T^->this->String ref] val,\n"
-    "    p_arr_wrap: this->Holder[T^->this->String ref] ref,\n"
-    "    p_alias: IdAlias[T^->this->String ref],\n"
-    "    p_alias_isect: WrapIsect[T^->this->String ref],\n"
-    "    p_rec_alias: RecAlias[T^->this->String ref],\n"
-    "    p_lam_con: LamCon[T^->this->String ref],\n"
-    "    p_box_nested: box->T^->this->String ref,\n"
-    "    p_left_nested: ApplyLeft[T^->this->Boxed[String ref] ref,\n"
-    "      String ref],\n"
-    "    p_isect: (GetIStar[T^->this->String ref] val & Any val),\n"
-    "    def_p: String val = (let d: T^->this->String ref = \"d\"; d)):\n"
-    "    String val\n"
-    "  =>\n"
-    "    let prim_val = (make()).f\n"
-    "    let body_written: T^->this->String ref = \"w\"\n"
-    "    let param_read = p_sig\n"
-    "    let tup_read = p_tup\n"
-    "    let uni_read = p_uni\n"
-    "    let two_read = p_two\n"
-    "    let arr_wrap_read = p_arr_wrap\n"
-    "    let alias_read = p_alias\n"
-    "    let alias_isect_read = p_alias_isect\n"
-    "    let rec_alias_read = p_rec_alias\n"
-    "    let lam_con_read = p_lam_con\n"
-    "    let box_nested_read = p_box_nested\n"
-    "    let left_nested_read = p_left_nested\n"
-    "    let isect_read = p_isect\n"
-    "    let cap_fn = {()(p_sig) => p_sig} val\n"
-    "    let lam_cap = {()(x = (let c: T^->this->String ref = \"c\"; c)) =>\n"
-    "      x} val\n"
-    "    let obj_init = object\n"
-    "      let fld: String val = (let o: T^->this->String ref = \"o\"; o)\n"
-    "    end\n"
-    "    let actor_cap = object\n"
-    "      let f: String val = consume p_sig\n"
-    "      be ping() => None\n"
-    "    end\n"
-    "    iftype IG <: (GetI[T^->this->String ref] val & Any val) then\n"
-    "      let iftype_rhs_ok: U8 = 1\n"
-    "      None\n"
-    "    end\n"
-    "    prim_val\n"
-    "  fun box body_cons[T: Boxed[this->String ref] trn](\n"
-    "    p_cons: Boxed[T^->this->String ref] iso)\n"
-    "  =>\n"
-    "    iftype T <: Boxed[this->String ref] trn then\n"
-    "      let actor_cons = object\n"
-    "        let b: Boxed[String val] iso = consume p_cons\n"
-    "        be ping() => None\n"
-    "      end\n"
-    "      None\n"
-    "    end\n"
-    "  fun box body_tp[A: String #read, T: Boxed[this->A] trn](\n"
-    "    make: {(): T^} val)\n"
-    "  =>\n"
-    "    let prim_tp = (make()).f\n"
-    "class Cls\n"
-    "  fun box body_cls[T: Boxed[this->String ref] trn](\n"
-    "    make: {(): T^} val)\n"
-    "  =>\n"
-    "    let cls_arrow = (make()).f\n";
-
-  TEST_COMPILE(src);
-
-  ast_t* prim_sig = lookup_member("Prim", "sig");
-  ASSERT_EQ(TK_ARROW, ast_id(ast_childidx(prim_sig, 4)));
-  ast_t* opt_smi_assign = ast_child(
-    ast_childidx(lookup_member("Prim", "opt_smi"), 7));
-  ASSERT_FALSE(type_contains_thistype(
-    ast_type(ast_childidx(opt_smi_assign, 1))));
-  ast_t* gf_m = ast_childidx(lookup_member("Prim", "guard_full"), 1);
-  ASSERT_TRUE(type_contains_thistype(
-    ast_childidx(ast_childidx(gf_m, 5), 1)));
-  ast_t* rec_ta_arg = ast_child(ast_childidx(type_of("rec_ta_read"), 2));
-  ASSERT_EQ(TK_ARROW, ast_id(rec_ta_arg));
-  ast_t* bv_body = ast_childidx(lookup_member("Prim", "body_val"), 7);
-  ast_t* bv_iftype = NULL;
-  for(ast_t* st = ast_child(bv_body); st != NULL; st = ast_sibling(st))
+  // T^->this->String ref is a String val if `this` is a val or a box, but it
+  // can be a String trn^ if `this` is a ref. So the viewpoint stays.
+  for(const char* entity : {"class", "primitive"})
   {
-    if(ast_id(st) == TK_IFTYPE_SET)
+    std::string src = std::string(
+      "class Boxed[X]\n"
+      "  var f: X\n"
+      "  new create(f': X) => f = consume f'\n"
+      "interface val GetIStar[A: #any*]\n"
+      "  fun box get(): A\n"
+      "class val Holder[A: #any*]\n"
+      "  new val create() => None\n"
+      "class val Two[A: #any*, B: #any*]\n"
+      "  new val create() => None\n"
+      "type IdAlias[A: #any*] is A\n"
+      "type WrapIsect[A: #any*] is (GetIStar[A] val & Any val)\n"
+      "type RecS is (None | Holder[box->RecS] val)\n"
+      "interface val MakeOpt[U: Boxed[String ref] trn, A]\n"
+      "  fun box apply(): (Holder[U^->A] val | None)\n"
+      "trait HasSig\n"
+      "  fun box sig[T: Boxed[this->String ref] trn]():\n"
+      "    T^->this->String ref ?\n") +
+      entity + " Body is HasSig\n"
+      "  fun box sig[T: Boxed[this->String ref] trn]():\n"
+      "    T^->this->String ref ?\n"
+      "  =>\n"
+      "    error\n"
+      "  fun box opt_smi[T: Boxed[String ref] trn]() =>\n"
+      "    let ok_opt: MakeOpt[T, this->String ref] = {() => None}\n"
+      "  fun box guard_full[T: Boxed[this->String ref] trn, G: Any #read]()\n"
+      "  =>\n"
+      "    None\n"
+      "  fun box guard_full[T: Boxed[this->String ref] trn, G: Any #read]()\n"
+      "    iftype G <: GetIStar[T^->this->String ref] val => None\n"
+      "  fun box rec_typearg(x: Holder[this->RecS] val) =>\n"
+      "    let rec_ta_read = x\n"
+      "  fun box body[T: Boxed[this->String ref] trn](\n"
+      "    make: {(): T^} val,\n"
+      "    make_tup: {(): (T^->this->String ref, U8)} val,\n"
+      "    make_uni: {(): (T^->this->String ref | None)} val,\n"
+      "    p_two: Two[T^->this->String ref, T^->this->String ref] val,\n"
+      "    p_arr_wrap: this->Holder[T^->this->String ref] ref,\n"
+      "    make_alias: {(): IdAlias[T^->this->String ref]} val,\n"
+      "    p_alias_isect: WrapIsect[T^->this->String ref],\n"
+      "    p_box_nested: box->T^->this->String ref,\n"
+      "    p_isect: (GetIStar[T^->this->String ref] val & Any val))\n"
+      "  =>\n"
+      "    let field_read = (make()).f\n"
+      "    let tup_read = make_tup()\n"
+      "    let uni_read = make_uni()\n"
+      "    let two_read = p_two\n"
+      "    let arr_wrap_read = p_arr_wrap\n"
+      "    let alias_read = make_alias()\n"
+      "    let alias_isect_read = p_alias_isect\n"
+      "    let box_nested_read = p_box_nested\n"
+      "    let isect_read = p_isect\n"
+      "    None\n"
+      "  fun box body_tp[A: String #read, T: Boxed[this->A] trn](\n"
+      "    make: {(): T^} val)\n"
+      "  =>\n"
+      "    let tp_read = (make()).f\n";
+
+    SCOPED_TRACE(entity);
+    restart();
+    TEST_COMPILE(src.c_str());
+
+    ast_t* sig = lookup_member("Body", "sig");
+    ASSERT_EQ(TK_ARROW, ast_id(ast_childidx(sig, 4)));
+    ast_t* gf_m = ast_childidx(lookup_member("Body", "guard_full"), 1);
+    ASSERT_TRUE(type_contains_thistype(
+      ast_childidx(ast_childidx(gf_m, 5), 1)));
+    ast_t* rec_ta_arg = ast_child(ast_childidx(type_of("rec_ta_read"), 2));
+    ASSERT_EQ(TK_ARROW, ast_id(rec_ta_arg));
+
+    for(const char* name : {"field_read", "tup_read", "uni_read",
+      "two_read", "arr_wrap_read", "alias_read", "alias_isect_read",
+      "box_nested_read", "isect_read", "tp_read"})
     {
-      bv_iftype = ast_child(st);
-      break;
+      SCOPED_TRACE(name);
+      ASSERT_TRUE(type_contains_thistype(type_of(name)));
     }
   }
-  ASSERT_NE(bv_iftype, nullptr);
-  ASSERT_FALSE(type_contains_thistype(ast_childidx(bv_iftype, 1)));
-  ASSERT_EQ(TK_ARROW, ast_id(type_of("p_sig")));
-  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("prim_val")));
-  ASSERT_EQ(TK_VAL, type_cap(type_of("prim_val")));
-  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("body_written")));
-  ASSERT_EQ(TK_VAL, type_cap(type_of("body_written")));
-  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("d")));
-  ASSERT_EQ(TK_VAL, type_cap(type_of("d")));
-  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("c")));
-  ASSERT_EQ(TK_VAL, type_cap(type_of("c")));
-  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("o")));
-  ASSERT_EQ(TK_VAL, type_cap(type_of("o")));
-  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("param_read")));
-  ASSERT_EQ(TK_VAL, type_cap(type_of("param_read")));
-  ASSERT_FALSE(type_contains_thistype(type_of("tup_read")));
-  ASSERT_FALSE(type_contains_thistype(type_of("uni_read")));
-  ASSERT_FALSE(type_contains_thistype(type_of("two_read")));
-  ASSERT_FALSE(type_contains_thistype(type_of("alias_read")));
-  ASSERT_TRUE(type_contains_thistype(type_of("alias_isect_read")));
-  ASSERT_FALSE(type_contains_thistype(type_of("rec_alias_read")));
-  ASSERT_FALSE(type_contains_thistype(type_of("lam_con_read")));
-  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("box_nested_read")));
-  ASSERT_EQ(TK_VAL, type_cap(type_of("box_nested_read")));
-  ASSERT_EQ(TK_NOMINAL, ast_id(type_of("left_nested_read")));
-  ASSERT_EQ(TK_VAL, type_cap(type_of("left_nested_read")));
-  ASSERT_FALSE(type_contains_thistype(
-    ast_childidx(ast_childidx(type_of("arr_wrap_read"), 1), 2)));
-  ASSERT_TRUE(type_contains_thistype(type_of("isect_read")));
-  ASSERT_FALSE(type_contains_thistype(type_of("cap_fn")));
-  ASSERT_FALSE(type_contains_thistype(type_of("actor_cap")));
-  ASSERT_FALSE(type_contains_thistype(type_of("actor_cons")));
-  ASSERT_EQ(TK_ARROW, ast_id(type_of("cls_arrow")));
 
-  ast_t* prim_tp = type_of("prim_tp");
-  ASSERT_EQ(TK_ARROW, ast_id(prim_tp));
-  ASSERT_FALSE(type_contains_thistype(prim_tp));
-  ast_t* prim_tp_rhs = ast_childidx(prim_tp, 1);
-  ASSERT_EQ(TK_ARROW, ast_id(prim_tp_rhs));
-  ASSERT_EQ(TK_VAL, ast_id(ast_child(prim_tp_rhs)));
-  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_childidx(prim_tp_rhs, 1)));
-
-  // Nested capturing lambda explicit return type stays at {ref, val, box}.
+  // The written return type of a lambda with a capture is checked for ref, val
+  // and box.
   restart();
   const char* lam_ret_src =
     "class Cell\n"
@@ -1593,7 +1526,7 @@ TEST_F(EnclosingThisTest,
 
   DO(compile_errors(lam_ret_src, "function body isn't the result type"));
 
-  // Nested object literal method signature stays at {ref, val, box}.
+  // Nested object literal method signature is checked for ref, val and box.
   restart();
   const char* obj_meth_src =
     "class Cell\n"
@@ -1607,7 +1540,7 @@ TEST_F(EnclosingThisTest,
 
   DO(compile_errors(obj_meth_src, "function body isn't the result type"));
 
-  // Nested object literal method body stays at {ref, val, box}.
+  // Nested object literal method body is checked for ref, val and box.
   restart();
   const char* obj_body_src =
     "class Cell\n"
@@ -1624,7 +1557,7 @@ TEST_F(EnclosingThisTest,
   DO(compile_errors(obj_body_src,
     "Invalid type for field of assignment: T trn ^->this->String ref"));
 
-  // Nested capturing lambda body stays at {ref, val, box}.
+  // Nested capturing lambda body is checked for ref, val and box.
   restart();
   const char* lam_body_src =
     "class Cell\n"
@@ -1640,8 +1573,7 @@ TEST_F(EnclosingThisTest,
   DO(compile_errors(lam_body_src,
     "Invalid type for field of assignment: T trn ^->this->String ref"));
 
-  // Value-type intersections keep {ref, val, box} even inside a primitive fun
-  // box body.
+  // A type argument in an intersection, also through an alias.
   restart();
   const char* direct_isect_src =
     "class Boxed\n"
@@ -1651,9 +1583,7 @@ TEST_F(EnclosingThisTest,
     "    let x: ((NeedNoRef[T^->this->String ref] val & Any val) | None) =\n"
     "      None\n";
 
-  const char* isect_ref_err =
-    "NeedNoRef[T trn ^->this->String ref] val can't be in an intersection type:"
-    " its type argument is outside its constraint if this is a ref";
+  const char* isect_ref_err = "type argument is outside its constraint";
   DO(compile_errors(direct_isect_src, isect_ref_err));
 
   restart();
@@ -1694,7 +1624,7 @@ TEST_F(EnclosingThisTest,
   DO(compile_errors(lam_alias_isect_src, isect_ref_err));
 
   restart();
-  const char* reify_isect_src =
+  const std::string make_isect =
     "class Boxed\n"
     "interface val GetIStar[A: #any*]\n"
     "  fun box get(): A\n"
@@ -1720,23 +1650,36 @@ TEST_F(EnclosingThisTest,
     "class val NestedGet\n"
     "  fun box get(): (GetIStar[String val] val & Any val) => StrGet\n"
     "primitive Prim\n"
-    "  fun box f[T: Boxed trn](m: MakeIsect[T, this->String ref] val) =>\n"
+    "  fun box f[T: Boxed trn](m: MakeIsect[T, this->String ref] val) =>\n";
+
+  const std::string reify_isect_src = make_isect +
     "    let r_direct = m.get_direct()\n"
     "    let r_alias = m.get_alias()\n"
     "    let r_lam = m.get_lam()\n"
-    "    m.check_con[StrGet val](StrGet)\n"
-    "    m.check_union_con[StrGet val](StrGet)\n"
-    "    let g_res: String val = m.check_guard_con[StrGet val](StrGet)\n"
     "    let ng_res = m.check_nested_guard[NestedGet val](NestedGet)\n";
 
-  TEST_COMPILE(reify_isect_src);
+  TEST_COMPILE(reify_isect_src.c_str());
   ASSERT_TRUE(type_contains_thistype(type_of("r_direct")));
   ASSERT_TRUE(type_contains_thistype(type_of("r_alias")));
   ASSERT_TRUE(type_contains_thistype(type_of("r_lam")));
   ASSERT_EQ(TK_UNIONTYPE, ast_id(type_of("ng_res")));
 
-  // A fold keeps the results for an alias inside and outside an intersection
-  // apart.
+  // StrGet gives a String val, and T^->this->String ref can be a String trn^.
+  // So the constraints fail, and the guard is false.
+  restart();
+  const std::string isect_con_src = make_isect +
+    "    m.check_con[StrGet val](StrGet)\n"
+    "    m.check_union_con[StrGet val](StrGet)\n"
+    "    let g_res: String val = m.check_guard_con[StrGet val](StrGet)\n";
+  const char* isect_con_errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "right side must be a subtype of left side",
+    NULL
+  };
+  DO(test_expected_errors(isect_con_src.c_str(), "verify", isect_con_errs));
+
+  // The same alias outside and inside an intersection.
   restart();
   const char* fold_alias_isect_cache_src =
     "trait T1\n"
@@ -1751,8 +1694,7 @@ TEST_F(EnclosingThisTest,
     "(T1 val | this->T1 ref) is a union type, so it can't be a member of an"
     " intersection type: only traits and interfaces can"));
 
-  // Type parameter whose constraint carries a restricted `this->` must still
-  // be rejected in a primitive value-type intersection when it fails at ref.
+  // The `this->` is in the constraint of the type argument.
   restart();
   const char* tp_con_isect_src =
     "class Boxed\n"
@@ -1766,8 +1708,7 @@ TEST_F(EnclosingThisTest,
     "    x: ((NeedTakeVal[A] val & Any val) | None)) => None\n";
 
   DO(compile_errors(tp_con_isect_src,
-    "NeedTakeVal[A val] val can't be in an intersection type: its type argument"
-    " is outside its constraint if this is a ref"));
+    "type argument is outside its constraint"));
 
   restart();
   const char* dist_isect_src =
@@ -1778,9 +1719,13 @@ TEST_F(EnclosingThisTest,
     "  fun box bad[T: Boxed trn]() =>\n"
     "    let x: (T^->(this->I1 ref & I2 val) | None) = None\n";
 
-  DO(compile_errors(dist_isect_src,
+  const char* dist_isect_errs[] = {
     "T trn ^->this->I1 ref and I2 val can't be members of the same intersection"
-    " type: every member must have the same capability and ephemerality"));
+    " type: every member must have the same capability and ephemerality",
+    "Invalid type for field of assignment",
+    NULL
+  };
+  DO(test_expected_errors(dist_isect_src, "verify", dist_isect_errs));
 
   restart();
   const char* cap_isect_src =
@@ -1791,9 +1736,13 @@ TEST_F(EnclosingThisTest,
     "  fun box bad[T: Boxed trn]() =>\n"
     "    let x: ((T^->this->I1 ref & I2 val) | None) = None\n";
 
-  DO(compile_errors(cap_isect_src,
+  const char* cap_isect_errs[] = {
     "T trn ^->this->I1 ref and I2 val can't be members of the same intersection"
-    " type: every member must have the same capability and ephemerality"));
+    " type: every member must have the same capability and ephemerality",
+    "Invalid type for field of assignment",
+    NULL
+  };
+  DO(test_expected_errors(cap_isect_src, "verify", cap_isect_errs));
 
   restart();
   const char* cap_this_isect_src =
@@ -1819,8 +1768,7 @@ TEST_F(EnclosingThisTest,
     "    let bad: RetIsect[this->String ref] box = {()(c) => None}\n";
 
   DO(compile_errors(lam_reify_isect_src,
-    "NeedNoRef[outer this->String ref] val can't be in an intersection type:"
-    " its type argument is outside its constraint if this is a ref"));
+    "type argument is outside its constraint"));
 
   restart();
   const char* union_fold_isect_src =
@@ -1870,8 +1818,7 @@ TEST_F(EnclosingThisTest,
     "    let l: RetLam[this->String ref] box = {()(c) => None}\n";
 
   DO(compile_errors(phantom_lam_isect_src,
-    "NeedNoRef[outer this->String ref] val can't be in an intersection type:"
-    " its type argument is outside its constraint if this is a ref"));
+    "type argument is outside its constraint"));
 
   restart();
   const char* rec_arrow_isect_src =
@@ -1884,10 +1831,14 @@ TEST_F(EnclosingThisTest,
     "  fun box bad[T: Boxed trn]() =>\n"
     "    let x: (((T^->this->RecI1) & I2 val) | None) = None\n";
 
-  DO(compile_errors(rec_arrow_isect_src,
+  const char* rec_arrow_isect_errs[] = {
     "(T trn ^->this->I1[RecI1] ref | T trn ^->this->I3 ref) is a union type,"
     " so it can't be a member of an intersection type: only traits and"
-    " interfaces can"));
+    " interfaces can",
+    "Invalid type for field of assignment",
+    NULL
+  };
+  DO(test_expected_errors(rec_arrow_isect_src, "verify", rec_arrow_isect_errs));
 }
 
 TEST_F(EnclosingThisTest, PropagatedEnclosingThisSimplifies)
@@ -1927,7 +1878,7 @@ TEST_F(EnclosingThisTest, PropagatedEnclosingThisSimplifies)
     "      end\n"
     "    }\n"
     "primitive Prim\n"
-    "  fun box outer_fn[T: Boxed[this->String ref] trn](\n"
+    "  fun box outer_fn[T: Boxed[this->String ref] val](\n"
     "    make: {(): T^} val,\n"
     "    p_sig: T^->this->String ref): {(): String val} val\n"
     "  =>\n"

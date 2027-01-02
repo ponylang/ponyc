@@ -361,7 +361,7 @@ primitive MP10P
     | let y: val->T^ => true
     end
 
-  fun this_arrow[T: MP10Inner #send](x: T): Bool =>
+  fun this_arrow[T: MP10Inner #share](x: T): Bool =>
     match consume x
     | let y: this->T^ => true
     end
@@ -397,7 +397,7 @@ primitive MP10Run
 
     if MP10P.box_arrow[MP10Inner iso](recover MP10Inner end) then code = code or 1 end
     if MP10P.val_arrow[MP10Inner iso](recover MP10Inner end) then code = code or 2 end
-    if MP10P.this_arrow[MP10Inner iso](recover MP10Inner end) then code = code or 4 end
+    if MP10P.this_arrow[MP10Inner val](recover MP10Inner end) then code = code or 4 end
     if MP10P.share_left[MP10Inner val, MP10Inner iso](recover MP10Inner end) then
       code = code or 8
     end

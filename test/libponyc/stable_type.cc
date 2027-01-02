@@ -1845,9 +1845,7 @@ TEST_F(StableTypeTest, IncompatibleArrowArrowThisRefBoxRejected)
 
 TEST_F(StableTypeTest, PrimitiveArrowArrowThisRefBoxRejected)
 {
-  // Value-type intersection normalization checks `this` over {ref, val, box}
-  // even in a primitive; at `this = ref`, `this->A ref` and `this->B box`
-  // have different capabilities.
+  // If `this` is a ref, the two members have different capabilities.
   const char* src =
     "trait A\n"
     "trait B\n"
@@ -2288,9 +2286,16 @@ TEST_F(StableTypeTest, BindingTypesThatCannotBeUniqueShouldCompile)
   const char* src =
     "type Eph[X] is X^\n"
     "class Inner\n"
-    "primitive P[U: Inner #send]\n"
+    "primitive P[U: Inner #share]\n"
     "  fun this_arrow(x: U) =>\n"
     "    let y: this->U^ = consume x\n"
+    "primitive PrimRef[A: Inner ref]\n"
+    "  fun box param_concrete(x: this->Inner ref^) => None\n"
+    "  fun box param_tp(x: this->A^) => None\n"
+    "  fun box local_concrete(x: this->Inner ref) =>\n"
+    "    let y: this->Inner ref^ = consume x\n"
+    "  fun box local_tp(x: this->A) =>\n"
+    "    let y: this->A^ = consume x\n"
     "primitive Q\n"
     "  fun plain[T: Inner #send](x: T) =>\n"
     "    let y: T = consume x\n"
@@ -2330,13 +2335,6 @@ TEST_F(StableTypeTest, NonMutableArrowOverUniqueEphemeralShouldCompile)
 {
   const char* src =
     "class Inner\n"
-    "primitive PrimIso[A: Inner iso]\n"
-    "  fun box param_concrete(x: this->Inner iso^) => None\n"
-    "  fun box param_tp(x: this->A^) => None\n"
-    "  fun box local_concrete(x: this->Inner iso) =>\n"
-    "    let y: this->Inner iso^ = consume x\n"
-    "  fun box local_tp(x: this->A) =>\n"
-    "    let y: this->A^ = consume x\n"
     "primitive Q\n"
     "  fun box_param[A: Inner iso](x: box->A^) => None\n"
     "  fun box_trn_param[A: Inner trn](x: box->A^) => None\n"
