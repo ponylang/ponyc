@@ -5888,7 +5888,12 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      if(cap_series_ends_in_view(r_type))
+      bool in_view = cap_series_ends_in_view(r_type);
+
+      // The capability on a type parameter can allow more than the type
+      // parameter can have. It's #any for an `A: (C trn | D val)`, and a
+      // condition can leave fewer.
+      if(in_view || (ast_id(r_type) == TK_TYPEPARAMREF))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
@@ -5924,8 +5929,9 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
           }
         }
 
-        return extract_preserve_wrap(preserve_origin,
-          viewpoint_extract_iso_box(l_cap, r_type, opt), opt);
+        if(in_view)
+          return extract_preserve_wrap(preserve_origin,
+            viewpoint_extract_iso_box(l_cap, r_type, opt), opt);
       }
 
       token_id r_cap = type_cap(r_type);
