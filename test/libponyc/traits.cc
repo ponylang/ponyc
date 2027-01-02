@@ -11591,21 +11591,103 @@ TEST_F(TraitsTest, CoveredInheritedMethodIsNotCountedForTwoSetsOfTypeargs)
 }
 
 // The guard A <: Get[Y] val always holds, because Y's type argument has to be
-// Z's. The compiler doesn't use that to decide whether a guard always holds
-// (ponylang/ponyc#7983), so the unguarded f needs a body.
-TEST_F(TraitsTest, GuardThatHoldsOnlyByASharedTypeArgumentIsNotAlwaysTrue)
+// Z's. So the unguarded f doesn't need a body.
+TEST_F(TraitsTest, GuardThatHoldsByASharedTypeArgumentIsAlwaysTrue)
+{
+  for(bool shared : {true, false})
+  {
+    std::string src = std::string("class C\n"
+      "interface Get[X: Any #any]\n"
+      "  fun box get(): X\n"
+      "trait T[A, P]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype A <: P => 1\n"
+      "class K[Z: C #read, Y: ") + (shared ? "Z" : "(Z | None)") +
+      ", A: Get[Z] val] is T[A, Get[Y] val]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(shared)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    } else {
+      const char* errs[] = {"no body found for method 'f'", NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+// In K, the specializations of both traits always hold, so K has two defaults.
+// A local specialization doesn't decide which one to use.
+TEST_F(TraitsTest, SpecializationsThatAlwaysHoldClash)
+{
+  for(const char* provides : {"(T1[Y, Z] & T2[Z, Y])", "(T2[Z, Y] & T1[Y, Z])"})
+  {
+    std::string src = std::string("class C\n"
+      "trait T1[P: Any #any, Q: Any #any]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype Q <: P => 1\n"
+      "  fun f(): U8 iftype P <: Q => 2\n"
+      "trait T2[Z: C #read, Y: Z]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype Z <: Y => 1\n"
+      "class K[Z: C #read, Y: Z] is ") + provides + "\n"
+      "  fun f(): U8 iftype Z <: Y => 3\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"multiple possible bodies for method f, local "
+      "disambiguation required", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// The inherited specialization always holds, so the class's own f replaces it.
+// It doesn't matter which of Y and Z the guard names.
+TEST_F(TraitsTest, OwnMethodReplacesASpecializationThatAlwaysHolds)
+{
+  for(const char* args : {"[A, Get[Y] val]", "[A, Get[Z] val]"})
+  {
+    for(const char* other : {"Y", "Z"})
+    {
+      std::string src = std::string("class C\n"
+        "interface Get[X: Any #any]\n"
+        "  fun box get(): X\n"
+        "trait T[A, P]\n"
+        "  fun f(): U8 => 0\n"
+        "  fun f(): U8 iftype A <: P => 1\n"
+        "class K[Z: C #read, Y: Z, A: Get[") + other + "] val] is T" + args +
+        "\n"
+        "  fun f(): U8 => 5\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_compile(src.c_str(), "verify"));
+
+      ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
+      ASSERT_NE((void*)NULL, f);
+      ASSERT_EQ(TK_FUN, ast_id(f));
+    }
+  }
+}
+
+// Evaluating the guard looks at the constraint of S. That must not evaluate the
+// guard again.
+TEST_F(TraitsTest, GuardWithATypeParameterBetweenTwoOthersIsEvaluatedOnce)
 {
   const char* src =
-    "class C\n"
-    "interface Get[X: Any #any]\n"
-    "  fun box get(): X\n"
-    "trait T[A, P]\n"
-    "  fun f(): U8\n"
+    "trait TC\n"
+    "  new create()\n"
+    "trait T[A: Any #any*, P: Any #any*]\n"
+    "  fun f(): U8 => 0\n"
     "  fun f(): U8 iftype A <: P => 1\n"
-    "class K[Z: C #read, Y: Z, A: Get[Z] val] is T[A, Get[Y] val]\n";
-  const char* errs[] = {"no body found for method 'f'", NULL};
+    "class C is TC\n"
+    "  new create() => None\n"
+    "class K[Y: TC #send*, U: TC #send*, S: (TC #send* & (Y | U))] is\n"
+    "  T[Y, C val]\n";
 
-  DO(test_expected_errors(src, "verify", errs));
+  DO(test_compile(src, "verify"));
 }
 
 // The guards for P and Q match the same types, because every type parameter
@@ -14006,9 +14088,11 @@ TEST_F(ProvidedSpecializationsTest,
     "  fun k(): U8 => 0\n"
     "  fun k(): U8 iftype A <: P => 1\n"
     "  fun k(): U8 iftype A <: Q => 2\n"
-    "trait F[Z: C #read, Y: Z, W: Z, A: Z] is (L[Y, A] & R[Y, W, A])\n"
+    "trait F[Z: C #read, V: C #read, Y: V, W: V, A: Z] is\n"
+    "  (L[Y, A] & R[Y, W, A])\n"
     "  fun k(): U8 iftype A <: Z => 3\n"
-    "trait G[Z: C #read, Y: Z, W: Z, A: Z] is (R[Y, W, A] & L[Y, A])\n"
+    "trait G[Z: C #read, V: C #read, Y: V, W: V, A: Z] is\n"
+    "  (R[Y, W, A] & L[Y, A])\n"
     "  fun k(): U8 iftype A <: Z => 3\n";
   const char* err =
     "specialization is unreachable because a previous guard matches all the "
@@ -14023,7 +14107,7 @@ TEST_F(ProvidedSpecializationsTest,
     "trait T[P: C #read, A: Any #any]\n"
     "  fun k(): U8 => 0\n"
     "  fun k(): U8 iftype A <: P => 1\n"
-    "class K[Z: C #read, Y: Z, A: Z] is T[Y, A]\n"
+    "class K[Z: C #read, Y: C #read, A: Z] is T[Y, A]\n"
     "  fun k(): U8 iftype A <: Z => 2\n";
   const char* single_errs[] = {err, NULL};
   DO(test_expected_errors(single_trait, "verify", single_errs));
@@ -14539,37 +14623,39 @@ TEST_F(ProvidedSpecializationsTest,
 {
   // Re-inheriting an ambiguous covered IFTYPE_TRUE fallback keeps the trailing
   // fallback (not an orphaned AST_FLAG_OVERRIDDEN_DEFAULT) and reaches cleanly.
+  // Z and W have the same type argument because of X. The guard that names only
+  // Z and W is undecided, and it covers the last one, which names X.
   const char* ambiguous_reinherit_reach =
     "class C\n"
-    "trait Base1[P: Any #any, Q: Any #any]\n"
-    "  fun box f[A: Any #any, Z: C #read, Y: Z](): (U8 | String)\n"
-    "  fun box f[A: Any #any, Z: C #read, Y: Z](): String\n"
+    "trait Base1[P: Any #any, Q: Any #any, Z: C #read, W: C #read]\n"
+    "  fun box f[A: Any #any, X: (Z & W)](): (U8 | String)\n"
+    "  fun box f[A: Any #any, X: (Z & W)](): String\n"
     "    iftype A <: U16 => \"\"\n"
-    "  fun box f[A: Any #any, Z: C #read, Y: Z](): U8\n"
-    "    iftype Z <: Y and P <: U32 => 1\n"
-    "  fun box f[A: Any #any, Z: C #read, Y: Z](): U8\n"
-    "    iftype Q <: U32 => 2\n"
-    "trait Base2[P: Any #any, Q: Any #any]\n"
-    "  fun box f[A: Any #any, Z: C #read, Y: Z](): (U8 | String)\n"
-    "  fun box f[A: Any #any, Z: C #read, Y: Z](): String\n"
+    "  fun box f[A: Any #any, X: (Z & W)](): U8\n"
+    "    iftype Z <: W and P <: U32 => 1\n"
+    "  fun box f[A: Any #any, X: (Z & W)](): U8\n"
+    "    iftype X <: Z and Q <: U32 => 2\n"
+    "trait Base2[P: Any #any, Q: Any #any, Z: C #read, W: C #read]\n"
+    "  fun box f[A: Any #any, X: (Z & W)](): (U8 | String)\n"
+    "  fun box f[A: Any #any, X: (Z & W)](): String\n"
     "    iftype A <: U16 => \"\"\n"
-    "  fun box f[A: Any #any, Z: C #read, Y: Z](): U8\n"
-    "    iftype Z <: Y and P <: U32 => 1\n"
-    "  fun box f[A: Any #any, Z: C #read, Y: Z](): U8\n"
-    "    iftype Q <: U32 => 3\n"
-    "trait T1 is Base1[U32, U32]\n"
-    "trait T2 is Base2[U32, U32]\n"
-    "trait Mid is (T1 & T2)\n"
-    "trait Sub is Mid\n"
+    "  fun box f[A: Any #any, X: (Z & W)](): U8\n"
+    "    iftype Z <: W and P <: U32 => 1\n"
+    "  fun box f[A: Any #any, X: (Z & W)](): U8\n"
+    "    iftype X <: Z and Q <: U32 => 3\n"
+    "trait T1[Z: C #read, W: C #read] is Base1[U32, U32, Z, W]\n"
+    "trait T2[Z: C #read, W: C #read] is Base2[U32, U32, Z, W]\n"
+    "trait Mid[Z: C #read, W: C #read] is (T1[Z, W] & T2[Z, W])\n"
+    "trait Sub[Z: C #read, W: C #read] is Mid[Z, W]\n"
     "trait AnyF\n"
-    "  fun box f[A: Any #any, Z: Any #any, Y: Any #any](): (U8 | String) => 0\n"
+    "  fun box f[A: Any #any, X: Any #any](): (U8 | String) => 0\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    run(None)\n"
     "  fun run(x: Any box) =>\n"
     "    match x\n"
-    "    | let m: (AnyF box & Sub box) =>\n"
-    "      m.f[U8, (C box | C ref), C ref]()\n"
+    "    | let m: (AnyF box & Sub[C ref, C ref] box) =>\n"
+    "      m.f[U8, C ref]()\n"
     "    end\n";
   DO(test_compile(ambiguous_reinherit_reach, "verify"));
 
@@ -14608,6 +14694,22 @@ TEST_F(ProvidedSpecializationsTest,
   SetUp();
   const char* bodyless_subtrait_unimpl =
     "class C\n"
+    "trait Base[Z: Any #any, W: Any #any, A: Any #any]\n"
+    "  fun box f[X: (Z & W)](): (U8 | String)\n"
+    "  fun box f[X: (Z & W)](): String iftype A <: U16 => \"\"\n"
+    "  fun box f[X: (Z & W)](): U8 iftype Z <: W => 1\n"
+    "  fun box f[X: (Z & W)](): U8 iftype X <: Z\n"
+    "trait Mid[Z: Any #any, W: Any #any, A: Any #any] is Base[Z, W, A]\n"
+    "class K[Z: C #read, W: C #read, A: Any #any] is Mid[Z, W, A]\n";
+  const char* unimpl_errs[] = {
+    "no body found for method 'f'", NULL};
+  DO(test_expected_errors(bodyless_subtrait_unimpl, "verify", unimpl_errs));
+
+  // In K, Z <: Y always holds, so that specialization is the default.
+  TearDown();
+  SetUp();
+  const char* default_from_subtrait =
+    "class C\n"
     "trait Base[P: Any #any, Q: Any #any, A: Any #any]\n"
     "  fun box f(): (U8 | String)\n"
     "  fun box f(): String iftype A <: U16 => \"\"\n"
@@ -14615,9 +14717,7 @@ TEST_F(ProvidedSpecializationsTest,
     "  fun box f(): U8 iftype P <: Q\n"
     "trait Mid[Z: Any #any, Y: Z, A: Any #any] is Base[Y, Z, A]\n"
     "class K[Z: C #read, Y: Z, A: Any #any] is Mid[Z, Y, A]\n";
-  const char* unimpl_errs[] = {
-    "no body found for method 'f'", NULL};
-  DO(test_expected_errors(bodyless_subtrait_unimpl, "verify", unimpl_errs));
+  DO(test_compile(default_from_subtrait, "verify"));
 
   // An empty subtrait SubT[Z, Y] is T[Y, Z] keeps the unguarded signature
   // (U8 | String) when P <: Q => 2 is covered, matching T[Y, Z] for provides
@@ -14662,13 +14762,13 @@ TEST_F(ProvidedSpecializationsTest,
   SetUp();
   const char* local_spec_with_covered_true =
     "class C\n"
-    "trait T[P: Any #any, Q: Any #any, A: Any #any]\n"
-    "  fun box f(): (U8 | String)\n"
-    "  fun box f(): String iftype A <: U16 => \"\"\n"
-    "  fun box f(): U8 iftype Q <: P => 1\n"
-    "  fun box f(): U8 iftype P <: Q => 2\n"
-    "class KLocal[Z: C #read, Y: Z, A: Any #any] is T[Y, Z, A]\n"
-    "  fun box f(): U8 iftype A <: U32 => 9\n";
+    "trait T[Z: Any #any, W: Any #any, A: Any #any]\n"
+    "  fun box f[M: (Z & W)](): (U8 | String)\n"
+    "  fun box f[M: (Z & W)](): String iftype A <: U16 => \"\"\n"
+    "  fun box f[M: (Z & W)](): U8 iftype Z <: W => 1\n"
+    "  fun box f[M: (Z & W)](): U8 iftype M <: Z => 2\n"
+    "class KLocal[Z: C #read, W: C #read, A: Any #any] is T[Z, W, A]\n"
+    "  fun box f[M: (Z & W)](): U8 iftype A <: U32 => 9\n";
   DO(test_compile(local_spec_with_covered_true, "verify"));
 
   ast_t* kl = lookup_type("KLocal");
@@ -14687,20 +14787,20 @@ TEST_F(ProvidedSpecializationsTest,
   SetUp();
   const char* diamond_bodied_base =
     "class C\n"
-    "trait Base[P: Any #any, Q: Any #any, A: Any #any]\n"
-    "  fun box f(): (U8 | String) => 0\n"
-    "  fun box f(): String iftype A <: U16 => \"\"\n"
-    "  fun box f(): U8 iftype Q <: P => 1\n"
-    "  fun box f(): U8 iftype P <: Q\n"
-    "trait Mid[Z: Any #any, Y: Z, A: Any #any] is Base[Y, Z, A]\n"
-    "trait Diamond1[Z: C #read, Y: Z, A: Any #any]\n"
-    "  is (Mid[Z, Y, A] & Base[Y, Z, A])\n"
-    "trait Diamond2[Z: C #read, Y: Z, A: Any #any]\n"
-    "  is (Base[Y, Z, A] & Mid[Z, Y, A])\n"
-    "class K1[Z: C #read, Y: Z, A: Any #any] is Base[Y, Z, A]\n"
-    "class K2[Z: C #read, Y: Z, A: Any #any] is Mid[Z, Y, A]\n"
-    "class K3[Z: C #read, Y: Z, A: Any #any] is Diamond1[Z, Y, A]\n"
-    "class K4[Z: C #read, Y: Z, A: Any #any] is Diamond2[Z, Y, A]\n";
+    "trait Base[Z: Any #any, W: Any #any, A: Any #any]\n"
+    "  fun box f[M: (Z & W)](): (U8 | String) => 0\n"
+    "  fun box f[M: (Z & W)](): String iftype A <: U16 => \"\"\n"
+    "  fun box f[M: (Z & W)](): U8 iftype Z <: W => 1\n"
+    "  fun box f[M: (Z & W)](): U8 iftype M <: Z\n"
+    "trait Mid[Z: Any #any, W: Any #any, A: Any #any] is Base[Z, W, A]\n"
+    "trait Diamond1[Z: C #read, W: C #read, A: Any #any]\n"
+    "  is (Mid[Z, W, A] & Base[Z, W, A])\n"
+    "trait Diamond2[Z: C #read, W: C #read, A: Any #any]\n"
+    "  is (Base[Z, W, A] & Mid[Z, W, A])\n"
+    "class K1[Z: C #read, W: C #read, A: Any #any] is Base[Z, W, A]\n"
+    "class K2[Z: C #read, W: C #read, A: Any #any] is Mid[Z, W, A]\n"
+    "class K3[Z: C #read, W: C #read, A: Any #any] is Diamond1[Z, W, A]\n"
+    "class K4[Z: C #read, W: C #read, A: Any #any] is Diamond2[Z, W, A]\n";
   DO(test_compile(diamond_bodied_base, "verify"));
 
   // Combining a trait whose covered IFTYPE_TRUE fallback is narrower (U8) than
@@ -14710,36 +14810,36 @@ TEST_F(ProvidedSpecializationsTest,
   SetUp();
   const char* covered_merge_ok =
     "class C\n"
-    "trait T1[P: Any #any, Q: Any #any]\n"
-    "  fun box f(): (U8 | String)\n"
-    "  fun box f(): U8 iftype Q <: P => 1\n"
-    "  fun box f(): U8 iftype P <: Q => 2\n"
-    "trait T2[Z: C #read, Y: Z]\n"
-    "  fun box f(): (U8 | String) => 0\n"
-    "  fun box f(): U8 iftype Z <: Y => 1\n"
-    "class KLR[Z: C #read, Y: Z] is (T1[Y, Z] & T2[Z, Y])\n"
-    "  fun box f(): U8 iftype Z <: Y => 3\n"
-    "class KRL[Z: C #read, Y: Z] is (T2[Z, Y] & T1[Y, Z])\n"
-    "  fun box f(): U8 iftype Z <: Y => 3\n";
+    "trait T1[Z: Any #any, W: Any #any]\n"
+    "  fun box f[M: (Z & W)](): (U8 | String)\n"
+    "  fun box f[M: (Z & W)](): U8 iftype Z <: W => 1\n"
+    "  fun box f[M: (Z & W)](): U8 iftype M <: Z => 2\n"
+    "trait T2[Z: Any #any, W: Any #any]\n"
+    "  fun box f[M: (Z & W)](): (U8 | String) => 0\n"
+    "  fun box f[M: (Z & W)](): U8 iftype Z <: W => 1\n"
+    "class KLR[Z: C #read, W: C #read] is (T1[Z, W] & T2[Z, W])\n"
+    "  fun box f[M: (Z & W)](): U8 iftype Z <: W => 3\n"
+    "class KRL[Z: C #read, W: C #read] is (T2[Z, W] & T1[Z, W])\n"
+    "  fun box f[M: (Z & W)](): U8 iftype Z <: W => 3\n";
   DO(test_compile(covered_merge_ok, "verify"));
 
   // Combining a trait whose covered fallback is U8 (child 0 (U8 | String))
   // with a trait whose normal default is U8 clashes in PASS_TRAITS in both
   // `is` orders rather than silently merging into the covered fallback.
-  for(const char* provides : {"(T1[Y, Z] & T2[Z, Y])", "(T2[Z, Y] & T1[Y, Z])"})
+  for(const char* provides : {"(T1[Z, W] & T2[Z, W])", "(T2[Z, W] & T1[Z, W])"})
   {
     TearDown();
     SetUp();
     std::string covered_merge_clash = std::string(
       "class C\n"
-      "trait T1[P: Any #any, Q: Any #any]\n"
-      "  fun box f(): (U8 | String)\n"
-      "  fun box f(): U8 iftype Q <: P => 1\n"
-      "  fun box f(): U8 iftype P <: Q => 2\n"
-      "trait T2[Z: C #read, Y: Z]\n"
-      "  fun box f(): U8 => 0\n"
-      "  fun box f(): U8 iftype Z <: Y => 1\n"
-      "class K[Z: C #read, Y: Z] is ") + provides + "\n";
+      "trait T1[Z: Any #any, W: Any #any]\n"
+      "  fun box f[M: (Z & W)](): (U8 | String)\n"
+      "  fun box f[M: (Z & W)](): U8 iftype Z <: W => 1\n"
+      "  fun box f[M: (Z & W)](): U8 iftype M <: Z => 2\n"
+      "trait T2[Z: Any #any, W: Any #any]\n"
+      "  fun box f[M: (Z & W)](): U8 => 0\n"
+      "  fun box f[M: (Z & W)](): U8 iftype Z <: W => 1\n"
+      "class K[Z: C #read, W: C #read] is ") + provides + "\n";
     SCOPED_TRACE(covered_merge_clash);
     const char* clash_errs[] = {
       "clashing definitions for method 'f' provided, local disambiguation "
@@ -16181,19 +16281,19 @@ TEST_F(TraitsTest, InheritedGuardThatIsCoveredThroughATraitBetween)
   const char* src =
     "class C\n"
 
-    "trait P2[P, Q]\n"
+    "trait P2[P, Q, A]\n"
     "  fun f(x: U32 = 5): U8 => 0\n"
-    "  fun f(x: U32 = 5): U8 iftype Q <: P => 1\n"
-    "  fun f(x: U32 = 5): U8 iftype P <: Q => 2\n"
+    "  fun f(x: U32 = 5): U8 iftype A <: P => 1\n"
+    "  fun f(x: U32 = 5): U8 iftype A <: Q => 2\n"
 
-    "trait P3[P, Q]\n"
+    "trait P3[P, Q, A]\n"
     "  fun f(x: U32 = 5): U8\n"
-    "  fun f(x: U32 = 5): U8 iftype Q <: P\n"
-    "  fun f(x: U32 = 5): U8 iftype P <: Q => 12\n"
+    "  fun f(x: U32 = 5): U8 iftype A <: P\n"
+    "  fun f(x: U32 = 5): U8 iftype A <: Q => 12\n"
 
-    "trait PP[P, Q] is (P2[P, Q] & P3[P, Q])\n"
+    "trait PP[P, Q, A] is (P2[P, Q, A] & P3[P, Q, A])\n"
 
-    "class K[Z: C #read, Y: Z] is PP[Y, Z]\n";
+    "class K[Z: C #read, Y: Z, A] is PP[Y, Z, A]\n";
 
   const char* errs[] = {BODY_AND_NO_BODY("f"), BODY_AND_NO_BODY("f"), NULL};
   DO(test_expected_errors(src, "verify", errs));

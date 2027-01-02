@@ -1642,15 +1642,15 @@ TEST_F(ProvidedMethodTest,
   // AST_FLAG_PROVIDED_BODY so K restores Base's default body.
   const char* overridden_src =
     "class C\n"
-    "trait Base[P: Any #any, Q: Any #any, A: Any #any]\n"
-    "  fun box f(): (U8 | String) =>\n"
+    "trait Base[Z: Any #any, W: Any #any, A: Any #any]\n"
+    "  fun box f[X: (Z & W)](): (U8 | String) =>\n"
     "    let base_local: U8 = 0\n"
     "    base_local\n"
-    "  fun box f(): String iftype A <: U16 => \"\"\n"
-    "  fun box f(): U8 iftype Q <: P => 1\n"
-    "  fun box f(): U8 iftype P <: Q\n"
-    "trait Mid[Z: Any #any, Y: Z, A: Any #any] is Base[Y, Z, A]\n"
-    "class K[Z: C #read, Y: Z, A: Any #any] is Mid[Z, Y, A]\n";
+    "  fun box f[X: (Z & W)](): String iftype A <: U16 => \"\"\n"
+    "  fun box f[X: (Z & W)](): U8 iftype Z <: W => 1\n"
+    "  fun box f[X: (Z & W)](): U8 iftype X <: Z\n"
+    "trait Mid[Z: Any #any, W: Any #any, A: Any #any] is Base[Z, W, A]\n"
+    "class K[Z: C #read, W: C #read, A: Any #any] is Mid[Z, W, A]\n";
 
   opt.check_tree = true;
   DO(test_compile(overridden_src, "expr"));
