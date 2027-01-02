@@ -92,7 +92,15 @@ llvm::Constant* value_from_descriptors(const llvm::Instruction& inst,
 // to an integer reads if only a tagged number can get to it. The pass also
 // replaces a load of a pointer field of such an address, if each object is new
 // and only ever has one value in the field. If one store through the same
-// address sets the field, it can remove that store too.
+// address sets the field, it can remove that store too. In a function that
+// ponyc generated, a pointer select can have an arm that is an inttoptr of an
+// integer select on the same, negated or inverted condition. The pass replaces
+// that arm with an inttoptr of the selected integer constant, or with the
+// pointer operand of a ptrtoint when that pointer is a heap allocation, a
+// static alloca of fixed non-zero size without lifetime markers, or a global of
+// fixed non-zero size that is neither extern_weak nor an absolute symbol. When
+// the pass changes a function, it also removes dead instructions, including
+// dead phi cycles that still use a ptrtoint of a new object.
 //
 // A call that gets a known target can be inlined, and its function can become
 // too large for LLVM to inline into a caller that needs that. A function that
