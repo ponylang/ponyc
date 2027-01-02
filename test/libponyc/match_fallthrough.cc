@@ -2210,12 +2210,16 @@ TEST_F(MatchFallthroughTest, ConstraintKeepsTypeArgsApart)
 
 // Whether an object can be both a J[U8, U16, U32] and an
 // I[U8, U16, U32, U64, U128] takes too many steps to decide, because the
-// methods put the type arguments in every order.
+// methods put the type arguments in every order. Without the iftype guard of
+// TwoGuard, there would be an answer.
 static const char* const undecided_types =
+  TWO_GUARD_TYPE
   "interface J[A, B, C]\n"
+  TWO_GUARD_IN_INTERFACE
   "  fun swap(): J[B, A, C]\n"
   "  fun turn(): J[B, C, A]\n"
   "interface I[A, B, C, D, E]\n"
+  TWO_GUARD_IN_INTERFACE
   "  fun swap(): I[B, A, C, D, E]\n"
   "  fun turn(): I[B, C, D, E, A]\n"
   "class G[A]\n"

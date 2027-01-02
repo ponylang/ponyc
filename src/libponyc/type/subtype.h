@@ -44,7 +44,8 @@ PONY_EXTERN_C_BEGIN
 // and SUBTYPE_LONG_RUN_CHECKS replaces SUBTYPE_EXTRA_CHECKS (see
 // run_whole_check in subtype.c). That's enough for the 1,024 types that ten
 // type parameters with two type arguments each can give. The time that a check
-// without an answer takes goes up with this limit.
+// without an answer takes goes up with this limit. It's also the limit for each
+// pair of a finite check (see run_finite_check in subtype.c).
 #define SUBTYPE_EXTRA_CHECKS 1000
 #define SUBTYPE_OTHER_CHECKS 10000
 #define SUBTYPE_CHAIN_LIMIT 300
@@ -204,6 +205,25 @@ bool subtype_can_recheck(size_t unshown);
 
 size_t subtype_rechecks(void);
 
+/**
+ * How many finite checks (see run_finite_check in subtype.c) had an answer. For
+ * tests.
+ */
+size_t subtype_finite_answers(void);
+
+/// The limits of a finite check (see FINITE_WORK_LIMIT and
+/// FINITE_NODES_LIMIT in subtype.c).
+typedef struct finite_limits_t
+{
+  size_t work;
+  size_t nodes;
+} finite_limits_t;
+
+/**
+ * Set the limits for this thread. Returns the limits from before. For tests.
+ */
+finite_limits_t subtype_set_finite_limits(finite_limits_t limits);
+
 void subtype_set_rechecks(size_t count);
 
 /**
@@ -274,14 +294,19 @@ typedef struct subtype_isolated_state_t
   ast_t* no_union_bounds_sub;
   int no_union_bounds_cap;
   guard_typeargs_limit_t typeargs_limit;
+  size_t work_count;
   bool counting_work;
   size_t work_end;
+  struct finite_check_t* finite_check;
+  bool finite_allowed;
 } subtype_isolated_state_t;
 
 /**
- * Isolate a top-level definition-time subtype computation (such as on-demand
- * inherited guard simplification) from any caller's active assumptions and
- * thread-local subtype state.
+ * Isolate a subtype computation (such as on-demand inherited guard
+ * simplification, or one pair of a finite check) from any caller's active
+ * assumptions and thread-local subtype state. If the caller has a limit on its
+ * work (see subtype_limit_work), or is inside subtype_lasting_begin, none of
+ * the checks is a finite check.
  */
 subtype_isolated_state_t subtype_isolate_begin(void);
 
@@ -289,6 +314,23 @@ subtype_isolated_state_t subtype_isolate_begin(void);
  * Restore the caller's subtype state saved by subtype_isolate_begin.
  */
 void subtype_isolate_end(subtype_isolated_state_t saved);
+
+/**
+ * The same as subtype_isolate_begin, for a computation that can lead back to
+ * itself, like the capabilities of a constraint. If only the assumptions of the
+ * checks in progress end that cycle, only the outermost computation can use
+ * this, because those assumptions would be gone each time (see
+ * typeparam_cache_canon). None of its checks is a finite check, because that
+ * removes the assumptions for each of its pairs. End it with
+ * subtype_isolate_end.
+ *
+ * The program keeps the result, so this removes the assumptions and the limits
+ * of the check that asked for it. It doesn't remove what keeps the compiler
+ * itself from running out of stack or time: the depth of the C stack, the work
+ * budget of a could_overlap call in progress, and whether viewpoint_type is
+ * asking the guard solver.
+ */
+subtype_isolated_state_t subtype_lasting_begin(void);
 
 /**
  * Enter/leave a scope in which temporary unattached TK_TYPEPARAM copies may
@@ -352,21 +394,23 @@ bool is_subtype_fun_for_call(ast_t* sub, ast_t* super,
  * each check, one for each check in progress or pair already proven that the
  * check compares itself with, and one for each node of each type or method
  * that subtype.c builds by reification, by unfolding an alias, or as a bound of
- * a type parameter. Under a limit, it also has what subtype_count_limited adds.
- * The count grows only while counting is on, after subtype_count_work or under
- * subtype_limit_work, so the difference between two reads is the work done
- * between them while it was on. A change to what is counted can change the type
- * of a call whose guards need about LOOKUP_WORK_LIMIT (lookup.c) of work.
- * ponylang/ponyc#8130 tracks charging the count to the work budget of
- * type/overlap.c.
+ * a type parameter. Under a limit, it also has what subtype_count_limited adds,
+ * and in a finite check what subtype_count_finite adds. The count grows only
+ * while counting is on: after subtype_count_work, under subtype_limit_work, or
+ * in a finite check. So the difference between two reads is the work done
+ * between them while it was on. subtype_isolate_end restores the count. A
+ * change to what is counted can change the type of a call whose guards need
+ * about LOOKUP_WORK_LIMIT (lookup.c) of work. ponylang/ponyc#8130 tracks
+ * charging the count to the work budget of type/overlap.c.
  */
 size_t subtype_work_count(void);
 
-// The limit and the counting that subtype_limit_work replaces.
+// What subtype_limit_work replaces.
 typedef struct subtype_work_limit_t
 {
   size_t end;
   bool counting;
+  bool finite_allowed;
 } subtype_work_limit_t;
 
 /**
@@ -374,10 +418,15 @@ typedef struct subtype_work_limit_t
  * units of the work that subtype_work_count counts, or less inside of another
  * limit. After that, each check stops, and what it gives means nothing. So
  * don't use anything that a check gave under a limit if subtype_unlimit_work
- * returns true. The limit doesn't stop checks between subtype_isolate_begin and
- * subtype_isolate_end, but their work counts. A check with a limit can have no
- * answer where the same check without one has, even if the work doesn't run
- * out. Counting is on until subtype_unlimit_work.
+ * returns true. A check with a limit can have no answer where the same check
+ * without one has, even if the work doesn't run out. Until
+ * subtype_unlimit_work, counting is on and no check is a finite check.
+ *
+ * The limit doesn't stop checks between subtype_isolate_begin and
+ * subtype_isolate_end, and their work doesn't count. The program can keep what
+ * they find out. If that work counted, only the first check that needs the
+ * result would pay for it, so the answer of a check could depend on which
+ * checks came before it.
  */
 subtype_work_limit_t subtype_limit_work(size_t work);
 
@@ -401,8 +450,17 @@ bool subtype_unlimit_work(subtype_work_limit_t outer);
 void subtype_count_limited(ast_t* tree);
 
 /**
- * Whether the work of subtype_limit_work ran out, so the rest of a computation
- * under that limit is of no use.
+ * Adds one to the work if a finite check is in progress. Otherwise it does
+ * nothing, because a limit from subtype_limit_work can be a lot lower, and the
+ * type of a call can depend on whether a check gets to it. For work outside of
+ * subtype.c.
+ */
+void subtype_count_finite(void);
+
+/**
+ * Whether the work ran out under the limit of subtype_limit_work or of a finite
+ * check in progress, so the rest of a computation under that limit is of no
+ * use.
  */
 bool subtype_work_spent(void);
 

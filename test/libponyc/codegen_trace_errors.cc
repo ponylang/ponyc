@@ -746,19 +746,24 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaInThreeTuples)
 }
 
 // Under fallback tracing (R5 vs R3), _ref_or_tag and _mutable_or_val error
-// while _both_ref and _both_mutable compile cleanly.
+// while _both_ref and _both_mutable compile cleanly. TwoGuard keeps the
+// comparison of R5 with R3 from getting an answer, as in uncompared_types.
 TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaInFallback)
 {
   const char* src =
+    TWO_GUARD_TYPE
     "interface Mid\n"
     "  fun turn(): Mid\n"
     "  fun swap(): Mid\n"
+    TWO_GUARD_IN_INTERFACE
     "interface R5[V0, V1, V2, V3, V4]\n"
     "  fun turn(): R5[V1, V2, V3, V4, V0]\n"
     "  fun swap(): R5[V1, V0, V2, V3, V4]\n"
+    TWO_GUARD_IN_INTERFACE
     "interface R3[V0, V1, V2]\n"
     "  fun turn(): R3[V1, V2, V0]\n"
     "  fun swap(): R3[V1, V0, V2]\n"
+    TWO_GUARD_IN_INTERFACE
     "type OfR5 is R5[U8, U16, U32, U64, U128]\n"
     "type OfR3 is R3[U8, U16, U32]\n"
     "class W[A]\n"
@@ -796,11 +801,11 @@ TEST_F(CodegenTraceErrorsTest, UndecidedBareLambdaInFallback)
     undecided_bare_lambda_err, undecided_bare_lambda_err, NULL
   };
   DO(test_expected_errors(src, "ir", errs));
-  DO(check_error_line(0, 32));
+  DO(check_error_line(0, 38));
   DO(check_frame_exact(0,
     "the tuples of the union give different capabilities to the value of this "
     "type in that tuple: G[OfR3]"));
-  DO(check_error_line(1, 36));
+  DO(check_error_line(1, 42));
   DO(check_frame_exact(1,
     "the program uses this tuple type, which a value here can have: "
     "(@{(GrowThree[U8]): None}, C1)"));

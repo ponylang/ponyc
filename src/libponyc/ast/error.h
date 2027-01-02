@@ -184,6 +184,11 @@ void errorf_continue(errors_t* errors, const char* file, const char* fmt,
 /// The second frame is left empty.
 void errorframe_append(errorframe_t* first, errorframe_t* second);
 
+/// The end of the given frame. This is a frame too, with the errors that are
+/// added to the given frame after this call. Don't use it after an error that
+/// was in the given frame before the call is removed.
+errorframe_t* errorframe_end(errorframe_t* frame);
+
 /// Report all errors (if any) in the given frame.
 /// The frame is left empty.
 void errorframe_report(errorframe_t* frame, errors_t* errors);

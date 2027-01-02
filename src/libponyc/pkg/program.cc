@@ -2466,7 +2466,7 @@ const typeparam_copies_t* program_typeparam_copies(ast_t* typeparam,
 
 
 void program_add_typeparam_copies(ast_t* typeparam, size_t hash,
-  ast_t* typeargs, bool reusable)
+  ast_t* typeargs)
 {
   typeparam_copies_t** link = copies_link(typeparam, hash);
 
@@ -2475,7 +2475,6 @@ void program_add_typeparam_copies(ast_t* typeparam, size_t hash,
 
   typeparam_copies_t* c = POOL_ALLOC(typeparam_copies_t);
   c->typeargs = typeargs;
-  c->reusable = reusable;
   c->next = NULL;
   *link = c;
 }

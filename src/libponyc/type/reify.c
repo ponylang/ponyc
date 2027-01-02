@@ -6022,6 +6022,9 @@ static bool same_member(member_t* a, member_t* b, bool nested,
 
 static bool same_members(member_t* a, member_t* b, bool nonrec_check)
 {
+  // To make a union can take as many calls as the square of the number of its
+  // members, and the nodes of the union don't show that.
+  subtype_count_finite();
   alias_memo_t* same = NULL;
   bool ok = same_member(a, b, false, nonrec_check, &same);
   alias_memo_free(same);
@@ -7224,7 +7227,7 @@ static ast_t* narrowed_copy(ast_t* def, ast_t* constraint)
   ast_t* typeargs = ast_from(def, TK_TYPEARGS);
   ast_set_scope(typeargs, NULL);
   ast_append(typeargs, ref);
-  program_add_typeparam_copies(root, hash, typeargs, true);
+  program_add_typeparam_copies(root, hash, typeargs);
   return kept;
 }
 
@@ -7513,7 +7516,7 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
   {
     ast_t* typeargs = c->typeargs;
 
-    if(c->reusable && !is_narrowed_copy(typeargs) &&
+    if(!is_narrowed_copy(typeargs) &&
       (program_alpha_kind((ast_t*)ast_data(ast_child(typeargs))) == kind) &&
       (copies_are_canon_cached(typeargs) == want_canon_cached) &&
       copies_have_constraints(typeargs, own, alias_typeparams, alias_typeargs,
@@ -7586,9 +7589,7 @@ static ast_t* typeparam_copies(ast_t* own, ast_t** avoid,
     }
   }
 
-  // The checks that find the capabilities give wrong answers after the work ran
-  // out.
-  program_add_typeparam_copies(first, hash, typeargs, !subtype_work_spent());
+  program_add_typeparam_copies(first, hash, typeargs);
   return typeargs;
 }
 

@@ -203,14 +203,18 @@ TEST_F(ReachTest, SubtypeThroughInterfacePastDivergenceGuard)
 {
   // Q <: J and J <: I each go through as many pairs as Q or I has type
   // parameters. A direct check of Q <: I goes through 19 * 17 pairs, which is
-  // more than the guard allows.
+  // more than the recursion-divergence guard allows. The iftype guard of
+  // TwoGuard rules out a finite check.
   std::string q = rotating_type("class", "Q", 19, " => f()", " => 1");
   std::string i = rotating_type("interface", "I", 17, "", "");
-  std::string src = q +
+  std::string src = std::string(TWO_GUARD_TYPE) + q +
+    TWO_GUARD_IN_CLASS
     "  new create() => None\n" + i +
+    TWO_GUARD_IN_INTERFACE
     "interface J\n"
     "  fun f(): J\n"
     "  fun o(): U32\n"
+    TWO_GUARD_IN_INTERFACE
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -2676,31 +2680,47 @@ static const char* undecided_types =
 TEST_F(ReachTest, SubtypeCheckThatTakesTooManyStepsIsAnError)
 {
   // The types only change places, so the check ends, but only after it goes
-  // deeper than the limit.
-  const char* src =
-    "interface I[A, B, C, D, E]\n"
-    "  fun swap(): I[B, A, C, D, E]\n"
-    "  fun turn(): I[B, C, D, E, A]\n"
-    "class Cx[A, B, C]\n"
-    "  fun swap(): Cx[B, A, C] => Cx[B, A, C]\n"
-    "  fun turn(): Cx[B, C, A] => Cx[B, C, A]\n"
-    "class Other\n"
-    "  fun swap(): Other => Other\n"
-    "  fun turn(): Other => Other\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let c: Any ref = Cx[U8, U16, U32]\n"
-    "    let i: I[U8, U16, U32, U64, String] = Other\n";
+  // deeper than the limit. Without the iftype guard, there's an answer.
+  for(bool guarded : {true, false})
+  {
+    SCOPED_TRACE(guarded);
+    TearDown();
+    SetUp();
+    std::string guard = guarded ? TWO_GUARD_IN_INTERFACE : "";
+    std::string guard_body = guarded ? TWO_GUARD_IN_CLASS : "";
+    std::string src = std::string(TWO_GUARD_TYPE) +
+      "interface I[A, B, C, D, E]\n"
+      "  fun swap(): I[B, A, C, D, E]\n"
+      "  fun turn(): I[B, C, D, E, A]\n" + guard +
+      "class Cx[A, B, C]\n"
+      "  fun swap(): Cx[B, A, C] => Cx[B, A, C]\n"
+      "  fun turn(): Cx[B, C, A] => Cx[B, C, A]\n" + guard_body +
+      "class Other\n"
+      "  fun swap(): Other => Other\n"
+      "  fun turn(): Other => Other\n" + guard_body +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c: Any ref = Cx[U8, U16, U32]\n"
+      "    let i: I[U8, U16, U32, U64, String] = Other\n";
 
-  const char* errs[] = {"cannot decide whether Cx[U8 val, U16 val, U32 val] is "
-    "a subtype of I[U8 val, U16 val, U32 val, U64 val, String val]", NULL};
-  DO(test_expected_errors(src, "reach", errs));
+    const char* errs[] = {"cannot decide whether Cx[U8 val, U16 val, U32 val] "
+      "is a subtype of I[U8 val, U16 val, U32 val, U64 val, String val]", NULL};
+
+    if(guarded)
+    {
+      DO(test_expected_errors(src.c_str(), "reach", errs));
+    } else {
+      TEST_COMPILE(src.c_str(), "reach");
+      DO(expect_class_subtype("i", "Cx"));
+    }
+  }
 }
 
 TEST_F(ReachTest, SubtypeCheckHasTheSameAnswerInAnyOrder)
 {
   // Builder[No, ...] goes through 2,048 types, and that takes more checks than
-  // SUBTYPE_LONG_RUN_CHECKS. Half of them are also in the check of
+  // SUBTYPE_LONG_RUN_CHECKS. So there's no answer with an iftype guard, and a
+  // finite check has one without it. Half of them are also in the check of
   // Builder[Yes, No, ...], and it doesn't matter whether the program uses that
   // one first.
   const size_t count = 11;
@@ -2716,7 +2736,7 @@ TEST_F(ReachTest, SubtypeCheckHasTheSameAnswerInAnyOrder)
     one_yes += comma + ((i == 0) ? "Yes" : "No");
   }
 
-  std::string step = "interface Step\n";
+  std::string step = std::string(TWO_GUARD_TYPE) + "interface Step\n";
   std::string builder = "class Builder[" + params + "]\n";
 
   for(size_t i = 0; i < count; i++)
@@ -2733,15 +2753,17 @@ TEST_F(ReachTest, SubtypeCheckHasTheSameAnswerInAnyOrder)
     builder += name + type + " => " + type + "\n";
   }
 
-  std::string types = "primitive Yes\nprimitive No\n" + step + builder;
   std::string yes_first = "    let a: Any ref = Builder[" + one_yes + "]\n";
   std::string no_first = "    let b: Any ref = Builder[" + all_no + "]\n";
   std::string start = "class Other is Step\n";
+  const char* guard = TWO_GUARD_IN_INTERFACE;
+  const char* guard_body = TWO_GUARD_IN_CLASS;
 
   for(size_t i = 0; i < count; i++)
     start += "  fun set" + std::to_string(i) + "(): Step => Other\n";
 
-  start += "actor Main\n"
+  std::string types = "primitive Yes\nprimitive No\n" + step;
+  std::string main = "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let s: Step = Other\n";
 
@@ -2753,9 +2775,15 @@ TEST_F(ReachTest, SubtypeCheckHasTheSameAnswerInAnyOrder)
   {
     TearDown();
     SetUp();
-    std::string src = types + start + body;
+    std::string src = types + guard + builder + guard_body + start +
+      guard_body + main + body;
     SCOPED_TRACE(src);
     DO(test_expected_errors(src.c_str(), "reach", errs));
+
+    TearDown();
+    SetUp();
+    src = types + builder + start + main + body;
+    TEST_COMPILE(src.c_str(), "reach");
   }
 }
 
@@ -4022,12 +4050,34 @@ TEST_F(ReachTest, UndecidedIdentityThatMakesNoDifferenceIsNoError)
 
 TEST_F(ReachTest, TypesThatAThirdOneConnectsAreTheSameWithoutAnAnswer)
 {
-  // Comparing R5 with R3 goes through more pairs of types than the guard
-  // allows. Each of them is the same type as Mid.
-  std::string types =
-    "interface Mid\n"
-    "  fun turn(): Mid\n"
-    "  fun swap(): Mid\n"
+  // Comparing Two with Three goes through more pairs of types than the guard
+  // allows. Two and Three are each the same type as Mid.
+  std::string types = std::string(uncompared_types) +
+    "class S[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = S[Two]\n"
+    "    let b = S[Three]\n";
+
+  const char* errs[] = {"are the same type, and the program uses both", NULL};
+  DO(test_expected_errors(types.c_str(), "reach", errs));
+
+  TearDown();
+  SetUp();
+  std::string src = types + "    let c = S[Mid]\n";
+  TEST_COMPILE(src.c_str(), "reach");
+
+  reach_type_t* a = reach_type(compile->reach, type_of("a"), &opt);
+  reach_type_t* b = reach_type(compile->reach, type_of("b"), &opt);
+  ASSERT_NE(a, (void*)NULL);
+  ASSERT_NE(b, (void*)NULL);
+  EXPECT_TRUE(reach_same_type(a, b));
+}
+
+TEST_F(ReachTest, TypesThatTakeManyStepsToCompareAreTheSame)
+{
+  // Comparing R5 with R3 goes through 360 pairs of types in each direction.
+  const char* src =
     "interface R5[A, B, C, D, E]\n"
     "  fun turn(): R5[B, C, D, E, A]\n"
     "  fun swap(): R5[B, A, C, D, E]\n"
@@ -4040,13 +4090,7 @@ TEST_F(ReachTest, TypesThatAThirdOneConnectsAreTheSameWithoutAnAnswer)
     "    let a = S[R5[U8, U16, U32, U64, U128]]\n"
     "    let b = S[R3[U8, U16, U32]]\n";
 
-  const char* errs[] = {"are the same type, and the program uses both", NULL};
-  DO(test_expected_errors(types.c_str(), "reach", errs));
-
-  TearDown();
-  SetUp();
-  std::string src = types + "    let c = S[Mid]\n";
-  TEST_COMPILE(src.c_str(), "reach");
+  TEST_COMPILE(src, "reach");
 
   reach_type_t* a = reach_type(compile->reach, type_of("a"), &opt);
   reach_type_t* b = reach_type(compile->reach, type_of("b"), &opt);

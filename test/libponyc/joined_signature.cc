@@ -4236,7 +4236,9 @@ TEST_F(JoinedSignatureTest, TuplesInABranchThatNothingCanSatisfy)
 // the line that is given.
 TEST_F(JoinedSignatureTest, UnionOfTuplesThatCannotBeComparedIsAnError)
 {
+  // TwoGuard keeps the comparison of R5 with R3 from getting an answer.
   const std::string decls = std::string(tuple_class_decls) +
+    TWO_GUARD_TYPE
     "interface val Grow1[X]\n"
     "  fun f(x: Grow1[Array[X] val] val)\n"
     "interface val Grow2[X]\n"
@@ -4244,12 +4246,15 @@ TEST_F(JoinedSignatureTest, UnionOfTuplesThatCannotBeComparedIsAnError)
     "interface val Mid\n"
     "  fun turn(): Mid\n"
     "  fun swap(): Mid\n"
+    TWO_GUARD_IN_INTERFACE
     "interface val R5[V0, V1, V2, V3, V4]\n"
     "  fun turn(): R5[V1, V2, V3, V4, V0]\n"
     "  fun swap(): R5[V1, V0, V2, V3, V4]\n"
+    TWO_GUARD_IN_INTERFACE
     "interface val R3[V0, V1, V2]\n"
     "  fun turn(): R3[V1, V2, V0]\n"
     "  fun swap(): R3[V1, V0, V2]\n"
+    TWO_GUARD_IN_INTERFACE
     "type OfR5 is R5[U8, U16, U32, U64, U128]\n"
     "type OfR3 is R3[U8, U16, U32]\n"
     "type G1 is Grow1[U8] val\n"
@@ -4435,6 +4440,18 @@ TEST_F(JoinedSignatureTest, UnionOfTuplesThatCannotBeComparedIsAnError)
 
   const char* valid[] =
   {
+    // As OfR5 and OfR3, but ponyc can compare these.
+    "interface val N5[V0, V1, V2, V3, V4]\n"
+    "  fun turn(): N5[V1, V2, V3, V4, V0]\n"
+    "  fun swap(): N5[V1, V0, V2, V3, V4]\n"
+    "interface val N3[V0, V1, V2]\n"
+    "  fun turn(): N3[V1, V2, V0]\n"
+    "  fun swap(): N3[V1, V0, V2]\n"
+    "type OfN5 is N5[U8, U16, U32, U64, U128]\n"
+    "type OfN3 is N3[U8, U16, U32]\n"
+    "primitive Q\n"
+    "  fun q(x: ((OfN5, U8) | (OfN3, U8))): OfN3 => x._1\n",
+
     // ponyc can't compare OfR5 with OfR3, but each is equivalent to Mid.
     "primitive Q\n"
     "  fun q(x: ((OfR5, U8) | (OfR3, U8) | (Mid, U8))) => x._1\n",
@@ -5470,28 +5487,35 @@ TEST_F(JoinedSignatureTest, BranchesWithDifferentGenericLambdaTypes)
 }
 
 // ponyc can't compare Five[...] and Three[...], because there are too many
-// combinations of their type arguments. The third type shows how they're
-// related: both are equivalent to Plain, and Longer is between the other two.
+// combinations of their type arguments, and TwoGuard keeps the comparison from
+// getting an answer in another way. The third type shows how they're related:
+// both are equivalent to Plain, and Longer is between the other two.
 TEST_F(JoinedSignatureTest, ThirdMemberSettlesTwoThatCannotBeCompared)
 {
   const std::string decls =
+    TWO_GUARD_TYPE
     "interface val Five[A, B, C, D, E]\n"
     "  fun turn(): Five[B, C, D, E, A]\n"
     "  fun swap(): Five[B, A, C, D, E]\n"
+    TWO_GUARD_IN_INTERFACE
     "interface val Longest[A, B, C, D, E]\n"
     "  fun turn(): Longest[B, C, D, E, A]\n"
     "  fun swap(): Longest[B, A, C, D, E]\n"
+    TWO_GUARD_IN_INTERFACE
     "  fun more(): None\n"
     "  fun most(): None\n"
     "interface val Three[A, B, C]\n"
     "  fun turn(): Three[B, C, A]\n"
     "  fun swap(): Three[B, A, C]\n"
+    TWO_GUARD_IN_INTERFACE
     "interface val Plain\n"
     "  fun turn(): Plain\n"
     "  fun swap(): Plain\n"
+    TWO_GUARD_IN_INTERFACE
     "interface val Longer\n"
     "  fun turn(): Longer\n"
     "  fun swap(): Longer\n"
+    TWO_GUARD_IN_INTERFACE
     "  fun more(): None\n"
     "interface val Get[X: Any val]\n"
     "  fun get(): X\n"
@@ -5561,6 +5585,24 @@ TEST_F(JoinedSignatureTest, ThirdMemberSettlesTwoThatCannotBeCompared)
   {
     DO(check(decls + "  fun q(x: " + type + ") => x.get()\n",
       "types that can't be combined into one type"));
+  }
+
+  // Without TwoGuard, ponyc can compare the two.
+  for(const char* type : {"(Get[N5] | Get[N3])", "(Get[N3] | Get[N5])"})
+  {
+    DO(check(std::string(
+      "interface val Five[A, B, C, D, E]\n"
+      "  fun turn(): Five[B, C, D, E, A]\n"
+      "  fun swap(): Five[B, A, C, D, E]\n"
+      "interface val Three[A, B, C]\n"
+      "  fun turn(): Three[B, C, A]\n"
+      "  fun swap(): Three[B, A, C]\n"
+      "interface val Get[X: Any val]\n"
+      "  fun get(): X\n"
+      "type N5 is Five[U8, U16, U32, U64, U128]\n"
+      "type N3 is Three[U8, U16, U32]\n"
+      "primitive Q\n"
+      "  fun q(x: ") + type + "): N3 => x.get()\n", NULL));
   }
 }
 

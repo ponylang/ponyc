@@ -286,7 +286,8 @@ void type_assume_note_refuted(type_assume_op_t op, int refute_tag);
 
 /**
  * Leave the most recent assumption out of what type_assume_growth counts for
- * later pairs, because it's the pair before it, written in another way.
+ * later pairs. This is for a pair that isn't a step of its own, such as the
+ * pair before it, written in another way.
  */
 void type_assume_dont_count(type_assume_op_t op);
 
@@ -352,6 +353,12 @@ void type_assume_proven_settle(type_assume_op_t op, size_t mark, int depth,
  */
 bool type_assume_same(ast_t* a, ast_t* b, bool caps);
 
+/**
+ * The number of nodes in 'type' that type_assume_same compares with 'caps'.
+ * Each recorded capability change counts as a node.
+ */
+size_t type_assume_size(ast_t* type);
+
 typedef uint64_t (type_assume_hash_ref_t)(ast_t* ref, void* arg);
 
 /**
@@ -362,6 +369,12 @@ typedef uint64_t (type_assume_hash_ref_t)(ast_t* ref, void* arg);
  */
 uint64_t type_assume_hash(ast_t* type, type_assume_hash_ref_t* hash_ref,
   void* arg);
+
+/**
+ * A hash of a type with its capabilities. It is the same for two types that
+ * type_assume_same finds the same with 'caps'.
+ */
+uint64_t type_assume_hash_caps(ast_t* type);
 
 /**
  * Pop the most recent assumption from op's stack. Pairs with a true

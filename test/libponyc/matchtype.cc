@@ -14418,18 +14418,7 @@ TEST_F(MatchTypeTest, CodegenStoppedCheckReportedOncePerPosition)
 // so reach accepts the pair.
 TEST_F(MatchTypeTest, CodegenStoppedCheckOfTypeArgumentsAdvice)
 {
-  const char* src =
-    "interface Mid\n"
-    "  fun turn(): Mid\n"
-    "  fun swap(): Mid\n"
-    "interface R5[A, B, C1, D, E]\n"
-    "  fun turn(): R5[B, C1, D, E, A]\n"
-    "  fun swap(): R5[B, A, C1, D, E]\n"
-    "interface R3[A, B, C1]\n"
-    "  fun turn(): R3[B, C1, A]\n"
-    "  fun swap(): R3[B, A, C1]\n"
-    "type Two is R5[U8, U16, U32, U64, None]\n"
-    "type Three is R3[U8, U16, U32]\n"
+  std::string src = std::string(uncompared_types) +
     "class G[A]\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -14442,7 +14431,7 @@ TEST_F(MatchTypeTest, CodegenStoppedCheckOfTypeArgumentsAdvice)
     "    end";
 
   const char* errs[] = {undecided_match, NULL};
-  DO(test_expected_errors(src, "ir", errs));
+  DO(test_expected_errors(src.c_str(), "ir", errs));
 
   errormsg_t* e = errors_get_first(opt.check.errors);
   EXPECT_TRUE(frames_hold(e->frame, "simplify the types, or, if they should "

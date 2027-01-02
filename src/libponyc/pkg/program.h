@@ -522,13 +522,11 @@ pending_default_precheck_t* program_take_pending_default_prechecks(
 void program_reset_alias_recursion_caches(ast_t* def);
 
 /** One set of copies of the type parameters of a method or a type (reify.c).
- * `typeargs` refers to each copy in turn. If `reusable` is false, don't use the
- * set for another check: its capabilities can be wrong.
+ * `typeargs` refers to each copy in turn.
  */
 typedef struct typeparam_copies_t
 {
   ast_t* typeargs;
-  bool reusable;
   struct typeparam_copies_t* next;
 } typeparam_copies_t;
 
@@ -571,11 +569,11 @@ size_t program_alpha_index(ast_t* alpha);
 const typeparam_copies_t* program_typeparam_copies(ast_t* typeparam,
   size_t hash);
 
-/** Add a set to those that program_typeparam_copies returns, also if `reusable`
- * is false (see typeparam_copies_t). The program takes `typeargs`.
+/** Add a set to those that program_typeparam_copies returns. The program takes
+ * `typeargs`.
  */
 void program_add_typeparam_copies(ast_t* typeparam, size_t hash,
-  ast_t* typeargs, bool reusable);
+  ast_t* typeargs);
 
 /** Where in its enclosing definition the compiler made an anonymous
  * definition: a lambda type's interface or an object literal's class.

@@ -5676,7 +5676,9 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
     return SIMPLIFY_OK;
   }
 
-  subtype_isolated_state_t saved_iso = subtype_isolate_begin();
+  // The program keeps the simplified method, so it can't depend on the check
+  // that needed it.
+  subtype_isolated_state_t saved_iso = subtype_lasting_begin();
 
   ast_t* local_decl = NULL;
   bool local_is_spec = false;

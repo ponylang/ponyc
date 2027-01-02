@@ -265,26 +265,23 @@ static void errors_push(errors_t* errors, errormsg_t* e)
   e->next = NULL;
 }
 
-// Appends to the tail of the frame chain. Walks p->frame to find the
-// tail on each call — O(N) per append, so callers building large frame
-// chains in a loop see O(N^2) overall. Cap the chain length where the
-// loop count is unbounded (e.g., per-alias fan-out in legality errors).
-static void append_to_frame(errorframe_t* frame, errormsg_t* e)
+errorframe_t* errorframe_end(errorframe_t* frame)
 {
   pony_assert(frame != NULL);
 
-  if(*frame == NULL)
-  {
-    *frame = e;
-  }
-  else
-  {
-    errormsg_t* p = *frame;
-    while(p->frame != NULL)
-      p = p->frame;
+  while(*frame != NULL)
+    frame = &(*frame)->frame;
 
-    p->frame = e;
-  }
+  return frame;
+}
+
+// Appends to the end of the frame chain. Each call goes over the whole
+// chain, so callers building large frame chains in a loop see O(N^2)
+// overall. Cap the chain length where the
+// loop count is unbounded (e.g., per-alias fan-out in legality errors).
+static void append_to_frame(errorframe_t* frame, errormsg_t* e)
+{
+  *errorframe_end(frame) = e;
 }
 
 // Add `e` to the last error as a frame that continues it, unless another copy

@@ -73,17 +73,6 @@ static OverlapRun run_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
   return r;
 }
 
-// Shuffles the n items at `items` with `rng`. The standard leaves the
-// algorithm of std::shuffle and of the standard distributions to each
-// library, but fixes mt19937's output, so this shuffle, which uses only that
-// output, gives one order with every standard library.
-template <typename T>
-static void seeded_shuffle(T* items, size_t n, std::mt19937* rng)
-{
-  for(size_t i = n; i > 1; i--)
-    std::swap(items[i - 1], items[(*rng)() % i]);
-}
-
 // The order of n items in variant `variant` of the list numbered `list`.
 // Variant 0 keeps the order. Each variant below n! is the next permutation
 // in lexicographic order, so a list of up to three items takes every order

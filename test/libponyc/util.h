@@ -5,7 +5,9 @@
 #include <platform.h>
 
 #include <initializer_list>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <ast/ast.h>
@@ -271,15 +273,38 @@ private:
 };
 
 
+// TwoGuard has a method with an iftype guard. If two types both have a method
+// that returns TwoGuard, comparing them has no finite check (see
+// run_finite_check in subtype.c), so it can have no answer where a finite check
+// would have one.
+#define TWO_GUARD_TYPE \
+  "interface TwoGuard\n" \
+  "  fun guarded[TG: Any val](): (U8 | None)\n" \
+  "  fun guarded[TG: Any val](): U8 iftype TG <: U8\n"
+#define TWO_GUARD_IN_INTERFACE "  fun guard(): TwoGuard\n"
+#define TWO_GUARD_IN_CLASS "  fun guard(): TwoGuard => guard()\n"
+
+
 // Two and Three are one type at run time, and Mid is the same type too. The
 // type checker takes too many steps to compare Two with Three, so a program
 // that has a G[Two], a G[Mid] and a G[Three] takes the fallback (gentrace.c,
-// takes_fallback).
+// takes_fallback). Without the iftype guard, there would be an answer.
 extern const char* const uncompared_types;
 
 
 // `count` classes K0, K1... and interfaces J0, J1... The check of K0 against J0
 // compares each class with each interface.
 std::string ring_of_types(int count);
+
+// Shuffles the n items at `items` with `rng`. The standard leaves the
+// algorithm of std::shuffle and of the standard distributions to each
+// library, but fixes mt19937's output, so this shuffle, which uses only that
+// output, gives one order with every standard library.
+template <typename T>
+static void seeded_shuffle(T* items, size_t n, std::mt19937* rng)
+{
+  for(size_t i = n; i > 1; i--)
+    std::swap(items[i - 1], items[(*rng)() % i]);
+}
 
 #endif

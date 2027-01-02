@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <random>
+#include <set>
 #include <string>
+#include <vector>
 #include <platform.h>
 #include <type/subtype.h>
 #include <type/subtype_cache.h>
@@ -14,6 +18,68 @@
 #include <type/viewpoint.h>
 #include "ponyassert.h"
 #include "util.h"
+
+// Whether `sub` in Test.z is a subtype of `super` there. The check has to have
+// an answer.
+#define ASSERT_DECIDED(expected, sub, super) \
+  { \
+    bool stopped = true; \
+    ASSERT_EQ(expected, is_subtype_noting_guard(type_of(sub), type_of(super), \
+      &stopped, &opt)); \
+    ASSERT_FALSE(stopped); \
+  }
+
+// The same, and the answer has to come from a finite check (see
+// run_finite_check in subtype.c).
+#define ASSERT_DECIDED_FINITELY(expected, sub, super) \
+  { \
+    size_t answers = subtype_finite_answers(); \
+    ASSERT_DECIDED(expected, sub, super); \
+    ASSERT_EQ(answers + 1, subtype_finite_answers()); \
+  }
+
+// Sets the limits of finite checks for as long as it exists.
+class FiniteLimits
+{
+public:
+  FiniteLimits(size_t work, size_t nodes)
+    : _old(subtype_set_finite_limits({work, nodes}))
+  {}
+
+  ~FiniteLimits()
+  {
+    subtype_set_finite_limits(_old);
+  }
+
+  FiniteLimits(const FiniteLimits&) = delete;
+  FiniteLimits& operator=(const FiniteLimits&) = delete;
+
+private:
+  finite_limits_t _old;
+};
+
+static bool frame_contains(errorframe_t frame, const char* text)
+{
+  for(errormsg_t* e = frame; e != NULL; e = e->frame)
+  {
+    if(strstr(e->msg, text) != NULL)
+      return true;
+  }
+
+  return false;
+}
+
+// Asserts that the check of two types stops, and that no finite check has an
+// answer.
+#define ASSERT_STOPS(sub, super) \
+  { \
+    size_t answers = subtype_finite_answers(); \
+    bool stopped = false; \
+    ASSERT_FALSE(is_subtype_noting_guard(type_of(sub), type_of(super), \
+      &stopped, &opt)); \
+    ASSERT_TRUE(stopped); \
+    ASSERT_EQ(answers, subtype_finite_answers()); \
+  }
 
 // Asserts that `check`, a statement, leaves the subtype assumption stack
 // empty.
@@ -2704,16 +2770,50 @@ TEST_F(SubTypeTest, IsSubTypeLargePermutationGroupEndsInBoundedTime)
 {
   // Three methods permute I's eight type arguments in different ways, so
   // the check can reach 40,320 orders of them, and it gets too deep before
-  // that. It has to end without an answer.
+  // that. With the guards, it has to end without an answer.
   std::string t = "T1, T2, T3, T4, T5, T6, T7, T8";
   std::string rot = "T2, T3, T4, T5, T6, T7, T8, T1";
   std::string swap12 = "T2, T1, T3, T4, T5, T6, T7, T8";
   std::string swap23 = "T1, T3, T2, T4, T5, T6, T7, T8";
   std::string p = "P1, P2, P3, P4, P5, P6, P7, P8";
 
-  std::string src =
+  std::string src = std::string(TWO_GUARD_TYPE) +
     "primitive P1\nprimitive P2\nprimitive P3\nprimitive P4\n"
     "primitive P5\nprimitive P6\nprimitive P7\nprimitive P8\n"
+    "interface I[" + t + "]\n" + TWO_GUARD_IN_INTERFACE +
+    "  fun f(): I[" + rot + "]\n"
+    "  fun g(): I[" + swap12 + "]\n"
+    "  fun h(): I[" + swap23 + "]\n"
+    "trait A[" + t + "]\n" + TWO_GUARD_IN_INTERFACE +
+    "  fun f(): A[" + rot + "]\n"
+    "  fun g(): A[" + swap12 + "]\n"
+    "  fun h(): A[" + swap23 + "]\n"
+    "interface Test\n"
+    "  fun z(a: A[" + p + "], i: I[" + p + "])";
+
+  TEST_COMPILE(src.c_str());
+
+  bool stopped = false;
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
+    ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("i"), &stopped,
+      &opt)));
+  ASSERT_TRUE(stopped);
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeLargePermutationGroupHasAnAnswer)
+{
+  // Three methods permute I's seven type arguments in different ways, so the
+  // check reaches 5,040 orders of them.
+  std::string t = "T1, T2, T3, T4, T5, T6, T7";
+  std::string rot = "T2, T3, T4, T5, T6, T7, T1";
+  std::string swap12 = "T2, T1, T3, T4, T5, T6, T7";
+  std::string swap23 = "T1, T3, T2, T4, T5, T6, T7";
+  std::string p = "P1, P2, P3, P4, P5, P6, P7";
+
+  std::string src =
+    "primitive P1\nprimitive P2\nprimitive P3\nprimitive P4\n"
+    "primitive P5\nprimitive P6\nprimitive P7\n"
     "interface I[" + t + "]\n"
     "  fun f(): I[" + rot + "]\n"
     "  fun g(): I[" + swap12 + "]\n"
@@ -2729,9 +2829,9 @@ TEST_F(SubTypeTest, IsSubTypeLargePermutationGroupEndsInBoundedTime)
 
   bool stopped = false;
   ASSERT_LEAVES_NO_ASSUMPTIONS(
-    ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("i"), &stopped,
+    ASSERT_TRUE(is_subtype_noting_guard(type_of("a"), type_of("i"), &stopped,
       &opt)));
-  ASSERT_TRUE(stopped);
+  ASSERT_FALSE(stopped);
 }
 
 
@@ -2795,14 +2895,13 @@ TEST_F(SubTypeTest, IsSubTypeIntersectGrowingUnionEndsInBoundedTime)
 }
 
 
-TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersEnds)
+// G's type arguments move in cycles with the lengths in `cycles`. Those have no
+// common factor, so the chain of checks repeats only after their product. The
+// intersection's other members change at every step. The intersection is the
+// upper bound of f's type parameter.
+static std::string intersect_chain(const std::vector<int>& cycles, bool guarded)
 {
-  // G's type arguments are permuted by cycles of 3, 5, 7, 11 and 13, so the
-  // chain of checks repeats only after 15015 steps, and the intersection's
-  // other members change with them at every step. The intersection is the
-  // upper bound of f's type parameter.
-  const int cycles[] = {3, 5, 7, 11, 13};
-  std::string perm[39];
+  std::vector<std::string> perm;
   std::string heads;
   std::string q_heads;
   int start = 0;
@@ -2810,19 +2909,20 @@ TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersEnds)
   for(int c : cycles)
   {
     for(int j = 0; j < c; j++)
-      perm[start + j] = "X" + std::to_string(start + ((j + 1) % c));
+      perm.push_back("X" + std::to_string(start + ((j + 1) % c)));
 
     heads += " & " + perm[start];
     q_heads += " & Q" + std::to_string(start);
     start += c;
   }
 
-  std::string src;
+  std::string src = guarded ? TWO_GUARD_TYPE : "";
+  std::string method = guarded ? TWO_GUARD_IN_INTERFACE : "";
   std::string params;
   std::string args;
   std::string qs;
 
-  for(int k = 0; k < 39; k++)
+  for(int k = 0; k < start; k++)
   {
     std::string sep = (k == 0) ? "" : ", ";
     src += "trait Q" + std::to_string(k) + "\n";
@@ -2831,18 +2931,48 @@ TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersEnds)
     qs += sep + "Q" + std::to_string(k);
   }
 
-  src +=
-    "trait G[" + params + "]\n"
+  return src +
+    "trait G[" + params + "]\n" + method +
     "  fun f[Y: (G[" + args + "]" + heads + ")](): Y\n"
-    "interface J[" + params + "]\n"
+    "interface J[" + params + "]\n" + method +
     "  fun f[Y: (G[" + args + "]" + heads + ")](): J[" + args + "]\n"
     "interface Test\n"
     "  fun z(x: (G[" + qs + "]" + q_heads + "), j: J[" + qs + "])";
+}
 
+TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersEnds)
+{
+  // 15,015 steps. The iftype guard rules out a finite check, which would use
+  // about a gigabyte. The other runs stop at a limit.
+  std::string src = intersect_chain({3, 5, 7, 11, 13}, true);
+  TEST_COMPILE(src.c_str());
+  ASSERT_LEAVES_NO_ASSUMPTIONS(ASSERT_STOPS("x", "j"));
+}
+
+TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersHasAnAnswer)
+{
+  // 420 steps.
+  std::string src = intersect_chain({3, 4, 5, 7}, false);
   TEST_COMPILE(src.c_str());
 
   ASSERT_LEAVES_NO_ASSUMPTIONS(
-    is_subtype(type_of("x"), type_of("j"), NULL, &opt));
+    ASSERT_DECIDED_FINITELY(true, "x", "j"));
+}
+
+TEST_F(SubTypeTest, FiniteCheckAfterAJoinOfTuples)
+{
+  // `ponyc` compares the two tuples to make one of them. That sets limits for
+  // the checks, and they have to be as before after it.
+  std::string src = intersect_chain({3, 4, 5, 7}, false) + "\n"
+    "interface val W\n"
+    "  fun area(w: U8, h: U8): U8\n"
+    "interface val H\n"
+    "  fun area(h: U8, w: U8): U8\n"
+    "class HasTuples\n"
+    "  fun f(): ((W, U8) | (H, U8)) => f()\n"
+    "  fun g(): U8 => f()._2\n";
+  TEST_COMPILE(src.c_str());
+  ASSERT_DECIDED_FINITELY(true, "x", "j");
 }
 
 
@@ -6498,16 +6628,6 @@ TEST_F(SubTypeTest, DeeplyNestedTypeThroughViewpointIsItself)
   TEST_COMPILE(src.c_str());
 }
 
-// Whether `sub` in Test.z is a subtype of `super` there. The check has to have
-// an answer.
-#define ASSERT_DECIDED(expected, sub, super) \
-  { \
-    bool stopped = true; \
-    ASSERT_EQ(expected, is_subtype_noting_guard(type_of(sub), type_of(super), \
-      &stopped, &opt)); \
-    ASSERT_FALSE(stopped); \
-  }
-
 TEST_F(SubTypeTest, RotatingTypeArgumentsAreComparedUntilTheyRepeat)
 {
   // Rot's three type arguments and RotI's two repeat together after six steps.
@@ -6835,11 +6955,12 @@ TEST_F(SubTypeTest, TypeParametersFromAConstraintOnlyChangePlaces)
   ASSERT_TRUE(is_subtype(type_of("x"), type_of("t"), NULL, &opt));
 }
 
-TEST_F(SubTypeTest, DeepChainOfTypesHasNoAnswer)
+TEST_F(SubTypeTest, DeepChainOfTypesHasAnAnswer)
 {
   // Each step puts 17 type arguments in another order, and it takes 210 steps
   // to get back to the first one. The tuples make each step 50 levels deeper,
-  // so without a limit the check overflows the C stack.
+  // so without a limit, a check that goes down into each step overflows the C
+  // stack.
   std::string open(50, '(');
   std::string close;
   std::string params = "[A0";
@@ -6873,10 +6994,7 @@ TEST_F(SubTypeTest, DeepChainOfTypesHasNoAnswer)
 
   TEST_COMPILE(src.c_str());
 
-  bool stopped = false;
-  ASSERT_FALSE(is_subtype_noting_guard(type_of("g"), type_of("t"), &stopped,
-    &opt));
-  ASSERT_TRUE(stopped);
+  ASSERT_DECIDED_FINITELY(true, "g", "t");
 }
 
 TEST_F(SubTypeTest, CheckThatIsTooLongAndHasAnIftypeGuardUsesTheProvidesList)
@@ -6909,29 +7027,53 @@ TEST_F(SubTypeTest, CheckThatIsTooLongAndHasAnIftypeGuardUsesTheProvidesList)
 // Each step moves the type arguments of Shift on by one place and wraps them,
 // so after five steps the first ones are gone. But steps of `two` after steps
 // of `one` make the types grow again.
-static const char* const shift_types =
-  "class Wrap[X]\n"
-  "interface Steps\n"
-  "  fun one(): Steps\n"
-  "  fun two(): Steps\n"
-  "class Shift[A, B, C, D, E]\n"
-  "  fun one(): Shift[U8, Wrap[A], Wrap[B], Wrap[C], Wrap[D]] => one()\n"
-  "  fun two(): Shift[U8, Wrap[Wrap[A]], Wrap[Wrap[B]], Wrap[Wrap[C]],\n"
-  "    Wrap[Wrap[D]]] => two()\n"
-  "interface Test\n"
-  "  fun z(a: Shift[U8, U8, U8, U8, U8], b: Steps)\n";
+//
+// Comparing the types takes a long run if `guarded` is true, and a finite check
+// if not.
+static std::string shift_types(bool guarded)
+{
+  return std::string("class Wrap[X]\n") + (guarded ? TWO_GUARD_TYPE : "") +
+    "interface Steps\n" + (guarded ? TWO_GUARD_IN_INTERFACE : "") +
+    "  fun one(): Steps\n"
+    "  fun two(): Steps\n"
+    "class Shift[A, B, C, D, E]\n" + (guarded ? TWO_GUARD_IN_CLASS : "") +
+    "  fun one(): Shift[U8, Wrap[A], Wrap[B], Wrap[C], Wrap[D]] => one()\n"
+    "  fun two(): Shift[U8, Wrap[Wrap[A]], Wrap[Wrap[B]], Wrap[Wrap[C]],\n"
+    "    Wrap[Wrap[D]]] => two()\n"
+    "interface Test\n"
+    "  fun z(a: Shift[U8, U8, U8, U8, U8], b: Steps)\n";
+}
 
 TEST_F(SubTypeTest, TypesThatGrowOftenButNotForeverAreCompared)
 {
-  TEST_COMPILE(shift_types);
-  ASSERT_DECIDED(true, "a", "b");
+  for(bool guarded : {false, true})
+  {
+    SCOPED_TRACE(guarded);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(shift_types(guarded).c_str());
+    size_t answers = subtype_finite_answers();
+    ASSERT_DECIDED(true, "a", "b");
+    ASSERT_EQ(answers + (guarded ? 0 : 1), subtype_finite_answers());
+  }
+}
+
+static size_t count_frames(errormsg_t* error)
+{
+  size_t count = 0;
+
+  for(errormsg_t* frame = error->frame; frame != NULL; frame = frame->frame)
+    count++;
+
+  return count;
 }
 
 // The interface Step, and the class Many, which isn't a subtype of it. The
 // method `last` is only wrong for the type whose arguments are all Bad. The
 // check first goes through the 1,024 types that have a Fine at the end. Sets
-// `start` to the type to check.
-static std::string many_types(std::string* start)
+// `start` to the type to check. Comparing the types takes a long run if
+// `guarded` is true, and a finite check if not.
+static std::string many_types(std::string* start, bool guarded = false)
 {
   const int count = 11;
   std::string params, any;
@@ -6962,9 +7104,11 @@ static std::string many_types(std::string* start)
     type += name + next + "] => set" + std::to_string(changed) + "()\n";
   }
 
-  return "primitive Fine\nprimitive Bad\n" +
-    step + "  fun last(x: Fine)\n" +
-    type + "  fun last(x: (" + any + ")) => None\n";
+  return std::string("primitive Fine\nprimitive Bad\n") +
+    (guarded ? TWO_GUARD_TYPE : "") +
+    step + (guarded ? TWO_GUARD_IN_INTERFACE : "") + "  fun last(x: Fine)\n" +
+    type + (guarded ? TWO_GUARD_IN_CLASS : "") + "  fun last(x: (" + any +
+    ")) => None\n";
 }
 
 TEST_F(SubTypeTest, AThousandCombinationsOfTypeArgumentsAreCompared)
@@ -6994,24 +7138,43 @@ TEST_F(SubTypeTest, AThousandCombinationsOfTypeArgumentsAreCompared)
     type += "] => set" + std::to_string(n) + "()\n";
   }
 
-  std::string src = "primitive Yes\nprimitive No\ninterface Step\n" + step +
-    "class Builder[" + params + "]\n" + type +
-    "interface Test\n"
-    "  fun z(a: Builder[" + all_no + "], b: Step)\n";
+  for(bool guarded : {false, true})
+  {
+    SCOPED_TRACE(guarded);
+    TearDown();
+    SetUp();
+    std::string src = std::string("primitive Yes\nprimitive No\n") +
+      (guarded ? TWO_GUARD_TYPE : "") +
+      "interface Step\n" + (guarded ? TWO_GUARD_IN_INTERFACE : "") + step +
+      "class Builder[" + params + "]\n" + (guarded ? TWO_GUARD_IN_CLASS : "") +
+      type +
+      "interface Test\n"
+      "  fun z(a: Builder[" + all_no + "], b: Step)\n";
 
-  TEST_COMPILE(src.c_str());
-  ASSERT_DECIDED(true, "a", "b");
+    TEST_COMPILE(src.c_str());
+    size_t answers = subtype_finite_answers();
+    ASSERT_DECIDED(true, "a", "b");
+    ASSERT_EQ(answers + (guarded ? 0 : 1), subtype_finite_answers());
+  }
 }
 
 TEST_F(SubTypeTest, WrongMethodAfterMoreThanAThousandTypesIsADefiniteNo)
 {
-  std::string start;
-  std::string src = many_types(&start) +
-    "interface Test\n"
-    "  fun z(a: " + start + ", b: Step)\n";
+  for(bool guarded : {false, true})
+  {
+    SCOPED_TRACE(guarded);
+    TearDown();
+    SetUp();
+    std::string start;
+    std::string src = many_types(&start, guarded) +
+      "interface Test\n"
+      "  fun z(a: " + start + ", b: Step)\n";
 
-  TEST_COMPILE(src.c_str());
-  ASSERT_DECIDED(false, "a", "b");
+    TEST_COMPILE(src.c_str());
+    size_t answers = subtype_finite_answers();
+    ASSERT_DECIDED(false, "a", "b");
+    ASSERT_EQ(answers + (guarded ? 0 : 1), subtype_finite_answers());
+  }
 }
 
 // The types of Grow never stop growing. Each step can wrap either type
@@ -7045,8 +7208,9 @@ static const char* const grow_bound_types =
 
 TEST_F(SubTypeTest, TypesThatGrowForeverGiveTheSameAnswerInAnyOrder)
 {
-  // Only the long run could find out that Many isn't a subtype of Step. But it
-  // would only get to that if the types of Grow didn't use up its limit first.
+  // Only a finite check or a long run could find out that Many isn't a subtype
+  // of Step. But types that can grow forever have neither. In a long run, the
+  // types of Grow could use up the limit first.
   std::string start;
   std::string step = many_types(&start);
   std::string many = "  fun many(): ";
@@ -7079,23 +7243,29 @@ TEST_F(SubTypeTest, TypesThatGrowForeverGiveTheSameAnswerInAnyOrder)
   }
 }
 
-TEST_F(SubTypeTest, ACheckWithALimitOnItsWorkHasNoLongRun)
+TEST_F(SubTypeTest, ACheckWithALimitOnItsWorkHasNoFiniteCheckOrLongRun)
 {
-  // Shift needs a long run.
-  TEST_COMPILE(shift_types);
+  for(bool guarded : {false, true})
+  {
+    SCOPED_TRACE(guarded);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(shift_types(guarded).c_str());
 
-  subtype_work_limit_t outer = subtype_limit_work(100000000);
-  bool stopped = false;
-  bool ok = is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
-    &opt);
-  bool spent = subtype_unlimit_work(outer);
+    subtype_work_limit_t outer = subtype_limit_work(100000000);
+    bool stopped = false;
+    bool ok = is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
+      &opt);
+    bool spent = subtype_unlimit_work(outer);
 
-  ASSERT_FALSE(ok);
-  ASSERT_TRUE(stopped);
-  ASSERT_FALSE(spent);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(stopped);
+    ASSERT_FALSE(spent);
+  }
 }
 
-// The work of a check without an answer. With `limited`, it has no long run.
+// The work of a check without an answer. With `limited`, it has no finite check
+// and no long run.
 static size_t undecided_work(ast_t* sub, ast_t* super, bool limited,
   pass_opt_t* opt)
 {
@@ -7135,7 +7305,7 @@ TEST_F(SubTypeTest, LongRunWithoutAnAnswerLeavesNothingBehind)
   // The short run ends at the result. The long run gets past that, and has no
   // answer for the parameter. A check with a limit on its work has no long run,
   // and everything has to be the same after both.
-  std::string src = std::string(shift_types) + no_answer_types +
+  std::string src = shift_types(false) + no_answer_types +
     "interface FI\n"
     "  fun f(x: NoAnswer): Steps\n"
     "class F\n"
@@ -7253,26 +7423,26 @@ TEST_F(SubTypeTest, LongRunFindsADefiniteNoAfterAPartWithoutAnAnswer)
 TEST_F(SubTypeTest, LongRunStopsAtVeryLargeTypes)
 {
   // Like Shift, but four steps of `two` make a tuple with 2,401 elements.
-  const char* src =
-    "interface Steps\n"
+  std::string src = std::string(TWO_GUARD_TYPE) +
+    "interface Steps\n" + TWO_GUARD_IN_INTERFACE +
     "  fun one(): Steps\n"
     "  fun two(): Steps\n"
-    "class Big[A, B, C, D, E]\n"
+    "class Big[A, B, C, D, E]\n" + TWO_GUARD_IN_CLASS +
     "  fun one(): Big[U8, (A, A), (B, B), (C, C), (D, D)] => one()\n"
     "  fun two(): Big[U8, (A, A, A, A, A, A, A), (B, B, B, B, B, B, B),\n"
     "    (C, C, C, C, C, C, C), (D, D, D, D, D, D, D)] => two()\n"
     "interface Test\n"
     "  fun z(a: Big[U8, U8, U8, U8, U8], b: Steps)\n";
 
-  TEST_COMPILE(src);
+  TEST_COMPILE(src.c_str());
 
   ASSERT_GT(undecided_work(type_of("a"), type_of("b"), false, &opt),
     undecided_work(type_of("a"), type_of("b"), true, &opt));
 }
 
 // Each step puts 17 type arguments in another order, and it takes 210 steps to
-// get back to the first one. That's too deep, and nothing grows. Sets `args` to
-// the type arguments to start with.
+// get back to the first one. That's too deep, and nothing grows. There's a
+// guard (see TWO_GUARD_TYPE). Sets `args` to the type arguments to start with.
 static std::string permuted_types(std::string* args)
 {
   std::string params = "[";
@@ -7292,10 +7462,10 @@ static std::string permuted_types(std::string* args)
     rotated += std::string((i == 1) ? "" : ", ") + "A" + std::to_string(i);
 
   *args += "]";
-  return src +
-    "interface TurnI" + params + "]\n"
+  return src + TWO_GUARD_TYPE +
+    "interface TurnI" + params + "]\n" + TWO_GUARD_IN_INTERFACE +
     "  fun turn(): TurnI" + rotated + "]\n"
-    "class Turn" + params + "]\n"
+    "class Turn" + params + "]\n" + TWO_GUARD_IN_CLASS +
     "  fun turn(): Turn" + rotated + "] => turn()\n";
 }
 
@@ -7318,12 +7488,12 @@ TEST_F(SubTypeTest, LongRunOverALimitDoesntTakeExponentiallyLong)
   // one to Long.
   const size_t levels = 20;
   std::string src =
-    "class Wrap[X]\n"
-    "interface LongI\n"
+    "class Wrap[X]\n" + std::string(TWO_GUARD_TYPE) +
+    "interface LongI\n" + TWO_GUARD_IN_INTERFACE +
     "  fun s1(): LongI\n"
     "  fun s2(): LongI\n"
     "  fun s3(): LongI\n"
-    "class Long[A0, A1, A2, A3, A4, A5]\n";
+    "class Long[A0, A1, A2, A3, A4, A5]\n" + TWO_GUARD_IN_CLASS;
 
   for(size_t n = 1; n <= 3; n++)
   {
@@ -7368,7 +7538,7 @@ TEST_F(SubTypeTest, ChainThatIsTooDeepTakesNoLongRun)
 {
   std::string args;
   std::string types = permuted_types(&args);
-  std::string src = std::string(shift_types) + types +
+  std::string src = shift_types(false) + types +
     "interface Test2\n"
     "  fun y(c: Turn" + args + ", d: TurnI" + args + ")\n";
 
@@ -7377,22 +7547,31 @@ TEST_F(SubTypeTest, ChainThatIsTooDeepTakesNoLongRun)
   size_t work = undecided_work(type_of("c"), type_of("d"), true, &opt);
   ASSERT_EQ(work, undecided_work(type_of("c"), type_of("d"), false, &opt));
 
-  // Shift has a long run, and that makes no difference for the next check.
+  // Shift has a finite check, and that makes no difference for the next check.
   ASSERT_DECIDED(true, "a", "b");
   ASSERT_EQ(work, undecided_work(type_of("c"), type_of("d"), false, &opt));
 }
 
 TEST_F(SubTypeTest, ErrorOfAWrongMethodAfterMoreThanAThousandTypes)
 {
-  std::string start;
-  std::string src = many_types(&start) +
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let b: Step = " + start + "\n";
+  for(bool guarded : {false, true})
+  {
+    SCOPED_TRACE(guarded);
+    TearDown();
+    SetUp();
+    std::string start;
+    std::string src = many_types(&start, guarded) +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let b: Step = " + start + "\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  DO(test_expected_errors(src.c_str(), "expr", errs));
-  DO(check_no_frame_contains(0, "recursion-divergence guard"));
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    DO(check_no_frame_contains(0, "recursion-divergence guard"));
+
+    DO(check_frame_contains(0, "is not a subtype of Step ref"));
+    ASSERT_LT(count_frames(errors_get_first(opt.check.errors)), 300u);
+  }
 }
 
 TEST_F(SubTypeTest, CapabilityChangeOfAViewpointIsNoGrowth)
@@ -7419,7 +7598,7 @@ TEST_F(SubTypeTest, CapabilityChangeOfAViewpointIsNoGrowth)
   }
 }
 
-TEST_F(SubTypeTest, OnlyAVeryLongChainOfTypeArgumentsHasNoAnswer)
+TEST_F(SubTypeTest, AVeryLongChainOfTypeArgumentsHasAnAnswer)
 {
   // With an alias in it, a type isn't compared by its name alone.
   std::string shorter = nested_type("C", 250, "Byte");
@@ -7434,10 +7613,7 @@ TEST_F(SubTypeTest, OnlyAVeryLongChainOfTypeArgumentsHasNoAnswer)
   TEST_COMPILE(src.c_str());
 
   ASSERT_DECIDED(true, "a", "b");
-  bool stopped = false;
-  ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("d"), &stopped,
-    &opt));
-  ASSERT_TRUE(stopped);
+  ASSERT_DECIDED(true, "c", "d");
 }
 
 // A type parameter that has to have a constructor needs that of each member of
@@ -7498,7 +7674,9 @@ TEST_F(SubTypeTest, AnswerForEachCapabilityOfThisIsKept)
 
   TEST_COMPILE(src);
 
+  size_t answers = subtype_finite_answers();
   ASSERT_TRUE(is_subtype(type_of("g"), type_of("t"), NULL, &opt));
+  ASSERT_EQ(answers, subtype_finite_answers());
 }
 
 TEST_F(SubTypeTest, MismatchIsFoundAfterACheckGoesOverALimit)
@@ -7823,32 +8001,38 @@ TEST_F(SubTypeTest, AnswerOfCheckThatRunsOutOfWorkIsNotKept)
   ASSERT_TRUE(ok);
 }
 
-TEST_F(SubTypeTest, KeptAnswerSaysWhetherTheCheckHadALongRun)
+TEST_F(SubTypeTest, KeptAnswerSaysWhetherTheCheckHadALimit)
 {
-  // Without a limit on its work, the check has a long run and an answer. It
-  // doesn't matter which check comes first.
-  TEST_COMPILE(shift_types);
-
-  for(bool limited_first : {true, false})
+  // Without a limit on its work, the check has an answer from a finite check or
+  // a long run. It doesn't matter which check comes first.
+  for(bool guarded : {false, true})
   {
-    SCOPED_TRACE(limited_first);
-    subtype_kept_start(0);
+    SCOPED_TRACE(guarded);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(shift_types(guarded).c_str());
 
-    for(bool limited : {limited_first, !limited_first})
+    for(bool limited_first : {true, false})
     {
-      subtype_work_limit_t outer = {0, false};
+      SCOPED_TRACE(limited_first);
+      subtype_kept_start(0);
 
-      if(limited)
-        outer = subtype_limit_work(100000000);
+      for(bool limited : {limited_first, !limited_first})
+      {
+        subtype_work_limit_t outer = {0, false};
 
-      bool ok = is_subtype(type_of("a"), type_of("b"), NULL, &opt);
-      EXPECT_EQ(!limited, ok);
+        if(limited)
+          outer = subtype_limit_work(100000000);
 
-      if(limited)
-        EXPECT_FALSE(subtype_unlimit_work(outer));
+        bool ok = is_subtype(type_of("a"), type_of("b"), NULL, &opt);
+        EXPECT_EQ(!limited, ok);
+
+        if(limited)
+          EXPECT_FALSE(subtype_unlimit_work(outer));
+      }
+
+      subtype_kept_stop();
     }
-
-    subtype_kept_stop();
   }
 }
 
@@ -7920,23 +8104,24 @@ TEST_F(SubTypeTest, KeptAnswersAreTheSameAnswers)
 
 TEST_F(SubTypeTest, OnlyAnswersOfLongChecksAreKept)
 {
-  // `c` is a subtype of `i` after a few steps, and `g` is stopped by the guard
-  // after many more.
-  const char* src =
+  // `c` is a subtype of `i` after a few steps, and `l` is one of `i` after many
+  // more.
+  std::string src =
     "interface I\n"
     "  fun next(): I\n"
     "class C\n"
     "  fun next(): C => next()\n"
-    "class Wrap[A]\n"
-    "interface Grow[A]\n"
-    "  fun grow(): Grow[Wrap[A]]\n"
-    "class G[A]\n"
-    "  fun grow(): G[Wrap[A]] => grow()\n"
-    "class X\n"
     "interface Test\n"
-    "  fun z(c: C, i: I, g: G[X], grow: Grow[X])\n";
+    "  fun z(c: C, i: I, l: L0)\n";
 
-  TEST_COMPILE(src);
+  for(int n = 0; n < 20; n++)
+  {
+    std::string next = (n < 19) ? ("L" + std::to_string(n + 1)) : "C";
+    src += "class L" + std::to_string(n) + "\n"
+      "  fun next(): " + next + " => next()\n";
+  }
+
+  TEST_COMPILE(src.c_str());
 
   subtype_kept_start(8);
   size_t work[2][2];
@@ -7947,7 +8132,7 @@ TEST_F(SubTypeTest, OnlyAnswersOfLongChecksAreKept)
     size_t before = subtype_work_count();
     EXPECT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
     size_t between = subtype_work_count();
-    EXPECT_FALSE(is_subtype(type_of("g"), type_of("grow"), NULL, &opt));
+    EXPECT_TRUE(is_subtype(type_of("l"), type_of("i"), NULL, &opt));
     work[i][0] = between - before;
     work[i][1] = subtype_work_count() - between;
     subtype_count_work(false);
@@ -8588,6 +8773,12 @@ TEST_F(SubTypeTest, AssumptionsWithOtherCapabilitiesInsideAreNotCompared)
         size_t count = has(compared, a_type, b_type) ? 1 : 0;
 
         ASSERT_EQ(expected, type_assume_same(a, b, true));
+
+        if(expected)
+        {
+          ASSERT_EQ(type_assume_hash_caps(a), type_assume_hash_caps(b));
+        }
+
         ASSERT_EQ(expected, answers(a, a, b, a));
         ASSERT_EQ(count, full_comparisons);
         ASSERT_EQ(expected, answers(a, a, a, b));
@@ -8602,6 +8793,7 @@ TEST_F(SubTypeTest, AssumptionsWithOtherCapabilitiesInsideAreNotCompared)
   ast_t* members = ast_child(ast_childidx(twice, 2));
   ast_append(members, ast_child(members));
   ASSERT_TRUE(type_assume_same(once, twice, true));
+  ASSERT_EQ(type_assume_hash_caps(once), type_assume_hash_caps(twice));
   ASSERT_TRUE(answers(once, once, twice, twice));
   ast_free_unattached(twice);
 }
@@ -8612,14 +8804,15 @@ TEST_F(SubTypeTest, CheckThatTakesTooLongKeepsItsOtherAnswers)
   // check too deep. K is a subtype of the union through Zt, so X is one of Y if
   // the check of b has an answer.
   std::string src =
+    std::string(TWO_GUARD_TYPE) +
     "trait Zt\n"
-    "interface R[A, B, C, D, E, F]\n"
+    "interface R[A, B, C, D, E, F]\n" + TWO_GUARD_IN_INTERFACE +
     "  fun m0(): R[B, A, C, D, E, F]\n"
     "  fun m1(): R[A, C, B, D, E, F]\n"
     "  fun m2(): R[A, B, D, C, E, F]\n"
     "  fun m3(): R[A, B, C, E, D, F]\n"
     "  fun m4(): R[A, B, C, D, F, E]\n"
-    "class K[A, B, C, D, E, F] is Zt\n"
+    "class K[A, B, C, D, E, F] is Zt\n" + TWO_GUARD_IN_CLASS +
     "  fun m0(): K[B, A, C, D, E, F] => m0()\n"
     "  fun m1(): K[A, C, B, D, E, F] => m1()\n"
     "  fun m2(): K[A, B, D, C, E, F] => m2()\n"
@@ -12408,4 +12601,1951 @@ TEST_F(SubTypeTest, ClosedFBoundedWitnessRefutation)
   check("au_s", "au_i", true);
   check("ca_s", "ca_i", true);
   check("cb_s", "cb_i", true);
+}
+
+TEST_F(SubTypeTest, DeclarationOrderDoesntChangeACheckThatGoesOverALimit)
+{
+  typedef std::vector<std::string> methods_t;
+
+  auto declare = [](const char* head, methods_t methods, bool reversed)
+  {
+    if(reversed)
+      std::reverse(methods.begin(), methods.end());
+
+    std::string src = head;
+
+    for(auto& method : methods)
+      src += "  fun " + method + "\n";
+
+    return src;
+  };
+
+  for(bool reversed : {false, true})
+  {
+    SCOPED_TRACE(reversed);
+    std::string src =
+      "class W[X]\n"
+      "primitive P\n"
+      "primitive Q\n" +
+      declare("interface I[A, B, C, D, E]\n",
+        {"m0(): I[P, A, B, A, E]", "m1(): I[C, B, B, D, B]",
+          "m2(): I[E, D, D, C, C]"}, reversed) +
+      declare("trait T[A, B, C, D, E]\n",
+        {"m0(): T[P, B, B, A, E]", "m1(): T[P, B, B, D, B]",
+          "m2(): T[E, D, P, C, C]"}, reversed) +
+      declare("interface I1[A, B, C]\n",
+        {"m0(): I1[P, P, A]", "m2(x: T2[C, P, A])"}, reversed) +
+      declare("interface I2[A, B, C]\n",
+        {"m1(): I2[P, B, A]", "m2(): I1[B, P, A]", "m3(): I2[B, C, A]"},
+        reversed) +
+      declare("trait T1[A, B, C]\n",
+        {"m0(): T1[P, P, A]", "m2(x: I2[C, A, A])"}, reversed) +
+      declare("trait T2[A, B, C]\n",
+        {"m1(): T2[Q, C, A]", "m2(): T1[B, P, A]", "m3(): T2[B, C, A]"},
+        reversed) +
+      "interface Test\n"
+      "  fun z(a: T[Q, W[P], (P, Q), Q, (P, Q)],\n"
+      "    b: I[Q, W[P], (P, Q), Q, (P, Q)],\n"
+      "    c: T1[W[P], W[P], W[P]], d: I1[W[P], Q, W[P]])\n";
+
+    TEST_COMPILE(src.c_str());
+    ASSERT_DECIDED(true, "a", "b");
+    ASSERT_DECIDED(true, "c", "d");
+  }
+}
+
+TEST_F(SubTypeTest, CheckOfAllOrdersOfSevenTypeArgumentsHasAnAnswer)
+{
+  // r and s lead to each of the 5,040 orders of seven type arguments. `first`
+  // of Bad matches unless the first type argument is I32.
+  const char* src =
+    "class Orders[A, B, C, D, E, F, G]\n"
+    "  fun r(): Orders[B, C, D, E, F, G, A] => r()\n"
+    "  fun s(): Orders[B, A, C, D, E, F, G] => s()\n"
+    "  fun first(): Array[A] => first()\n"
+    "interface Good\n"
+    "  fun r(): Good\n"
+    "  fun s(): Good\n"
+    "interface Bad\n"
+    "  fun r(): Bad\n"
+    "  fun s(): Bad\n"
+    "  fun first(): (Array[U8] | Array[U16] | Array[U32] | Array[U64] |\n"
+    "    Array[I8] | Array[I16])\n"
+    "interface Test\n"
+    "  fun z(a: Orders[U8, U16, U32, U64, I8, I16, I32], good: Good,\n"
+    "    bad: Bad)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+  ASSERT_DECIDED(false, "a", "bad");
+}
+
+// Finding out that a Turns is a Good takes a finite check. The type arguments
+// of Turns move in cycles of 9, 7 and 5 steps, so it takes 315 steps to get
+// back to the first ones. Sets `start` to the type to start with.
+static std::string turning_types(std::string* start,
+  const std::string& class_method = "",
+  const std::string& interface_method = "")
+{
+  std::string params;
+  std::string turned;
+  *start = "Turns[";
+  int first = 0;
+
+  for(int cycle : {9, 7, 5})
+  {
+    for(int i = 0; i < cycle; i++)
+    {
+      std::string comma = ((first + i) == 0) ? "" : ", ";
+      params += comma + "T" + std::to_string(first + i);
+      turned += comma + "T" + std::to_string(first + ((i + 1) % cycle));
+      *start += comma + ((i == 0) ? "U8" : "None");
+    }
+
+    first += cycle;
+  }
+
+  *start += "]";
+  return "class Turns[" + params + "]\n"
+    "  fun turn(): Turns[" + turned + "] => turn()\n" + class_method +
+    "interface Good\n"
+    "  fun turn(): Good\n" + interface_method;
+}
+
+// The interface `name`, and the types that a check compares with it. The type
+// arguments of Late move as those of Turns do. After 310 steps, and not before,
+// `sub` has to be a subtype of `super`. So only a finite check can find out
+// whether a Late is a `name`. Sets `start` to the Late to start with. A type
+// that isn't a Late is a `name` if it has the methods `next`, which returns a
+// `name`, and `all`, which returns (Fine, Fine, Fine).
+static std::string late_interface(const std::string& name,
+  const std::string& sub, const std::string& super, std::string* start)
+{
+  *start = "Late[";
+
+  for(int i = 0; i < 21; i++)
+    *start += std::string((i == 0) ? "" : ", ") +
+      (((i == 3) || (i == 10) || (i == 20)) ? sub : "Fine");
+
+  *start += "]";
+  return "interface " + name + "\n"
+    "  fun next(): " + name + "\n"
+    "  fun all(): ((Fine, Any tag, Any tag) | (Any tag, Fine, Any tag) |\n"
+    "    (Any tag, Any tag, Fine) | (" + super + ", Any tag, Any tag))\n";
+}
+
+// The class Late of late_interface.
+static std::string late_class()
+{
+  std::string params;
+  std::string next;
+
+  for(int i = 0; i < 21; i++)
+  {
+    std::string comma = (i == 0) ? "" : ", ";
+    int first = (i < 9) ? 0 : (i < 16) ? 9 : 16;
+    int size = (i < 9) ? 9 : (i < 16) ? 7 : 5;
+    params += comma + "X" + std::to_string(i);
+    next += comma + "X" + std::to_string(first + ((i - first + 1) % size));
+  }
+
+  return
+    "primitive Fine\n"
+    "class Late[" + params + "]\n"
+    "  fun next(): Late[" + next + "] => next()\n"
+    "  fun all(): (X8, X15, X20) => all()\n";
+}
+
+TEST_F(SubTypeTest, FiniteCheckComparesEveryKindOfPart)
+{
+  struct part_t
+  {
+    const char* sub;
+    const char* super;
+    bool expected;
+  };
+
+  const part_t parts[] =
+  {
+    {"(): Has[U8]", "(): IHas[U8]", true},
+    {"(): Has[U8]", "(): IHas[U16]", false},
+    {"(p: IHas[U8])", "(p: Has[U8])", true},
+    {"(p: IHas[U16])", "(p: Has[U8])", false},
+    {"[B: Any #share](): Has[B]", "[B: Any #share](): IHas[B]", true},
+    {"[B: Any #share](): Has[B]", "[B: Any #share](): IHas[U8]", false},
+    {"[B: X](): Has[B]", "[B: X](): IHas[B]", true},
+    {"[B: X](): Has[B]", "[B: X](): IHas[X]", true},
+    {"[B: X](): Has[X]", "[B: X](): IHas[B]", false},
+    {"[B: IHas[X] val](): Has[B]", "[B: Has[X] val](): IHas[B]", true},
+    {"[B: Has[X] val](): Has[B]", "[B: IHas[X] val](): IHas[B]", false},
+    {"[B: IHas[B] val](): Has[B]", "[B: IHas[B] val](): IHas[B]", true},
+    {"[B: IHas[B] val](): Has[B]", "[B: IHas[B] val](): IHas[X]", false},
+    {"[B: (IHas[X] val & Other val)](): Has[B]",
+      "[B: (THas[X] val & Other val)](): IHas[B]", true},
+    {"[B: (THas[X] val & Other val)](): Has[B]",
+      "[B: (IHas[X] val & Other val)](): IHas[B]", false},
+    {"[B: IHas[D] val, D: IHas[B] val](): Has[B]",
+      "[B: IHas[D] val, D: IHas[B] val](): IHas[B]", true},
+    {"[B: IHas[D] val, D: IHas[B] val](): Has[B]",
+      "[B: IHas[D] val, D: IHas[B] val](): IHas[D]", false},
+    {"(p: (IHas[U8] iso | None))", "(p: (Has[U8] iso | None))", true},
+    {"(p: (IHas[U8] iso^ | None))", "(p: (Has[U8] iso | None))", false},
+    {"(): Has[U8]", "(): (IHas[U16] | IHas[U8])", true},
+    {"(): Has[U8]", "(): (IHas[U16] | IHas[U32])", false},
+    {"(): (Has[U8] | Has[U16])", "(): (IHas[U16] | IHas[U8])", true},
+    {"(): (Has[U8] | Has[U16])", "(): (IHas[U32] | IHas[U8])", false},
+    {"(): (THas[U8] & Other)", "(): IHas[U8]", true},
+    {"(): (THas[U8] & Other)", "(): IHas[U16]", false},
+    {"(): (THas[U8] & Other)", "(): (IHas[U8] & Other)", true},
+    {"(): (THas[U8] | None)", "(): MaybeHas[U8]", true},
+    {"(): (THas[U8] | None)", "(): MaybeHas[U16]", false},
+    {"(): (Has[U8], U16)", "(): (IHas[U8], U16)", true},
+    {"(): (Has[U8], U16)", "(): (IHas[U8], U8)", false},
+    {"(): Has[this->Y]", "(): IHas[this->Y]", true},
+    {"(): Has[this->Y]", "(): IHas[Y]", false},
+    {"(): Lists", "(): THas[U8]", true},
+    {"(): Lists", "(): THas[U16]", false},
+    // Only Counts is an IHas[U16], so B is a Counts.
+    {"[B: ((Has[U8] | Counts) & IHas[U16])](): B",
+      "[B: ((Has[U8] | Counts) & IHas[U16])](): ICount", true},
+    {"[B: ((Has[U8] | Counts) & IHas[U8])](): B",
+      "[B: ((Has[U8] | Counts) & IHas[U8])](): ICount", false},
+    // A ref type fits a box type as an argument, but not in a constraint.
+    {"[B: IHas[U8] ref]()", "[B: (THas[U8] ref & Other ref)]()", true},
+    {"[B: IHas[U8] box]()", "[B: (THas[U8] ref & Other ref)]()", false},
+    {"(p: IHas[U8] box)", "(p: (THas[U8] ref & Other ref))", true}
+  };
+
+  std::string params = "[X: Any #share, Y: Any #any]";
+  std::string src = late_class() +
+    "class Has[A: Any #any]\n"
+    "  fun has(): A => has()\n"
+    "trait THas[A: Any #any]\n"
+    "  fun has(): A\n"
+    "interface IHas[A: Any #any]\n"
+    "  fun has(): A\n"
+    "trait Other\n"
+    "class Lists is THas[U8]\n"
+    "  fun has(): U8 => 0\n"
+    "class Counts\n"
+    "  fun has(): U16 => 0\n"
+    "  fun count(): U8 => 0\n"
+    "interface ICount\n"
+    "  fun count(): U8\n"
+    "type MaybeHas[A: Any #any] is (IHas[A] | None)\n";
+  std::string test = "interface Test" + params + "\n  fun z(";
+  size_t count = 0;
+
+  for(const part_t& part : parts)
+  {
+    std::string n = std::to_string(count);
+    std::string start;
+    std::string late = late_interface("ILate" + n, "Sub" + n + "[X, Y]",
+      "Super" + n + "[X, Y]", &start);
+    // ILate has the type parameters of Super.
+    late.replace(late.find("\n"), 0, params);
+    late.replace(late.find("next(): ILate" + n) + 13 + n.size(), 0, "[X, Y]");
+    src += "trait Sub" + n + params + "\n"
+      "  fun part" + part.sub + "\n"
+      "interface Super" + n + params + "\n"
+      "  fun part" + part.super + "\n" + late;
+    test += std::string((count == 0) ? "" : ", ") + "a" + n + ": " + start +
+      ", b" + n + ": ILate" + n + "[X, Y]";
+    count++;
+  }
+
+  TEST_COMPILE((src + test + ")\n").c_str());
+
+  for(size_t i = 0; i < count; i++)
+  {
+    SCOPED_TRACE(std::string(parts[i].sub) + " and " + parts[i].super);
+    std::string a = "a" + std::to_string(i);
+    std::string b = "b" + std::to_string(i);
+    ASSERT_DECIDED_FINITELY(parts[i].expected, a.c_str(), b.c_str());
+  }
+}
+
+TEST_F(SubTypeTest, FiniteCheckOfAUnionHasTheSameAnswerInAnyOrder)
+{
+  // The check starts with a union.
+  for(bool last : {false, true})
+  {
+    SCOPED_TRACE(last);
+    TearDown();
+    SetUp();
+    std::string start;
+    std::string src = late_class() +
+      late_interface("Good", "U8", "U8", &start) +
+      late_interface("Bad", "U8", "U16", &start) +
+      "class Same\n"
+      "  fun next(): Same => next()\n"
+      "  fun has() => None\n"
+      "interface Has\n"
+      "  fun has()\n"
+      "interface Test\n"
+      "  fun z(a: (" + (last ? ("Same | " + start) : (start + " | Same")) +
+      "), good: (Has | Good), bad: (Has | Bad))\n";
+
+    TEST_COMPILE(src.c_str());
+    ASSERT_DECIDED_FINITELY(true, "a", "good");
+    ASSERT_DECIDED_FINITELY(false, "a", "bad");
+  }
+}
+
+TEST_F(SubTypeTest, FiniteCheckAllowsTypesToGrowUpToALimit)
+{
+  // Each step doubles all but the first type argument. The last one gets to 2^n
+  // elements for n type arguments after the first one. It's a valid program for
+  // any n, but with 13, the types are over FINITE_GROWTH_LIMIT.
+  for(int count : {8, 13})
+  {
+    SCOPED_TRACE(count);
+    TearDown();
+    SetUp();
+    std::string params = "X0";
+    std::string args = "U8";
+    std::string start = "U8";
+
+    for(int i = 1; i <= count; i++)
+    {
+      std::string before = "X" + std::to_string(i - 1);
+      params += ", X" + std::to_string(i);
+      args += ", (" + before + ", " + before + ")";
+      start += ", U8";
+    }
+
+    std::string turns;
+    std::string src = turning_types(&turns) +
+      "class Big[" + params + "]\n"
+      "  fun big(): Big[" + args + "] => big()\n"
+      "  fun turns(): " + turns + " => turns()\n"
+      "interface IBig\n"
+      "  fun big(): IBig\n"
+      "  fun turns(): Good\n"
+      "interface Test\n"
+      "  fun z(a: Big[" + start + "], b: IBig)\n";
+
+    TEST_COMPILE(src.c_str());
+
+    if(count == 8)
+      ASSERT_DECIDED_FINITELY(true, "a", "b")
+    else
+      ASSERT_STOPS("a", "b")
+  }
+}
+
+TEST_F(SubTypeTest, FiniteCheckEndsWhenAGenericMethodMakesManyCopies)
+{
+  // `p` leads back to Orders with a new copy of C each time, and `m` and `n`
+  // put the type arguments in all orders. The copies can't go in the table. The
+  // check stays within this limit for 3 type arguments, but not for 4.
+  FiniteLimits limits(1000000, SIZE_MAX);
+  const char* others[] = {"U16", "U32"};
+
+  for(int count : {3, 4})
+  {
+    SCOPED_TRACE(count);
+    TearDown();
+    SetUp();
+    std::string params = "X0, X1";
+    std::string turned = "X1";
+    std::string swapped = "X1, X0";
+    std::string copied = "C, X1";
+    std::string args = "U8, None";
+
+    for(int i = 2; i < count; i++)
+    {
+      std::string param = ", X" + std::to_string(i);
+      params += param;
+      turned += param;
+      swapped += param;
+      copied += param;
+      args += ", " + std::string(others[i - 2]);
+    }
+
+    turned += ", X0";
+    std::string start;
+    std::string src = turning_types(&start,
+      "  fun o(): Orders[" + args + "] => o()\n",
+      "  fun o(): IOrders\n") +
+      "class Orders[" + params + "]\n"
+      "  fun m(): Orders[" + turned + "] => m()\n"
+      "  fun n(): Orders[" + swapped + "] => n()\n"
+      "  fun p[C: Any #share](): Orders[" + copied + "] => p[C]()\n"
+      "interface IOrders\n"
+      "  fun m(): IOrders\n"
+      "  fun n(): IOrders\n"
+      "  fun p[C: Any #share](): IOrders\n"
+      "interface Test\n"
+      "  fun z(a: " + start + ", b: Good)\n";
+
+    TEST_COMPILE(src.c_str());
+    bool stopped = false;
+    ASSERT_EQ(count == 3, is_subtype_noting_guard(type_of("a"), type_of("b"),
+      &stopped, &opt));
+    ASSERT_EQ(count != 3, stopped);
+  }
+}
+
+TEST_F(SubTypeTest, FiniteCheckOfTypesThatNameATypeParameter)
+{
+  // A check copies the type parameters of the methods that it compares. X
+  // belongs to the method or class around the assignment, so the types name X
+  // and not a copy. That's also true if the compared class has that method.
+  // Without a finite check, both of these orders of the methods go over a
+  // limit.
+  const int orders[][3] = {{2, 0, 1}, {2, 1, 0}};
+
+  for(const int* order : orders)
+  {
+    SCOPED_TRACE(std::to_string(order[0]) + std::to_string(order[1]) +
+      std::to_string(order[2]));
+    TearDown();
+    SetUp();
+    const char* i_methods[] = {"  fun m0(): I[None, A, B, A, E]\n",
+      "  fun m1(): I[C, B, B, D, B]\n", "  fun m2(): I[E, D, D, C, C]\n"};
+    const char* t_methods[] = {"  fun m0(): T[None, B, B, A, E] => m0()\n",
+      "  fun m1(): T[None, B, B, D, B] => m1()\n",
+      "  fun m2(): T[E, D, None, C, C] => m2()\n"};
+    std::string i = "interface I[A, B, C, D, E]\n";
+    std::string t = "class T[A, B, C, D, E]\n";
+
+    for(int k = 0; k < 3; k++)
+    {
+      int n = order[k];
+      i += i_methods[n];
+      t += t_methods[n];
+    }
+
+    std::string body = "[X: Any val](t: T[X, String, (X, None), X, (X, None)])"
+      ":\n    I[X, String, (X, None), X, (X, None)]\n  => t\n";
+    std::string src = i + t + "  fun inside" + body +
+      "primitive P\n"
+      "  fun outside" + body +
+      "class Holder[X: Any val]\n"
+      "  fun f(t: T[X, String, (X, None), X, (X, None)]):\n"
+      "    I[X, String, (X, None), X, (X, None)]\n  => t\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(SubTypeTest, FiniteCheckHasALimitOnTheSizeOfItsTypes)
+{
+  // Ten type arguments have 3,628,800 orders.
+  std::string params, turned, args;
+
+  for(int i = 0; i < 10; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string comma = (i == 0) ? "" : ", ";
+    params += comma + "T" + n;
+    turned += comma + "T" + std::to_string((i + 1) % 10);
+    args += comma + ((i < 9) ? ("(U8, U" + std::string((i & 1) ? "16" : "32") +
+      ((i & 2) ? ", U8" : "") + ((i & 4) ? ", I8" : "") +
+      ((i & 8) ? ", I16" : "") + ")") : "None");
+  }
+
+  std::string swapped = "T1, T0" + params.substr(6);
+  std::string src =
+    "class C[" + params + "]\n"
+    "  fun turn(): C[" + turned + "] => turn()\n"
+    "  fun swap(): C[" + swapped + "] => swap()\n"
+    "interface I[" + params + "]\n"
+    "  fun turn(): I[" + turned + "]\n"
+    "  fun swap(): I[" + swapped + "]\n"
+    "interface Test\n"
+    "  fun z(a: C[" + args + "], b: I[" + args + "])\n";
+
+  TEST_COMPILE(src.c_str());
+  FiniteLimits limits(SIZE_MAX, 100000);
+  ASSERT_STOPS("a", "b");
+}
+
+TEST_F(SubTypeTest, FiniteCheckHasALimitOnTheSizeOfItsCopies)
+{
+  // The types of the 720 orders of the type arguments have 10,087 nodes. The
+  // check also makes copies of X, with its constraint. If the constraint names
+  // all type parameters, each order needs other copies, and those have far more
+  // nodes. If it names only T0, many orders have the same copies.
+  for(bool all : {true, false})
+  {
+    SCOPED_TRACE(all);
+    TearDown();
+    SetUp();
+    std::string tuple = "T0";
+
+    for(int i = 1; i < 24; i++)
+      tuple += ", T" + std::to_string(all ? (i % 6) : 0);
+
+    std::string x = "[X: Has[(" + tuple + ")] #any]";
+    std::string args = "[U8, U16, U32, U64, I8, I16]";
+    std::string src =
+      "class Has[A]\n"
+      "class Turns[T0, T1, T2, T3, T4, T5]\n"
+      "  fun m" + x + "(): Turns[T1, T2, T3, T4, T5, T0] => m[X]()\n"
+      "  fun n" + x + "(): Turns[T1, T0, T2, T3, T4, T5] => n[X]()\n"
+      "interface ITurns[T0, T1, T2, T3, T4, T5]\n"
+      "  fun m" + x + "(): ITurns[T1, T2, T3, T4, T5, T0]\n"
+      "  fun n" + x + "(): ITurns[T1, T0, T2, T3, T4, T5]\n"
+      "interface Test\n"
+      "  fun z(a: Turns" + args + ", b: ITurns" + args + ")\n";
+
+    TEST_COMPILE(src.c_str());
+
+    if(all)
+    {
+      FiniteLimits limits(SIZE_MAX, 50000);
+      ASSERT_STOPS("a", "b");
+    }
+
+    FiniteLimits limits(SIZE_MAX, all ? SIZE_MAX : 50000);
+    ASSERT_DECIDED_FINITELY(true, "a", "b");
+  }
+}
+
+TEST_F(SubTypeTest, FiniteCheckHasALimitOnItsWork)
+{
+  // T has the 120 orders of its type arguments, and I has 24. The methods put
+  // them in another order on each side, so the check compares each order of T
+  // with each order of I. That's 2,880 pairs, but the types have fewer than
+  // 1,000 nodes. Each pair has work for each method.
+  size_t work = 0;
+
+  for(int copies : {1, 4})
+  {
+    SCOPED_TRACE(copies);
+    TearDown();
+    SetUp();
+    std::string t = "trait T[A, B, C, D, E]\n";
+    std::string i = "interface I[A, B, C, D]\n";
+
+    for(int n = 0; n < copies; n++)
+    {
+      std::string m = "  fun m" + std::to_string(n) + "(): ";
+      std::string k = "  fun k" + std::to_string(n) + "(): ";
+      t += m + "T[B, C, D, E, A]\n" + k + "T[B, A, C, D, E]\n";
+      i += m + "I[B, A, C, D]\n" + k + "I[B, C, D, A]\n";
+    }
+
+    std::string src = t + i +
+      "interface Test\n"
+      "  fun z(a: T[U8, U16, U32, U64, I8], b: I[U8, U16, U32, U64])\n";
+
+    TEST_COMPILE(src.c_str());
+
+    if(copies == 1)
+    {
+      subtype_count_work(true);
+      work = subtype_work_count();
+      ASSERT_DECIDED_FINITELY(true, "a", "b");
+      work = subtype_work_count() - work;
+      subtype_count_work(false);
+    }
+
+    {
+      // For one copy, this is enough, because the other runs had work too.
+      FiniteLimits limits(work, SIZE_MAX);
+
+      if(copies == 1)
+        ASSERT_DECIDED_FINITELY(true, "a", "b")
+      else
+        ASSERT_STOPS("a", "b")
+    }
+
+    ASSERT_DECIDED_FINITELY(true, "a", "b");
+  }
+}
+
+TEST_F(SubTypeTest, WorkLimitOfAFiniteCheckEndsTheCheckOfAPair)
+{
+  // Each pair has 50 methods, so it has more work than these limits.
+  std::string start;
+  std::string t, i;
+
+  for(int n = 0; n < 50; n++)
+  {
+    std::string m = "  fun m" + std::to_string(n) + "(): (";
+
+    for(int k = 0; k < 10; k++)
+      m += std::string((k == 0) ? "" : ", ") + "U8";
+
+    t += m + ") => m" + std::to_string(n) + "()\n";
+    i += m + ")\n";
+  }
+
+  std::string src = turning_types(&start, t, i) +
+    "interface Test\n"
+    "  fun z(a: " + start + ", good: Good)\n";
+  TEST_COMPILE(src.c_str());
+
+  const size_t limit = 1000;
+  size_t work[2];
+
+  for(size_t n = 0; n < 2; n++)
+  {
+    FiniteLimits limits(limit * ((n * 2) + 1), SIZE_MAX);
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    bool stopped = false;
+    EXPECT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("good"),
+      &stopped, &opt));
+    EXPECT_TRUE(stopped);
+    work[n] = subtype_work_count() - before;
+    subtype_count_work(false);
+  }
+
+  // A check can go over the limit by the last method that it makes.
+  const size_t over = 200;
+  EXPECT_LT(work[0] + ((limit * 2) - over), work[1]);
+  EXPECT_GT(work[0] + ((limit * 2) + over), work[1]);
+}
+
+TEST_F(SubTypeTest, WorkOfAFiniteCheckHasTheMembersItCompares)
+{
+  // Filling in two type arguments that are unions compares each member of one
+  // with each member of the other.
+  size_t work[3];
+
+  for(size_t n = 0; n < 3; n++)
+  {
+    TearDown();
+    SetUp();
+    std::string start;
+    std::string src = turning_types(&start);
+    std::string args;
+
+    for(const char* arg : {"P", "Q"})
+    {
+      args += args.empty() ? "(" : "), (";
+
+      for(size_t i = 0; i < (100 * (n + 1)); i++)
+      {
+        std::string name = arg + std::to_string(i);
+        src += "primitive " + name + "\n";
+        args += ((i == 0) ? "" : " | ") + name;
+      }
+    }
+
+    src +=
+      "class C[A, B]\n"
+      "  fun m(): (A | B) => m()\n"
+      "interface I\n"
+      "  fun m(): Any tag\n"
+      "class Both\n"
+      "  fun turns(): " + start + " => turns()\n"
+      "  fun c(): C[" + args + ")] => c()\n"
+      "interface IBoth\n"
+      "  fun turns(): Good\n"
+      "  fun c(): I\n"
+      "interface Test\n"
+      "  fun z(a: Both, b: IBoth)\n";
+    TEST_COMPILE(src.c_str());
+
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    ASSERT_DECIDED_FINITELY(true, "a", "b");
+    work[n] = subtype_work_count() - before;
+    subtype_count_work(false);
+  }
+
+  // The types get larger by the same number of nodes each time.
+  ASSERT_LT((work[1] - work[0]) * 5 / 4, work[2] - work[1]);
+}
+
+TEST_F(SubTypeTest, WorkLimitEndsTheCheckOfTheMethods)
+{
+  // Each method has a lot less work than the limit, and all of them have more.
+  std::string methods[3];
+
+  for(int n = 0; n < 50; n++)
+  {
+    std::string m = "  fun m" + std::to_string(n) + "(): (";
+
+    for(int k = 0; k < 10; k++)
+      m += std::string((k == 0) ? "" : ", ") + "U8";
+
+    methods[n / 25] += m + ")\n";
+    methods[2] += m + ") => m" + std::to_string(n) + "()\n";
+  }
+
+  std::string src =
+    "class C\n" + methods[2] +
+    "trait T0\n" + methods[0] +
+    "trait T1\n" + methods[1] +
+    "interface I\n" + methods[0] + methods[1] +
+    "interface Test\n"
+    "  fun z(c: C, isect: (T0 & T1), i: I)\n";
+  TEST_COMPILE(src.c_str());
+
+  for(const char* sub : {"c", "isect"})
+  {
+    SCOPED_TRACE(sub);
+    subtype_work_limit_t outer = subtype_limit_work(SIZE_MAX / 2);
+    size_t before = subtype_work_count();
+    EXPECT_TRUE(is_subtype(type_of(sub), type_of("i"), NULL, &opt));
+    size_t all = subtype_work_count() - before;
+    EXPECT_FALSE(subtype_unlimit_work(outer));
+
+    outer = subtype_limit_work(all / 4);
+    before = subtype_work_count();
+    is_subtype(type_of(sub), type_of("i"), NULL, &opt);
+    size_t limited = subtype_work_count() - before;
+    EXPECT_TRUE(subtype_unlimit_work(outer));
+    EXPECT_LT(limited, all / 2);
+  }
+}
+
+TEST_F(SubTypeTest, FiniteCheckDoesntChooseTheElementsOfATupleByAnAssumption)
+{
+  // To find the elements of a Z under these conditions, the check of `z`
+  // compares Q with N. In the table, that would be a new pair, which counts as
+  // if it held. Then the first element of a Z could be any subtype of Q, and N
+  // isn't a subtype of each of those.
+  const char* src =
+    "interface val Q\n"
+    "  fun q(): U8\n"
+    "class val N\n"
+    "  fun q(): U8 => 0\n"
+    "trait Sub[A, B, C, D, E, X]\n"
+    "  fun m0(): Sub[None, B, B, A, E, X]\n"
+    "  fun m2(): Sub[E, D, None, C, C, X]\n"
+    "  fun m1(): Sub[None, B, B, D, B, X]\n"
+    "  fun z(): (N, U8)\n"
+    "interface Super[A, B, C, D, E, X]\n"
+    "  fun m1(): Super[C, B, B, D, B, X]\n"
+    "  fun m0(): Super[None, A, B, A, E, X]\n"
+    "  fun m2(): Super[E, D, D, C, C, X]\n"
+    "  fun z(): X\n"
+    "primitive Uses\n"
+    "  fun f[Z: Any val](t: Sub[U8, String, (U8, None), U8, (U8, None), Z])\n"
+    "    : Super[U8, String, (U8, None), U8, (U8, None), Z] ?\n"
+    "  =>\n"
+    "    iftype Z <: ((Q, U8) & (N, U8)) then t else error end\n";
+
+  size_t answers = subtype_finite_answers();
+  TEST_COMPILE(src);
+  ASSERT_LT(answers, subtype_finite_answers());
+}
+
+TEST_F(SubTypeTest, FiniteCheckDoesntNeedAConcreteTypeByAnAssumption)
+{
+  // The type parameter of a method needs a concrete type argument if the
+  // members of the union in its constraint are the same type. I[Fine, Bad] and
+  // I[Fine, Fine] aren't the same, and nor are the same types of J. `early`
+  // shows that for J. So if M needed a concrete type argument by an assumption
+  // about I, IM wouldn't need one, and S wouldn't be an R.
+  std::string start;
+  std::string src = turning_types(&start) +
+    "interface val Fine\n"
+    "  fun f(): U8\n"
+    "interface val Bad\n"
+    "  fun f(): U8\n"
+    "  fun g(): U8\n"
+    "interface val I[A: Any val, B: Any val]\n"
+    "  fun next(): I[B, A]\n"
+    "  fun all(): A\n"
+    "interface val J[A: Any val, B: Any val]\n"
+    "  fun next(): J[B, A]\n"
+    "  fun all(): A\n"
+    "class val Has[X: Any val]\n"
+    "  fun x(): U8 => 0\n"
+    "interface val HasX\n"
+    "  fun x(): U8\n"
+    "class val M\n"
+    "  fun m[T: (Has[I[Fine, Fine]] | Has[I[Fine, Bad]])](): None => None\n"
+    "interface val IM\n"
+    "  fun m[T: (Has[J[Fine, Fine]] | Has[J[Fine, Bad]])](): None\n"
+    "class val D\n"
+    "  fun d(): M => d()\n"
+    "interface val ID\n"
+    "  fun d(): IM\n"
+    "class S\n"
+    "  fun early(): Has[J[Fine, Fine]] => early()\n"
+    "  fun late(): D => late()\n"
+    "  fun turns(): " + start + " => turns()\n"
+    "interface R\n"
+    "  fun early(): (Has[J[Fine, Bad]] | HasX)\n"
+    "  fun late(): ID\n"
+    "  fun turns(): Good\n"
+    "interface Test\n"
+    "  fun z(s: S, r: R)\n";
+  TEST_COMPILE(src.c_str());
+  ASSERT_DECIDED_FINITELY(true, "s", "r");
+}
+
+TEST_F(SubTypeTest, FiniteCheckWithoutAnAnswerForAConcreteTypeHasNone)
+{
+  // M needs a concrete type argument, because Five and Three are equivalent. The
+  // constraint of IM is an intersection, which doesn't count as needing one. So
+  // S isn't an R. But a check of Five and Three that can't use the table takes
+  // too many steps, so there's no answer.
+  std::string start;
+  std::string src = turning_types(&start) +
+    "interface val R5[A, B, C, D, E]\n"
+    "  fun turn(): R5[B, C, D, E, A]\n"
+    "  fun swap(): R5[B, A, C, D, E]\n"
+    "interface val R3[A, B, C]\n"
+    "  fun turn(): R3[B, C, A]\n"
+    "  fun swap(): R3[B, A, C]\n"
+    "type Five is R5[U8, U16, U32, U64, U128]\n"
+    "type Three is R3[U8, U16, U32]\n"
+    "trait val Tr\n"
+    "class val Other\n"
+    "class val Has[A: Any val] is Tr\n"
+    "class val M\n"
+    "  fun m[T: (Has[Five] | Has[Three])](): None => None\n"
+    "interface val IM\n"
+    "  fun m[T: ((Has[Five] | Other) & Tr)](): None\n"
+    "class S\n"
+    "  fun turns(): " + start + " => turns()\n"
+    "  fun late(): M => late()\n"
+    "interface R\n"
+    "  fun turns(): Good\n"
+    "  fun late(): IM\n"
+    "interface Test\n"
+    "  fun z(s: S, r: R)\n";
+  TEST_COMPILE(src.c_str());
+
+  size_t answers = subtype_finite_answers();
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("s"), type_of("r"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+  ASSERT_EQ(answers, subtype_finite_answers());
+}
+
+TEST_F(SubTypeTest, FiniteCheckWithoutAnAnswerForAUnionMemberHasNone)
+{
+  // M needs a concrete type argument, because only a One fits its constraint: an
+  // Other isn't a Big. The constraint of IM is an intersection, which doesn't
+  // count as needing one. So S isn't an R. But a check of Other and Big that
+  // can't use the table takes too many steps, so there's no answer.
+  std::string late;
+  std::string start;
+  std::string src = late_class() +
+    late_interface("Bad", "U8", "U16", &late) + turning_types(&start) +
+    "class val Other\n"
+    "  fun big(): " + late + " => big()\n"
+    "interface val Big\n"
+    "  fun big(): Bad\n"
+    "trait val Tr\n"
+    "class val One is Tr\n"
+    "class val Two\n"
+    "class val M\n"
+    "  fun m[T: (One | (Other & Big))](): None => None\n"
+    "interface val IM\n"
+    "  fun m[T: ((One | Two) & Tr)](): None\n"
+    "class S\n"
+    "  fun turns(): " + start + " => turns()\n"
+    "  fun late(): M => late()\n"
+    "interface R\n"
+    "  fun turns(): Good\n"
+    "  fun late(): IM\n"
+    "interface Test\n"
+    "  fun z(s: S, r: R)\n";
+  TEST_COMPILE(src.c_str());
+
+  size_t answers = subtype_finite_answers();
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("s"), type_of("r"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+  ASSERT_EQ(answers, subtype_finite_answers());
+}
+
+TEST_F(SubTypeTest, FiniteCheckStopsAtATypeThatIsTooLarge)
+{
+  // Each step makes ten copies of a type argument, so the types get ten times
+  // as large until there is no argument left to copy. A check that went on
+  // would have an answer, but with more type parameters it would run out of
+  // memory.
+  std::string t, i;
+  const char* names[] = {"B", "C", "D", "E", "F"};
+
+  for(const char* name : names)
+  {
+    std::string tuple = std::string("(") + name;
+
+    for(int n = 1; n < 10; n++)
+      tuple += std::string(", ") + name;
+
+    t += tuple + "), ";
+  }
+
+  std::string src =
+    "trait T[A, B, C, D, E, F]\n"
+    "  fun m(): T[" + t + "U8]\n"
+    "interface I[A, B, C, D, E, F]\n"
+    "  fun m(): I[" + t + "U8]\n"
+    "interface Test\n"
+    "  fun z(a: T[U8, U8, U8, U8, U8, U8], b: I[U8, U8, U8, U8, U8, U8])\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_STOPS("a", "b");
+}
+
+TEST_F(SubTypeTest, OrderOfTheMethodsDoesntChangeTheAnswer)
+{
+  // Each family has a class and an interface with the same methods, which move,
+  // drop and repeat type arguments, and add U8 to a union. So there's a finite
+  // number of types. Each family is there with its methods in three orders.
+  // Some random families need more work than a finite check can do by default,
+  // and then the order can matter. So there's no limit here.
+  FiniteLimits limits(SIZE_MAX, SIZE_MAX);
+  const int families = 12;
+  const int orders = 3;
+  const int count = 4;
+  std::mt19937 random(9);
+  std::string src =
+    "class W[X]\n"
+    "primitive P\n"
+    "primitive Q\n";
+  std::string test = "interface Test\n  fun z(last: None";
+
+  for(int family = 0; family < families; family++)
+  {
+    const char* params[] = {"A", "B", "C", "D"};
+    const char* args[] = {"P", "Q", "W[P]", "(P, Q)", "W[Q]"};
+    std::string start;
+    std::vector<std::pair<std::string, std::string>> methods;
+
+    for(int i = 0; i < count; i++)
+      start += std::string((i == 0) ? "[" : ", ") + args[random() % 5];
+
+    start += "]";
+
+    for(int m = 0; m < 3; m++)
+    {
+      std::string name = "  fun m" + std::to_string(m) + "(): ";
+      std::string lists[2];
+
+      for(auto& list : lists)
+      {
+        for(int i = 0; i < count; i++)
+        {
+          std::string param = params[random() % count];
+          size_t kind = random() % 24;
+          list += std::string((i == 0) ? "[" : ", ") + ((kind == 0) ? "P" :
+            (kind == 1) ? ("(" + param + " | U8)") : param);
+        }
+
+        list += "]";
+      }
+
+      methods.push_back({name + "NAME" + lists[0] + " => m" +
+        std::to_string(m) + "()\n", name + "NAME" + lists[1] + "\n"});
+    }
+
+    // This one can be wrong, for some of the types.
+    methods.push_back({"  fun last(): (A | B) => last()\n",
+      "  fun last(): (" + std::string((family % 3 == 0) ? "A" :
+        "A | B | P | Q | W[P] | W[Q] | U8") + " | (P, Q))\n"});
+
+    for(int order = 0; order < orders; order++)
+    {
+      std::string name = std::to_string(family) + "x" + std::to_string(order);
+      std::string sub = "class T" + name + "[A, B, C, D]\n";
+      std::string super = "interface I" + name + "[A, B, C, D]\n";
+
+      for(auto method : methods)
+      {
+        if(method.first.find("NAME") != std::string::npos)
+        {
+          method.first.replace(method.first.find("NAME"), 4, "T" + name);
+          method.second.replace(method.second.find("NAME"), 4, "I" + name);
+        }
+
+        sub += method.first;
+        super += method.second;
+      }
+
+      src += sub + super;
+      test += ",\n    t" + name + ": T" + name + start + ",\n    i" + name +
+        ": I" + name + start;
+      seeded_shuffle(methods.data(), methods.size(), &random);
+    }
+  }
+
+  src += test + ")\n";
+  TEST_COMPILE(src.c_str());
+  size_t finite_answers = subtype_finite_answers();
+  size_t answers[2] = {0, 0};
+
+  for(int family = 0; family < families; family++)
+  {
+    SCOPED_TRACE(family);
+    bool first = false;
+
+    for(int order = 0; order < orders; order++)
+    {
+      SCOPED_TRACE(order);
+      std::string name = std::to_string(family) + "x" + std::to_string(order);
+      bool stopped = false;
+      bool ok = is_subtype_noting_guard(type_of(("t" + name).c_str()),
+        type_of(("i" + name).c_str()), &stopped, &opt);
+      ASSERT_FALSE(stopped);
+
+      if(order == 0)
+        first = ok;
+
+      ASSERT_EQ(first, ok);
+    }
+
+    answers[first ? 1 : 0]++;
+  }
+
+  // There are families with each answer, and the finite check gives some.
+  ASSERT_LT(2u, answers[0]);
+  ASSERT_LT(2u, answers[1]);
+  ASSERT_LT(finite_answers + 5, subtype_finite_answers());
+}
+
+TEST_F(SubTypeTest, LastingChecksHaveNoLimitOnTheirWork)
+{
+  const char* src =
+    "interface I\n"
+    "  fun f(): I\n"
+    "class C\n"
+    "  fun f(): C => f()\n"
+    "interface Test\n"
+    "  fun z(c: C, i: I)\n";
+
+  TEST_COMPILE(src);
+
+  subtype_work_limit_t outer = subtype_limit_work(1);
+  size_t before = subtype_work_count();
+  subtype_isolated_state_t saved = subtype_lasting_begin();
+  bool lasting = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
+  subtype_isolate_end(saved);
+  size_t work = subtype_work_count() - before;
+  bool first = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
+  bool after = is_subtype(type_of("c"), type_of("i"), NULL, &opt);
+
+  ASSERT_TRUE(subtype_unlimit_work(outer));
+  ASSERT_TRUE(lasting);
+  ASSERT_FALSE(first);
+  // The work of a result that the program keeps isn't a part of any one check.
+  ASSERT_EQ(0u, work);
+  ASSERT_FALSE(after);
+}
+
+TEST_F(SubTypeTest, WorkOfAnIsolatedFiniteCheckDoesntCount)
+{
+  std::string start;
+  std::string src = turning_types(&start) +
+    "interface Test\n"
+    "  fun z(a: " + start + ", good: Good)\n";
+  TEST_COMPILE(src.c_str());
+
+  subtype_count_work(true);
+  size_t before = subtype_work_count();
+  subtype_isolated_state_t saved = subtype_isolate_begin();
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+  subtype_isolate_end(saved);
+  size_t isolated = subtype_work_count() - before;
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+  size_t counted = subtype_work_count() - before - isolated;
+  subtype_count_work(false);
+
+  ASSERT_EQ(0u, isolated);
+  ASSERT_LT(0u, counted);
+}
+
+TEST_F(SubTypeTest, WorkOfALimitInAnIsolatedCheckDoesntCount)
+{
+  const char* src =
+    "interface I\n"
+    "  fun f(): I\n"
+    "class C\n"
+    "  fun f(): C => f()\n"
+    "interface Test\n"
+    "  fun z(c: C, i: I)\n";
+  TEST_COMPILE(src);
+
+  subtype_work_limit_t outer = subtype_limit_work(1000);
+  size_t before = subtype_work_count();
+  subtype_isolated_state_t saved = subtype_isolate_begin();
+  subtype_work_limit_t inner = subtype_limit_work(1);
+  is_subtype(type_of("c"), type_of("i"), NULL, &opt);
+  bool inner_spent = subtype_unlimit_work(inner);
+  subtype_isolate_end(saved);
+  size_t work = subtype_work_count() - before;
+  bool outer_spent = subtype_unlimit_work(outer);
+
+  ASSERT_TRUE(inner_spent);
+  ASSERT_EQ(0u, work);
+  ASSERT_FALSE(outer_spent);
+}
+
+TEST_F(SubTypeTest, IsolatedCheckUnderALimitIsNotAFiniteCheck)
+{
+  std::string start;
+  std::string src = turning_types(&start) +
+    "interface Test\n"
+    "  fun z(a: " + start + ", good: Good)\n";
+  TEST_COMPILE(src.c_str());
+
+  size_t answers = subtype_finite_answers();
+  subtype_work_limit_t outer = subtype_limit_work(SIZE_MAX / 2);
+  subtype_isolated_state_t saved = subtype_isolate_begin();
+  bool stopped = false;
+  bool ok = is_subtype_noting_guard(type_of("a"), type_of("good"), &stopped,
+    &opt);
+  subtype_isolate_end(saved);
+  subtype_unlimit_work(outer);
+
+  ASSERT_FALSE(ok);
+  ASSERT_TRUE(stopped);
+  ASSERT_EQ(answers, subtype_finite_answers());
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+}
+
+TEST_F(SubTypeTest, CheckThatTriedAFiniteCheckIsKept)
+{
+  // The other runs have fewer parts than the minimum here.
+  for(bool answer : {true, false})
+  {
+    SCOPED_TRACE(answer);
+    TearDown();
+    SetUp();
+    std::string start;
+    std::string src = turning_types(&start) +
+      "interface Test\n"
+      "  fun z(a: " + start + ", good: Good)\n";
+    TEST_COMPILE(src.c_str());
+
+    FiniteLimits limits(answer ? SIZE_MAX : 100, SIZE_MAX);
+    size_t answers = subtype_finite_answers();
+    size_t work[2];
+    subtype_kept_start(SIZE_MAX);
+
+    for(size_t i = 0; i < 2; i++)
+    {
+      subtype_count_work(true);
+      size_t before = subtype_work_count();
+      EXPECT_EQ(answer, is_subtype(type_of("a"), type_of("good"), NULL, &opt));
+      work[i] = subtype_work_count() - before;
+      subtype_count_work(false);
+    }
+
+    subtype_kept_stop();
+    EXPECT_GT(work[0], (size_t)0);
+    EXPECT_EQ((size_t)0, work[1]);
+    EXPECT_EQ(answers + (answer ? 1 : 0), subtype_finite_answers());
+  }
+}
+
+TEST_F(SubTypeTest, OnlyAnUnlimitedCheckCanBeFinite)
+{
+  std::string start;
+  std::string src = turning_types(&start) +
+    "interface Test\n"
+    "  fun z(a: " + start + ", good: Good)\n";
+  TEST_COMPILE(src.c_str());
+
+  // In a computation that can lead back to itself, there's no finite check.
+  subtype_isolated_state_t saved = subtype_lasting_begin();
+  bool lasting = is_subtype(type_of("a"), type_of("good"), NULL, &opt);
+  subtype_isolated_state_t inner = subtype_isolate_begin();
+  bool in_lasting = is_subtype(type_of("a"), type_of("good"), NULL, &opt);
+  subtype_isolate_end(inner);
+  subtype_isolate_end(saved);
+  ASSERT_FALSE(lasting);
+  ASSERT_FALSE(in_lasting);
+
+  // An isolated check has no limit itself, but the caller has one.
+  subtype_work_limit_t outer = subtype_limit_work(100000000);
+  saved = subtype_isolate_begin();
+  bool limited = is_subtype(type_of("a"), type_of("good"), NULL, &opt);
+  subtype_isolate_end(saved);
+  ASSERT_FALSE(subtype_unlimit_work(outer));
+  ASSERT_FALSE(limited);
+
+  saved = subtype_isolate_begin();
+  bool isolated = is_subtype(type_of("a"), type_of("good"), NULL, &opt);
+  subtype_isolate_end(saved);
+  ASSERT_TRUE(isolated);
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+}
+
+TEST_F(SubTypeTest, KeptAnswerSaysWhetherTheCheckCouldBeFinite)
+{
+  std::string start;
+  std::string src = turning_types(&start) +
+    "interface Test\n"
+    "  fun z(a: " + start + ", good: Good)\n";
+  TEST_COMPILE(src.c_str());
+
+  for(bool lasting_first : {true, false})
+  {
+    SCOPED_TRACE(lasting_first);
+    subtype_kept_start(0);
+
+    for(bool lasting : {lasting_first, !lasting_first})
+    {
+      subtype_isolated_state_t saved = lasting ? subtype_lasting_begin() :
+        subtype_isolate_begin();
+      bool ok = is_subtype(type_of("a"), type_of("good"), NULL, &opt);
+      subtype_isolate_end(saved);
+      EXPECT_EQ(!lasting, ok);
+    }
+
+    subtype_kept_stop();
+  }
+}
+
+TEST_F(SubTypeTest, SizeOfATypeHasTheCapabilityChanges)
+{
+  const char* src =
+    "class C[A: Any #any]\n"
+    "interface Test\n"
+    "  fun z[X: Any #any](a: None, b: C[U8], c: (C[U8] | None), x: X)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_EQ(1u, type_assume_size(type_of("a")));
+  ASSERT_EQ(2u, type_assume_size(type_of("b")));
+  ASSERT_EQ(4u, type_assume_size(type_of("c")));
+  ASSERT_EQ(1u, type_assume_size(type_of("x")));
+
+  ast_t* changed = ast_dup(type_of("b"));
+  ast_t* arg = ast_child(ast_childidx(changed, 2));
+  ast_replace(&arg, ast_dup(type_of("x")));
+  ASSERT_EQ(2u, type_assume_size(changed));
+  type_view(arg, CAPENTRY_VIEW_UPPER, TK_CAP_ANY, TK_EPHEMERAL, TK_ISO,
+    TK_EPHEMERAL, TK_NONE, arg);
+  size_t length = cap_series_length(arg);
+  ASSERT_LT(0u, length);
+  ASSERT_EQ(2u + length, type_assume_size(changed));
+  ast_free_unattached(changed);
+}
+
+TEST_F(SubTypeTest, HashOfAUnionHasAllMembers)
+{
+  // a, b, d and e each leave out one of four classes. In any order of the
+  // classes, two of them have the same least and greatest member, so a hash
+  // needs the other members too.
+  const char* src =
+    "class A\nclass B\nclass C\nclass D\n"
+    "interface Test\n"
+    "  fun z(a: (A | B | D), b: (A | C | D), c: (D | B | A), d: (B | C | D),\n"
+    "    e: (A | B | C), f: (A | B | A | D))\n";
+
+  TEST_COMPILE(src);
+  std::set<uint64_t> hashes;
+
+  for(const char* name : {"a", "b", "d", "e"})
+    hashes.insert(type_assume_hash_caps(type_of(name)));
+
+  ASSERT_EQ(4u, hashes.size());
+  ASSERT_EQ(type_assume_hash_caps(type_of("a")),
+    type_assume_hash_caps(type_of("c")));
+  ASSERT_EQ(type_assume_hash_caps(type_of("a")),
+    type_assume_hash_caps(type_of("f")));
+}
+
+TEST_F(SubTypeTest, ErrorOfAFiniteCheckHasTheTypesThatDontMatch)
+{
+  for(bool last : {false, true})
+  {
+    SCOPED_TRACE(last);
+    TearDown();
+    SetUp();
+    std::string sub = "  fun part(): Has[U8] => part()\n";
+    std::string super = "  fun part(): IHas[U16]\n";
+    std::string start;
+    std::string src = turning_types(&start);
+    std::string turns = "  fun turns(): " + start + " => turns()\n";
+    src +=
+      "class Has[A]\n"
+      "  fun has(): A => has()\n"
+      "interface IHas[A]\n"
+      "  fun has(): A\n"
+      "class Holder\n" + (last ? (turns + sub) : (sub + turns)) +
+      "interface I\n" + (last ? "" : super) + "  fun turns(): Good\n" +
+      (last ? super : "") +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let b: I = Holder\n";
+
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    DO(check_frame_contains(0, "U8 val is not a subtype of U16 val"));
+    DO(check_frame_contains(0,
+      "Has[U8 val] ref is not a subtype of IHas[U16 val] ref"));
+    DO(check_no_frame_contains(0, "recursion-divergence guard"));
+    DO(check_no_frame_contains(0, "Turns"));
+  }
+}
+
+TEST_F(SubTypeTest, ErrorOfAFiniteCheckShowsWhereTheTypesAre)
+{
+  // Has[U8] isn't an IHas[U16], and Has[U32] isn't an IHas[U64]. The check
+  // first finds that out for Either, which is right all the same. The error is
+  // about Both. It has the details of the first reason only.
+  std::string start;
+  std::string src =
+    "class Holder\n"
+    "  fun first(): Either => first()\n"
+    "  fun second(): Outer => second()\n"
+    "  fun turns(): Start => turns()\n"
+    "class Either\n"
+    "  fun one(): Has[U8] => one()\n"
+    "  fun two(): Has[U32] => two()\n"
+    "class Outer\n"
+    "  fun both(): Both => both()\n"
+    "class Both\n"
+    "  fun one(): Has[U8] => one()\n"
+    "  fun two(): Has[U32] => two()\n"
+    "interface I\n"
+    "  fun first(): IEither\n"
+    "  fun second(): IOuter\n"
+    "  fun turns(): Good\n"
+    "interface IEither\n"
+    "  fun one(): (IHas[U16] | IHas[U8])\n"
+    "  fun two(): (IHas[U64] | IHas[U32])\n"
+    "interface IOuter\n"
+    "  fun both(): IBoth\n"
+    "interface IBoth\n"
+    "  fun one(): IHas[U16]\n"
+    "  fun two(): IHas[U64]\n"
+    "class Has[A]\n"
+    "  fun has(): A => has()\n"
+    "interface IHas[A]\n"
+    "  fun has(): A\n" +
+    turning_types(&start) +
+    "type Start is " + start + "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: I = Holder\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_no_frame_contains(0, "recursion-divergence guard"));
+
+  size_t line = 0;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+    e = e->frame)
+  {
+    if(strcmp(e->msg, "U8 val is not a subtype of U16 val") == 0)
+      line = e->line;
+  }
+
+  // This is the U8 of Both. Either has one in line 6.
+  ASSERT_EQ(11u, line);
+  DO(check_no_frame_contains(0, "U32 val is not a subtype of U64 val"));
+}
+
+TEST_F(SubTypeTest, ErrorOfAFiniteCheckHasTheCapabilitiesThatDontFit)
+{
+  // The check gets to the wrong capability of `two` last.
+  std::string start;
+  std::string src =
+    "class Holder\n"
+    "  fun inner(): Inner => inner()\n"
+    "  fun turns(): Start => turns()\n"
+    "class Inner\n"
+    "  fun one(): Has[U8] => one()\n"
+    "  fun two(): Has[U32] box => two()\n"
+    "interface I\n"
+    "  fun inner(): IInner\n"
+    "  fun turns(): Good\n"
+    "interface IInner\n"
+    "  fun one(): IHas[U16]\n"
+    "  fun two(): IHas[U32]\n"
+    "class Has[A]\n"
+    "  fun has(): A => has()\n"
+    "interface IHas[A]\n"
+    "  fun has(): A\n" +
+    turning_types(&start) +
+    "type Start is " + start + "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: I = Holder\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_no_frame_contains(0, "recursion-divergence guard"));
+  DO(check_frame_contains(0, "box is not a subcap of ref"));
+}
+
+TEST_F(SubTypeTest, ErrorOfAFiniteCheckHasNoCircle)
+{
+  // Inner is wrong because of `one`. That makes Back wrong. Inner needs Back
+  // too, but that isn't why it's wrong.
+  std::string start;
+  std::string src =
+    "class Holder\n"
+    "  fun back(): Back => back()\n"
+    "  fun turns(): Start => turns()\n"
+    "class Back\n"
+    "  fun inner(): Inner => inner()\n"
+    "class Inner\n"
+    "  fun back(): Back => back()\n"
+    "  fun one(): Has[U8] => one()\n"
+    "interface I\n"
+    "  fun back(): IBack\n"
+    "  fun turns(): Good\n"
+    "interface IBack\n"
+    "  fun inner(): IInner\n"
+    "interface IInner\n"
+    "  fun back(): IBack\n"
+    "  fun one(): IHas[U16]\n"
+    "class Has[A]\n"
+    "  fun has(): A => has()\n"
+    "interface IHas[A]\n"
+    "  fun has(): A\n" +
+    turning_types(&start) +
+    "type Start is " + start + "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: I = Holder\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_no_frame_contains(0, "recursion-divergence guard"));
+  DO(check_frame_contains(0,
+    "Inner ref is not a subtype of IInner ref: method 'one' has an"));
+  DO(check_no_frame_contains(0,
+    "Inner ref is not a subtype of IInner ref: method 'back' has an"));
+}
+
+TEST_F(SubTypeTest, ErrorOfAFiniteCheckHasEachWrongMethodAndNoOther)
+{
+  // The check stops at the first wrong method. `a`, `d` and `same` are right,
+  // but without a finite check, `a` goes over a limit. `same` leads back to the
+  // types of the check. `c` and `e` are wrong for the same reason.
+  const char* sub[] = {
+    "  fun a(): T[U8, String, (U8, None), U8, (U8, None)]\n",
+    "  fun b(): String\n", "  fun c(): Has[U8]\n", "  fun d(): Has[U8]\n",
+    "  fun e(): Has[U8]\n", "  fun same(): S^\n"};
+  const char* super[] = {
+    "  fun a(): I[U8, String, (U8, None), U8, (U8, None)]\n",
+    "  fun b(): U8\n", "  fun c(): IHas[U16]\n", "  fun d(): IHas[U8]\n",
+    "  fun e(): IHas[U16]\n", "  fun same(): R\n"};
+
+  for(const char* order : {"012345", "543210", "315042", "241503"})
+  {
+    SCOPED_TRACE(order);
+    TearDown();
+    SetUp();
+    std::string src =
+      "interface I[A, B, C, D, E]\n"
+      "  fun m2(): I[E, D, D, C, C]\n"
+      "  fun m1(): I[C, B, B, D, B]\n"
+      "  fun m0(): I[None, A, B, A, E]\n"
+      "trait T[A, B, C, D, E]\n"
+      "  fun m2(): T[E, D, None, C, C]\n"
+      "  fun m1(): T[None, B, B, D, B]\n"
+      "  fun m0(): T[None, B, B, A, E]\n"
+      "class Has[A]\n"
+      "  fun has(): A => has()\n"
+      "interface IHas[A]\n"
+      "  fun has(): A\n";
+    std::string wrong = "trait S\n";
+    std::string all = "interface R\n";
+
+    for(const char* p = order; *p != '\0'; p++)
+    {
+      wrong += sub[*p - '0'];
+      all += super[*p - '0'];
+    }
+
+    src += wrong + all +
+      "class P\n"
+      "  fun f(s: S): R => s\n";
+
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    DO(check_no_frame_contains(0, "too many steps"));
+    DO(check_no_frame_contains(0, "method 'a'"));
+    DO(check_no_frame_contains(0, "method 'd'"));
+    DO(check_no_frame_contains(0, "method 'm"));
+    DO(check_no_frame_contains(0, "method 'same'"));
+    DO(check_frame_contains(0, "method 'b' has an incompatible signature"));
+    DO(check_frame_contains(0, "method 'c' has an incompatible signature"));
+    DO(check_frame_contains(0, "method 'e' has an incompatible signature"));
+
+    size_t reasons = 0;
+
+    for(errormsg_t* frame = nth_error(0)->frame; frame != NULL;
+      frame = frame->frame)
+    {
+      if(strstr(frame->msg, "method 'has' has an incompatible") != NULL)
+        reasons++;
+    }
+
+    ASSERT_EQ(1u, reasons);
+  }
+}
+
+TEST_F(SubTypeTest, ErrorOfAFiniteCheckDoesntHaveAPartWithoutAnAnswer)
+{
+  // Without a finite check, `a` goes over a limit. The finite check has an
+  // answer before it gets to the types of `far`. Those lead back to Orders with
+  // a new copy of C each time (see
+  // FiniteCheckEndsWhenAGenericMethodMakesManyCopies). So the check stops there
+  // while it finds the reasons for the error. The same goes for the types of
+  // `large`, which lead to one with more nodes than a finite check allows. A
+  // NoBad isn't an IBad because it has no `bad`, and not because of `huge`.
+  std::string tuple = "(U8";
+
+  for(int i = 0; i < 6000; i++)
+    tuple += ", U8";
+
+  tuple += ")";
+  std::string src =
+    "interface I[A, B, C, D, E]\n"
+    "  fun m2(): I[E, D, D, C, C]\n"
+    "  fun m1(): I[C, B, B, D, B]\n"
+    "  fun m0(): I[None, A, B, A, E]\n"
+    "trait T[A, B, C, D, E]\n"
+    "  fun m2(): T[E, D, None, C, C]\n"
+    "  fun m1(): T[None, B, B, D, B]\n"
+    "  fun m0(): T[None, B, B, A, E]\n"
+    "class Orders[X0, X1, X2, X3]\n"
+    "  fun m(): Orders[X1, X2, X3, X0] => m()\n"
+    "  fun n(): Orders[X1, X0, X2, X3] => n()\n"
+    "  fun p[C: Any #share](): Orders[C, X1, X2, X3] => p[C]()\n"
+    "interface IOrders\n"
+    "  fun m(): IOrders\n"
+    "  fun n(): IOrders\n"
+    "  fun p[C: Any #share](): IOrders\n"
+    "class Has[A]\n"
+    "  fun has(): A => has()\n"
+    "interface IHas[A]\n"
+    "  fun has(): A\n"
+    "class Large\n"
+    "  fun get(): Has[" + tuple + "] => get()\n"
+    "interface ILarge\n"
+    "  fun get(): IHas[" + tuple + "]\n"
+    "class NoBad\n"
+    "  fun huge(): Has[" + tuple + "] => huge()\n"
+    "interface IBad\n"
+    "  fun bad(): U16\n"
+    "  fun huge(): IHas[" + tuple + "]\n"
+    "class S\n"
+    "  fun a(): T[U8, String, (U8, None), U8, (U8, None)] => a()\n"
+    "  fun wrong(): Has[U8] => wrong()\n"
+    "  fun both(): NoBad => both()\n"
+    "  fun far(): Orders[U8, None, U16, U32] => far()\n"
+    "  fun large(): Large => large()\n"
+    "  fun right(): Has[U8] => right()\n"
+    "interface R\n"
+    "  fun a(): I[U8, String, (U8, None), U8, (U8, None)]\n"
+    "  fun wrong(): IHas[U16]\n"
+    "  fun both(): IBad\n"
+    "  fun far(): IOrders\n"
+    "  fun large(): ILarge\n"
+    "  fun right(): IHas[U8]\n"
+    "primitive P\n"
+    "  fun f(s: S): R => s\n";
+
+  size_t answers = subtype_finite_answers();
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  ASSERT_LT(answers, subtype_finite_answers());
+  DO(check_frame_contains(0, "method 'wrong' has an incompatible signature"));
+  DO(check_no_frame_contains(0, "method 'far'"));
+  DO(check_no_frame_contains(0, "method 'large'"));
+  DO(check_frame_contains(0, "method 'both' has an incompatible signature"));
+  DO(check_frame_contains(0, "it has no method 'bad'"));
+  DO(check_no_frame_contains(0, "method 'huge'"));
+  DO(check_no_frame_contains(0, "method 'right'"));
+}
+
+TEST_F(SubTypeTest, FiniteCheckHasALimitOnTheSearchForTheReasons)
+{
+  // `wrong` gives an answer at once. To find out whether `orders` is wrong too
+  // takes a check of all orders of the type arguments. That's within the limit
+  // for 7, which have 5,040 orders, but not for 8, which have 40,320. The error
+  // names `later` too, even if the search stopped.
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    TearDown();
+    SetUp();
+    std::string more = (i == 0) ? "" : ", T7";
+    std::string rest = "T2, T3, T4, T5, T6" + more;
+    std::string src =
+      "class Orders[T0, T1, " + rest + "]\n"
+      "  fun r(): Orders[T1, " + rest + ", T0] => r()\n"
+      "  fun s(): Orders[T1, T0, " + rest + "] => s()\n"
+      "interface IOrders\n"
+      "  fun r(): IOrders\n"
+      "  fun s(): IOrders\n"
+      "class Has[A]\n"
+      "  fun has(): A => has()\n"
+      "interface IHas[A]\n"
+      "  fun has(): A\n"
+      "class S\n"
+      "  fun wrong(): Has[U8] => wrong()\n"
+      "  fun orders(): Orders[U8, U16, U32, U64, I8, I16, I32" +
+        std::string((i == 0) ? "" : ", I64") + "] => orders()\n"
+      "  fun later(): Has[U32] => later()\n"
+      "interface R\n"
+      "  fun wrong(): IHas[U16]\n"
+      "  fun orders(): IOrders\n"
+      "  fun later(): IHas[U64]\n"
+      "interface Test\n"
+      "  fun z(s: S, r: R)\n";
+
+    TEST_COMPILE(src.c_str());
+    size_t answers = subtype_finite_answers();
+    errorframe_t frame = NULL;
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    bool ok = is_subtype(type_of("s"), type_of("r"), &frame, &opt);
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+    bool wrong = frame_contains(frame, "method 'wrong'");
+    bool orders = frame_contains(frame, "method 'orders'");
+    bool later = frame_contains(frame, "method 'later'") &&
+      frame_contains(frame,
+        "Has[U32 val] ref is not a subtype of IHas[U64 val] ref");
+    errorframe_discard(&frame);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(wrong);
+    ASSERT_FALSE(orders);
+    ASSERT_TRUE(later);
+    ASSERT_EQ(answers + 1, subtype_finite_answers());
+  }
+
+  // The work of a finite check counts. For each order of 7 type arguments, it
+  // makes the types of two methods, and each one names all of the arguments.
+  ASSERT_LT(5040u * 2 * 7, work[0]);
+
+  // Without the limit, it would be about eight times as much.
+  ASSERT_LT(work[0], work[1]);
+  ASSERT_LT(work[1], work[0] * 4);
+}
+
+TEST_F(SubTypeTest, FiniteCheckHasALimitOnTheMemoryForTheReasons)
+{
+  // `wrong` gives an answer at once. To find out whether `orders` is wrong too,
+  // the table would get the 5,040 orders of the type arguments.
+  const char* src =
+    "class Orders[T0, T1, T2, T3, T4, T5, T6]\n"
+    "  fun r(): Orders[T1, T2, T3, T4, T5, T6, T0] => r()\n"
+    "  fun s(): Orders[T1, T0, T2, T3, T4, T5, T6] => s()\n"
+    "interface IOrders\n"
+    "  fun r(): IOrders\n"
+    "  fun s(): IOrders\n"
+    "class Has[A]\n"
+    "  fun has(): A => has()\n"
+    "interface IHas[A]\n"
+    "  fun has(): A\n"
+    "class S\n"
+    "  fun wrong(): Has[U8] => wrong()\n"
+    "  fun orders(): Orders[U8, U16, U32, U64, I8, I16, I32] => orders()\n"
+    "interface R\n"
+    "  fun wrong(): IHas[U16]\n"
+    "  fun orders(): IOrders\n"
+    "interface Test\n"
+    "  fun z(s: S, r: R)\n";
+
+  TEST_COMPILE(src);
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    FiniteLimits limits(SIZE_MAX, (i == 0) ? SIZE_MAX : 2000);
+    size_t answers = subtype_finite_answers();
+    errorframe_t frame = NULL;
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    bool ok = is_subtype(type_of("s"), type_of("r"), &frame, &opt);
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+    bool wrong = frame_contains(frame, "method 'wrong'");
+    bool orders = frame_contains(frame, "method 'orders'");
+    errorframe_discard(&frame);
+    ASSERT_FALSE(ok);
+    ASSERT_TRUE(wrong);
+    ASSERT_FALSE(orders);
+    ASSERT_EQ(answers + 1, subtype_finite_answers());
+  }
+
+  ASSERT_LT(work[1] * 4, work[0]);
+}
+
+TEST_F(SubTypeTest, FiniteCheckOnlyForTheErrorsHasALimit)
+{
+  // The first run finds out that the end of the chain of 25 types is wrong, so
+  // this needs a finite check only for the errors. That gets to most orders of
+  // the type arguments first. There are 5,040 or 40,320 of them.
+  for(int count : {7, 8})
+  {
+    SCOPED_TRACE(count);
+    TearDown();
+    SetUp();
+    std::string params = "T0, T1", turned = "T1", swapped = "T1, T0";
+    std::string args = "U8, U16";
+    const char* others[] = {"U32", "U64", "I8", "I16", "I32", "I64"};
+
+    for(int i = 2; i < count; i++)
+    {
+      std::string param = ", T" + std::to_string(i);
+      params += param;
+      turned += param;
+      swapped += param;
+      args += ", " + std::string(others[i - 2]);
+    }
+
+    turned += ", T0";
+    std::string src =
+      "class Orders[" + params + "]\n"
+      "  fun r(): Orders[" + turned + "] => r()\n"
+      "  fun s(): Orders[" + swapped + "] => s()\n"
+      "interface IOrders\n"
+      "  fun r(): IOrders\n"
+      "  fun s(): IOrders\n"
+      "class Holder\n"
+      "  fun orders(): Orders[" + args + "] => orders()\n"
+      "  fun next(): Next0 => next()\n"
+      "interface Bad\n"
+      "  fun orders(): IOrders\n"
+      "  fun next(): INext0\n"
+      "class Has[A]\n"
+      "  fun has(): A => has()\n"
+      "interface IHas[A]\n"
+      "  fun has(): A\n"
+      "interface Test\n"
+      "  fun z(a: Holder, bad: Bad)\n";
+
+    for(int i = 0; i < 25; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string next = std::to_string(i + 1);
+      bool end = (i == 24);
+      src += "class Next" + n + "\n"
+        "  fun next(): " + (end ? "Has[U8]" : ("Next" + next)) + " => next()\n"
+        "interface INext" + n + "\n"
+        "  fun next(): " + (end ? "IHas[U16]" : ("INext" + next)) + "\n";
+    }
+
+    TEST_COMPILE(src.c_str());
+    size_t answers = subtype_finite_answers();
+    ASSERT_DECIDED(false, "a", "bad");
+    ASSERT_EQ(answers, subtype_finite_answers());
+    errorframe_t frame = NULL;
+    errorframe(&frame, NULL, 0, 0, "before");
+    errormsg_t* first = frame;
+    ASSERT_FALSE(is_subtype(type_of("a"), type_of("bad"), &frame, &opt));
+    bool kept = (frame == first);
+    bool found = kept && frame_contains(frame->frame, "method 'next'");
+    errorframe_discard(&frame);
+    ASSERT_TRUE(kept);
+    ASSERT_TRUE(found);
+    ASSERT_EQ(answers + ((count == 7) ? 1 : 0), subtype_finite_answers());
+  }
+}
+
+TEST_F(SubTypeTest, ErrorOfAFiniteCheckEndsInAChainThatIsTooLong)
+{
+  // It takes 310 steps to get to the type whose `all` is wrong. The error has
+  // the first ones.
+  std::string start;
+  std::string src = late_class() +
+    late_interface("I", "U8", "U16", &start) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: I = " + start + "\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  DO(check_no_frame_contains(0, "recursion-divergence guard"));
+
+  DO(check_frame_contains(0, "method 'next' has an incompatible signature"));
+  ASSERT_LT(count_frames(errors_get_first(opt.check.errors)), 300u);
+}
+
+TEST_F(SubTypeTest, FiniteCheckInATemporaryScopeHasTheSameAnswer)
+{
+  std::string start;
+  std::string src = late_class() +
+    late_interface("Good", "U8", "U8", &start) +
+    late_interface("Bad", "U8", "U16", &start) +
+    "interface Test\n"
+    "  fun z(a: " + start + ", good: Good, bad: Bad)\n";
+
+  TEST_COMPILE(src.c_str());
+  subtype_temp_typeparam_enter();
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+  subtype_temp_typeparam_enter();
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+  ASSERT_DECIDED_FINITELY(false, "a", "bad");
+  subtype_temp_typeparam_leave();
+  subtype_temp_typeparam_leave();
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+}
+
+TEST_F(SubTypeTest, MatchCanUseAFiniteCheck)
+{
+  std::string start;
+  std::string src = turning_types(&start) +
+    "primitive P\n"
+    "  fun f(x: (" + start + " | String)): U8 =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | let g: Good => 0\n"
+    "    | let s: String => 1\n"
+    "    end\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(SubTypeTest, FiniteCheckFindsCasesAndCastsThatAreNotNeeded)
+{
+  std::string start;
+  std::string types = turning_types(&start);
+  std::string head = types + "type Start is " + start + "\n"
+    "primitive P\n"
+    "  fun f(x: Start): ";
+
+  const char* else_errs[] =
+    {"match is exhaustive, the else clause is unreachable", NULL};
+  DO(test_expected_errors((head +
+    "U8 =>\n"
+    "    match x\n"
+    "    | let g: Good => 0\n"
+    "    else 1 end\n").c_str(), "expr", else_errs));
+
+  TearDown();
+  SetUp();
+  const char* case_errs[] = {"match contains unreachable cases", NULL};
+  DO(test_expected_errors((head +
+    "U8 =>\n"
+    "    match x\n"
+    "    | let g: Good => 0\n"
+    "    | let s: Start => 1\n"
+    "    end\n").c_str(), "expr", case_errs));
+
+  TearDown();
+  SetUp();
+  const char* as_errs[] = {"Cannot cast to subtype", NULL};
+  DO(test_expected_errors((head +
+    "Good ? =>\n"
+    "    x as Good\n").c_str(), "expr", as_errs));
+}
+
+TEST_F(SubTypeTest, FiniteCheckOfAUnionWithManyMembers)
+{
+  // None of the members is right because of another one, so each is a part of
+  // its own.
+  std::string start;
+  std::string src = late_class() +
+    late_interface("Good", "U8", "U8", &start) +
+    late_interface("Bad", "U8", "U16", &start);
+  std::string members;
+
+  for(int i = 0; i < 300; i++)
+  {
+    std::string name = "Member" + std::to_string(i);
+    src += "class " + name + "\n"
+      "  fun next(): " + name + " => next()\n"
+      "  fun all(): (Fine, Fine, Fine) => all()\n"
+      "  fun only" + std::to_string(i) + "() => None\n";
+    members += name + " | ";
+  }
+
+  src +=
+    "interface Test\n"
+    "  fun z(a: (" + members + start + "), good: Good, bad: Bad)\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_DECIDED_FINITELY(true, "a", "good");
+  ASSERT_DECIDED_FINITELY(false, "a", "bad");
+}
+
+TEST_F(SubTypeTest, FiniteCheckOfAConstraintThatNeedsTheSameTypes)
+{
+  // To find the capabilities that B can have, ponyc compares Holder with I. It
+  // does that while it compares Holder with I.
+  for(bool last : {false, true})
+  {
+    SCOPED_TRACE(last);
+    TearDown();
+    SetUp();
+    std::string start;
+    std::string src = late_class() +
+      late_interface("Good", "U8", "U8", &start) +
+      late_interface("Bad", "U8", "U16", &start);
+    std::string sub = "  fun part[B: (Holder val & I val)](): B => part[B]()\n";
+    std::string super = "  fun part[B: (Holder val & I val)](): B\n";
+    std::string late = "  fun late(): " + start + " => late()\n";
+    src +=
+      "class Holder\n" + (last ? (late + sub) : (sub + late)) +
+      "interface I\n" + (last ? "" : super) + "  fun late(): Good\n" +
+      (last ? super : "") +
+      "interface IBad\n" + (last ? "" : super) + "  fun late(): Bad\n" +
+      (last ? super : "") +
+      "interface Test\n"
+      "  fun z(a: Holder, b: I, bad: IBad)\n";
+
+    TEST_COMPILE(src.c_str());
+    ASSERT_DECIDED(true, "a", "b");
+    ASSERT_DECIDED(false, "a", "bad");
+  }
+}
+
+TEST_F(SubTypeTest, ConstraintThatNeedsItsOwnTypesEnds)
+{
+  // To find the capabilities that B can have, ponyc compares C with I, and that
+  // compares `part` of each one. So it needs the capabilities of B again.
+  struct {const char* in_class; const char* in_interface;} cases[] = {
+    {"(C[A] & I[A])", "(C[A] & I[A])"},
+    {"(C[A] val & I[A] val)", "(C[A] val & I[A] val)"},
+    // A larger type at each step.
+    {"(C[(A, A)] & I[(A, A)])", "(C[(A, A)] & I[(A, A)])"}};
+
+  for(const char* provides : {"", " is I[A]"})
+  {
+    for(const auto& c : cases)
+    {
+      SCOPED_TRACE(std::string(provides) + c.in_class);
+      TearDown();
+      SetUp();
+      std::string src =
+        "class C[A]" + std::string(provides) + "\n"
+        "  fun part[B: " + c.in_class + "]() => None\n"
+        "interface I[A]\n"
+        "  fun part[B: " + c.in_interface + "]()\n"
+        "primitive P\n"
+        "  fun f(c: C[U8]): I[U8] => c\n";
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  TearDown();
+  SetUp();
+  const char* src =
+    "class C[A]\n"
+    "  fun part[B: (C[A] & I)]() => None\n"
+    "interface I\n"
+    "  fun part[B: I]()\n"
+    "primitive P\n"
+    "  fun f(c: C[U8]) => c.part[C[U8]]()\n";
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(SubTypeTest, FiniteCheckOfATypeParameterWithAUnionInItsConstraint)
+{
+  // B is a Counts, because Has[Has[U8]] isn't an IHas[IHas[U16]].
+  std::string start;
+  std::string src = turning_types(&start) +
+    "class Has[A: Any #any]\n"
+    "  fun has(): A => has()\n"
+    "interface IHas[A: Any #any]\n"
+    "  fun has(): A\n"
+    "class Counts\n"
+    "  fun has(): Has[U16] => has()\n"
+    "  fun count(): U8 => 0\n"
+    "interface ICount\n"
+    "  fun count(): U8\n"
+    "primitive P\n"
+    "  fun f[B: ((Has[Has[U8]] | Counts) & IHas[IHas[U16]])](\n"
+    "    a: (" + start + " | B)): (Good | ICount)\n"
+    "  => a\n";
+  TEST_COMPILE(src.c_str());
 }

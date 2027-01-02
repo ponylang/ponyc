@@ -20,15 +20,19 @@ static const char* const capture_err =
 // Cx[U8, U16, U32] is a subtype of I[U8, U16, U32, U64, String] via Z, but
 // comparing Cx3 and I5 directly hits the subtype step limit.
 static const char* const cx3_i5_types =
+  TWO_GUARD_TYPE
   "class Cx[A, B, C]\n"
   "  fun swap(): Cx[B, A, C] => Cx[B, A, C]\n"
   "  fun turn(): Cx[B, C, A] => Cx[B, C, A]\n"
+  TWO_GUARD_IN_CLASS
   "interface I[A, B, C, D, E]\n"
   "  fun swap(): I[B, A, C, D, E]\n"
   "  fun turn(): I[B, C, D, E, A]\n"
+  TWO_GUARD_IN_INTERFACE
   "interface Z\n"
   "  fun swap(): Z\n"
   "  fun turn(): Z\n"
+  TWO_GUARD_IN_INTERFACE
   "type Cx3 is Cx[U8, U16, U32]\n"
   "type I5 is I[U8, U16, U32, U64, String]\n";
 
@@ -244,7 +248,7 @@ TEST_F(CodegenMatchErrorsTest, MatchGuardStoppedSubtypeCheck)
 
   const char* errs[] = {match_undecided_err, NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
-  DO(check_error_line(0, 15));
+  DO(check_error_line(0, 21));
   DO(check_frame_exact(0, "match type: (I5 | None val)"));
   DO(check_frame_exact(0, "pattern type: Cx3"));
   DO(check_frame_exact(0, "in P.f"));
@@ -297,7 +301,7 @@ TEST_F(CodegenMatchErrorsTest, MatchUndecidedOverlapCheckInterfacePattern)
 
   const char* errs[] = {match_undecided_err, NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
-  DO(check_error_line(0, 18));
+  DO(check_error_line(0, 24));
   DO(check_frame_exact(0, "match type: (Cx3 ref | None val)"));
   DO(check_frame_exact(0, "pattern type: I5 ref"));
   DO(check_frame_exact(0, "in Main.f"));
@@ -319,12 +323,37 @@ TEST_F(CodegenMatchErrorsTest, MatchUndecidedOverlapCheckThroughTypeArg)
 
   const char* errs[] = {match_undecided_err, match_undecided_err, NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
-  DO(check_error_line(0, 15));
+  DO(check_error_line(0, 21));
   DO(check_frame_exact(0, "pattern type: I5 ref"));
   DO(check_frame_exact(0, "in P.f[Cx3 ref]"));
-  DO(check_error_line(1, 16));
+  DO(check_error_line(1, 22));
   DO(check_frame_exact(1, "pattern type: Cx3 ref"));
   DO(check_frame_exact(1, "in P.f[Cx3 ref]"));
+}
+
+// The types of cx3_i5_types without the iftype guard take many steps to
+// compare, but there's an answer. The assignment needs it to be yes.
+TEST_F(CodegenMatchErrorsTest, MatchOfTypesThatTakeManyStepsToCompare)
+{
+  const char* src =
+    "class Cx[A, B, C]\n"
+    "  fun swap(): Cx[B, A, C] => Cx[B, A, C]\n"
+    "  fun turn(): Cx[B, C, A] => Cx[B, C, A]\n"
+    "interface I[A, B, C, D, E]\n"
+    "  fun swap(): I[B, A, C, D, E]\n"
+    "  fun turn(): I[B, C, D, E, A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: (A | None)): String =>\n"
+    "    match x\n"
+    "    | let l: I[U8, U16, U32, U64, String] => \"I5\"\n"
+    "    else \"None\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Cx[U8, U16, U32]](Cx[U8, U16, U32])\n"
+    "    let i: I[U8, U16, U32, U64, String] = Cx[U8, U16, U32]\n";
+
+  DO(test_compile(src, "ir"));
 }
 
 TEST_F(CodegenMatchErrorsTest, UndecidedMatchOfInterfaceAgainstClass)
@@ -345,7 +374,7 @@ TEST_F(CodegenMatchErrorsTest, UndecidedMatchOfInterfaceAgainstClass)
 
   const char* errs[] = {match_undecided_err, NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
-  DO(check_error_line(0, 15));
+  DO(check_error_line(0, 21));
   DO(check_frame_exact(0,
     "match type: I[U8 val, U16 val, U32 val, U64 val, String val] ref^"));
   DO(check_frame_exact(0,
@@ -373,7 +402,7 @@ TEST_F(CodegenMatchErrorsTest, UndecidedMatchOfTupleAgainstInterface)
 
   const char* errs[] = {match_undecided_err, NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
-  DO(check_error_line(0, 15));
+  DO(check_error_line(0, 21));
   DO(check_frame_exact(0,
     "match type: (Cx[U8 val, U16 val, U32 val] ref^, U8 val^)"));
   DO(check_frame_exact(0,

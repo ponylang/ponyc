@@ -10332,11 +10332,13 @@ TEST_F(IftypeTest, LongCheckAfterGuardThatReceiverMakesFalseIsDecided)
   TEST_COMPILE(src.c_str());
 }
 
-TEST_F(IftypeTest, CheckThatRunsOutOfWorkDoesNotChangeLaterChecks)
+TEST_F(IftypeTest, CapabilitiesOfConstraintDoNotCountAsWorkOfOneCheck)
 {
-  // The guard compares two generic methods. The comparison is over
-  // LOOKUP_WORK_LIMIT before it has the capabilities that the constraint of X
-  // allows. The last line needs them for the same type arguments.
+  // The guard compares two generic methods, and needs the capabilities that the
+  // constraint of X allows. To find those takes more work than
+  // LOOKUP_WORK_LIMIT. The last line needs them for the same type arguments.
+  // Each of the two calls to m has to give a U8, whether or not it's the first
+  // one.
   const char* src =
     "type D4[A: Any #any] is (((A, A), (A, A)), ((A, A), (A, A)))\n"
     "type D[A: Any #any] is D4[D4[D4[D4[A]]]]\n"
@@ -10358,18 +10360,11 @@ TEST_F(IftypeTest, CheckThatRunsOutOfWorkDoesNotChangeLaterChecks)
     "  fun m[B: Any #any](): U8 iftype B <: Sub[Foo iso] ref => 1\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    P.m[C[Foo iso] ref]()\n"
+    "    let x: U8 = P.m[C[Foo iso] ref]()\n"
+    "    let y: U8 = P.m[C[Foo iso] ref]()\n"
     "    C[Foo iso].f[Foo iso](Cell[Foo iso])\n";
 
   TEST_COMPILE(src);
-
-  // The guard holds, so with enough work this would compile.
-  std::string over = std::string(src) +
-    "    let x: U8 = P.m[C[Foo iso] ref]()\n";
-
-  TearDown();
-  SetUp();
-  TEST_ERROR(over.c_str(), "right side must be a subtype of left side");
 }
 
 TEST_F(IftypeTest, ClauseAfterFalseClauseOfAndIsNotEvaluatedForReach)
@@ -10607,6 +10602,46 @@ TEST_F(IftypeTest, LargeAliasInOpenClauseCompilesInReasonableTime)
     src += "    P.f[D12[T]]()\n    P.f[Cell[D12[T]] ref]()\n";
 
   TEST_COMPILE_WORK(src.c_str(), 20000000);
+}
+
+TEST_F(IftypeTest, GuardWithUnionsInManyMethodsIsWithinTheWorkLimit)
+{
+  // To fill in the type arguments of each method, ponyc compares each member of
+  // one union with each member of the other.
+  std::string src;
+  std::string args;
+
+  for(const char* arg : {"P", "Q"})
+  {
+    args += args.empty() ? "(" : "), (";
+
+    for(int i = 0; i < 20; i++)
+    {
+      std::string name = arg + std::to_string(i);
+      src += "primitive " + name + "\n";
+      args += ((i == 0) ? "" : " | ") + name;
+    }
+  }
+
+  std::string c, i;
+
+  for(int n = 0; n < 40; n++)
+  {
+    std::string m = "  fun m" + std::to_string(n) + "(): ";
+    c += m + "(A | B) => m" + std::to_string(n) + "()\n";
+    i += m + "Any val\n";
+  }
+
+  src +=
+    "class C[A: Any val, B: Any val]\n" + c +
+    "interface I\n" + i +
+    "primitive X\n"
+    "  fun f[M: Any #any](): (U8 | String) => \"default\"\n"
+    "  fun f[M: Any #any](): U8 iftype M <: I ref => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = X.f[C[" + args + ")] ref]()\n";
+  TEST_COMPILE(src.c_str());
 }
 
 TEST_F(IftypeTest, SearchForUnsatisfiableConstraintSharesTheWorkLimit)

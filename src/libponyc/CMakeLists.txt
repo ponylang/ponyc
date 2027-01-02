@@ -104,6 +104,7 @@ add_library(libponyc STATIC
     type/matchtype.c
     type/member_graph.c
     type/overlap.c
+    type/pair_table.c
     type/reify.c
     type/safeto.c
     type/sanitise.c
