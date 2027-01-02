@@ -67,7 +67,7 @@ static bool remove_polls(Function& f, FunctionAnalysisManager& analyses)
   return true;
 }
 
-// A poll collects when heap.used is above heap.next_gc. When nothing in a
+// A poll collects only when heap.used is above heap.next_gc. When nothing in a
 // collecting copy can raise heap.used or lower heap.next_gc, a poll in it can
 // only run a collection that was due before the call. That collection then
 // waits for the caller's next poll, or for the end of the behavior. The copy
