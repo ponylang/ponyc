@@ -21,13 +21,16 @@ bool gencall_is_inline(pass_opt_t* opt, deferred_reification_t* reify,
 bool gencall_creates_primitive(pass_opt_t* opt, ast_t* call);
 
 // The value of the default argument for parameter `index` of `m`, a method of
-// the concrete type `t`. Reach has to have added the method that evaluates it.
+// the concrete type `t`, with its static type for gengc_finish. Reach has to
+// have added the method that evaluates it. If the current function collects,
+// the actor can collect while that method runs.
 LLVMValueRef gencall_default_arg(compile_t* c, reach_type_t* t,
   reach_method_t* m, size_t index);
 
-// True if gen_call can route a call of method m on a receiver of type t to a
-// collecting copy or a collecting dispatch. Doesn't exclude calls gen_call
-// compiles inline; see gencall_is_inline.
+// If this is false, no call of method m on a receiver of type t goes to a
+// collecting copy or a collecting dispatch. If it is true, there can still be
+// none. Doesn't exclude calls that gen_call compiles inline; see
+// gencall_is_inline.
 bool gencall_gc_routable(reach_type_t* t, reach_method_t* m);
 
 // Calls the ordinary method m on a receiver of type t, directly or through the
@@ -40,26 +43,31 @@ LLVMValueRef gencall_ordinary(compile_t* c, reach_type_t* t, reach_method_t* m,
 // True if t is a class, actor or primitive.
 bool gencall_is_concrete(reach_type_t* t);
 
-// The method of the concrete type sub that a collecting dispatch for the
-// abstract method m would call directly, or NULL if there is none. Doesn't
-// check whether that method gets a collecting copy. Returns the instantiation
-// for m->cap rather than its head instantiation because `default_args` are
-// stored per capability.
+// The method of the concrete type sub that runs for the abstract method m, if a
+// collecting dispatch for m can call it without converting an argument or the
+// result. Otherwise NULL. It can have more parameters than m; see
+// reach_fills_defaults. Doesn't check whether the method gets a collecting
+// copy. Returns the instantiation for m->cap rather than its head instantiation
+// because `default_args` are stored per capability.
 reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
   reach_method_t* m);
 
-// The same as gencall_gc_concrete, but NULL if that method has no collecting
-// copy.
-reach_method_t* gencall_gc_target(compile_t* c, reach_type_t* sub,
-  reach_method_t* m);
+// The method that evaluates the default argument for parameter `index` of
+// target in a collecting dispatch for m, or NULL if the call for m has that
+// argument. target is what gencall_gc_concrete returned for m.
+reach_method_t* gencall_gc_default(reach_method_t* m, reach_method_t* target,
+  size_t index);
 
-// The function that runs the collecting copy of the abstract method m that fits
-// the receiver, or the ordinary method if there is none. Returns NULL if no
-// receiver has a copy. loop_polls is true if gengc_poll returned true for a
-// loop around the call. Then it also returns NULL if t has too many concrete
-// subtypes. tail is true if the caller doesn't poll after the call. The
-// dispatch then polls after each target that isn't a recursive copy, which
-// polls itself.
+// The collecting dispatch for the abstract method m. It runs the collecting
+// copy of the method that fits the receiver if gengc_arm_copy gives one, and
+// the ordinary method otherwise. It evaluates the default arguments that the
+// call leaves out, unless it calls a forwarding method, which evaluates them
+// itself. Returns NULL if it has no receiver type for which it would call a
+// collecting copy, either of the method or of a method that evaluates a default
+// argument. loop_polls is true if gengc_poll returned true for a loop around
+// the call. Then it also returns NULL if t has too many concrete subtypes. tail
+// is true if the caller doesn't poll after the call. The dispatch then polls
+// after each target that isn't a recursive copy, which polls itself.
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   reach_method_t* m, bool loop_polls, bool tail);
 

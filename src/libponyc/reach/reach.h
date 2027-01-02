@@ -53,6 +53,8 @@ struct reach_method_t
   // same representations, except that a class's constructor returns nothing.
   const char* representation_name;
 
+  // The receiver capability of the calls that use this method. In a `fun tag`,
+  // `this` is a `tag` also if this is another capability.
   token_id cap;
   deferred_reification_t* fun;
   ast_t* typeargs;
@@ -72,11 +74,12 @@ struct reach_method_t
   // type, a concrete type's forwarding method for that, or an omitting version,
   // see `omitting`. The parameters are the ones that the call has arguments
   // for, and `present[i]` is the position in the whole method of parameter i,
-  // or `present` is NULL if there are none. `m->fun` is the whole method, but
-  // that of an omitting version has only the parameters that are left. A
-  // forwarding method evaluates its type's own method's default arguments for
-  // the others, or calls an omitting version. A type has the method under the
-  // whole method's name, not under `name`.
+  // or `present` is NULL if there are none. `m->fun` is the whole method, or
+  // for a union or an intersection, that of one member. That of an omitting
+  // version has only the parameters that are left. A forwarding method or a
+  // collecting dispatch evaluates the default arguments of its type's own
+  // method for the others, or calls an omitting version. A type has the method
+  // under the whole method's name, not under `name`.
   bool omits;
   size_t* present;
 
@@ -127,6 +130,11 @@ struct reach_method_t
   reach_method_t* subordinate_of;
 
   size_t param_count;
+
+  // The number of parameters of the whole method. If `omits` is set, it can be
+  // more than param_count.
+  size_t whole_count;
+
   reach_param_t* params;
   reach_type_t* result;
 
@@ -163,8 +171,10 @@ struct reach_method_t
   // until the method has run.
   bool final_needs_refs;
 
-  // One entry per distinct receiver type and method among the calls in the
-  // body that gencall_gc_routable accepts and that aren't compiled inline.
+  // One entry per distinct receiver type and method that gencall_gc_routable
+  // accepts, for: the calls in the body that aren't compiled inline, the `eq`
+  // of each value pattern, even if it is compiled inline, and the methods that
+  // evaluate default arguments for a call on a concrete type.
   reach_callee_t* gc_callees;
 
   compile_opaque_t* c_method;
@@ -612,6 +622,12 @@ size_t reach_target_index(reach_method_t* m, reach_method_t* target,
  */
 size_t reach_source_index(reach_method_t* m, reach_method_t* target,
   size_t index);
+
+/**
+ * Whether `target`, which reach_runs_for gave for `m`, has a parameter that `m`
+ * doesn't have. What calls `target` for `m` evaluates a default argument then.
+ */
+bool reach_fills_defaults(reach_method_t* m, reach_method_t* target);
 
 /**
  * Whether `m` only traps: an ifdef excludes it from this build, or it has

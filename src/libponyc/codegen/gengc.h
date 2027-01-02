@@ -13,14 +13,18 @@ bool gengc_contains_pointer(LLVMTypeRef type);
 // of an actor's constructor. Its parameters must have their slots already.
 void gengc_start_function(compile_t* c, reach_type_t* t, reach_method_t* m);
 
+// Lets the collecting dispatch being generated collect. parent is its last
+// parameter. Call this before generating the first arm.
+void gengc_start_dispatch(compile_t* c, LLVMValueRef parent);
+
 // Finds the roots of every poll and collecting call in the function that has
 // just been generated, and gives them to the collector. A call whose roots
 // aren't known becomes an ordinary call, and such a poll goes away.
 void gengc_finish(compile_t* c);
 
-// gengc_value, gengc_reified_value, gengc_not_root and gengc_local record
-// what gengc_finish uses. They record nothing in a function that doesn't
-// collect.
+// gengc_value, gengc_reified_value, gengc_new_value, gengc_owned_value,
+// gengc_owned_receiver, gengc_not_root and gengc_local record what gengc_finish
+// uses. They record nothing in a function that doesn't collect.
 
 // value is the value of expr. It can be NULL or one of the GEN_ constants.
 // Returns what the code after expr has to use as its value.
@@ -29,6 +33,22 @@ LLVMValueRef gengc_value(compile_t* c, LLVMValueRef value, ast_t* expr);
 // Like gengc_value, for a value that has the reified type `type`. The caller
 // keeps type.
 LLVMValueRef gengc_reified_value(compile_t* c, LLVMValueRef value, ast_t* type);
+
+// Like gengc_reified_value, but gives the type to a new name for value. Code
+// that uses value under its old name keeps the type that value has there.
+LLVMValueRef gengc_new_value(compile_t* c, LLVMValueRef value, ast_t* type);
+
+// Like gengc_new_value, for an argument that a call passes to a parameter of
+// the type `type`, or the result of a call to a method that returns `type`. The
+// new name gets the type that a `consume` of a variable of that type gives. It
+// tells the collector that the actor still owns each iso in value. If there is
+// no such type, the new name has no type, and nothing collects while it is in
+// use.
+LLVMValueRef gengc_owned_value(compile_t* c, LLVMValueRef value, ast_t* type);
+
+// The same for the receiver of a call to m, a method of t.
+LLVMValueRef gengc_owned_receiver(compile_t* c, LLVMValueRef value,
+  reach_type_t* t, reach_method_t* m);
 
 // Returns what the code after a chained call has to use as the value of its
 // receiver. Call this after generating the arguments and before generating the
@@ -65,15 +85,23 @@ bool gengc_borrowed_address(compile_t* c, ast_t* expr);
 void gengc_pointer_result(compile_t* c, ast_t* expr, LLVMValueRef value);
 
 // True if m (or its head instantiation, if m is a subordinate) gets a
-// collecting copy: it is a `fun` that may allocate and isn't excluded from
-// collecting copies, and it has a loop, is recursive, or calls a method that
-// gets a collecting copy.
+// collecting copy: it is a `fun` that isn't excluded from collecting copies,
+// and it has a loop, is recursive, or has a call that reaches a method with a
+// collecting copy. That can be the method that evaluates a default argument.
 bool gengc_method_has_copy(compile_t* c, reach_type_t* t, reach_method_t* m);
 
 // True if m (or its head instantiation, if m is a subordinate) is in a cycle
 // of recorded calls between methods that get collecting copies. Valid once
 // gengc_method_has_copy has returned true for m.
 bool gengc_method_recursive(reach_method_t* m);
+
+// The method whose collecting copy a collecting dispatch for m calls for the
+// concrete type sub. That is what gencall_gc_concrete returns. NULL if the
+// dispatch has to call an ordinary method, because there is no copy, or because
+// calling the copy could keep the calls to the copies of other types from being
+// jumps.
+reach_method_t* gengc_arm_copy(compile_t* c, reach_type_t* sub,
+  reach_method_t* m);
 
 // True if the current method's reach data records a call to (t, m).
 bool gengc_call_recorded(compile_t* c, reach_type_t* t, reach_method_t* m);
@@ -98,9 +126,10 @@ LLVMValueRef gengc_exit_poll(compile_t* c, LLVMValueRef value, ast_t* expr,
   ast_t* type);
 
 // Polls in a collecting dispatch for m, after a call that doesn't poll before
-// it returns value. parent is the dispatch's last parameter. Emits nothing if
-// value can't be traced. m isn't partial.
-void gengc_dispatch_poll(compile_t* c, LLVMValueRef parent, LLVMValueRef value,
+// it returns value. gengc_start_dispatch has to have run. m isn't partial.
+// gengc_finish removes the poll if value can't be traced. Returns what the code
+// after this has to use as the value.
+LLVMValueRef gengc_dispatch_poll(compile_t* c, LLVMValueRef value,
   reach_method_t* m);
 
 // Polls before a recursive collecting copy returns an error. Emits nothing in
@@ -116,8 +145,10 @@ bool gengc_polls_branches(compile_t* c, ast_t* construct);
 // dispatch. Returns NULL if the caller has to make an ordinary call. In a
 // recursion, it can also make an ordinary call, which runs in place of the
 // collecting one when too little of the stack is left. site is the call's AST
-// node. The other arguments are those of gencall_ordinary. gengc_finish makes
-// the call ordinary if it can't find the roots.
+// node, or NULL for a call that isn't one in the source: the `eq` of a value
+// pattern, or a default argument. The other arguments are those of
+// gencall_ordinary. gengc_finish makes the call ordinary if it can't find the
+// roots.
 LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
   reach_method_t* m, const char* method_name, LLVMValueRef* args, unsigned n);
 

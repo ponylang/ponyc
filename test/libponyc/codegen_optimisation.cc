@@ -252,6 +252,46 @@ protected:
     return blocks;
   }
 
+  // The functions that the one collecting tail dispatch for method calls with a
+  // jump mark.
+  std::vector<std::string> marked_jumps(const char* method)
+  {
+    std::vector<std::string> marked;
+    auto dispatches = functions_named(method, ".gc.tail_dispatch");
+    EXPECT_EQ(1u, dispatches.size()) << method;
+    for(auto* dispatch : dispatches)
+      for(auto& inst : llvm::instructions(*dispatch))
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getAttributes().hasFnAttr(PONY_ATTR_GC_JUMP))
+            marked.push_back(call->getCalledOperand()->getName().str());
+    return marked;
+  }
+
+  // The sorted trace modes of each frame record in the functions that
+  // functions_named gives, sorted.
+  std::vector<std::vector<uint64_t>> frame_modes(const char* part,
+    const char* suffix)
+  {
+    std::vector<std::vector<uint64_t>> frames;
+    auto functions = functions_named(part, suffix);
+    EXPECT_FALSE(functions.empty()) << "no " << part;
+    for(auto* fn : functions)
+      for(auto& inst : llvm::instructions(*fn))
+      {
+        auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst);
+        auto* trace = (store == nullptr) ? nullptr :
+          llvm::dyn_cast<llvm::Function>(store->getValueOperand());
+        if(trace == nullptr)
+          continue;
+        std::vector<uint64_t> modes;
+        add_trace_modes(*trace, modes);
+        std::sort(modes.begin(), modes.end());
+        frames.push_back(modes);
+      }
+    std::sort(frames.begin(), frames.end());
+    return frames;
+  }
+
   // Leaves out the polls after ordinary recursive calls in a collecting copy.
   size_t polls_in(const char* part, const char* suffix)
   {
@@ -430,11 +470,13 @@ protected:
   }
 
   // For each call of a collecting copy in the functions whose names contain
-  // method, how many roots its frame record has. Needs a debug build.
-  std::vector<size_t> roots_of_calls(const char* method)
+  // method and end in suffix, how many roots its frame record has. Needs a
+  // debug build.
+  std::vector<size_t> roots_of_calls(const char* method,
+    const char* suffix = "")
   {
     std::vector<size_t> roots;
-    for(auto* fn : functions_named(method, ""))
+    for(auto* fn : functions_named(method, suffix))
       for(auto& block : *fn)
         for(auto& inst : block)
           if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -7124,6 +7166,31 @@ TEST_F(CodegenOptimisationTest, PollAfterAnOrdinaryCallKeepsTheResultTag)
   }
 }
 
+TEST_F(CodegenOptimisationTest, PollAfterAnOrdinaryCallKeepsAnIsoResult)
+{
+  // The actor owns an `iso` that a call just returned.
+  for(const char* result : {"Shared iso", "Shared iso^", "(Shared iso | None)"})
+  {
+    SCOPED_TRACE(result);
+    std::string src = std::string("class Shared\n"
+      "  var items: Array[U64] = Array[U64]\n"
+      "class Walker\n"
+      "  fun walk(n: U64): ") + result + " =>\n"
+      "    Array[U64]\n"
+      "    if n == 0 then recover Shared end else walk(n - 1) end\n"
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Walker.walk(n)";
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    std::vector<uint64_t> modes;
+    for(auto* block : ordinary_recursion_blocks(*copies[0]))
+      DO(add_root_trace_modes(*block, modes));
+    EXPECT_EQ((std::vector<uint64_t>{PONY_TRACE_MUTABLE}), modes);
+  }
+}
+
 TEST_F(CodegenOptimisationTest, ExitPollSkipsUntraceableResult)
 {
   const char* src =
@@ -9834,36 +9901,48 @@ TEST_F(CodegenOptimisationTest, DispatchPollTracesTheDeclaredResultType)
     GTEST_SKIP() << NO_JUMP;
   opt.release = true;
   // The collector must not read the fields of an object behind a `tag`: another
-  // actor can be changing them.
-  const char* src =
-    "class Shared\n"
-    "  var items: Array[U64] = Array[U64]\n"
-    "interface Visitor\n"
-    "  fun ref step(n: U64, w: Walker): (Shared tag | None)\n"
-    "class Deep\n"
-    "  fun ref step(n: U64, w: Walker): (Shared tag | None) =>\n"
-    "    if n == 0 then None else w.walk(n - 1, this) end\n"
-    "class Flat\n"
-    "  fun ref step(n: U64, w: Walker): (Shared tag | None) =>\n"
-    "    Array[U64]\n"
-    "    None\n"
-    "class Walker\n"
-    "  fun ref walk(n: U64, v: Visitor): (Shared tag | None) =>\n"
-    "    Array[U64]\n"
-    "    v.step(n, this)\n"
-    "actor Main\n"
-    "  new create(env: Env) => run(3)\n"
-    "  be run(n: U64) => Walker.walk(n, if n > 2 then Deep else Flat end)";
-  TEST_COMPILE(src);
-  auto dispatches = functions_named("_step_", ".gc.tail_dispatch");
-  ASSERT_EQ(1u, dispatches.size());
-  EXPECT_EQ(1u, polls_in("_step_", ".gc.tail_dispatch"));
-  std::vector<uint64_t> modes;
-  for(auto& block : *dispatches[0])
-    DO(add_root_trace_modes(block, modes));
-  EXPECT_LE(1u, modes.size());
-  for(uint64_t mode : modes)
-    EXPECT_EQ(static_cast<uint64_t>(PONY_TRACE_OPAQUE), mode);
+  // actor can be changing them. The actor owns an `iso` that a call just
+  // returned.
+  struct
+  {
+    const char* result;
+    uint64_t mode;
+  } const programs[] = {{"(Shared tag | None)", PONY_TRACE_OPAQUE},
+    {"(Shared iso^ | None)", PONY_TRACE_MUTABLE},
+    {"(Shared iso | None)", PONY_TRACE_MUTABLE}};
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.result);
+    std::string result(program.result);
+    std::string src = "class Shared\n"
+      "  var items: Array[U64] = Array[U64]\n"
+      "interface Visitor\n"
+      "  fun ref step(n: U64, w: Walker): " + result + "\n"
+      "class Deep\n"
+      "  fun ref step(n: U64, w: Walker): " + result + " =>\n"
+      "    if n == 0 then None else w.walk(n - 1, this) end\n"
+      "class Flat\n"
+      "  fun ref step(n: U64, w: Walker): " + result + " =>\n"
+      "    Array[U64]\n"
+      "    None\n"
+      "class Walker\n"
+      "  fun ref walk(n: U64, v: Visitor): " + result + " =>\n"
+      "    Array[U64]\n"
+      "    v.step(n, this)\n"
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Walker.walk(n, if n > 2 then Deep else Flat end)";
+    TEST_COMPILE(src.c_str());
+    auto dispatches = functions_named("_step_", ".gc.tail_dispatch");
+    ASSERT_EQ(1u, dispatches.size());
+    EXPECT_EQ(1u, polls_in("_step_", ".gc.tail_dispatch"));
+    std::vector<uint64_t> modes;
+    for(auto& block : *dispatches[0])
+      DO(add_root_trace_modes(block, modes));
+    EXPECT_LE(1u, modes.size());
+    for(uint64_t mode : modes)
+      EXPECT_EQ(program.mode, mode);
+  }
 }
 
 TEST_F(CodegenOptimisationTest, UnreadLocalThatCannotBeTracedKeepsExitPoll)
@@ -11057,12 +11136,11 @@ TEST_F(CodegenOptimisationTest, NestedOmittedDefaultsDoNotMultiplyTheCode)
   EXPECT_LT(sizes[1], 3 * sizes[0]) << sizes[0];
 }
 
-TEST_F(CodegenOptimisationTest, OmittedDefaultArgOfDispatchedCallDoesNotCollect)
+TEST_F(CodegenOptimisationTest, OmittedDefaultArgOfDispatchedCallCollects)
 {
   // The method that runs is known only at run time, and its default argument
-  // runs after the receiver and the written arguments. They are live and aren't
-  // roots, so nothing that runs the default can call a `.gc` copy for it. The
-  // `.gc` copy of the method itself runs last.
+  // runs in the dispatch, after the receiver and the written argument. Both are
+  // roots while it runs. Nothing is left to keep when the method itself runs.
   const char* src =
     "primitive Helper\n"
     "  fun poll(): U64 =>\n"
@@ -11086,36 +11164,820 @@ TEST_F(CodegenOptimisationTest, OmittedDefaultArgOfDispatchedCallDoesNotCollect)
     "  be warmup() => _sink = Two; Helper.poll()\n"
     "  be go() => let x = _sink.sink(Array[U64])";
   TEST_COMPILE(src);
-  ASSERT_TRUE(has_copy("_poll_"));
+  ASSERT_TRUE(has_copy("$$d1"));
+  EXPECT_EQ((std::vector<size_t>{2, 0, 2, 0}),
+    roots_of_calls("sink", ".gc.dispatch"));
+}
 
-  size_t defaults = 0;
-  for(auto* fn : functions_named("", ""))
+TEST_F(CodegenOptimisationTest, DispatchCollectsOnlyInADefaultArg)
+{
+  // Neither method can collect, but the method that evaluates One's second
+  // default argument can. While it runs, the receiver and the array of the
+  // first default argument are roots.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "trait Sink\n"
+    "  fun ref sink(a: Array[U64] = Array[U64], b: U64 = 0): U64\n"
+    "class One is Sink\n"
+    "  fun ref sink(a: Array[U64] = Array[U64], b: U64 = Helper.poll()): U64\n"
+    "  =>\n"
+    "    b\n"
+    "class Two is Sink\n"
+    "  fun ref sink(a: Array[U64] = Array[U64], b: U64 = 1): U64 => b\n"
+    "actor Main\n"
+    "  var _sink: Sink = One\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => _sink = Two\n"
+    "  be go() => let x = _sink.sink()";
+  TEST_COMPILE(src);
+  EXPECT_FALSE(has_copy("ref_sink_"));
+  EXPECT_EQ((std::vector<size_t>{2}), roots_of_calls("sink", ".gc.dispatch"));
+}
+
+TEST_F(CodegenOptimisationTest, DefaultArgOfDispatchedBehaviorCollects)
+{
+  // The sender evaluates the default argument. The message's array is a root
+  // while it does. The receiver isn't, because a collection during a behavior
+  // releases no actors.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "trait tag Sink\n"
+    "  be sink(a: Array[U64] iso, b: U64 = 0)\n"
+    "actor One is Sink\n"
+    "  be sink(a: Array[U64] iso, b: U64 = Helper.poll()) => None\n"
+    "actor Two is Sink\n"
+    "  be sink(a: Array[U64] iso, b: U64 = 1) => Array[U64]\n"
+    "actor Main\n"
+    "  var _sink: Sink = One\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => _sink = Two\n"
+    "  be go() => _sink.sink(recover Array[U64] end)";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("sink", ".gc.dispatch"));
+}
+
+TEST_F(CodegenOptimisationTest, FunctionForABehaviorCollects)
+{
+  // One's sink is a function, so go runs it itself. go still needs held after
+  // the call.
+  const char* src =
+    "trait tag Sink\n"
+    "  be sink(a: Array[U64] iso)\n"
+    "class One is Sink\n"
+    "  new create() => None\n"
+    "  fun tag sink(a: Array[U64] iso) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "actor Two is Sink\n"
+    "  new create() => None\n"
+    "  be sink(a: Array[U64] iso) => None\n"
+    "actor Main\n"
+    "  var _last: (Array[U64] | None) = None\n"
+    "  new create(env: Env) => go(3)\n"
+    "  be go(n: U64) =>\n"
+    "    let held = Array[U64]\n"
+    "    let s: Sink = if n > 2 then One else Two end\n"
+    "    s.sink(recover Array[U64] end)\n"
+    "    _last = held";
+  TEST_COMPILE(src);
+  EXPECT_TRUE(has_copy("One$tag_sink_"));
+  EXPECT_EQ((std::vector<std::vector<uint64_t>>{{PONY_TRACE_MUTABLE}}),
+    frame_modes("Main$tag_go_", ""));
+}
+
+TEST_F(CodegenOptimisationTest, DispatchedCheapDefaultArgAddsNoRoots)
+{
+  // The methods collect, and their default arguments have nothing to collect.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "trait Sink\n"
+    "  fun ref sink(a: Array[U64], b: U64 = 0): U64\n"
+    "class One is Sink\n"
+    "  fun ref sink(a: Array[U64], b: U64 = 1): U64 => Helper.poll() + b\n"
+    "class Two is Sink\n"
+    "  fun ref sink(a: Array[U64], b: U64 = 2): U64 => Helper.poll() + b\n"
+    "actor Main\n"
+    "  var _sink: Sink = One\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => _sink = Two\n"
+    "  be go() => let x = _sink.sink(Array[U64])";
+  TEST_COMPILE(src);
+  EXPECT_FALSE(has_copy("$$d1"));
+  EXPECT_EQ((std::vector<size_t>{0, 0}),
+    roots_of_calls("sink", ".gc.dispatch"));
+}
+
+TEST_F(CodegenOptimisationTest, DispatchTracesArgumentsAsItsTargetsDeclareThem)
+{
+  // One takes the array as a `val`, so the trace visits its content. Two takes
+  // it as a `tag`, so the trace doesn't.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "trait Sink\n"
+    "  fun ref sink(a: Array[U64] val, b: U64 = 0): U64\n"
+    "class One is Sink\n"
+    "  fun ref sink(a: Array[U64] val, b: U64 = Helper.poll()): U64 => b\n"
+    "class Two is Sink\n"
+    "  fun ref sink(a: Array[U64] tag, b: U64 = Helper.poll() + 1): U64 => b\n"
+    "actor Main\n"
+    "  var _sink: Sink = One\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => _sink = Two\n"
+    "  be go() => let x = _sink.sink(recover val Array[U64] end)";
+  TEST_COMPILE(src);
+  auto frames = frame_modes("sink", ".gc.dispatch");
+  // The receiver is mutable in both.
+  std::vector<std::vector<uint64_t>> expected = {
+    {PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE},
+    {PONY_TRACE_MUTABLE, PONY_TRACE_OPAQUE}};
+  for(auto& modes : expected)
+    std::sort(modes.begin(), modes.end());
+  std::sort(expected.begin(), expected.end());
+  EXPECT_EQ(expected, frames);
+}
+
+TEST_F(CodegenOptimisationTest, TagReceiverIsTracedAsATagInABoxVersion)
+{
+  // Another actor can be changing the Owned. The union's other member makes the
+  // call use the box version of f. f collects while it still needs `this`.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "class Owned\n"
+    "  var items: Array[U64] = Array[U64]\n"
+    "  new create() => None\n"
+    "  fun tag f(): U64 => Helper.poll() + g()\n"
+    "  fun tag g(): U64 => 1\n"
+    "class Shared\n"
+    "  new create() => None\n"
+    "  fun tag f(): U64 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => go(Owned); go(recover val Shared end)\n"
+    "  be go(x: (Owned tag | Shared val)) => x.f()";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<std::vector<uint64_t>>{{PONY_TRACE_OPAQUE}}),
+    frame_modes("Owned$box_f_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, DispatchTracesATagReceiverAsATag)
+{
+  // Another actor can be changing the Owned. The union's other member makes the
+  // call use the box version of f, and that member's f can read `this`.
+  for(const char* members : {"(Owned tag | Shared val)",
+    "(Shared val | Owned tag)"})
   {
-    std::string name = fn->getName().str();
-    if(fn->isDeclaration() || ((name.find("$$d1") == std::string::npos) &&
-      (name.find("$$p0$") == std::string::npos)))
-      continue;
-
-    if(name.find("$$d1") != std::string::npos)
-      defaults++;
-
-    for(auto& block : *fn)
-    {
-      for(auto& inst : block)
-      {
-        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
-        if((call == nullptr) || (call->getCalledFunction() == nullptr))
-          continue;
-
-        std::string callee = call->getCalledFunction()->getName().str();
-        EXPECT_FALSE((callee.find("_poll_") != std::string::npos) &&
-          llvm::StringRef(callee).ends_with(".gc")) << name << " calls " <<
-          callee;
-      }
-    }
+    SCOPED_TRACE(members);
+    std::string src = std::string(
+      "primitive Helper\n"
+      "  fun poll(): U64 =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < 3 do\n"
+      "      Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i\n"
+      "class Owned\n"
+      "  var items: Array[U64] = Array[U64]\n"
+      "  new create() => None\n"
+      "  fun tag f(a: U64 = Helper.poll()): U64 => a\n"
+      "class Shared\n"
+      "  new create() => None\n"
+      "  fun box f(a: U64 = 1): U64 => a\n"
+      "actor Main\n"
+      "  new create(env: Env) => go(Owned); go(recover val Shared end)\n"
+      "  be go(x: ") + members + ") => x.f()";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ((std::vector<std::vector<uint64_t>>{{PONY_TRACE_OPAQUE}}),
+      frame_modes("f", ".gc.dispatch"));
   }
+}
 
-  EXPECT_EQ(2u, defaults);
+TEST_F(CodegenOptimisationTest, RecursiveDispatchedDefaultArgChecksTheStack)
+{
+  // One's default argument calls Again.sink, which calls `sink` on a Sink
+  // again. So the dispatch keeps a stack frame at each level. The body of One's
+  // `sink` calls nothing that recurses.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "trait Sink\n"
+    "  fun sink(a: Array[U64], b: U64 = 0): U64\n"
+    "class One is Sink\n"
+    "  new create() => None\n"
+    "  fun sink(a: Array[U64], b: U64 = Again.sink()): U64 => b\n"
+    "class Two is Sink\n"
+    "  new create() => None\n"
+    "  fun sink(a: Array[U64], b: U64 = 1): U64 => b\n"
+    "primitive Again\n"
+    "  fun sink(): U64 =>\n"
+    "    let s: Sink = if Helper.poll() > 5 then One else Two end\n"
+    "    s.sink(Array[U64])\n"
+    "actor Main\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() => let x = Again.sink()";
+  TEST_COMPILE(src);
+  auto dispatches = functions_named("sink", ".gc.dispatch");
+  ASSERT_EQ(1u, dispatches.size());
+  auto ordinary = ordinary_recursion_blocks(*dispatches[0]);
+  size_t checks = 0;
+  size_t polls = 0;
+  size_t roots = 0;
+  for(auto& block : *dispatches[0])
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr)
+        continue;
+      auto name = call->getCalledFunction()->getName();
+      checks += name == "ponyint_gc_has_stack";
+      // Only a poll needs the actor, so no other path looks it up.
+      if(name == "ponyint_gc_actor" || is_poll(inst))
+        EXPECT_EQ(1u, ordinary.count(&block));
+      polls += is_poll(inst);
+      if(name.starts_with("gc_finish_roots") && ordinary.count(&block) != 0)
+        roots += call->arg_size() - 1;
+    }
+  EXPECT_EQ(1u, checks);
+  EXPECT_EQ(1u, polls);
+  // The receiver and the array.
+  EXPECT_EQ(2u, roots);
+}
+
+TEST_F(CodegenOptimisationTest, RecursiveDefaultArgIsNotMarkedAsAJump)
+{
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
+  // Both Deep's step and the method that evaluates its default argument can
+  // call walk again. Only the call to step ends the arm.
+  const char* src =
+    "trait Visitor\n"
+    "  fun ref step(n: U64, a: U64 = 0): U64\n"
+    "class Deep is Visitor\n"
+    "  new create() => None\n"
+    "  fun ref step(n: U64, a: U64 = Walker.walk(0, Deep)): U64 =>\n"
+    "    if n == 0 then a else Walker.walk(n - 1, this) end\n"
+    "class Flat is Visitor\n"
+    "  new create() => None\n"
+    "  fun ref step(n: U64, a: U64 = 1): U64 => a\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): U64 =>\n"
+    "    Array[U64]\n"
+    "    if n == 0 then return 0 end\n"
+    "    v.step(n)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let v: Visitor = if n > 5 then Deep else Flat end\n"
+    "    Walker.walk(n, v)";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<std::string>{"Deep$ref_step_WWW_.gc"}),
+    marked_jumps("step"));
+}
+
+TEST_F(CodegenOptimisationTest, DispatchToAMethodWithMoreParametersCollects)
+{
+  // The interface's method has fewer parameters than One's.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "interface Sink\n"
+    "  fun ref sink(a: Array[U64]): U64\n"
+    "class One\n"
+    "  fun ref sink(a: Array[U64], b: U64 = Helper.poll()): U64 =>\n"
+    "    Helper.poll() + b\n"
+    "class Two\n"
+    "  fun ref sink(a: Array[U64]): U64 => 2\n"
+    "actor Main\n"
+    "  var _sink: Sink = One\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => _sink = Two\n"
+    "  be go() => let x = _sink.sink(Array[U64])";
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::vector<size_t>{2, 0}),
+    roots_of_calls("sink", ".gc.dispatch"));
+}
+
+TEST_F(CodegenOptimisationTest, RecursionWithMoreParametersCollectsIfItCanJump)
+{
+  // The dispatch calls the collecting copy of More's step only if that call can
+  // be a jump, because its caller relies on that. The eight parameters don't
+  // fit in registers on any target. After a copy that returns nothing, the
+  // dispatch would have to return `None`.
+  struct
+  {
+    const char* params;
+    const char* result;
+    bool jumps;
+  } const programs[] = {
+    {"a: U64 = 1", "(String | None)", true},
+    {"a: U64 = 1, b: U64 = 2, c: U64 = 3, d: U64 = 4, e: U64 = 5,\n"
+      "    f: U64 = 6, g: U64 = 7", "(String | None)", false},
+    {"a: U64 = 1", "None", false}};
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.params);
+    SCOPED_TRACE(program.result);
+    std::string src = std::string("interface Step\n"
+      "  fun step(n: U64): (String | None)\n"
+      "class More\n"
+      "  new create() => None\n"
+      "  fun step(n: U64, ") + program.params + "): " + program.result +
+      " =>\n"
+      "    Array[U64]\n"
+      "    if n > a then Steps(n).step(n - 1) end\n"
+      "class Flat\n"
+      "  new create() => None\n"
+      "  fun step(n: U64): (String | None) => \"x\"\n"
+      "primitive Steps\n"
+      "  fun apply(n: U64): Step => if n > 2 then More else Flat end\n"
+      "actor Main\n"
+      "  new create(env: Env) => go(3)\n"
+      "  be go(n: U64) => Steps(n).step(n)";
+    TEST_COMPILE(src.c_str());
+    bool jumps = program.jumps && llvm::Triple(opt.triple).isArch64Bit();
+    EXPECT_EQ(jumps ? 1u : 0u, functions_named("More$ref_step_", ".gc").size());
+  }
+}
+
+TEST_F(CodegenOptimisationTest, ArmWithMoreParametersKeepsTheOtherJumps)
+{
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
+  // A call to a copy of More's step can't be a jump. If that step is recursive,
+  // the dispatch calls the ordinary method. If it isn't, no level of the
+  // recursion waits for it. A call that omits an argument makes no difference.
+  struct
+  {
+    const char* body;
+    const char* omitted;
+    size_t copies;
+  } const programs[] = {
+    {"    Array[U64]\n"
+      "    if n > a then Steps(n).step(n - 1) end\n", "", 0},
+    {"    Array[U64]\n"
+      "    if n > a then Steps(n).step(n - 1) end\n", ", a: U64 = 0", 0},
+    {"    var i: U64 = 0\n"
+      "    while i < 3 do\n"
+      "      Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    \"x\"\n", "", 1}};
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.body);
+    SCOPED_TRACE(program.omitted);
+    std::string src = std::string("interface Step\n"
+      "  fun step(n: U64") + program.omitted + "): (String | None)\n"
+      "class Same\n"
+      "  new create() => None\n"
+      "  fun step(n: U64" + program.omitted + "): (String | None) =>\n"
+      "    Array[U64]\n"
+      "    if n > 1 then Steps(n).step(n - 1) end\n"
+      "class More\n"
+      "  new create() => None\n"
+      "  fun step(n: U64, a: U64 = 1, b: U64 = 2, c: U64 = 3, d: U64 = 4,\n"
+      "    e: U64 = 5, f: U64 = 6, g: U64 = 7): (String | None) =>\n" +
+      program.body +
+      "primitive Steps\n"
+      "  fun apply(n: U64): Step => if n > 2 then Same else More end\n"
+      "actor Main\n"
+      "  new create(env: Env) => go(3)\n"
+      "  be go(n: U64) => Steps(n).step(n)";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(program.copies, functions_named("More$ref_step_", ".gc").size());
+    auto same = functions_named("Same$ref_step_", ".gc");
+    ASSERT_EQ(1u, same.size());
+    EXPECT_EQ(0u, stack_checks_in(same[0]));
+    EXPECT_EQ((std::vector<std::string>{same[0]->getName().str()}),
+      marked_jumps("step"));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, DispatchNeedsMethodsWithTheSameTypes)
+{
+  // A dispatch passes on its arguments and what the method returns. It can't
+  // box them, or change whether the call is partial.
+  struct
+  {
+    const char* called;
+    const char* runs;
+    const char* call;
+    size_t dispatches;
+  } const programs[] = {
+    {"(a: U64): U64", "(a: U64, b: U64 = 1): U64", "w.work(1)", 1},
+    {"(a: U64): U64", "(a: (U64 | None), b: U64 = 1): U64", "w.work(1)", 0},
+    {"(a: U64): (U64 | None)", "(a: U64, b: U64 = 1): U64", "w.work(1)", 0},
+    {"(a: U64): U64 ?", "(a: U64, b: U64 = 1): U64", "try w.work(1)? end",
+      0}};
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.called);
+    SCOPED_TRACE(program.runs);
+    std::string body = std::string("  new create() => None\n"
+      "  fun work") + program.runs + " =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < 3 do\n"
+      "      Array[U64]\n"
+      "      i = i + 1\n"
+      "    end\n"
+      "    i\n";
+    std::string src = std::string("interface Work\n"
+      "  fun work") + program.called + "\n"
+      "class One\n" + body +
+      "class Two\n" + body +
+      "actor Main\n"
+      "  new create(env: Env) => go(2)\n"
+      "  be go(n: U64) =>\n"
+      "    let w: Work = if n > 1 then One else Two end\n"
+      "    " + program.call;
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(program.dispatches,
+      functions_named("work", ".gc.dispatch").size() +
+      functions_named("work", ".gc.tail_dispatch").size());
+  }
+}
+
+TEST_F(CodegenOptimisationTest, MemberWithMoreParametersKeepsTheOtherJumps)
+{
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
+  // As in ArmWithMoreParametersKeepsTheOtherJumps, for a union. Neither step is
+  // a subtype of the other.
+  for(const char* members : {"(Same | More)", "(More | Same)"})
+  {
+    SCOPED_TRACE(members);
+    std::string src = std::string("class Same\n"
+      "  new create() => None\n"
+      "  fun step(n: U64, s: String box): (String | None) =>\n"
+      "    Array[U64]\n"
+      "    if n > 1 then Steps(n).step(n - 1, \"x\") end\n"
+      "class More\n"
+      "  new create() => None\n"
+      "  fun step(n: U64, s: String, a: U64 = 1, b: U64 = 2, c: U64 = 3,\n"
+      "    d: U64 = 4, e: U64 = 5, f: U64 = 6): (String | None) =>\n"
+      "    Array[U64]\n"
+      "    if n > a then Steps(n).step(n - 1, \"x\") end\n"
+      "primitive Steps\n"
+      "  fun apply(n: U64): ") + members + " =>\n"
+      "    if n > 2 then Same else More end\n"
+      "actor Main\n"
+      "  new create(env: Env) => go(3)\n"
+      "  be go(n: U64) => Steps(n).step(n, \"x\")";
+    TEST_COMPILE(src.c_str());
+    EXPECT_EQ(0u, functions_named("More$ref_step_", ".gc").size());
+    auto same = functions_named("Same$ref_step_", ".gc");
+    ASSERT_EQ(1u, same.size());
+    EXPECT_EQ(0u, stack_checks_in(same[0]));
+    EXPECT_EQ((std::vector<std::string>{same[0]->getName().str()}),
+      marked_jumps("step"));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, IntersectionWithMoreParametersCollects)
+{
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
+  // Each class has all the parameters of Long's step, so none of the calls in
+  // the recursion can be a jump.
+  for(const char* members : {"(Short & Long)", "(Long & Short)"})
+  {
+    SCOPED_TRACE(members);
+    std::string step = "fun step(n: U64, a: U64 = 1, b: U64 = 2, c: U64 = 3,\n"
+      "    d: U64 = 4, e: U64 = 5, f: U64 = 6, g: U64 = 7): (String | None)";
+    std::string body = " =>\n"
+      "    Array[U64]\n"
+      "    if n > a then Steps(n).step(n - 1) end\n";
+    std::string src = "interface Short\n"
+      "  fun step(n: U64): (String | None)\n"
+      "interface Long\n"
+      "  " + step + "\n"
+      "class One\n"
+      "  new create() => None\n"
+      "  " + step + body +
+      "class Two\n"
+      "  new create() => None\n"
+      "  " + step + body +
+      "primitive Steps\n"
+      "  fun apply(n: U64): " + members + " =>\n"
+      "    if n > 2 then One else Two end\n"
+      "actor Main\n"
+      "  new create(env: Env) => go(3)\n"
+      "  be go(n: U64) => Steps(n).step(n)";
+    TEST_COMPILE(src.c_str());
+    auto one = functions_named("One$ref_step_", ".gc");
+    ASSERT_EQ(1u, one.size());
+    EXPECT_LE(1u, stack_checks_in(one[0]));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, DispatchDoesNotPollWithAResultItCannotTrace)
+{
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
+  // Flat's step doesn't poll, and the dispatch can't trace what it returns.
+  const char* src =
+    "trait Visitor\n"
+    "  fun ref step(n: U64, p: Pointer[None]): Pointer[None]\n"
+    "class Deep is Visitor\n"
+    "  new create() => None\n"
+    "  fun ref step(n: U64, p: Pointer[None]): Pointer[None] =>\n"
+    "    if n == 0 then p else Walker.walk(n - 1, this, p) end\n"
+    "class Flat is Visitor\n"
+    "  new create() => None\n"
+    "  fun ref step(n: U64, p: Pointer[None]): Pointer[None] => p\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor, p: Pointer[None]): Pointer[None] =>\n"
+    "    Array[U64]\n"
+    "    v.step(n, p)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let v: Visitor = if n > 5 then Deep else Flat end\n"
+    "    Walker.walk(n, v, Pointer[None])";
+  TEST_COMPILE(src);
+  auto dispatches = functions_named("step", ".gc.tail_dispatch");
+  ASSERT_EQ(1u, dispatches.size());
+  EXPECT_EQ(0u, polls_in("step", ".gc.tail_dispatch"));
+  for(auto& inst : llvm::instructions(*dispatches[0]))
+    if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+      EXPECT_NE("ponyint_gc_actor", call->getCalledOperand()->getName());
+}
+
+TEST_F(CodegenOptimisationTest, DefaultArgNextToAnUntraceableArgIsOrdinary)
+{
+  // The dispatch can't trace the pointer, and the target still needs it after
+  // the recursive default argument.
+  const char* src =
+    "trait Sink\n"
+    "  fun sink(a: Pointer[None], b: U64 = 0): U64\n"
+    "class One is Sink\n"
+    "  new create() => None\n"
+    "  fun sink(a: Pointer[None], b: U64 = Again.sink()): U64 => b\n"
+    "class Two is Sink\n"
+    "  new create() => None\n"
+    "  fun sink(a: Pointer[None], b: U64 = 1): U64 => b\n"
+    "primitive Again\n"
+    "  fun sink(n: U64 = 3): U64 =>\n"
+    "    Array[U64]\n"
+    "    let s: Sink = if n > 5 then One else Two end\n"
+    "    s.sink(Pointer[None])\n"
+    "actor Main\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() => let x = Again.sink()";
+  TEST_COMPILE(src);
+  auto dispatches = functions_named("sink", ".gc.dispatch");
+  ASSERT_EQ(1u, dispatches.size());
+  for(auto& inst : llvm::instructions(*dispatches[0]))
+    if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+      if(call->getCalledFunction() != nullptr)
+      {
+        auto name = call->getCalledFunction()->getName();
+        EXPECT_FALSE(name.ends_with(".gc") || name.starts_with("ponyint_gc_"))
+          << name.str();
+      }
+}
+
+TEST_F(CodegenOptimisationTest, TailDispatchPollsAfterACheapMethodWithADefault)
+{
+  if(!llvm::Triple(opt.triple).isArch64Bit())
+    GTEST_SKIP() << NO_JUMP;
+  opt.release = true;
+  // walk doesn't poll after the last call, because it can run Deep's step.
+  // Flat's step doesn't poll, so the dispatch does after it, although Flat's
+  // default argument can collect.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "trait Visitor\n"
+    "  fun ref step(n: U64, a: U64 = 0): U64\n"
+    "class Deep is Visitor\n"
+    "  fun ref step(n: U64, a: U64 = 1): U64 =>\n"
+    "    if n == 0 then a else Walker.walk(n - 1, this) end\n"
+    "class Flat is Visitor\n"
+    "  fun ref step(n: U64, a: U64 = Helper.poll()): U64 => a\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): U64 =>\n"
+    "    Array[U64]\n"
+    "    v.step(n)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let v: Visitor = if n > 5 then Deep else Flat end\n"
+    "    Walker.walk(n, v)";
+  TEST_COMPILE(src);
+  EXPECT_EQ(1u, polls_in("step", ".gc.tail_dispatch"));
+}
+
+TEST_F(CodegenOptimisationTest, DispatchCallsCheapMethodWithDefaultDirectly)
+{
+  // Each method has more parameters than the interface's. Only One collects.
+  // RemoveIdlePolls can't remove polls if the dispatch uses the vtable.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "interface Sink\n"
+    "  fun ref sink(a: U64): U64\n"
+    "class One\n"
+    "  fun ref sink(a: U64, b: U64 = 1): U64 => Helper.poll() + b\n"
+    "class Two\n"
+    "  fun ref sink(a: U64, b: U64 = 2): U64 => a + b\n"
+    "actor Main\n"
+    "  var _sink: Sink = One\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => _sink = Two\n"
+    "  be go() => let x = _sink.sink(3)";
+  TEST_COMPILE(src);
+  auto dispatches = functions_named("sink", ".gc.dispatch");
+  ASSERT_EQ(1u, dispatches.size());
+  std::set<std::string> called;
+  for(auto& inst : llvm::instructions(*dispatches[0]))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call == nullptr)
+      continue;
+    ASSERT_NE(nullptr, call->getCalledFunction());
+    called.insert(call->getCalledFunction()->getName().str());
+  }
+  EXPECT_EQ((std::set<std::string>{"One$ref_sink$$d1_W", "One$ref_sink_WWW_.gc",
+    "Two$ref_sink$$d1_W", "Two$ref_sink_WWW"}), called);
+}
+
+TEST_F(CodegenOptimisationTest, FunctionThatOnlySendsCanCollect)
+{
+  // The behavior has a parameter that the interface's doesn't have, so nothing
+  // in `send` shows that the call evaluates a default argument.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "interface tag Sink\n"
+    "  be sink(a: U64)\n"
+    "actor One\n"
+    "  be sink(a: U64, b: U64 = Helper.poll()) => None\n"
+    "actor Two\n"
+    "  be sink(a: U64) => Array[U64]\n"
+    "primitive Sends\n"
+    "  fun send(to: Sink) => to.sink(1)\n"
+    "actor Main\n"
+    "  new create(env: Env) => go(3)\n"
+    "  be go(n: U64) => Sends.send(if n > 2 then One else Two end)";
+  TEST_COMPILE(src);
+  EXPECT_TRUE(has_copy("Sends$val_send_"));
+}
+
+TEST_F(CodegenOptimisationTest, ValuePatternEqCollects)
+{
+  // The next case reads the operand, so it is a root while `eq` runs.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "class Equals\n"
+    "  let _n: U64\n"
+    "  new create(n: U64) => _n = n\n"
+    "  fun eq(that: Array[U64]): Bool => Helper.poll() == _n\n"
+    "actor Main\n"
+    "  var _last: (Array[U64] | None) = None\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() =>\n"
+    "    match make()\n"
+    "    | Equals(4) => None\n"
+    "    | let a: Array[U64] => _last = a\n"
+    "    end\n"
+    "  fun make(): Array[U64] => Array[U64]";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_eq_"));
+  EXPECT_EQ((std::vector<size_t>{1}), roots_of_calls("Main$tag_go_"));
+}
+
+TEST_F(CodegenOptimisationTest, PatternWithoutGarbageHasNoCollectingCopy)
+{
+  // Comparing with a number or a primitive reaches nothing that can collect.
+  for(const char* patterns : {"    | 1 => 10\n    | 2 => 20\n",
+    "    | Red => 10\n    | Blue => 20\n"})
+  {
+    SCOPED_TRACE(patterns);
+    std::string src = std::string("primitive Red\n"
+      "primitive Blue\n"
+      "primitive Name\n"
+      "  fun find(n: (U64 | Red | Blue)): U64 =>\n"
+      "    match n\n") + patterns +
+      "    else 30 end\n"
+      "actor Main\n"
+      "  new create(env: Env) => go(3)\n"
+      "  be go(n: U64) =>\n"
+      "    var i: U64 = 0\n"
+      "    while i < n do\n"
+      "      Array[U64]\n"
+      "      i = i + Name.find(i) + Name.find(Red) + Name.find(Blue)\n"
+      "    end";
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(functions_named("Name$val_find_", "").empty());
+    EXPECT_FALSE(has_copy("Name$val_find_"));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, ValuePatternCallsAMethodThatCanCollect)
+{
+  // Nothing else in find can collect. The pattern is a parameter, so evaluating
+  // it makes no call.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "class Equals\n"
+    "  fun eq(that: U64): Bool => Helper.poll() == that\n"
+    "primitive Find\n"
+    "  fun find(n: U64, e: Equals box): U64 =>\n"
+    "    match n\n"
+    "    | e => 1\n"
+    "    else 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => go(3)\n"
+    "  be go(n: U64) => let x = Find.find(n, Equals)";
+  TEST_COMPILE(src);
+  EXPECT_TRUE(has_copy("Find$val_find_"));
 }
 
 TEST_F(CodegenOptimisationTest, OmittedDefaultArgRootsTheOthers)
@@ -14734,9 +15596,9 @@ TEST_F(CodegenOptimisationTest, PollsCacheCurrentActorOnceInEntryBlock)
     ASSERT_NE(nullptr, tail_dispatch);
     EXPECT_TRUE(tail_dispatch->hasFnAttribute(PONY_ATTR_GC_TAIL_DISPATCH));
     EXPECT_EQ(nullptr, tail_dispatch->getSubprogram());
-    // .gc.tail_dispatch executes at most one poll per call and zero on
-    // recursive arms, so ponyint_gc_actor is emitted locally per poll block
-    // rather than in the entry block.
+    // An arm of a .gc.tail_dispatch that calls a recursive copy usually doesn't
+    // poll. So each poll block calls ponyint_gc_actor, and the entry block
+    // doesn't.
     size_t dispatch_actors = 0;
     size_t dispatch_polls = 0;
     for(auto& block : *tail_dispatch)

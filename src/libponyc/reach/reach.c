@@ -694,6 +694,7 @@ static void set_method_types(reach_t* r, reach_type_t* t, reach_method_t* m,
 
   m->partial = ast_id(ast_childidx(m->fun->ast, 6)) == TK_QUESTION;
   m->param_count = ast_childcount(params);
+  m->whole_count = m->param_count;
 
   if(m->param_count > 0)
   {
@@ -1561,6 +1562,7 @@ static void set_combined_types(reach_t* r, reach_method_t* m, callable_t* list,
 
   m->partial = ast_id(can_error) == TK_QUESTION;
   m->param_count = ast_childcount(params);
+  m->whole_count = m->param_count;
 
   if(m->param_count > 0)
   {
@@ -1994,6 +1996,7 @@ static size_t* copy_positions(size_t count, const size_t* present)
 static void copy_params(reach_method_t* f, reach_method_t* m)
 {
   f->param_count = m->param_count;
+  f->whole_count = m->whole_count;
   f->omits = m->omits;
 
   if(m->param_count == 0)
@@ -2149,6 +2152,7 @@ static void omit_params(reach_method_t* f, reach_method_t* m, size_t count,
   f->name = omits_name(m, count, present, opt);
   f->omits = true;
   f->param_count = count;
+  f->whole_count = m->whole_count;
   f->present = copy_positions(count, present);
 
   if(count > 0)
@@ -2398,6 +2402,11 @@ size_t reach_source_index(reach_method_t* m, reach_method_t* target,
   size_t index)
 {
   return target->omits ? index : reach_present_index(m, index);
+}
+
+bool reach_fills_defaults(reach_method_t* m, reach_method_t* target)
+{
+  return target->param_count > m->param_count;
 }
 
 // Adds what running `own`, the own method of the concrete type `t`, for `m`
@@ -4651,6 +4660,42 @@ token_id reach_pattern_eq_cap(deferred_reification_t* reify, ast_t* pattern,
   return this_type_cap(reify, checked_pattern_type(pattern, true), opt);
 }
 
+static void add_gc_callee(reach_method_t* m, reach_type_t* t,
+  reach_method_t* callee)
+{
+  if(!gencall_gc_routable(t, callee))
+    return;
+
+  for(reach_callee_t* e = m->gc_callees; e != NULL; e = e->next)
+  {
+    if((e->type == t) && (e->method == callee))
+      return;
+  }
+
+  reach_callee_t* e = POOL_ALLOC(reach_callee_t);
+  e->type = t;
+  e->method = callee;
+  e->next = m->gc_callees;
+  m->gc_callees = e;
+}
+
+// Records the calls that `m` makes to evaluate the default arguments of
+// `callee` in a call on the type `t` with the arguments `positional`. Does
+// nothing if `t` is abstract: a collecting dispatch or a forwarding method
+// evaluates them then, and `callee` has no default_args.
+static void record_default_args(reach_method_t* m, reach_type_t* t,
+  reach_method_t* callee, ast_t* positional)
+{
+  if(callee->default_args == NULL)
+    return;
+
+  for(size_t i = 0; i < callee->param_count; i++)
+  {
+    if((callee->default_args[i] != NULL) && omits_argument(positional, i))
+      add_gc_callee(m, t, callee->default_args[i]);
+  }
+}
+
 // A value pattern is compared with the eq method of its type.
 static void reachable_value_pattern(reach_t* r, reach_method_t* m,
   ast_t* ast, pass_opt_t* opt)
@@ -4671,7 +4716,15 @@ static void reachable_value_pattern(reach_t* r, reach_method_t* m,
     ast_free_unattached(eq_type);
 
     if(!r->limit_exceeded)
-      reach_pattern_eq_method(r, t, cap, m->fun, ast, opt);
+    {
+      reach_method_t* eq = reach_pattern_eq_method(r, t, cap, m->fun, ast, opt);
+
+      if(eq != NULL)
+      {
+        add_gc_callee(m, t, eq);
+        record_default_args(m, t, eq, NULL);
+      }
+    }
 
     reachable_expr(r, m, ast, opt);
   }
@@ -4817,26 +4870,6 @@ static void exclude_literal_mutations(reach_type_t* literal,
   }
 }
 
-static void record_callee(reach_method_t* m, ast_t* call, reach_type_t* t,
-  reach_method_t* callee, pass_opt_t* opt)
-{
-  if(!gencall_gc_routable(t, callee) ||
-    gencall_is_inline(opt, m->fun, call))
-    return;
-
-  for(reach_callee_t* e = m->gc_callees; e != NULL; e = e->next)
-  {
-    if((e->type == t) && (e->method == callee))
-      return;
-  }
-
-  reach_callee_t* e = POOL_ALLOC(reach_callee_t);
-  e->type = t;
-  e->method = callee;
-  e->next = m->gc_callees;
-  m->gc_callees = e;
-}
-
 // If `m` is an omitting version that calls `callee`, the own method of the
 // concrete type `t`, without an argument that `callee` has no default argument
 // for, sets `never_runs` on the version. Returns whether it did. On an abstract
@@ -4876,7 +4909,13 @@ static void reachable_call(reach_t* r, reach_method_t* m,
   if((callee != NULL) && !r->limit_exceeded)
     callee = reach_call_method(r, receiver, callee, positional, opt);
 
-  record_callee(m, ast, receiver, callee, opt);
+  if(callee != NULL)
+  {
+    if(!gencall_is_inline(opt, reify, ast))
+      add_gc_callee(m, receiver, callee);
+
+    record_default_args(m, receiver, callee, positional);
+  }
 
   // gen_call (codegen/gencall.c) converts a used result to the call's own
   // type, which can be wider than the result of the method reached, and needs
@@ -7036,6 +7075,7 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
   reach_method_t* f = new_forwarding_method(m);
   f->partial = false;
   f->param_count = count;
+  f->whole_count = count;
 
   const char* name = ast_name(ast_childidx(f->fun->ast, 1));
   const bare_member_cache_t* cache = (args != NULL) ?

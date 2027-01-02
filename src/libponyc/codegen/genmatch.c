@@ -1372,6 +1372,7 @@ static match_result_t dynamic_value_ptr(compile_t* c, LLVMValueRef ptr,
     return MATCH_ERR;
 
   LLVMValueRef value = load_tuple_field_value(c, ptr, desc, param_type, from);
+  value = gengc_reified_value(c, value, param_type);
 
   return check_value(c, pattern, param_type, param_type, value, next_block);
 }
@@ -1431,6 +1432,7 @@ static match_result_t dynamic_value_object(compile_t* c, LLVMValueRef object,
 
   LLVMValueRef value = load_object_value(c, object, ptr, desc, param_type,
     from);
+  value = gengc_reified_value(c, value, param_type);
   return check_value(c, pattern, param_type, param_type, value, next_block);
 }
 

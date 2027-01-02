@@ -1,3 +1,5 @@
+// pony-lint: off style/file-naming
+// pony-lint: on style/file-naming
 use @memcmp[I32](dst: Pointer[None] tag, src: Pointer[None] tag, len: USize)
 
 actor \nodoc\ _DeepRecursion
@@ -62,6 +64,29 @@ actor \nodoc\ _DeepRecursion
     if walked != 42 then @pony_exitcode(139) end
     let counted = _Inherits.counted(depth)
     if counted != depth then @pony_exitcode(140) end
+
+  be fewer_parameters(depth: USize) =>
+    // The method that runs has a parameter that the interface's doesn't have.
+    let last = _FewerSteps().again(_depth_with_more_parameters(depth))
+    if last != 42 then @pony_exitcode(198) end
+
+  be collecting_default(depth: USize) =>
+    // Each level's default argument can collect, before the next level starts.
+    let last =
+      _CollectingDefaults().next_level(_depth_with_more_parameters(depth))
+    if last != 42 then @pony_exitcode(199) end
+
+  fun _depth_with_more_parameters(depth: USize): USize =>
+    // On i386, no argument is in a register. So a collecting dispatch can't
+    // jump to a method with more parameters than the interface's. It calls the
+    // ordinary method, which doesn't collect and can overflow the stack. So on
+    // i386, this function makes the garbage and returns a small depth, because
+    // RunMidbehaviorGC.cmake requires a sweep during the behavior.
+    ifdef x86 and ilp32 then
+      _Churn(10_000) + 1_000
+    else
+      depth
+    end
 
   be apply_with_default(depth: USize) =>
     // Each step calls the lambda of a partial application without `step`.
@@ -612,3 +637,45 @@ primitive \nodoc\ _Inherits is _Recurses
 
 primitive \nodoc\ _StepLast
   fun step(n: USize, again: _Step, last: _Step): USize => 42
+
+// `again` and `next_level` have at most two parameters in each type below,
+// because with the receiver and the caller's GC frame that is all that x86-64
+// Windows and 32-bit ARM pass in registers.
+interface \nodoc\ val _FewerAgain
+  fun again(n: USize): USize
+
+primitive \nodoc\ _FewerSteps
+  fun apply(): _FewerAgain =>
+    if _Opaque(1) == 1 then _FewerStep else _FewerLast end
+
+primitive \nodoc\ _FewerStep
+  fun again(n: USize, a: USize = _Opaque(2)): USize =>
+    let buffer = Array[U8].init(0, (n % 8) + 62 + a)
+    if buffer.size() == 0 then return 0 end
+    if n == 0 then 40 + a else _FewerSteps().again(n - 1) end
+
+primitive \nodoc\ _FewerLast
+  fun again(n: USize): USize => n
+
+interface \nodoc\ val _DefaultAgain
+  fun next_level(n: USize): USize
+
+primitive \nodoc\ _CollectingDefaults
+  fun apply(): _DefaultAgain =>
+    if _Opaque(1) == 1 then _CollectingDefault else _NoDefault end
+
+class \nodoc\ val _CollectingDefault
+  let _own: _Filled = _Filled(3)
+
+  new val create() => None
+
+  fun next_level(n: USize, a: _Filled = _MakesFilled(2)): USize =>
+    if (a.sum() != 2) or (_own.sum() != 3) then return 0 end
+    if n == 0 then 42 else _CollectingDefaults().next_level(n - 1) end
+
+primitive \nodoc\ _NoDefault
+  fun next_level(n: USize): USize => n
+
+primitive \nodoc\ _MakesFilled
+  fun apply(times: USize): _Filled =>
+    _Filled(_Churn(times) + 2)
