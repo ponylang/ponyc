@@ -1949,8 +1949,22 @@ TEST_F(IftypeTest, ElementOnSeveralTuplesInAnotherPlace)
     {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, U8) | "
       "(Any ref, (U8 | None))) then iftype A <: (Any ref, U8) then "
       "let x: U8 = (consume h).f._2 end end", NULL},
+    // Or if they're the same type, but written in two ways.
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, (U8 | U8)) | "
+      "(Any ref, U8)) then (_, let x: U8) = (consume h).f end", NULL},
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, (U8 | Any val)) "
+      "| (Any ref, U8)) then iftype A <: (Any ref, U8) then "
+      "(_, let x: Any tag) = (consume h).f end end", NULL},
+    {"[A](h: Cell[A] iso)", "iftype A <: ((((Any ref, U8) | (Any ref, U8)), "
+      "U8) | ((Any ref, U8), U8)) then (_, let x: U8) = (consume h).f end",
+      NULL},
+    // A box fits both, but the first one can also be something else.
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((C #read, U8) | "
+      "(C box, U8)) then (_, let x: U8) = (consume h).f end", NULL},
+    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((C #read, U8) | "
+      "(C box, U8)) then (let x: C tag, _) = (consume h).f end", unknown},
     // Two equivalent structs can't be joined, so these are two.
-    {"[A: Any #any](h: Cell[A] iso)", "iftype A <: ((Any ref, S[AB] val) | "
+    {"[A](h: Cell[A] iso)", "iftype A <: ((Any ref, S[AB] val) | "
       "(Any ref, S[BA] val)) then (let x: Any tag, _) = (consume h).f end",
       unknown},
     // A tuple counts although it's a subtype of the other one.

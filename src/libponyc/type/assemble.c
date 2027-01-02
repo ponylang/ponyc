@@ -2952,8 +2952,12 @@ static ast_t* joined_alts(pass_opt_t* opt, ast_t* bound)
     alts = joined;
   }
 
-  // Combining conditions can give the same tuple more than once.
+  // Combining conditions can give the same tuple more than once, also written
+  // in two ways. The join leaves those as they are.
   merge_same_members(&alts, NULL, opt);
+
+  if(ast_id(alts) == TK_UNIONTYPE)
+    merge_agreeing_members(opt, &alts);
 
   if(ast_id(alts) == TK_UNIONTYPE)
     return alts;
