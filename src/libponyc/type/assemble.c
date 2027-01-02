@@ -517,6 +517,7 @@ static ast_t* type_typeexpr(pass_opt_t* opt, token_id t, bool keep_tuples,
   if(ast_sibling(child) == NULL)
   {
     child = ast_dup(child);
+    ast_set_scope(child, ast_scope_parent(type));
     ast_free_unattached(type);
     type = child;
   }
@@ -3585,6 +3586,10 @@ static ast_t* write_cap_and_ephemeral(ast_t* type, token_id cap,
         {
           ast_t* r_type = write_cap_and_ephemeral(unfolded, cap, ephemeral,
             write, kind, pos);
+
+          if(r_type != NULL)
+            ast_set_scope(r_type, ast_scope_parent(type));
+
           ast_free_unattached(unfolded);
           return r_type;
         }
