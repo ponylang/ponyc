@@ -334,7 +334,7 @@ static void cap_cases_init(cap_cases_t* c, astlist_t* members, ast_t* shape,
   {
     c->always[i++] = true;
     bool undecided;
-    c->none = viewpoint_type_has_declared_unsat_ex(astlist_data(m), false,
+    c->none = viewpoint_type_has_declared_unsat(astlist_data(m), false,
       &undecided, opt) || viewpoint_no_typearg_fits(astlist_data(m)) || c->none;
     c->maybe_none = c->maybe_none || undecided;
     ast_append(types, ast_dup(astlist_data(m)));
@@ -1413,7 +1413,7 @@ static bool rules_out_values(ast_t* type, pass_opt_t* opt)
   // If ponyc can't tell whether an origin has a type argument, it can't tell
   // anything about the capability.
   bool undecided;
-  viewpoint_type_has_declared_unsat_ex(type, false, &undecided, opt);
+  viewpoint_type_has_declared_unsat(type, false, &undecided, opt);
   return !undecided;
 }
 

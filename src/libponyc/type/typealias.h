@@ -575,15 +575,6 @@ ast_t* typealias_unrename(ast_t* typealiasref);
 bool type_same_tree(ast_t* a, ast_t* b);
 
 /**
- * Like type_same_tree, but for resolved TK_NOMINAL nodes (with non-NULL
- * ast_data) compares definition, type arguments, capability (including
- * recorded capability changes), and ephemerality, ignoring the package name,
- * written type name, original package specifier, and private-alias marker
- * children.
- */
-bool type_same_tree_ignore_nominal_names(ast_t* a, ast_t* b);
-
-/**
  * Whether two references to types are written in different files and the names
  * pass hasn't resolved them yet. Each file has its own `use` commands, so the
  * same name can mean another type in another file.

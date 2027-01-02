@@ -16278,7 +16278,7 @@ static void view_unsat_session_end(view_unsat_session_t* sess)
   astlist_free(sess->lambda_vp_no);
 }
 
-bool viewpoint_type_has_declared_unsat_ex(ast_t* type,
+bool viewpoint_type_has_declared_unsat(ast_t* type,
   bool check_nominal_typeargs, bool* saw_indet, pass_opt_t* opt)
 {
   if(saw_indet != NULL)
@@ -16299,13 +16299,6 @@ bool viewpoint_type_has_declared_unsat_ex(ast_t* type,
   view_decl_unsat_state_free(&st);
   view_unsat_session_end(&sess);
   return found;
-}
-
-bool viewpoint_type_has_declared_unsat(ast_t* type,
-  bool check_nominal_typeargs, pass_opt_t* opt)
-{
-  return viewpoint_type_has_declared_unsat_ex(type, check_nominal_typeargs,
-    NULL, opt);
 }
 
 bool viewpoint_arrow_origin_has_declared_unsat(ast_t* arrow, pass_opt_t* opt)

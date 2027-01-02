@@ -1297,7 +1297,7 @@ static void find_candidates(pass_opt_t* opt, ast_t* lambda, ast_t* type,
       {
         bool stopped = false;
 
-        if(viewpoint_type_has_declared_unsat_ex(view, false, &stopped, opt))
+        if(viewpoint_type_has_declared_unsat(view, false, &stopped, opt))
           c->has_origin = GUARD_REL_NO;
         else if(stopped)
           c->has_origin = GUARD_REL_INDETERMINATE;

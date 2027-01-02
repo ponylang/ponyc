@@ -9426,7 +9426,7 @@ static guard_rel_t erases_unsat_origin(ast_t* before, ast_t* after,
     return GUARD_REL_NO;
 
   bool indet;
-  return (viewpoint_type_has_declared_unsat_ex(before, true, &indet, opt) ||
+  return (viewpoint_type_has_declared_unsat(before, true, &indet, opt) ||
     !indet) ? GUARD_REL_YES : GUARD_REL_INDETERMINATE;
 }
 

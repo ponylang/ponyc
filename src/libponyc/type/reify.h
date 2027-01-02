@@ -274,12 +274,6 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt);
 bool keeps_not_constructable(ast_t* type);
 
 /**
- * Whether the type that takes the place of `ref`, with the type argument
- * `typearg`, gets AST_FLAG_NOT_CONSTRUCTABLE.
- */
-bool reify_gets_not_constructable(ast_t* ref, ast_t* typearg);
-
-/**
  * Reifies `ast` by substituting `typeargs` for `typeparams`, clearing
  * AST_FLAG_ISECT_CHECKED on reified intersections and alias references.
  */
