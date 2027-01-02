@@ -923,6 +923,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject `addressof` for a field that is ephemeral ([PR #9853](https://github.com/ponylang/ponyc/pull/9853))
 - Avoid an allocation when a method's result becomes a wider type ([PR #9865](https://github.com/ponylang/ponyc/pull/9865))
 - Reject ephemeral types in unassigned field and local declarations ([PR #9870](https://github.com/ponylang/ponyc/pull/9870))
+- Fix rejected match patterns with a union type whose members have different `eq` methods ([PR #9872](https://github.com/ponylang/ponyc/pull/9872))
 
 ### Added
 
