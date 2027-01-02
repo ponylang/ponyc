@@ -27095,3 +27095,30 @@ primitive P
 
 It compiles now. A call can run the method of an `iso` or a `trn` member if that method's own result is safe to move out of the member, whatever the other members return. The arguments still have to be safe to move into it.
 
+## Reject methods that give C the address of a field that a consumed field was reached through
+
+While a field is consumed, you can't give C the address of a field that the consumed field was reached through. C could put another object there, and then the field of the first object would never get a new value. That includes an address that C gets in a method that you call while the field is consumed:
+
+```pony
+use @change[None](p: Pointer[Holder])
+
+class Holder
+  var r: String iso = "a".clone()
+
+class Owner
+  var holder: Holder = Holder
+
+  fun ref change() => @change(addressof holder)
+
+  fun ref replace() =>
+    holder.r = (consume holder.r; change(); "b".clone())
+```
+
+This was accepted and is now a compile error. The same goes for a bare lambda that you pass to C while the field is consumed. Call the method before or after the assignment instead:
+
+```pony
+  fun ref replace() =>
+    change()
+    holder.r = (consume holder.r; "b".clone())
+```
+
