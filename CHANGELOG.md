@@ -917,6 +917,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix local variables overwriting each other ([PR #9838](https://github.com/ponylang/ponyc/pull/9838))
 - Fix false errors for generic methods called while a field is consumed ([PR #9837](https://github.com/ponylang/ponyc/pull/9837))
 - Fix valid calls rejected on a union with an `iso` or a `trn` member ([PR #9839](https://github.com/ponylang/ponyc/pull/9839))
+- Reject methods that give C the address of a field that a consumed field was reached through ([PR #9842](https://github.com/ponylang/ponyc/pull/9842))
 
 ### Added
 
