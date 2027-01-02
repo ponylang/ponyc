@@ -12473,12 +12473,6 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "not safe to write right side to left side"
     },
     {
-      "class InferHolder[A: Make #read, B: (Box[A] & Box[Impl box])]\n"
-      "  fun id[T: A = A](x: T): T => consume x\n"
-      "  fun f(): A => id(A.create())\n",
-      "type argument is outside its constraint"
-    },
-    {
       "class InferHolder[A: Impl #read, B: (Box[A] & Box[Impl val])]\n"
       "  fun id[T: A = A](x: T): T => consume x\n"
       "  fun f(): A => id(Foo)\n",

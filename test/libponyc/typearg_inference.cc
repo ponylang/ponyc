@@ -15299,3 +15299,100 @@ TEST_F(TypeArgInferenceTest, ArgumentThatIsAUnionOfEquivalentTuples)
     "  fun run[B: U8](a: ((U8, B) | (U8, U16))) =>\n"
     "    iftype B <: U16 then f(a) end\n", not_inferred));
 }
+
+// The constraint of B can say what D has to be. That decides which inferred
+// type arguments and which defaults are valid.
+TEST_F(TypeArgInferenceTest, TypeArgumentFitsByTheConstraints)
+{
+  const char* outside = "type argument is outside its constraint";
+  const char* result = "function body isn't the result type";
+  const char* both = "(Box[D] & Box[Impl val])";
+
+  struct { const char* b; const char* method; const char* call;
+    const char* error; } cases[] =
+  {
+    // D is sendable.
+    {both, "[X: Any #send](x: X): X^ => consume x", "D => t(d)", NULL},
+    {"Box[D]", "[X: Any #send](x: X): X^ => consume x", "D => t(d)", result},
+    {"Box[D]", "[X: Any #send](x: X): X^ => consume x",
+      "D => iftype B <: Box[Impl val] then t(d) else d end", NULL},
+    {"Box[D]", "[X: Any #send](x: X): X^ => consume x",
+      "D => iftype B <: Box[Impl val] then d else t(d) end", result},
+
+    // The default is a G[D] val, and so is the recovered object.
+    {both, "[X: G[D] val = D->G[D] ref](x: X): X => x",
+      "G[D] val => t(G[D].create())", NULL},
+    {both, "[X: G[D] val = D->G[D] ref](x: X): X => x",
+      "G[D] val => t(if c then G[D].create() else G[D].create_val() end)",
+      NULL},
+    {"(Box[D] & Box[Impl ref])", "[X: G[D] val = D->G[D] ref](x: X) => None",
+      "None => t(G[D].create())", outside},
+    {"Box[D]", "[X: G[D] val = D->G[D] ref](x: X) => None",
+      "None => t(G[D].create())", outside},
+
+    // The new object is a ref, and D has to be a box.
+    {"(Box[D] & Box[Impl box])", "[X: D = D](x: X): X => consume x",
+      "D => t(D.create())", NULL},
+
+    {both, "[X: Other val](x: X) => None", "None => t(d)", outside},
+
+    // The type argument for X isn't widened to a tag.
+    {both, "[X: Any #send](x: X): Inv[X] => Inv[X]", "Inv[D] => t(d)", NULL},
+    {"Box[D]", "[X: Any #send](x: X): Inv[X] => Inv[X]",
+      "Inv[Impl tag] => t(d)", NULL},
+
+    // D fits the default, so the default stays.
+    {both, "[X: Any #any = (Impl val | None)](x: X): Inv[X] => Inv[X]",
+      "Inv[(Impl val | None)] => t(d)", NULL},
+    {"Box[D]", "[X: Any #any = (Impl val | None)](x: X): Inv[X] => Inv[X]",
+      "Inv[D] => t(d)", NULL},
+
+    // The default of Y names X.
+    {both, "() => None",
+      "Two[(Impl val | None), (Impl val | None)] => Two(d, d)", NULL},
+
+    // A receiver with two members.
+    {both, "[X: Any #any = (Impl val | None)](x: X): Inv[X] => Inv[X]",
+      "Inv[(Impl val | None)] => let m: (M1 | M2) = M1; m.t(d)", NULL},
+
+    // The class of a lambda or a partial application only has D, so it can't
+    // have a Keep[D].
+    {both, "() => None", "Any => let k = Keep(d); {() => k }", outside},
+    {both, "() => None", "Any => let k = Keep[Impl tag](d); {() => k }", NULL},
+
+    // A constructor call infers the type arguments of the class.
+    {both, "() => None", "Keep[D] => Keep(d)", NULL},
+    {"Box[D]", "() => None", "Keep[Impl tag] => Keep(d)", NULL},
+
+    // The class of a partial application only has D, so X is a tag there.
+    {both, "[X: Any #send](x: X) => None", "None => (this~t(d))()", NULL},
+    {both, "() => None", "Keep[Impl tag] => (Keep~create(d))()", NULL},
+    {"Box[D]", "[X: Any #send](x: X) => None",
+      "None => iftype B <: Box[Impl val] then (this~t(d))() end", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("class Impl\n"
+      "  new ref create() => None\n"
+      "class Other\n"
+      "class Box[T: Any #any]\n"
+      "class Inv[T: Any #any]\n"
+      "class Keep[X: Any #send]\n"
+      "  new create(x: X) => None\n"
+      "class Two[X: Any #any = (Impl val | None), Y: Any #any = X]\n"
+      "  new create(x: X, y: Y) => None\n"
+      "primitive M1\n"
+      "  fun t[X: Any #any = (Impl val | None)](x: X): Inv[X] => Inv[X]\n"
+      "primitive M2\n"
+      "  fun t[X: Any #any = (Impl val | None)](x: X): Inv[X] => Inv[X]\n"
+      "class G[T: Any #any]\n"
+      "  new ref create() => None\n"
+      "  new val create_val() => None\n"
+      "class Q[D: Impl #read, B: ") + c.b + "]\n"
+      "  fun t" + c.method + "\n"
+      "  fun go(c: Bool, d: D): " + c.call + "\n";
+    SCOPED_TRACE(src);
+    DO(check_default_row(src, c.error));
+  }
+}

@@ -10,7 +10,7 @@ PONY_EXTERN_C_BEGIN
 
 // How a generic call is written. infer_typeargs uses it to name the callee in
 // its errors, and to show the type arguments in the same form as the call.
-// method_typeargs and strict also change what it infers.
+// method_typeargs, strict and partial_app also change what it infers.
 typedef struct infer_names_t
 {
   // The method whose parameters the arguments are matched against.
@@ -36,6 +36,11 @@ typedef struct infer_names_t
   // Whether to resolve the type arguments without the loose rule for defaults
   // (see infer_typeargs).
   bool strict;
+
+  // Whether the call is a partial application. The class that the compiler
+  // makes for it only has the type parameters that it names. So the constraints
+  // of the other ones can't make a type argument fit.
+  bool partial_app;
 } infer_names_t;
 
 // Infer type arguments for a generic call from its positional arguments.

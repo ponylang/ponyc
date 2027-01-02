@@ -993,9 +993,11 @@ static ast_t* infer_method_typeargs(pass_opt_t* opt, ast_t* call,
   // Other type arguments can change which members of an intersection count, and
   // whether the members of a union agree. So keeping one more default could
   // make a call an error that compiles without it.
+  bool partial_app = call_is_partial_app(opt, call);
   infer_names_t names = {.method = callee_name, .owner = callee_name,
-    .strict = call_is_partial_app(opt, call) ||
-      has_members(method_receiver_type(ast_child(call)), true)};
+    .strict = partial_app ||
+      has_members(method_receiver_type(ast_child(call)), true),
+    .partial_app = partial_app};
 
   AST_GET_CHILDREN(call, lhs, positional);
   ast_t* typeargs;
@@ -9301,13 +9303,14 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
 }
 
 // Return the TYPEREF that a constructor call is rooted at, or NULL. Set the
-// method, separator, method_typeargs and strict fields of names.
+// method, separator, method_typeargs, strict and partial_app fields of names.
 static ast_t* constructor_path_typeref(ast_t* lhs, infer_names_t* names)
 {
   names->method = "create";
   names->separator = NULL;
   names->method_typeargs = false;
   names->strict = false;
+  names->partial_app = false;
 
   if(ast_id(lhs) == TK_TYPEREF)
     return lhs;
@@ -9336,6 +9339,7 @@ static ast_t* constructor_path_typeref(ast_t* lhs, infer_names_t* names)
   names->method = ast_name(name_node);
   names->separator = (lid == TK_DOT) ? "." : "~";
   names->strict = lid == TK_TILDE;
+  names->partial_app = names->strict;
   return receiver;
 }
 
