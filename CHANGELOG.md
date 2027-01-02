@@ -933,6 +933,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler hang on a constructor that creates several objects of its own type ([PR #9873](https://github.com/ponylang/ponyc/pull/9873))
 - Fix `iftype` guards that always hold because two type parameters are the same ([PR #9888](https://github.com/ponylang/ponyc/pull/9888))
 - Fix the type of a field's old value for some type parameters ([PR #9905](https://github.com/ponylang/ponyc/pull/9905))
+- Infer a type argument that fits because of another type parameter ([PR #9908](https://github.com/ponylang/ponyc/pull/9908))
 
 ### Added
 
