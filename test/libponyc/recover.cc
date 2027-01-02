@@ -12278,17 +12278,6 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "    if c then S.create() else s end\n",
       "a struct can't be a member of a union type"
     },
-    // Struct union fails when a non-lifting branch does not fit the unrefined
-    // target directly.
-    {
-      "primitive P\n"
-      "  fun f[A: S #read, B: A](c: Bool) =>\n"
-      "    iftype B <: S val then\n"
-      "      let x: A = if c then S.create() else S.create_val() end\n"
-      "      None\n"
-      "    end\n",
-      "a struct can't be a member of a union type"
-    },
     // Branch-local iftype narrowing does not apply in an enclosing if/while.
     {
       "primitive P\n"
@@ -12511,14 +12500,6 @@ TEST_F(RecoverTest, CantAutoRecover_ReverseSiblingTypeParamTarget)
       "    : A\n"
       "  =>\n"
       "    A.create(d)\n",
-      "function body isn't the result type"
-    },
-    {
-      "primitive P\n"
-      "  fun f[A: Make #read, B: (Box[A] & Box[Impl val]),\n"
-      "    C: Make #read, D: (Box[C] & Box[Impl val])](): C\n"
-      "  =>\n"
-      "    A.create()\n",
       "function body isn't the result type"
     },
     {
@@ -13366,6 +13347,163 @@ TEST_F(RecoverTest, TargetFromConstraintsTogether)
   ASSERT_NE((void*)NULL, target);
   EXPECT_EQ(TK_VAL, type_cap(target));
   ast_free_unattached(target);
+}
+
+// A struct can't be in a union, so the branches have to recover to one type. A
+// has to be the same as B, and the condition is about B.
+TEST_F(RecoverTest, StructBranchesForATypeParameterThatIsTheSameAsAnother)
+{
+  struct { const char* method; bool recovers; } cases[] =
+  {
+    {"f[A: S #read, B: A](c: Bool, d: A): A =>\n"
+      "    iftype B <: S val then\n"
+      "      if c then S.create() else S.create_val() end else d end", true},
+    {"f[A: S #read, B: A](c: Bool) =>\n"
+      "    iftype B <: S val then\n"
+      "      let x: A = if c then S.create() else S.create_val() end\n"
+      "    end", true},
+    {"f[A: S #read, B: A](c: Bool, t: Take[A]) =>\n"
+      "    iftype B <: S val then\n"
+      "      t(if c then S.create() else S.create_val() end) end", true},
+    {"f[A: S #read, B: A](c: Bool, d: A, v: S val): A =>\n"
+      "    iftype B <: S val then\n"
+      "      try if c then S.create() else error end else v end else d end",
+      true},
+
+    // B doesn't have to be an S val, or has to be an S ref.
+    {"f[A: S #read, B: A](c: Bool, d: A): A =>\n"
+      "    if c then S.create() else S.create_val() end", false},
+    {"f[A: S #read, B: A](c: Bool, d: A): A =>\n"
+      "    iftype B <: S ref then\n"
+      "      if c then S.create() else S.create_val() end else d end", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("struct S\n"
+      "  new ref create() => None\n"
+      "  new val create_val() => None\n"
+      "interface Take[R]\n"
+      "  fun box apply(r: R)\n"
+      "primitive P\n"
+      "  fun ") + c.method + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.recovers)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "a struct can't be a member of a union type");
+  }
+}
+
+// The new object is a G[D], and the target is a G[Impl val]. They are the same,
+// because D has to be an Impl val.
+TEST_F(RecoverTest, RecoveredTypeFitsByTheConstraints)
+{
+  const char* result = "function body isn't the result type";
+  const char* assign = "right side must be a subtype of left side";
+  const char* member = "a struct can't be a member of a union type";
+
+  // The errors are the ones if D has to be an Impl ref. The viewpoint is a ref
+  // then, and only create_val doesn't fit.
+  struct { const char* body; const char* in_class; const char* in_struct; }
+    cases[] =
+  {
+    {"G[D].create()", NULL, NULL},
+    {"if c then G[D].create() else G[D].create_val() end", result, member},
+    {"if c then G[D].create() else G[D].create() end", NULL, NULL},
+    {"let z: D->G[D] ref = G[D].create(); z", NULL, NULL},
+    {"var z: D->G[D] ref = G[D].create(); z = G[D].create_val(); z", assign,
+      assign},
+    {"let h = Hold[D](G[D].create()); h.g = G[D].create_val(); h.g", assign,
+      assign},
+    {"let h = Hold[D](G[D].create()); h.g = G[D].create(); h.g", NULL, NULL},
+    {"P.take[D](G[D].create())", NULL, NULL},
+    {"P.take[D](G[D].create_val())", "argument not assignable to parameter",
+      "argument not assignable to parameter"}
+  };
+
+  for(const char* type : {"struct", "class"})
+  {
+    for(const auto& c : cases)
+    {
+      for(const char* cap : {"val", "ref"})
+      {
+        std::string src = std::string(type) + " G[T: Any #any]\n"
+          "  new ref create() => None\n"
+          "  new val create_val() => None\n"
+          "class Impl\n"
+          "  new ref create() => None\n"
+          "class Box[T: Any #any]\n"
+          "class Hold[D: Impl #read]\n"
+          "  var g: D->G[D] ref\n"
+          "  new create(g': D->G[D] ref) => g = g'\n"
+          "primitive P\n"
+          "  fun take[D: Impl #read](x: D->G[D] ref): D->G[D] ref => x\n"
+          "  fun f[D: Impl #read, B: Box[D]](c: Bool): D->G[D] ref ? =>\n"
+          "    iftype B <: Box[Impl " + cap + "] then\n"
+          "      " + c.body + "\n"
+          "    else error end\n"
+          "actor Main\n"
+          "  new create(env: Env) =>\n"
+          "    try P.f[Impl " + cap + ", Box[Impl " + cap + "]](true)? end\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        const char* error = NULL;
+
+        if(strcmp(cap, "ref") == 0)
+          error = (strcmp(type, "class") == 0) ? c.in_class : c.in_struct;
+
+        if(error == NULL)
+          TEST_COMPILE(src.c_str());
+        else
+          TEST_ERRORS_1(src.c_str(), error);
+      }
+    }
+  }
+}
+
+// A has to be an Impl val. The constraint of D decides whether C has to be the
+// same type.
+TEST_F(RecoverTest, NewObjectForAnotherTypeParameterThatHasToBeTheSame)
+{
+  struct { const char* d; const char* c; bool fits; } cases[] =
+  {
+    {"(Box[C] & Box[Impl val])", "Impl val", true},
+    {"(Box[C] & Box[Foo val])", "Foo val", false},
+    {"Box[C]", "Impl val", false}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("interface Make\n"
+      "  new ref create()\n"
+      "class Impl is Make\n"
+      "  new ref create() => None\n"
+      "class Foo is Make\n"
+      "  new ref create() => None\n"
+      "class Box[T: Any #any]\n"
+      "primitive P\n"
+      "  fun f[A: Make #read, B: (Box[A] & Box[Impl val]),\n"
+      "    C: Make #read, D: ") + c.d + "](): C\n"
+      "  =>\n"
+      "    A.create()\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[Impl val, Box[Impl val], " + c.c + ", Box[" + c.c + "]]()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.fits)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
 }
 
 // What a type parameter has to be also decides what a viewpoint through it is.
