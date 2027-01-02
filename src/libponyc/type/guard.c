@@ -5403,6 +5403,9 @@ static iftype_eval_t guard_eval_types(ast_t* l, ast_t* r, pass_opt_t* opt)
 
 static iftype_eval_t guard_eval_inhabited(ast_t* l, ast_t* r, pass_opt_t* opt);
 
+static guard_rel_t clause_holds_if_joined(ast_t* l, ast_t* r,
+  pass_opt_t* opt);
+
 // guard_eval_types, for types that guard_flat_copy made.
 static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
   pass_opt_t* opt)
@@ -5439,6 +5442,14 @@ static iftype_eval_t guard_eval_inhabited(ast_t* l, ast_t* r, pass_opt_t* opt)
 
   if(refuted || exact_typeparam_fails(l, r, &ref_indet, opt))
     return IFTYPE_FALSE;
+
+  guard_rel_t joined = clause_holds_if_joined(l, r, opt);
+
+  if(joined == GUARD_REL_YES)
+    return IFTYPE_TRUE;
+
+  if(joined == GUARD_REL_INDETERMINATE)
+    prov_indet = true;
 
   if(!prov_indet && !ref_indet)
     return IFTYPE_UNDECIDED;
@@ -17087,8 +17098,10 @@ static guard_rel_t case_compare_each(case_typeparam_t* list, ast_t* defs,
 // guards name none of the method's type parameters. X: (Box[Z] ref & Box[W]
 // ref) also requires Z and W to have the same type argument. The comparison
 // doesn't use that if the guards don't lead to X.
+//
+// If `only_join`, this leaves out the combinations of capabilities.
 static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
-  guard_parts_t* l, case_scope_t* scope, pass_opt_t* opt)
+  guard_parts_t* l, bool only_join, case_scope_t* scope, pass_opt_t* opt)
 {
   pony_assert(scope != NULL);
   case_typeparam_t* list = NULL;
@@ -17154,7 +17167,7 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
     {
       case_typeparam_define(list, t, defs, scope, opt);
 
-      if(t->split)
+      if(t->split && !only_join)
         any_split = true;
     }
     else
@@ -17209,7 +17222,7 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
     if(possible && any_joined)
       res = guard_parts_cover_as_written(&case_e, &case_l, opt);
 
-    if(possible && (res != GUARD_REL_YES) &&
+    if(possible && !only_join && (res != GUARD_REL_YES) &&
       (any_split || (res == GUARD_REL_INDETERMINATE)))
     {
       if(subtype_work_spent())
@@ -17224,6 +17237,33 @@ static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
   subtype_temp_typeparam_leave();
   ast_free_unattached(defs);
   case_typeparams_free(list);
+  return res;
+}
+
+// Whether `l <: r` holds for all type arguments, with one name for the type
+// parameters that must have the same one. With `Y: Z`, where `Z: C #read` and C
+// is a class, a Get[Z] is a Get[Y]. This doesn't try the combinations of
+// capabilities. Trying them evaluates the constraints as clauses, which would
+// come back here, and it can take long.
+static guard_rel_t clause_holds_if_joined(ast_t* l, ast_t* r,
+  pass_opt_t* opt)
+{
+  // It holds if it covers a clause that always holds.
+  guard_parts_t clause;
+  guard_parts_t always;
+  guard_parts_init(&clause);
+  guard_parts_init(&always);
+  ast_vec_push(&clause.subs, ast_dup(l));
+  ast_vec_push(&clause.sups, ast_dup(r));
+  ast_vec_push(&always.subs, ast_dup(l));
+  ast_vec_push(&always.sups, ast_dup(l));
+  case_scope_t scope;
+  case_scope_init(&scope);
+  guard_rel_t res = guard_parts_cover_by_case(&clause, &always, true,
+    &scope, opt);
+  case_scope_free(&scope);
+  guard_parts_free(&clause);
+  guard_parts_free(&always);
   return res;
 }
 
@@ -17243,7 +17283,8 @@ static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
   if(subtype_work_spent())
     return GUARD_REL_INDETERMINATE;
 
-  return guard_rel_or(res, guard_parts_cover_by_case(e, l, scope, opt));
+  return guard_rel_or(res, guard_parts_cover_by_case(e, l, false, scope,
+    opt));
 }
 
 // Whether an alternative of `earlier` covers the clauses `l`. The type
