@@ -316,8 +316,7 @@ static bool takes_lambda_types(ast_t* arg)
   return false;
 }
 
-// Why types don't combine, for the end of an error that names them.
-static const char* why_not_combined(join_conflict_t conflict)
+const char* why_not_combined(join_conflict_t conflict)
 {
   switch(conflict)
   {
@@ -487,6 +486,63 @@ static ast_t* arg_for_param(ast_t* call, ast_t* param, size_t index)
   return NULL;
 }
 
+// Sets `*needed` to the type that a new function takes for the parameter at
+// `index` of `method`, or to NULL if that's the one in the joined signature.
+// The caller frees it. Returns why there is no type, or JOIN_OK.
+static join_conflict_t new_param_type(pass_opt_t* opt,
+  deferred_reification_t* method, size_t index, ast_t** needed)
+{
+  *needed = NULL;
+  join_conflict_t joined = deferred_reify_param_conflict(method, index, opt);
+
+  if(joined == JOIN_OK)
+    return JOIN_OK;
+
+  join_conflict_t conflict;
+  *needed = deferred_reify_needed_param(method, index, ISECT_OF_PARAMS,
+    &conflict, opt);
+
+  if(*needed != NULL)
+    return JOIN_OK;
+
+  return (conflict != JOIN_OK) ? conflict : joined;
+}
+
+ast_t* give_needed_types(pass_opt_t* opt, deferred_reification_t* method,
+  ast_t* params, ast_t* args, join_conflict_t* conflict)
+{
+  ast_t* arg = (args != NULL) ? ast_child(args) : NULL;
+  size_t index = 0;
+  *conflict = JOIN_OK;
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    size_t i = index++;
+    bool bound = (arg != NULL) && (ast_id(arg) != TK_NONE);
+
+    if(arg != NULL)
+      arg = ast_sibling(arg);
+
+    if(bound)
+      continue;
+
+    ast_t* needed;
+    *conflict = new_param_type(opt, method, i, &needed);
+
+    if(*conflict != JOIN_OK)
+      return param;
+
+    if(needed != NULL)
+    {
+      ast_t* p_type = ast_childidx(param, 1);
+      ast_replace(&p_type, needed);
+    }
+  }
+
+  return NULL;
+}
+
 bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
   deferred_reification_t* method, bool settled)
 {
@@ -500,10 +556,13 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
     (ast_id(user) == ast_id(ast))))
     user = ast_parent(user);
 
-  // settle_members (call.c) checks a call again when its members are known.
-  settled = settled || (user == NULL) || (ast_id(user) != TK_CALL) ||
-    ((ast_id(ast_childidx(method->ast, 2)) == TK_NONE) &&
-    !args_can_drop_members(opt, type));
+  // settle_members (call.c) checks a call again when its members are known, and
+  // settle_address an addressof when its type arguments are.
+  bool open = ast_id(ast_childidx(method->ast, 2)) != TK_NONE;
+  settled = settled || (user == NULL) ||
+    ((ast_id(user) == TK_CALL) ?
+      (!open && !args_can_drop_members(opt, type)) :
+      (!open || (ast_id(user) != TK_ADDRESS)));
 
   ast_t* id = ast_childidx(ast, 1);
   const char* name = ast_name(id);
@@ -554,6 +613,7 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
 
     ast_t* arg = is_call ? arg_for_param(user, param, i) : NULL;
     const char* advice = NULL;
+    join_conflict_t why = conflict;
 
     // A lambda takes its types from the parameter before the members settle.
     if(!settled && ((arg == NULL) || !takes_lambda_types(arg)))
@@ -563,6 +623,14 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
     {
       // A call without an argument uses the default one.
       if(is_call && !is_partial)
+        continue;
+
+      // The new function takes this type (give_needed_types).
+      ast_t* needed;
+      why = new_param_type(opt, method, i, &needed);
+      ast_free_unattached(needed);
+
+      if(why == JOIN_OK)
         continue;
 
       if(is_partial && (conflict == JOIN_CONFLICT_SOME) &&
@@ -585,7 +653,7 @@ bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,
       is_address ? "take the address of" :
       (is_partial ? "partially apply" : "call"), name, type_name,
       (arg != NULL) ? " with this argument" : "", name, i + 1,
-      why_not_combined(conflict));
+      why_not_combined(why));
     add_joined_info(opt, &frame, method, &i);
 
     // In an intersection, no argument helps.

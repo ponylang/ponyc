@@ -18,11 +18,28 @@ bool expr_implicit_create(pass_opt_t* opt, ast_t** dot);
 bool expr_tilde(pass_opt_t* opt, ast_t** astp);
 bool expr_chain(pass_opt_t* opt, ast_t** astp);
 
+/**
+ * Changes `params`, the parameters of the joined signature, in place. If no
+ * type joins those that the methods of `method` take for a parameter, and
+ * `args` has no argument for it, it gets the type that a value needs. `args`
+ * has a TK_NONE for a parameter without an argument, and is NULL if there are
+ * no arguments. Stops at the first parameter that has no such type and returns
+ * it, with the reason in `*conflict`, or returns NULL.
+ */
+ast_t* give_needed_types(pass_opt_t* opt, deferred_reification_t* method,
+  ast_t* params, ast_t* args, join_conflict_t* conflict);
+
+/**
+ * Why types don't combine, for the end of an error that names them.
+ */
+const char* why_not_combined(join_conflict_t conflict);
+
 // Whether each type that `ast`, a reference to `method` on `type`, needs from
 // the signature of `method` exists. The members of a union or an intersection
 // can return or take types that no type joins. Without `settled`, `method` can
 // have types from members that turn out not to count for the call that `ast` is
-// in. Then this only checks what the arguments need to get their types.
+// in, or lack the type arguments of an addressof. Then this only checks what
+// the arguments need to get their types.
 // call_context_param checks an argument that takes its type from a union's
 // methods.
 bool check_joined_types(pass_opt_t* opt, ast_t* ast, ast_t* type,

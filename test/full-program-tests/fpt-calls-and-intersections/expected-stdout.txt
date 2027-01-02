@@ -120,5 +120,15 @@ argument-for-one-group-of-methods: class 42
 argument-for-one-group-of-methods: U8 7
 argument-for-one-group-of-methods: U16 301
 argument-for-one-group-of-methods: U16 302
+partial-application-of-a-union: A i0 1
+partial-application-of-a-union: A i0 3
+partial-application-of-a-union: A i0 4
+partial-application-of-a-union: A i0 5
+partial-application-of-a-union: A i0 600
+partial-application-of-a-union: B i1 2
+partial-application-of-a-union: B i1 3
+partial-application-of-a-union: B i1 4
+partial-application-of-a-union: B i1 5
+partial-application-of-a-union: B i1 600
 behavior-of-a-common-member: 300
 behavior-of-a-common-member: 7

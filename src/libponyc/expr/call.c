@@ -6221,15 +6221,22 @@ static bool check_postponed_typeargs(pass_opt_t* opt, ast_t* call, ast_t* ref,
   return ok;
 }
 
-// Give `lhs`, a reference to `method` with type arguments, the signature that
-// `method` has for them.
-static void set_signature(pass_opt_t* opt, ast_t* lhs,
+// The signature that `method` has for its type arguments. The caller owns it.
+static ast_t* signature_for_typeargs(pass_opt_t* opt,
   deferred_reification_t* method)
 {
   ast_t* type = signature_of(opt, method);
   ast_t* typeparams = ast_childidx(type, 1);
   ast_replace(&typeparams, ast_from(typeparams, TK_NONE));
-  ast_settype(lhs, type);
+  return type;
+}
+
+// Give `lhs`, a reference to `method` with type arguments, the signature that
+// `method` has for them.
+static void set_signature(pass_opt_t* opt, ast_t* lhs,
+  deferred_reification_t* method)
+{
+  ast_settype(lhs, signature_for_typeargs(opt, method));
 }
 
 void settle_specialization(pass_opt_t* opt, ast_t* call, ast_t* lhs)
@@ -6247,6 +6254,29 @@ void settle_specialization(pass_opt_t* opt, ast_t* call, ast_t* lhs)
     set_signature(opt, lhs, method);
 
   deferred_reify_free(method);
+}
+
+bool settle_address(pass_opt_t* opt, ast_t* ref, ast_t* r_type,
+  deferred_reification_t* method)
+{
+  if(method->others == NULL)
+    return true;
+
+  ast_t* typeargs = method_ref_typeargs(ref);
+
+  if(!add_method_typeargs(opt, method, typeargs) ||
+    !check_joined_types(opt, method_ref_unqualified(ref), r_type, method, true))
+    return false;
+
+  if(typeargs != NULL)
+    set_signature(opt, ref, method);
+
+  join_conflict_t conflict;
+  ast_t* unfit = give_needed_types(opt, method, ast_childidx(ast_type(ref), 2),
+    NULL, &conflict);
+  pony_assert(unfit == NULL);
+  (void)unfit;
+  return true;
 }
 
 // Until the arguments have types, the signature of `lhs`, the method of `call`,
@@ -7370,12 +7400,14 @@ static bool takes_arg_count(ast_t* params, size_t count)
 // The signature of the method `name` for a receiver of type `r_type`.
 // `type_args` are the method type arguments, or NULL. Defaults fill in any that
 // are missing. Returns NULL if no method is found, or if it can't take those
-// type arguments or `param_count` arguments. `can_error` is set to the method's
-// `?` or TK_NONE, and is unchanged if no method is found. The caller owns the
-// type.
+// type arguments or as many arguments as `positional` has, or if the types for
+// a parameter that has a TK_NONE there can't be combined. That last one sets
+// `*failed` after reporting an error about the partial application `ast`,
+// unless `ast` is NULL. `can_error` is set to the method's `?` or TK_NONE, and
+// is unchanged if no method is found. The caller owns the type.
 static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
-  const char* name, ast_t* type_args, size_t param_count,
-  partial_this_t* receivers, token_id* can_error)
+  const char* name, ast_t* type_args, ast_t* positional,
+  partial_this_t* receivers, token_id* can_error, ast_t* ast, bool* failed)
 {
   // partial_application already looked up the method from its reference, and
   // that checks the default arguments that it needs.
@@ -7387,7 +7419,6 @@ static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
 
   ast_t* sig = signature_of(opt, def);
   *can_error = ast_id(deferred_reify_can_error(def));
-  deferred_reify_free(def);
 
   // The lookup replaced the method's own `this`.
   mark_enclosing_this(sig);
@@ -7396,24 +7427,49 @@ static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
   ast_t* typeparams = ast_childidx(sig, 1);
   ast_t* args = (type_args != NULL) ? ast_dup(type_args) :
     ast_from(from, TK_NONE);
-  ast_t* r_sig = NULL;
-
-  if(takes_arg_count(ast_childidx(sig, 2), param_count) &&
+  bool ok = takes_arg_count(ast_childidx(sig, 2),
+    ast_childcount(positional)) &&
     reify_defaults(typeparams, args, false, opt) &&
-    check_constraints(NULL, typeparams, args, false, opt))
+    check_constraints(NULL, typeparams, args, false, opt);
+
+  if(ok && (ast_id(typeparams) != TK_NONE) &&
+    add_method_typeargs(opt, def, args))
   {
-    if(ast_id(typeparams) == TK_NONE)
-    {
-      r_sig = sig;
-      sig = NULL;
-    } else {
-      r_sig = reify(sig, typeparams, args, opt, true);
-    }
+    ast_free_unattached(sig);
+    sig = signature_for_typeargs(opt, def);
+  }
+
+  join_conflict_t conflict;
+  ast_t* unfit = ok ? give_needed_types(opt, def, ast_childidx(sig, 2),
+    positional, &conflict) : NULL;
+
+  // The partial application itself has passed this check, so the types are
+  // different outside the iftypes around it.
+  if((unfit != NULL) && (ast != NULL))
+  {
+    size_t index = ast_index(unfit);
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, ast, "can't partially apply '%s': outside the "
+      "iftype, the '%s' methods take types for parameter " __zu "%s", name,
+      name, index + 1, why_not_combined(conflict));
+    add_joined_param_info(opt, &frame, def, index);
+    ast_error_frame(&frame, ast, "give the receiver one of the types first");
+    errorframe_report(&frame, opt->check.errors);
+    *failed = true;
   }
 
   ast_free_unattached(args);
-  ast_free_unattached(sig);
-  return r_sig;
+  deferred_reify_free(def);
+
+  if(!ok || (unfit != NULL))
+  {
+    ast_free_unattached(sig);
+    return NULL;
+  }
+
+  mark_enclosing_this(sig);
+  name_enclosing_this(opt, sig, receivers->outer);
+  return sig;
 }
 
 // The type that a box apply method gets when it reads a field of type `type`,
@@ -7466,13 +7522,13 @@ static bool box_apply_read_fits(pass_opt_t* opt, ast_t* field, ast_t* need,
 }
 
 // The signature of the method that a box apply method calls. NULL if apply
-// can't be box: there is no such method, the receiver or the result doesn't
-// fit, or the method's `?` differs from `can_error`, which is apply's. `sig` is
-// apply's signature. A box apply method reads the captured receiver, whose
-// field has the type `r_field`, through its own `this`. A `this->` in the
+// can't be box: partial_signature finds none, the receiver or the result
+// doesn't fit, or the method's `?` differs from `can_error`, which is apply's.
+// `sig` is apply's signature. A box apply method reads the captured receiver,
+// whose field has the type `r_field`, through its own `this`. A `this->` in the
 // method's types then varies together with the reads of the bound arguments.
 static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
-  const char* name, ast_t* type_args, size_t param_count, ast_t* sig,
+  const char* name, ast_t* type_args, ast_t* positional, ast_t* sig,
   partial_this_t* receivers, token_id can_error)
 {
   ast_t* read = box_apply_read_type(opt, r_field, receivers);
@@ -7482,7 +7538,7 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 
   token_id call_can_error = TK_NONE;
   ast_t* call_sig = partial_signature(opt, outside_iftypes(ast), read, name,
-    type_args, param_count, receivers, &call_can_error);
+    type_args, positional, receivers, &call_can_error, NULL, NULL);
 
   if(call_sig != NULL)
   {
@@ -8190,18 +8246,26 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
 
     if(r_field != NULL)
       sig = partial_signature(opt, outside_iftypes(ast), r_field,
-        ast_name(method), written_args, ast_childcount(target_params),
-        &receivers, &can_error);
+        ast_name(method), written_args, positional, &receivers, &can_error,
+        ast, &failed);
 
     ast_t* box_sig = NULL;
 
-    if(sig == NULL)
+    if(failed)
     {
+      // partial_signature has reported an error.
+    } else if(sig == NULL) {
       // The method outside the iftypes doesn't exist, doesn't take this many
       // arguments, or needs type arguments inferred, or the lambda's class
       // can't name the receiver's type, or that type isn't known. Apply is
       // ref, and the check of the lambda reports an error if it isn't valid.
-      sig = write_for_partial(opt, type, ast, &receivers);
+      ast_t* inside = ast_dup(type);
+      add_method_typeargs(opt, method_def, type_args);
+      join_conflict_t conflict;
+      give_needed_types(opt, method_def, ast_childidx(inside, 2), positional,
+        &conflict);
+      sig = write_for_partial(opt, inside, ast, &receivers);
+      ast_free_unattached(inside);
     } else {
       ast_t* made = is_new ? typeparam_constructor_result(opt, r_field,
         ast_id(ast_child(sig)), ast, &failed) : NULL;
@@ -8216,8 +8280,8 @@ static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
       {
         // A constructor doesn't use the capability of the receiver.
         box_sig = is_new ? ast_dup(sig) : box_call_signature(opt, ast, r_field,
-          ast_name(method), written_args, ast_childcount(target_params), sig,
-          &receivers, can_error);
+          ast_name(method), written_args, positional, sig, &receivers,
+          can_error);
       }
     }
 

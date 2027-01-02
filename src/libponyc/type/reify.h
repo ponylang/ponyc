@@ -606,7 +606,8 @@ bool deferred_reify_joins_isect(deferred_reification_t* deferred);
  * union, the value has to fit the parameter of every member's method. On an
  * intersection, one of them is enough. `use` says what the value is for:
  *
- * - ISECT_OF_PARAMS: an argument that gets its type from this. The parameter in
+ * - ISECT_OF_PARAMS: an argument that gets its type from this, or a parameter
+ *   of a partial application's lambda or an addressof's function. The one in
  *   the joined signature can be another type, because an argument with a type
  *   of its own is checked against what the members take.
  * - ISECT_OF_EQ_PARAMS: the operand of a match. If no type joins the parameter

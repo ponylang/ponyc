@@ -279,6 +279,15 @@ bool apply_typeargs(pass_opt_t* opt, ast_t** astp, ast_t* typeargs,
 // arguments were known can't choose it. `call` is as in lookup_called, or NULL.
 void settle_specialization(pass_opt_t* opt, ast_t* call, ast_t* lhs);
 
+/**
+ * Gives `ref`, the method of an addressof on a receiver of type `r_type`, the
+ * signature of the function that the addressof makes. `method` is what the
+ * lookup of `ref` found. This adds the type arguments of `ref` to it. Reports
+ * an error and returns false if the types of its members can't be combined.
+ */
+bool settle_address(pass_opt_t* opt, ast_t* ref, ast_t* r_type,
+  deferred_reification_t* method);
+
 // Find the accessible method definition referenced by a constructor-path LHS
 // (Type, Type.m, Type~m, or qualified forms). Sets *out_def to the owning
 // concrete type definition. Returns NULL when lhs is not such a reference.

@@ -36,5 +36,6 @@ actor Main
     CI33Run(out)
     CI34Run(out)
     CI36Run(out)
+    CI37Run(out)
     out.print_all(env.out)
     CI35Run(env.out)
