@@ -12868,6 +12868,1258 @@ TEST_F(NoAllocIRTest, FoldTagTestsFindsTargetOfJoinedObjects)
   EXPECT_TRUE(has_call("caller", "one_target"));
 }
 
+static bool has_inttoptr(const llvm::Function& f)
+{
+  for(const llvm::Instruction& inst : llvm::instructions(f))
+  {
+    if(llvm::isa<llvm::IntToPtrInst>(&inst))
+      return true;
+  }
+
+  return false;
+}
+
+static const llvm::Value* stored_to(const llvm::Function& f,
+  const llvm::Value* dst)
+{
+  for(const llvm::Instruction& inst : llvm::instructions(f))
+  {
+    auto store = llvm::dyn_cast<llvm::StoreInst>(&inst);
+
+    if((store != nullptr) && (store->getPointerOperand() == dst))
+      return store->getValueOperand();
+  }
+
+  return nullptr;
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsSimplifiesCorrelatedIntToPtrSelectInLoop)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare i64 @keeper(ptr)\n"
+    "@box_desc = constant { i32 } { i32 1 }, !pony.descriptor !0\n"
+    "@u32_desc = constant { i32 } { i32 2 }, !pony.descriptor !0\n"
+    "define i64 @loop_fn(ptr %ctx, i64 %count) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %zero = icmp eq i64 %count, 0\n"
+    "  br i1 %zero, label %exit, label %loop\n"
+    "loop:\n"
+    "  %prev = phi i64 [ undef, %entry ], [ %next_prev, %latch ]\n"
+    "  %sum = phi i64 [ 0, %entry ], [ %next_sum, %latch ]\n"
+    "  %i = phi i64 [ 0, %entry ], [ %next_i, %latch ]\n"
+    "  %odd = and i64 %i, 1\n"
+    "  %even = icmp eq i64 %odd, 0\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store volatile ptr @box_desc, ptr %b, align 8\n"
+    "  %bf = getelementptr inbounds i8, ptr %b, i64 8\n"
+    "  store i64 %i, ptr %bf, align 8\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %next_prev = select i1 %even, i64 %prev, i64 %bi\n"
+    "  %arg = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store volatile ptr @box_desc, ptr %arg, align 8\n"
+    "  %af = getelementptr inbounds i8, ptr %arg, i64 8\n"
+    "  store i64 %i, ptr %af, align 8\n"
+    "  %cast = inttoptr i64 %next_prev to ptr\n"
+    "  %picked = select i1 %even, ptr %b, ptr %cast\n"
+    "  %is_num = icmp slt ptr %picked, null\n"
+    "  br i1 %is_num, label %dead, label %check_desc\n"
+    "check_desc:\n"
+    "  %desc = load ptr, ptr %picked, align 8\n"
+    "  %is_u32 = icmp eq ptr %desc, @u32_desc\n"
+    "  br i1 %is_u32, label %dead, label %live\n"
+    "dead:\n"
+    "  %k = call i64 @keeper(ptr %arg)\n"
+    "  br label %latch\n"
+    "live:\n"
+    "  %pf = getelementptr inbounds i8, ptr %picked, i64 8\n"
+    "  %v = load i64, ptr %pf, align 8\n"
+    "  %a = load i64, ptr %af, align 8\n"
+    "  %s = add i64 %v, %a\n"
+    "  br label %latch\n"
+    "latch:\n"
+    "  %iter = phi i64 [ %k, %dead ], [ %s, %live ]\n"
+    "  %next_sum = add i64 %sum, %iter\n"
+    "  %next_i = add nuw i64 %i, 1\n"
+    "  %done = icmp eq i64 %next_i, %count\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  %res = phi i64 [ 0, %entry ], [ %next_sum, %latch ]\n"
+    "  ret i64 %res\n"
+    "}\n"
+    "define i64 @loop_fn_inverse_icmp(ptr %ctx, i64 %start, i64 %count) "
+      "\"pony.generated\" {\n"
+    "entry:\n"
+    "  %zero = icmp eq i64 %count, 0\n"
+    "  br i1 %zero, label %exit, label %loop\n"
+    "loop:\n"
+    "  %prev = phi i64 [ undef, %entry ], [ %next_prev, %latch ]\n"
+    "  %sum = phi i64 [ 0, %entry ], [ %next_sum, %latch ]\n"
+    "  %i = phi i64 [ %start, %entry ], [ %next_i, %latch ]\n"
+    "  %odd = and i64 %i, 1\n"
+    "  %even = icmp eq i64 %odd, 0\n"
+    "  %not_even = icmp ne i64 %odd, 0\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store volatile ptr @box_desc, ptr %b, align 8\n"
+    "  %bf = getelementptr inbounds i8, ptr %b, i64 8\n"
+    "  store i64 %i, ptr %bf, align 8\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %next_prev = select i1 %not_even, i64 %bi, i64 %prev\n"
+    "  %arg = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store volatile ptr @box_desc, ptr %arg, align 8\n"
+    "  %af = getelementptr inbounds i8, ptr %arg, i64 8\n"
+    "  store i64 %i, ptr %af, align 8\n"
+    "  %cast = inttoptr i64 %next_prev to ptr\n"
+    "  %picked = select i1 %even, ptr %b, ptr %cast\n"
+    "  %is_num = icmp slt ptr %picked, null\n"
+    "  br i1 %is_num, label %dead, label %check_desc\n"
+    "check_desc:\n"
+    "  %desc = load ptr, ptr %picked, align 8\n"
+    "  %is_u32 = icmp eq ptr %desc, @u32_desc\n"
+    "  br i1 %is_u32, label %dead, label %live\n"
+    "dead:\n"
+    "  %k = call i64 @keeper(ptr %arg)\n"
+    "  br label %latch\n"
+    "live:\n"
+    "  %pf = getelementptr inbounds i8, ptr %picked, i64 8\n"
+    "  %v = load i64, ptr %pf, align 8\n"
+    "  %a = load i64, ptr %af, align 8\n"
+    "  %s = add i64 %v, %a\n"
+    "  br label %latch\n"
+    "latch:\n"
+    "  %iter = phi i64 [ %k, %dead ], [ %s, %live ]\n"
+    "  %next_sum = add i64 %sum, %iter\n"
+    "  %next_i = add nuw i64 %i, 1\n"
+    "  %done = icmp eq i64 %next_i, %count\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  %res = phi i64 [ 0, %entry ], [ %next_sum, %latch ]\n"
+    "  ret i64 %res\n"
+    "}\n"
+    "!0 = !{}\n");
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_call("loop_fn", "keeper"));
+  EXPECT_FALSE(has_call("loop_fn_inverse_icmp", "keeper"));
+  run_cgscc(pony::HeapToStack());
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_alloc("loop_fn"));
+  EXPECT_FALSE(has_alloc("loop_fn_inverse_icmp"));
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsSimplifiesCorrelatedIntToPtrSelectArms)
+{
+  const struct
+  {
+    const char* name;
+    const char* body;
+    bool fold_tag;
+    bool expect_itp;
+    const char* expect_cond;
+    const char* expect_true;
+    const char* expect_false;
+  } cases[] = {
+    {"true_arm",
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %c, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %cast, ptr %b2\n",
+      true, false, "c", "b1", "b2"},
+    {"both_arms_distinct",
+      "  %i1 = ptrtoint ptr %b1 to i64\n"
+      "  %i2 = ptrtoint ptr %b2 to i64\n"
+      "  %s1 = select i1 %c, i64 %i1, i64 %unk\n"
+      "  %s2 = select i1 %c, i64 %unk, i64 %i2\n"
+      "  %p1 = inttoptr i64 %s1 to ptr\n"
+      "  %p2 = inttoptr i64 %s2 to ptr\n"
+      "  %o = select i1 %c, ptr %p1, ptr %p2\n",
+      true, false, "c", "b1", "b2"},
+    {"equal_arms_collapse",
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b1, ptr %cast\n",
+      true, false, nullptr, "b1", nullptr},
+    {"negated_inner",
+      "  %nc = xor i1 %c, true\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %nc, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      true, false, "c", "b2", "b1"},
+    {"negated_outer",
+      "  %nc = xor i1 %c, true\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %c, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %nc, ptr %b2, ptr %cast\n",
+      true, false, "c", "b1", "b2"},
+    {"negated_outer_true_arm",
+      "  %nc = xor i1 %c, true\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %nc, ptr %cast, ptr %b2\n",
+      true, false, "c", "b2", "b1"},
+    {"both_negated",
+      "  %nc = xor i1 %c, true\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %nc, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %nc, ptr %b2, ptr %cast\n",
+      true, false, "c", "b1", "b2"},
+    {"xor_true_lhs",
+      "  %nc = xor i1 true, %c\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %nc, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      true, false, "c", "b2", "b1"},
+    {"xor_false_neg",
+      "  %nc = xor i1 %c, false\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %nc, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      false, true, "c", "b2", "cast"},
+    {"xor_false_lhs_neg",
+      "  %nc = xor i1 false, %c\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %nc, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      false, true, "c", "b2", "cast"},
+    {"nested_selects",
+      "  %nc = xor i1 %c, true\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %inner = select i1 %nc, i64 %bi, i64 %unk\n"
+      "  %mid = select i1 %c, i64 %unk, i64 %inner\n"
+      "  %cast = inttoptr i64 %mid to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      true, false, "c", "b2", "b1"},
+    {"icmp_same",
+      "  %oc = icmp eq i64 %x, %y\n"
+      "  %ic = icmp eq i64 %x, %y\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %ic, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %oc, ptr %b2, ptr %cast\n",
+      true, false, "oc", "b2", "b1"},
+    {"icmp_inverse",
+      "  %oc = icmp eq i64 %x, %y\n"
+      "  %ic = icmp ne i64 %x, %y\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %oc, ptr %b2, ptr %cast\n",
+      true, false, "oc", "b2", "b1"},
+    {"icmp_swapped_same",
+      "  %oc = icmp slt i64 %x, %y\n"
+      "  %ic = icmp sgt i64 %y, %x\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %ic, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %oc, ptr %b2, ptr %cast\n",
+      true, false, "oc", "b2", "b1"},
+    {"icmp_swapped_inverse",
+      "  %oc = icmp slt i64 %x, %y\n"
+      "  %ic = icmp sle i64 %y, %x\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %oc, ptr %b2, ptr %cast\n",
+      true, false, "oc", "b2", "b1"},
+    {"negated_inverse_icmp",
+      "  %oc = icmp eq i64 %x, %y\n"
+      "  %ic = icmp ne i64 %x, %y\n"
+      "  %nic = xor i1 %ic, true\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %nic, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %oc, ptr %b2, ptr %cast\n",
+      true, false, "oc", "b2", "b1"},
+    {"icmp_non_inverse_neg",
+      "  %oc = icmp slt i64 %x, %y\n"
+      "  %ic = icmp sgt i64 %x, %y\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %oc, ptr %b2, ptr %cast\n",
+      false, true, "oc", "b2", "cast"},
+    {"icmp_mismatched_operands_neg",
+      "  %oc = icmp eq i64 %x, %y\n"
+      "  %ic = icmp eq i64 %x, %unk\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %ic, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %oc, ptr %b2, ptr %cast\n",
+      false, true, "oc", "b2", "cast"},
+    {"icmp_swapped_mismatch_neg",
+      "  %oc = icmp eq i64 %x, %y\n"
+      "  %ic = icmp eq i64 %unk, %x\n"
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %ic, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %oc, ptr %b2, ptr %cast\n",
+      false, true, "oc", "b2", "cast"},
+    {"static_alloca_arm",
+      "  %ai = ptrtoint ptr %a_obj to i64\n"
+      "  %sel = select i1 %c, i64 %unk, i64 %ai\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      true, false, "c", "b2", "a_obj"},
+    {"global_arm",
+      "  %gi = ptrtoint ptr @g_obj to i64\n"
+      "  %sel = select i1 %c, i64 %unk, i64 %gi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      true, false, "c", "b2", "@g_obj"},
+    {"global_const_expr_arm",
+      "  %sel = select i1 %c, i64 %unk, i64 ptrtoint (ptr @g_obj to i64)\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      true, false, "c", "b2", "@g_obj"},
+    {"external_global_arm",
+      "  %gi = ptrtoint ptr @g_ext to i64\n"
+      "  %sel = select i1 %c, i64 %unk, i64 %gi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      true, false, "c", "b2", "@g_ext"},
+    {"constant_tagged_arm",
+      "  %sel = select i1 %c, i64 %unk, i64 -9219994337134247934\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b1, ptr %cast\n",
+      false, false, "c", "b1", "#tagged"},
+    {"direct_inttoptr_neg",
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %cast = inttoptr i64 %bi to ptr\n"
+      "  %o = select i1 %c, ptr %b2, ptr %cast\n",
+      false, true, "c", "b2", "cast"},
+    {"different_condition_neg",
+      "  %bi = ptrtoint ptr %b1 to i64\n"
+      "  %sel = select i1 %c2, i64 %unk, i64 %bi\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b1, ptr %cast\n",
+      false, true, "c", "b1", "cast"},
+    {"unknown_i64_leaf_neg",
+      "  %sel = select i1 %c, i64 %unk, i64 %unk2\n"
+      "  %cast = inttoptr i64 %sel to ptr\n"
+      "  %o = select i1 %c, ptr %b1, ptr %cast\n",
+      false, true, "c", "b1", "cast"},
+  };
+
+  for(const auto& tc : cases)
+  {
+    SCOPED_TRACE(tc.name);
+    std::string ir =
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "declare i64 @keeper(ptr)\n"
+      "@box_desc = constant { i32 } { i32 1 }, !pony.descriptor !0\n"
+      "@g_obj = global i64 0, align 8\n"
+      "@g_ext = external global i64\n"
+      "define i64 @f(ptr %ctx, ptr %out, i1 %c, i1 %c2, i64 %x, i64 %y, "
+        "i64 %unk, i64 %unk2) \"pony.generated\" {\n"
+      "entry:\n"
+      "  %a_obj = alloca i64, align 8\n"
+      "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  store volatile ptr @box_desc, ptr %b1, align 8\n"
+      "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  store volatile ptr @box_desc, ptr %b2, align 8\n" +
+      std::string(tc.body) +
+      "  store volatile ptr %o, ptr %out, align 8\n"
+      "  %tag = icmp slt ptr %o, null\n"
+      "  br i1 %tag, label %bad, label %ok\n"
+      "bad:\n"
+      "  %k = call i64 @keeper(ptr %b1)\n"
+      "  ret i64 %k\n"
+      "ok:\n"
+      "  ret i64 1\n"
+      "}\n"
+      "!0 = !{}\n";
+    parse(ir.c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    const llvm::Function& f = *module->getFunction("f");
+    EXPECT_EQ(!tc.fold_tag, has_call("f", "keeper"));
+    EXPECT_EQ(tc.expect_itp, has_inttoptr(f));
+
+    auto lookup = [&](const char* sym) -> const llvm::Value* {
+      if(std::string(sym) == "@g_obj")
+        return module->getGlobalVariable("g_obj");
+
+      if(std::string(sym) == "@g_ext")
+        return module->getGlobalVariable("g_ext");
+
+      if(std::string(sym) == "#tagged")
+      {
+        auto* ci = llvm::ConstantInt::getSigned(
+          llvm::Type::getInt64Ty(ctx), -9219994337134247934LL);
+        return llvm::ConstantExpr::getIntToPtr(
+          ci, llvm::PointerType::getUnqual(ctx));
+      }
+
+      return f.getValueSymbolTable()->lookup(sym);
+    };
+
+    const llvm::Value* stored = stored_to(f, f.getArg(1));
+    ASSERT_NE(nullptr, stored);
+
+    if(tc.expect_cond == nullptr)
+    {
+      EXPECT_FALSE(llvm::isa<llvm::SelectInst>(stored));
+      EXPECT_EQ(lookup(tc.expect_true), stored);
+    } else {
+      auto sel = llvm::dyn_cast<llvm::SelectInst>(stored);
+      ASSERT_NE(nullptr, sel);
+      EXPECT_EQ(lookup(tc.expect_cond), sel->getCondition());
+      EXPECT_EQ(lookup(tc.expect_true), sel->getTrueValue());
+      EXPECT_EQ(lookup(tc.expect_false), sel->getFalseValue());
+    }
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsRunsADCEAfterInstCombineFoldsBranch)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @use_i64(i64)\n"
+    "@box_desc = constant { i32 } { i32 1 }, !pony.descriptor !0\n"
+    "define i64 @adce_after_ic(ptr %ctx, i64 %n) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %z = icmp eq i64 %n, 0\n"
+    "  br i1 %z, label %exit, label %loop\n"
+    "loop:\n"
+    "  %prev = phi i64 [ undef, %entry ], [ %next_prev, %latch ]\n"
+    "  %i = phi i64 [ 0, %entry ], [ %ni, %latch ]\n"
+    "  %odd = and i64 %i, 1\n"
+    "  %even = icmp eq i64 %odd, 0\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store volatile ptr @box_desc, ptr %b, align 8\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %next_prev = select i1 %even, i64 %prev, i64 %bi\n"
+    "  %tag = icmp slt ptr %b, null\n"
+    "  %tx = xor i1 %even, %tag\n"
+    "  %cond = xor i1 %tx, %even\n"
+    "  br i1 %cond, label %dead, label %latch\n"
+    "dead:\n"
+    "  call void @use_i64(i64 %next_prev)\n"
+    "  br label %latch\n"
+    "latch:\n"
+    "  %ni = add nuw i64 %i, 1\n"
+    "  %done = icmp eq i64 %ni, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret i64 0\n"
+    "}\n"
+    "!0 = !{}\n");
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  run_cgscc(pony::HeapToStack());
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_alloc("adce_after_ic"));
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsLimitsCorrelatedSelectSteps)
+{
+  for(unsigned depth : {16u, 17u})
+  {
+    SCOPED_TRACE(depth);
+    std::string ir =
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @f(ptr %ctx, i1 %c, i64 %unk) \"pony.generated\" {\n"
+      "entry:\n"
+      "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %s0 = ptrtoint ptr %b to i64\n";
+
+    for(unsigned i = 1; i <= depth; i++)
+      ir += "  %s" + std::to_string(i) + " = select i1 %c, i64 %unk, i64 %s" +
+        std::to_string(i - 1) + "\n";
+
+    ir +=
+      "  %cast = inttoptr i64 %s" + std::to_string(depth) + " to ptr\n"
+      "  %o = select i1 %c, ptr %b, ptr %cast\n"
+      "  ret ptr %o\n"
+      "}\n";
+    parse(ir.c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(depth > 16u, has_inttoptr(*module->getFunction("f")));
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsChecksUndefCorrelation)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare i64 @pure_spec(i64) memory(none) speculatable\n"
+    "declare void @take_noundef(i1 noundef)\n"
+    "define void @noundef_same_base(ptr %ctx, ptr %out_p, ptr %out_i, "
+      "i1 noundef %c, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @noundef_distinct_icmp(ptr %ctx, ptr %out_p, ptr %out_i, "
+      "i64 noundef %x, i64 noundef %y, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @noundef_negated_outer_distinct_icmp(ptr %ctx, ptr %out_p, "
+      "ptr %out_i, i64 noundef %x, i64 noundef %y, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  %noc = xor i1 %oc, true\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %ic, i64 %unk, i64 %bi\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %noc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define ptr @poison_cond(ptr %ctx, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %sel = select i1 poison, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 poison, ptr %b, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define void @poison_multi_use(ptr %ctx, ptr %out_p, ptr %out_i, "
+      "i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 poison, i64 %unk, i64 %bi\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 poison, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_sel_same_base(ptr %ctx, ptr %out_p, ptr %out_i, "
+      "i1 %c, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_cast_same_base(ptr %ctx, ptr %out_p, ptr %out_c, "
+      "i1 %c, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  store volatile ptr %cast, ptr %out_c, align 8\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_neg_xor_same_base(ptr %ctx, ptr %out_p, "
+      "ptr %out_b, i1 %c, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %nc = xor i1 %c, true\n"
+    "  store volatile i1 %nc, ptr %out_b, align 1\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %nc, i64 %bi, i64 %unk\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_udiv_same_base(ptr %ctx, ptr %out_p, i1 %c, "
+      "i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %dead_div = udiv i64 1, %sel\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_load_cast(ptr %ctx, ptr %out_p, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %dead_ld = load i64, ptr %cast, align 8\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_speculatable_call(ptr %ctx, ptr %out_p, i1 %c, "
+      "i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %dead_call = call i64 @pure_spec(i64 %sel)\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_speculatable_load(ptr %ctx, ptr %out_p, i1 %c, "
+      "i64 %unk, ptr dereferenceable(8) align 8 %p1, "
+      "ptr dereferenceable(8) align 8 %p2) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %cmp = icmp eq i64 %sel, 0\n"
+    "  %lp = select i1 %cmp, ptr %p1, ptr %p2\n"
+    "  %dead_ld = load i64, ptr %lp, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_transitive_add(ptr %ctx, ptr %out_p, ptr %out_i, "
+      "i1 %c, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %t1 = add i64 %sel, 1\n"
+    "  %t2 = xor i64 %t1, 7\n"
+    "  store volatile i64 %t2, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_transitive_phi(ptr %ctx, ptr %out_p, ptr %out_i, "
+      "i1 %c, i64 %unk, i64 %n) \"pony.generated\" {\n"
+    "entry:\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %ni, %loop ]\n"
+    "  %prev = phi i64 [ 0, %entry ], [ %sel, %loop ]\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  %ni = add nuw i64 %i, 1\n"
+    "  %done = icmp eq i64 %ni, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  store volatile i64 %prev, ptr %out_i, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_other_arm_phi(ptr %ctx, ptr %out_p, i1 %c, "
+      "i64 %unk, i64 %n) \"pony.generated\" {\n"
+    "entry:\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %ni, %loop ]\n"
+    "  %prev = phi i64 [ 0, %entry ], [ %sel, %loop ]\n"
+    "  %prev_p = inttoptr i64 %prev to ptr\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %prev_p, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  %ni = add nuw i64 %i, 1\n"
+    "  %done = icmp eq i64 %ni, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_cond_phi(ptr %ctx, ptr %out_p, i1 %init_c, "
+      "i64 %unk, i64 %n) \"pony.generated\" {\n"
+    "entry:\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %i = phi i64 [ 0, %entry ], [ %ni, %loop ]\n"
+    "  %c = phi i1 [ %init_c, %entry ], [ %next_c, %loop ]\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %next_c = icmp eq i64 %sel, %unk\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  %ni = add nuw i64 %i, 1\n"
+    "  %done = icmp eq i64 %ni, %n\n"
+    "  br i1 %done, label %exit, label %loop\n"
+    "exit:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_distinct_icmp_both(ptr %ctx, ptr %out_p, "
+      "ptr %out_i, i64 %x, i64 %y, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_distinct_icmp_lhs(ptr %ctx, ptr %out_p, "
+      "ptr %out_i, i64 noundef %x, i64 %y, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_distinct_icmp_rhs(ptr %ctx, ptr %out_p, "
+      "ptr %out_i, i64 %x, i64 noundef %y, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_distinct_ic(ptr %ctx, ptr %out_p, ptr %out_b, "
+      "i64 %x, i64 noundef %y, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  store volatile i1 %ic, ptr %out_b, align 1\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_distinct_nic(ptr %ctx, ptr %out_p, ptr %out_b, "
+      "i64 %x, i64 noundef %y, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  %nic = xor i1 %ic, true\n"
+    "  store volatile i1 %nic, ptr %out_b, align 1\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %nic, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_distinct_icmp_noundef_outer(ptr %ctx, ptr %out_p, "
+      "ptr %out_i, i64 %x, i64 noundef %y, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  call void @take_noundef(i1 noundef %oc)\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+    "  store volatile i64 %sel, ptr %out_i, align 8\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n"
+    "define void @observed_nested_mixed_icmp(ptr %ctx, ptr %out_p, "
+      "ptr %out_i, i64 %x, i64 noundef %y, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %b2 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %x, %y\n"
+    "  call void @take_noundef(i1 noundef %oc)\n"
+    "  %ic = icmp ne i64 %x, %y\n"
+    "  %bi = ptrtoint ptr %b1 to i64\n"
+    "  %inner = select i1 %oc, i64 %unk, i64 %bi\n"
+    "  store volatile i64 %inner, ptr %out_i, align 8\n"
+    "  %mid = select i1 %ic, i64 %inner, i64 %unk\n"
+    "  %cast = inttoptr i64 %mid to ptr\n"
+    "  %o = select i1 %oc, ptr %b2, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  ret void\n"
+    "}\n");
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  {
+    const llvm::Function& f = *module->getFunction("noundef_same_base");
+    EXPECT_FALSE(has_inttoptr(f));
+    auto ptr_sel = llvm::dyn_cast_or_null<llvm::SelectInst>(
+      stored_to(f, f.getArg(1)));
+    ASSERT_NE(nullptr, ptr_sel);
+    EXPECT_EQ(f.getArg(3), ptr_sel->getCondition());
+    EXPECT_EQ(f.getValueSymbolTable()->lookup("b2"), ptr_sel->getTrueValue());
+    EXPECT_EQ(f.getValueSymbolTable()->lookup("b1"), ptr_sel->getFalseValue());
+  }
+
+  {
+    const llvm::Function& f = *module->getFunction("noundef_distinct_icmp");
+    EXPECT_FALSE(has_inttoptr(f));
+    auto ptr_sel = llvm::dyn_cast_or_null<llvm::SelectInst>(
+      stored_to(f, f.getArg(1)));
+    ASSERT_NE(nullptr, ptr_sel);
+    EXPECT_EQ(f.getValueSymbolTable()->lookup("oc"), ptr_sel->getCondition());
+    EXPECT_EQ(f.getValueSymbolTable()->lookup("b2"), ptr_sel->getTrueValue());
+    EXPECT_EQ(f.getValueSymbolTable()->lookup("b1"), ptr_sel->getFalseValue());
+  }
+
+  {
+    const llvm::Function& f =
+      *module->getFunction("noundef_negated_outer_distinct_icmp");
+    EXPECT_FALSE(has_inttoptr(f));
+    auto ptr_sel = llvm::dyn_cast_or_null<llvm::SelectInst>(
+      stored_to(f, f.getArg(1)));
+    ASSERT_NE(nullptr, ptr_sel);
+    auto cond = llvm::dyn_cast<llvm::ICmpInst>(ptr_sel->getCondition());
+    ASSERT_NE(nullptr, cond);
+    EXPECT_EQ(llvm::CmpInst::ICMP_EQ, cond->getPredicate());
+    EXPECT_EQ(f.getArg(3), cond->getOperand(0));
+    EXPECT_EQ(f.getArg(4), cond->getOperand(1));
+    EXPECT_EQ(f.getValueSymbolTable()->lookup("b1"), ptr_sel->getTrueValue());
+    EXPECT_EQ(f.getValueSymbolTable()->lookup("b2"), ptr_sel->getFalseValue());
+  }
+
+  for(const char* name : {"poison_cond", "poison_multi_use"})
+  {
+    SCOPED_TRACE(name);
+    EXPECT_FALSE(has_inttoptr(*module->getFunction(name)));
+  }
+
+  for(const char* name : {"observed_sel_same_base", "observed_cast_same_base",
+    "observed_neg_xor_same_base", "observed_udiv_same_base",
+    "observed_load_cast", "observed_speculatable_call",
+    "observed_speculatable_load", "observed_transitive_add",
+    "observed_transitive_phi", "observed_other_arm_phi", "observed_cond_phi",
+    "observed_distinct_icmp_both", "observed_distinct_icmp_lhs",
+    "observed_distinct_icmp_rhs", "observed_distinct_ic",
+    "observed_distinct_nic", "observed_distinct_icmp_noundef_outer",
+    "observed_nested_mixed_icmp"})
+  {
+    SCOPED_TRACE(name);
+    const llvm::Function& f = *module->getFunction(name);
+    EXPECT_TRUE(has_inttoptr(f));
+    auto ptr_sel = llvm::dyn_cast_or_null<llvm::SelectInst>(
+      stored_to(f, f.getArg(1)));
+    ASSERT_NE(nullptr, ptr_sel);
+    EXPECT_TRUE(llvm::isa<llvm::IntToPtrInst>(ptr_sel->getFalseValue()));
+  }
+
+  for(unsigned dead_users : {62u, 63u})
+  {
+    SCOPED_TRACE(dead_users);
+    std::string ir =
+      "declare ptr @pony_alloc_small(ptr, i32)\n"
+      "define ptr @f(ptr %ctx, i1 %c, i64 %unk) \"pony.generated\" {\n"
+      "entry:\n"
+      "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+      "  %bi = ptrtoint ptr %b to i64\n"
+      "  %d0 = select i1 %c, i64 %unk, i64 %bi\n";
+
+    for(unsigned i = 1; i <= dead_users; i++)
+      ir += "  %d" + std::to_string(i) + " = add i64 %d" +
+        std::to_string(i - 1) + ", 1\n";
+
+    ir +=
+      "  %cast = inttoptr i64 %d0 to ptr\n"
+      "  %o = select i1 %c, ptr %b, ptr %cast\n"
+      "  ret ptr %o\n"
+      "}\n";
+    parse(ir.c_str());
+    run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    EXPECT_EQ(dead_users > 62u, has_inttoptr(*module->getFunction("f")));
+  }
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsPreservesHeapToStackTagTests)
+{
+  parse(
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "@g_obj = global i64 0, align 8\n"
+    "@g_cmp = external global i64\n"
+    "define void @unrelated_tag_test(ptr %ctx, i1 %cond, ptr %unk_ptr, "
+      "ptr %other, ptr %out_p, ptr %out_n, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %root = select i1 %cond, ptr %b1, ptr %unk_ptr\n"
+    "  %oc = icmp eq ptr %root, @g_cmp\n"
+    "  %ic = icmp ne ptr %root, @g_cmp\n"
+    "  %gi = ptrtoint ptr @g_obj to i64\n"
+    "  %sel = select i1 %ic, i64 %gi, i64 %unk\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %other, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  %is_num = icmp slt ptr %root, null\n"
+    "  br i1 %is_num, label %num, label %done\n"
+    "num:\n"
+    "  %ni = ptrtoint ptr %root to i64\n"
+    "  store volatile i64 %ni, ptr %out_n, align 8\n"
+    "  br label %done\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @tag_branch_preserved(ptr %ctx, i1 %cond, ptr %unk_ptr, "
+      "ptr %other, ptr %out_p, ptr %out_n, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %tagged = select i1 %cond, ptr %b1, ptr %unk_ptr\n"
+    "  %is_num = icmp slt ptr %tagged, null\n"
+    "  %not_num = icmp sge ptr %tagged, null\n"
+    "  %gi = ptrtoint ptr @g_obj to i64\n"
+    "  %sel = select i1 %not_num, i64 %gi, i64 %unk\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %is_num, ptr %other, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  br i1 %is_num, label %num, label %done\n"
+    "num:\n"
+    "  %ni = ptrtoint ptr %tagged to i64\n"
+    "  store volatile i64 %ni, ptr %out_n, align 8\n"
+    "  br label %done\n"
+    "done:\n"
+    "  ret void\n"
+    "}\n"
+    "define void @tag_select_preserved(ptr %ctx, i1 %cond, ptr %unk_ptr, "
+      "ptr %other, ptr %out_p, ptr %out_n, i64 %unk) \"pony.generated\" {\n"
+    "entry:\n"
+    "  %b1 = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %tagged = select i1 %cond, ptr %b1, ptr %unk_ptr\n"
+    "  %is_num = icmp slt ptr %tagged, null\n"
+    "  %gi = ptrtoint ptr @g_obj to i64\n"
+    "  %sel = select i1 %is_num, i64 %unk, i64 %gi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %is_num, ptr %other, ptr %cast\n"
+    "  store volatile ptr %o, ptr %out_p, align 8\n"
+    "  %ni = ptrtoint ptr %tagged to i64\n"
+    "  %num_val = select i1 %is_num, i64 %ni, i64 0\n"
+    "  store volatile i64 %num_val, ptr %out_n, align 8\n"
+    "  ret void\n"
+    "}\n");
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_inttoptr(*module->getFunction("unrelated_tag_test")));
+  EXPECT_FALSE(has_inttoptr(*module->getFunction("tag_branch_preserved")));
+  EXPECT_FALSE(has_inttoptr(*module->getFunction("tag_select_preserved")));
+  run_cgscc(pony::HeapToStack());
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_FALSE(has_alloc("unrelated_tag_test"));
+  EXPECT_FALSE(has_alloc("tag_branch_preserved"));
+  EXPECT_FALSE(has_alloc("tag_select_preserved"));
+}
+
+TEST_F(NoAllocIRTest, FoldTagTestsKeepsUnsafeCorrelatedIntToPtrSelects)
+{
+  parse(
+    "%opaque = type opaque\n"
+    "declare ptr @pony_alloc_small(ptr, i32)\n"
+    "declare i64 @keeper(ptr)\n"
+    "declare void @llvm.lifetime.start.p0(ptr)\n"
+    "declare void @llvm.lifetime.end.p0(ptr)\n"
+    "@box_desc = constant { i32 } { i32 1 }, !pony.descriptor !0\n"
+    "@g_as1 = addrspace(1) global i64 0, align 8\n"
+    "@ew = extern_weak global i64\n"
+    "@g_zero = global [0 x i8] zeroinitializer\n"
+    "@g_unsized = external global %opaque\n"
+    "@g_abs = external global i64, !absolute_symbol !1\n"
+    "define i64 @not_generated(ptr %ctx, i1 %c, i64 %unk) {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store volatile ptr @box_desc, ptr %b, align 8\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b, ptr %cast\n"
+    "  %tag = icmp slt ptr %o, null\n"
+    "  br i1 %tag, label %bad, label %ok\n"
+    "bad:\n"
+    "  %k = call i64 @keeper(ptr %b)\n"
+    "  ret i64 %k\n"
+    "ok:\n"
+    "  ret i64 1\n"
+    "}\n"
+    "define i64 @wrong_width(ptr %ctx, i1 %c, i32 %unk) \"pony.generated\" {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store volatile ptr @box_desc, ptr %b, align 8\n"
+    "  %bi = ptrtoint ptr %b to i32\n"
+    "  %sel = select i1 %c, i32 %unk, i32 %bi\n"
+    "  %cast = inttoptr i32 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b, ptr %cast\n"
+    "  %tag = icmp slt ptr %o, null\n"
+    "  br i1 %tag, label %bad, label %ok\n"
+    "bad:\n"
+    "  %k = call i64 @keeper(ptr %b)\n"
+    "  ret i64 %k\n"
+    "ok:\n"
+    "  ret i64 1\n"
+    "}\n"
+    "define ptr @wrong_width_const(ptr %p0, i1 %c, i32 %unk) "
+      "\"pony.generated\" {\n"
+    "  %sel = select i1 %c, i32 %unk, i32 42\n"
+    "  %cast = inttoptr i32 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %p0, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @wrong_addrspace(ptr %p0, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %i = ptrtoint ptr addrspace(1) @g_as1 to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %i\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %p0, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define <2 x ptr> @vec_select(<2 x ptr> %v, <2 x i1> %c, <2 x i64> %u) "
+      "\"pony.generated\" {\n"
+    "  %vi = ptrtoint <2 x ptr> %v to <2 x i64>\n"
+    "  %sel = select <2 x i1> %c, <2 x i64> %u, <2 x i64> %vi\n"
+    "  %cast = inttoptr <2 x i64> %sel to <2 x ptr>\n"
+    "  %o = select <2 x i1> %c, <2 x ptr> %v, <2 x ptr> %cast\n"
+    "  ret <2 x ptr> %o\n"
+    "}\n"
+    "define i64 @unreachable_outer_cycle(i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "entry:\n"
+    "  ret i64 0\n"
+    "dead:\n"
+    "  %si = ptrtoint ptr %outer to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %si\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %outer = select i1 %c, ptr %outer, ptr %cast\n"
+    "  br label %dead\n"
+    "}\n"
+    "define i64 @unreachable_inner_cycle(i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "entry:\n"
+    "  ret i64 0\n"
+    "dead:\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %sel\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %outer = select i1 %c, ptr null, ptr %cast\n"
+    "  br label %dead\n"
+    "}\n"
+    "define i64 @unreachable_simplifiable(ptr %ctx, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "entry:\n"
+    "  ret i64 0\n"
+    "dead:\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %b, ptr %cast\n"
+    "  br label %dead\n"
+    "}\n"
+    "define ptr @undef_cond(ptr %ctx, i64 %unk) \"pony.generated\" {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %sel = select i1 undef, i64 %unk, i64 %bi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 undef, ptr %b, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @undef_icmp_lhs(ptr %ctx, i64 %y, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 undef, %y\n"
+    "  %ic = icmp ne i64 undef, %y\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @undef_icmp_rhs(ptr %ctx, i64 %y, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %b = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  %oc = icmp eq i64 %y, undef\n"
+    "  %ic = icmp ne i64 %y, undef\n"
+    "  %bi = ptrtoint ptr %b to i64\n"
+    "  %sel = select i1 %ic, i64 %bi, i64 %unk\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %oc, ptr %b, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @gep_inbounds(ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %a = alloca i32, align 4\n"
+    "  %p_end = getelementptr inbounds i32, ptr %a, i64 1\n"
+    "  %pi = ptrtoint ptr %p_end to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %pi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @arg_pointer(ptr %arg, ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %ai = ptrtoint ptr %arg to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %ai\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @alloca_lifetime(ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %a = alloca i64, align 8\n"
+    "  call void @llvm.lifetime.start.p0(ptr %a)\n"
+    "  %ai = ptrtoint ptr %a to i64\n"
+    "  call void @llvm.lifetime.end.p0(ptr %a)\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %ai\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @dynamic_alloca(ptr %other, i64 %n, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %a = alloca i64, i64 %n, align 8\n"
+    "  %ai = ptrtoint ptr %a to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %ai\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @non_entry_alloca(ptr %other, i1 %cond, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "entry:\n"
+    "  br i1 %cond, label %body, label %exit\n"
+    "body:\n"
+    "  %a = alloca i64, align 8\n"
+    "  %ai = ptrtoint ptr %a to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %ai\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "exit:\n"
+    "  ret ptr %other\n"
+    "}\n"
+    "define ptr @zero_sized_alloca(ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %a = alloca [0 x i8], align 1\n"
+    "  %ai = ptrtoint ptr %a to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %ai\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @scalable_alloca(ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %a = alloca <vscale x 4 x i32>, align 16\n"
+    "  %ai = ptrtoint ptr %a to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %ai\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @extern_weak_global(ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %gi = ptrtoint ptr @ew to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %gi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @zero_sized_global(ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %gi = ptrtoint ptr @g_zero to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %gi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @unsized_global(ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %gi = ptrtoint ptr @g_unsized to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %gi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "define ptr @absolute_symbol_global(ptr %other, i1 %c, i64 %unk) "
+      "\"pony.generated\" {\n"
+    "  %gi = ptrtoint ptr @g_abs to i64\n"
+    "  %sel = select i1 %c, i64 %unk, i64 %gi\n"
+    "  %cast = inttoptr i64 %sel to ptr\n"
+    "  %o = select i1 %c, ptr %other, ptr %cast\n"
+    "  ret ptr %o\n"
+    "}\n"
+    "!0 = !{}\n"
+    "!1 = !{i64 0, i64 256}\n");
+  run(llvm::createModuleToFunctionPassAdaptor(pony::FoldTagTests()));
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  EXPECT_TRUE(has_call("not_generated", "keeper"));
+  EXPECT_TRUE(has_call("wrong_width", "keeper"));
+
+  for(const char* name : {"not_generated", "wrong_width", "wrong_width_const",
+    "wrong_addrspace", "vec_select", "unreachable_outer_cycle",
+    "unreachable_inner_cycle", "unreachable_simplifiable", "undef_cond",
+    "undef_icmp_lhs", "undef_icmp_rhs", "gep_inbounds", "arg_pointer",
+    "alloca_lifetime", "dynamic_alloca", "non_entry_alloca",
+    "zero_sized_alloca", "scalable_alloca", "extern_weak_global",
+    "zero_sized_global", "unsized_global", "absolute_symbol_global"})
+  {
+    EXPECT_TRUE(has_inttoptr(*module->getFunction(name))) << name;
+  }
+}
+
 TEST_F(NoAllocIRTest, InlineHeldCheckedTargetsTargetOfJoinedObjects)
 {
   parse(call_joined_object("#1", "\"pony.noalloc\"").c_str());

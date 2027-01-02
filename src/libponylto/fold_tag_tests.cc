@@ -1,6 +1,7 @@
 #include "fold_tag_tests.h"
 #include "fold_joined_tests.h"
 #include "heap_to_stack.h"
+#include "../common/lto_attributes.h"
 #include "../common/lto_metadata.h"
 #include "../common/new_object_checks.h"
 #include "../common/object_tag.h"
@@ -20,7 +21,10 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/InstCombine/InstCombine.h>
+#include <llvm/Transforms/Scalar/ADCE.h>
 #include <llvm/Transforms/Scalar/SimplifyCFG.h>
+
+#include <optional>
 
 using namespace llvm;
 
@@ -34,6 +38,15 @@ static constexpr unsigned MAX_CHOICES = 256;
 // How many instructions to look through from a value to the load of the
 // descriptor that it is computed from. A match on a trait takes six.
 static constexpr unsigned MAX_DESCRIPTOR_STEPS = 8;
+
+// How many correlated integer selects to peel inside an inttoptr arm of a
+// pointer select.
+static constexpr unsigned MAX_CORRELATED_SELECT_STEPS = 16;
+
+// How many instructions (the peeled chain, its inner condition instructions,
+// and their transitive users) to visit when checking whether they are
+// unobserved outside the outer select.
+static constexpr unsigned MAX_UNOBSERVED_INSTRUCTIONS = 64;
 
 // How many uses of objects to look at for the value that is stored in a field.
 static constexpr unsigned MAX_OBJECT_USES = 1024;
@@ -141,6 +154,24 @@ static bool is_descriptor(const Value* value)
   return (variable != nullptr) && variable->hasMetadata(PONY_MD_DESCRIPTOR);
 }
 
+static Value* unwrap_pointer_from_int(const Value* value, const DataLayout& DL)
+{
+  if((Operator::getOpcode(value) != Instruction::PtrToInt) ||
+    !value->getType()->isIntegerTy())
+    return nullptr;
+
+  const Value* pointer = cast<Operator>(value)->getOperand(0);
+
+  if(!pointer->getType()->isPointerTy())
+    return nullptr;
+
+  if(DL.getTypeSizeInBits(value->getType()) !=
+    DL.getPointerTypeSizeInBits(pointer->getType()))
+    return nullptr;
+
+  return const_cast<Value*>(pointer);
+}
+
 // The pointer that this instruction stores, or nullptr if it stores something
 // else. When LLVM splits up an object on the stack, it can store a pointer as
 // an integer.
@@ -148,17 +179,317 @@ static Value* stored_pointer(const StoreInst& store)
 {
   const Value* value = store.getValueOperand();
 
-  if(Operator::getOpcode(value) == Instruction::PtrToInt)
-  {
-    const Value* pointer = cast<Operator>(value)->getOperand(0);
-    const DataLayout& DL = store.getModule()->getDataLayout();
-
-    if(DL.getTypeSizeInBits(value->getType()) ==
-      DL.getPointerTypeSizeInBits(pointer->getType()))
-      value = pointer;
-  }
+  if(Value* pointer =
+    unwrap_pointer_from_int(value, store.getModule()->getDataLayout()))
+    return pointer;
 
   return value->getType()->isPointerTy() ? const_cast<Value*>(value) : nullptr;
+}
+
+static bool has_lifetime_marker(const AllocaInst* alloca)
+{
+  return any_of(alloca->users(), [](const User* user) {
+    auto inst = dyn_cast<Instruction>(user);
+    return (inst != nullptr) && inst->isLifetimeStartOrEnd();
+  });
+}
+
+// Pony code does not alias adjacent objects through integer-to-pointer casts.
+// Restrict unwrapping to base objects whose non-null address cannot alias
+// another object. External global declarations stay allowed because ThinLTO
+// emits cross-package Pony primitives that way.
+static bool has_unique_object_provenance(const Value* pointer,
+  const DataLayout& DL)
+{
+  if(RemoveNativeStoreChecksOfNewObjects::is_heap_allocation(pointer))
+    return true;
+
+  if(auto alloca = dyn_cast<AllocaInst>(pointer))
+  {
+    std::optional<TypeSize> size = alloca->getAllocationSize(DL);
+    return alloca->isStaticAlloca() && size.has_value() &&
+      !size->isScalable() && (size->getFixedValue() > 0) &&
+      !has_lifetime_marker(alloca);
+  }
+
+  if(auto global = dyn_cast<GlobalVariable>(pointer))
+  {
+    Type* ty = global->getValueType();
+
+    if(!ty->isSized() || global->hasExternalWeakLinkage() ||
+      global->hasMetadata(LLVMContext::MD_absolute_symbol))
+      return false;
+
+    TypeSize size = DL.getTypeAllocSize(ty);
+    return !size.isScalable() && (size.getFixedValue() > 0);
+  }
+
+  return false;
+}
+
+static std::pair<const Value*, bool> split_not(const Value* cond)
+{
+  if(auto bin = dyn_cast<BinaryOperator>(cond))
+  {
+    if(bin->getOpcode() == Instruction::Xor)
+    {
+      if(auto c = dyn_cast<ConstantInt>(bin->getOperand(1)))
+      {
+        if(c->isOne())
+          return {bin->getOperand(0), true};
+      }
+
+      if(auto c = dyn_cast<ConstantInt>(bin->getOperand(0)))
+      {
+        if(c->isOne())
+          return {bin->getOperand(1), true};
+      }
+    }
+  }
+
+  return {cond, false};
+}
+
+// Non-poison undef can evaluate to a different value at each use, so a
+// condition or icmp operand that is literal undef does not correlate across
+// selects. Poison propagates through the outer select, so replacing an arm
+// refines the outer select's poison result.
+static bool is_non_poison_undef(const Value* value)
+{
+  return isa<UndefValue>(value) && !isa<PoisonValue>(value);
+}
+
+enum class ConditionMatch
+{
+  None,
+  Same,
+  Inverted,
+};
+
+static ConditionMatch conditions_correlate(const Value* outer_base,
+  const Value* inner_base)
+{
+  if(is_non_poison_undef(outer_base) || is_non_poison_undef(inner_base))
+    return ConditionMatch::None;
+
+  if(outer_base == inner_base)
+    return ConditionMatch::Same;
+
+  auto outer_cmp = dyn_cast<ICmpInst>(outer_base);
+  auto inner_cmp = dyn_cast<ICmpInst>(inner_base);
+
+  if((outer_cmp == nullptr) || (inner_cmp == nullptr))
+    return ConditionMatch::None;
+
+  const Value* outer_lhs = outer_cmp->getOperand(0);
+  const Value* outer_rhs = outer_cmp->getOperand(1);
+  const Value* inner_lhs = inner_cmp->getOperand(0);
+  const Value* inner_rhs = inner_cmp->getOperand(1);
+
+  if(is_non_poison_undef(outer_lhs) || is_non_poison_undef(outer_rhs))
+    return ConditionMatch::None;
+
+  CmpInst::Predicate inner_pred = inner_cmp->getPredicate();
+
+  if((outer_lhs != inner_lhs) || (outer_rhs != inner_rhs))
+  {
+    if((outer_lhs != inner_rhs) || (outer_rhs != inner_lhs))
+      return ConditionMatch::None;
+
+    inner_pred = CmpInst::getSwappedPredicate(inner_pred);
+  }
+
+  const CmpInst::Predicate outer_pred = outer_cmp->getPredicate();
+
+  if(inner_pred == outer_pred)
+    return ConditionMatch::Same;
+
+  if(inner_pred == CmpInst::getInversePredicate(outer_pred))
+    return ConditionMatch::Inverted;
+
+  return ConditionMatch::None;
+}
+
+// Whether every instruction in `roots` is dead outside `arm_use`. When true,
+// replacing `arm_use` cannot expose a conflicting realization of an undef
+// condition or icmp operand through another user. Allow PHINodes even though
+// they are not speculatable to cover dead loop-carried cycles; always treat
+// calls and loads as observable.
+static bool is_unobserved_outside_select(ArrayRef<const Instruction*> roots,
+  const Use& arm_use)
+{
+  SmallVector<const Instruction*, 8> work;
+  SmallPtrSet<const Instruction*, 16> seen;
+
+  for(const Instruction* root : roots)
+  {
+    if(seen.insert(root).second)
+      work.push_back(root);
+  }
+
+  while(!work.empty())
+  {
+    const Instruction* inst = work.pop_back_val();
+
+    for(const Use& use : inst->uses())
+    {
+      if(&use == &arm_use)
+        continue;
+
+      auto user_inst = dyn_cast<Instruction>(use.getUser());
+
+      if((user_inst == nullptr) || isa<CallBase, LoadInst>(user_inst) ||
+        (!isa<PHINode>(user_inst) && !isSafeToSpeculativelyExecute(user_inst)))
+        return false;
+
+      if(seen.insert(user_inst).second)
+      {
+        if(seen.size() > MAX_UNOBSERVED_INSTRUCTIONS)
+          return false;
+
+        work.push_back(user_inst);
+      }
+    }
+  }
+
+  return true;
+}
+
+static Value* resolve_correlated_inttoptr_arm(const Use& arm_use,
+  const Value* outer_base, bool base_is_true, Type* ptr_ty,
+  const DataLayout& DL, const SelectInst& outer_select,
+  const DominatorTree& DT)
+{
+  auto itp = dyn_cast<IntToPtrInst>(arm_use.get());
+
+  if(itp == nullptr)
+    return nullptr;
+
+  Value* cur = itp->getOperand(0);
+
+  if(!cur->getType()->isIntegerTy() ||
+    (DL.getTypeSizeInBits(cur->getType()) !=
+      DL.getPointerTypeSizeInBits(ptr_ty)))
+    return nullptr;
+
+  bool peeled = false;
+  bool uses_distinct_cmp = false;
+  SmallVector<const Instruction*, 8> roots{itp};
+
+  for(unsigned step = 0; step < MAX_CORRELATED_SELECT_STEPS; step++)
+  {
+    auto inner = dyn_cast<SelectInst>(cur);
+
+    if(inner == nullptr)
+      break;
+
+    auto [inner_base, inner_neg] = split_not(inner->getCondition());
+    ConditionMatch match = conditions_correlate(outer_base, inner_base);
+
+    if(match == ConditionMatch::None)
+      break;
+
+    roots.push_back(inner);
+
+    if(inner_neg && (inner->getCondition() != outer_select.getCondition()))
+      roots.push_back(cast<Instruction>(inner->getCondition()));
+
+    if(inner_base != outer_base)
+    {
+      uses_distinct_cmp = true;
+      roots.push_back(cast<Instruction>(inner_base));
+    }
+
+    bool cmp_inverted = (match == ConditionMatch::Inverted);
+    bool pick_true = base_is_true != (inner_neg != cmp_inverted);
+    cur = pick_true ? inner->getTrueValue() : inner->getFalseValue();
+    peeled = true;
+  }
+
+  if(!peeled)
+    return nullptr;
+
+  Value* replacement = nullptr;
+
+  if(Value* pointer = unwrap_pointer_from_int(cur, DL))
+  {
+    if((pointer->getType() == ptr_ty) &&
+      has_unique_object_provenance(pointer, DL))
+      replacement = pointer;
+  } else if(auto ci = dyn_cast<ConstantInt>(cur)) {
+    replacement = ConstantExpr::getIntToPtr(ci, ptr_ty);
+  }
+
+  if(replacement == nullptr)
+    return nullptr;
+
+  if(!is_unobserved_outside_select(roots, arm_use))
+  {
+    if(uses_distinct_cmp)
+    {
+      // Distinct icmp instructions can read independent realizations of an
+      // undef operand, so check the operands rather than the outer icmp result.
+      auto outer_cmp = cast<ICmpInst>(outer_base);
+
+      if(!isGuaranteedNotToBeUndef(outer_cmp->getOperand(0), nullptr,
+        &outer_select, &DT) ||
+        !isGuaranteedNotToBeUndef(outer_cmp->getOperand(1), nullptr,
+          &outer_select, &DT))
+        return nullptr;
+    } else if(!isGuaranteedNotToBeUndef(outer_base, nullptr,
+      &outer_select, &DT)) {
+      return nullptr;
+    }
+  }
+
+  return replacement;
+}
+
+// SROA can produce a pointer select with an inttoptr(select(...)) arm when it
+// promotes a split pointer field across a select.
+static bool simplify_correlated_inttoptr_select(SelectInst& select,
+  const DataLayout& DL, function_ref<const DominatorTree&()> dominators)
+{
+  Type* ptr_ty = select.getType();
+
+  if(!select.getFunction()->hasFnAttribute(PONY_ATTR_GENERATED) ||
+    !ptr_ty->isPointerTy() ||
+    !select.getCondition()->getType()->isIntegerTy(1))
+    return false;
+
+  const Use& true_arm = select.getOperandUse(1);
+  const Use& false_arm = select.getOperandUse(2);
+
+  if(!isa<IntToPtrInst>(true_arm.get()) && !isa<IntToPtrInst>(false_arm.get()))
+    return false;
+
+  const DominatorTree& DT = dominators();
+
+  if(!DT.isReachableFromEntry(select.getParent()))
+    return false;
+
+  auto [outer_base, outer_neg] = split_not(select.getCondition());
+  Value* new_true = resolve_correlated_inttoptr_arm(true_arm, outer_base,
+    !outer_neg, ptr_ty, DL, select, DT);
+  Value* new_false = resolve_correlated_inttoptr_arm(false_arm, outer_base,
+    outer_neg, ptr_ty, DL, select, DT);
+
+  if((new_true == nullptr) && (new_false == nullptr))
+    return false;
+
+  if(new_true != nullptr)
+    select.setTrueValue(new_true);
+
+  if(new_false != nullptr)
+    select.setFalseValue(new_false);
+
+  if(select.getTrueValue() == select.getFalseValue())
+  {
+    select.replaceAllUsesWith(select.getTrueValue());
+    select.eraseFromParent();
+  }
+
+  return true;
 }
 
 // The descriptor that is stored at this offset from a new object before `use`,
@@ -769,6 +1100,15 @@ static bool fold_tag_tests(Function& function,
       continue;
     }
 
+    if(auto select = dyn_cast<SelectInst>(&inst))
+    {
+      if(simplify_correlated_inttoptr_select(*select, DL, dominators))
+      {
+        changed = true;
+        continue;
+      }
+    }
+
     auto cmp = dyn_cast<ICmpInst>(&inst);
     Constant* result = nullptr;
 
@@ -811,6 +1151,9 @@ PreservedAnalyses FoldTagTests::run(Function& function,
     // InstCombine can find that a branch is always taken. Remove the other
     // edge, because its phi input can stop the next fold.
     passes.addPass(SimplifyCFGPass());
+    // Removing a branch or simplifying a correlated select can leave a dead
+    // phi cycle that still uses a ptrtoint of a new object.
+    passes.addPass(ADCEPass());
     passes.run(function, analyses);
   }
 
