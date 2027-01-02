@@ -305,10 +305,14 @@ guard_rel_t type_has_unsatisfiable_typeparam(ast_t* type, ast_t* pos,
  * has no type parameters. A literal without a type of its own isn't one.
  *
  * With `B: (Box[A] & Box[Bool])` and a class `Box`, `A` has to be `Bool`. With
- * a trait or an interface it doesn't, because a type can be both. In some cases
- * this doesn't find a type that has to be a `super` (guard_forced_typeargs),
- * for example if each member of a union makes it one. Then the answer isn't
- * yes. fits_by_constraints looks at the constraints in the same way.
+ * a trait or an interface it doesn't, because a type can be both. If a union in
+ * a constraint leaves a choice, every value has to be a `super` in each case.
+ * typeparam_single_cap_target lists what the search for those cases doesn't
+ * find. Then the answer isn't yes. It's GUARD_REL_INDETERMINATE if there are
+ * too many cases. A union in the constraint of a type parameter that `type`
+ * names leaves a choice only if the type argument has to be concrete.
+ * fits_by_constraints looks at the constraints in the same way, also for the
+ * type parameters that its target names.
  *
  * `pos` can be NULL only if `type` has no type parameters.
  */
@@ -322,22 +326,25 @@ guard_rel_t satisfies_ignore_cap(ast_t* type, ast_t* super, ast_t* pos,
  * NULL.
  *
  * With `B: (Box[A] & Box[U8])` and a class `Box`, `A` has to be `U8`, so an `A`
- * fits a `U8`. If no type arguments satisfy the constraints at `pos`, the
+ * fits a `U8`. With `B: (Box[A] & (Box[U8] | Box[U16]))`, it fits a
+ * `(U8 | U16)`. If no type arguments satisfy the constraints at `pos`, the
  * answer is yes, because there is no value.
  *
- * If the answer is no, and a type parameter has to be another type, replaces
- * the frames in `errorf` by the ones for the types that they have to be.
- * `errorf` can be NULL. GUARD_REL_INDETERMINATE if the compiler can't decide.
+ * If the answer is no because of what the constraints say together, replaces
+ * the frames in `errorf` by the ones for the types in the first case in which
+ * the value doesn't fit. `errorf` can be NULL. GUARD_REL_INDETERMINATE if the
+ * compiler can't decide, or if there are too many cases.
  *
  * The answer isn't yes in some cases where the value fits:
  * - The ones in satisfies_ignore_cap.
  * - A type argument in `type` or `target` fits only because of a bound.
+ * - A type parameter that names another one in its constraint has to be a type
+ *   that the value is only a part of. With `X: A` and `B: (Box[X] & Box[(U8 |
+ *   U16)])`, a `(U8 | U16)` fits `A`, and a `U8` does too, but this doesn't
+ *   find that.
  * - `type` is the type of a constructor call that would only fit after an
  *   automatic recovery, and the constraint of the type parameter in `target`
  *   doesn't name the class.
- * - Two type parameters have to be the same, and only the capabilities of both
- *   constraints together make the value fit, as with `A: C #any` and
- *   `K: Any val` for a `C val`.
  */
 guard_rel_t fits_by_constraints(ast_t* type, ast_t* target, ast_t* pos,
   errorframe_t* errorf, pass_opt_t* opt);
@@ -380,10 +387,9 @@ void add_undecided_value_note(pass_opt_t* opt, errorframe_t* frame, ast_t* ast,
  * - It depends on a type argument of a trait or an interface, or on a member of
  *   a union that is a type argument, as in `Box[(A | None)]`.
  * - It depends on a union with a member that isn't a class, an actor, a
- *   primitive or a struct, or on a union in the constraint of a type parameter
- *   that doesn't need a concrete type argument and that a constraint names.
- * - A type that a type parameter has to be fits the constraint of the type
- *   parameter only for some type arguments.
+ *   primitive or a struct, or an intersection with one of these.
+ * - It depends on a union in the constraint of a type parameter that doesn't
+ *   need a concrete type argument and that a constraint names.
  * - A type that a type parameter has to be has `this->` in it.
  * - Two type parameters are the same, and the constraint of one names the other
  *   with a capability or a `!`, as in `D: K val`.

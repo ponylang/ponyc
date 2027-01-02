@@ -99,6 +99,8 @@ protected:
       "interface Take[R]\n"
       "  fun ref take(x: R)\n"
       "type Opt[R] is (R | None)\n"
+      "type Both[R, S] is (R & S)\n"
+      "trait Tr[R]\n"
       "class Wrap[R]\n"
       "interface Grow1[R]\n"
       "  fun g(): Grow1[Wrap[R]]\n"
@@ -124,6 +126,104 @@ TEST_F(ValueFitsTest, Fits)
 {
   static const FitCase cases[] =
   {
+    // A union in a constraint leaves one case, or the value fits in each case.
+    {"[A: Any val, K, B: (Box[(A, K)] & (Box[(U8, U8)] | Box[(U16, U16)])),\n"
+      "    L: (Wrap[K] & (Wrap[U8] | Wrap[Bool]))]", "A", "U8", NULL},
+    {"[A: Any val, K, B: (Box[(A, K)] & (Box[(U8, U8)] | Box[(U16, U16)])),\n"
+      "    L: (Wrap[K] & (Wrap[U8] | Wrap[Bool]))]", "U8", "A", NULL},
+    {"[A: Any val, B: (Box[A] & (Box[U8] | Box[U16]))]", "A", "(U8 | U16)",
+      NULL},
+    {"[A, B: ((Box[A] & Box[U8]) | (Wrap[A] & Wrap[U8]))]", "A", "U8", NULL},
+    {"[A: Any val, B: Box[A]]", "A", "(U8 | U16)",
+      "B <: (Box[U8] | Box[U16])"},
+
+    // No case is left, so there is no value.
+    {"[A: Any val, K, B: (Box[(A, K)] & (Box[(U8, U8)] | Box[(U16, U16)])),\n"
+      "    L: (Wrap[K] & (Wrap[None] | Wrap[Bool]))]", "A", "D val", NULL},
+
+    // Nothing connects A to L, and each one has its own cases.
+    {"[A: Any val, L: Any val, B: (Box[A] & (Box[U8] | Box[U16])),\n"
+      "    K: (Box[L] & (Box[Bool] | Box[None]))]", "(A, L)",
+      "((U8 | U16), (Bool | None))", NULL},
+
+    // The capabilities of both constraints leave only a val.
+    {"[A: C #any, K: Any val, B: (Box[A] & Box[K])]", "A", "C val", NULL},
+
+    // Y has to be the same as A, so the constraints lead back. X has to be the
+    // same too.
+    {"[A: Any val, X: (A & U8), Y: X, B: (Box[A] & Box[Y])]", "A", "U8", NULL},
+    {"[X: (A & U8), A: Any val, Y: X, B: (Box[Y] & Box[A])]", "A", "U8", NULL},
+    {"[A: Any val, X: A, Y: X, B: (Box[A] & Box[Y])]", "Box[X]", "Box[A]",
+      NULL},
+    {"[A: Any val, X: A, Y: X, B: (Box[Y] & Box[A])]", "Box[X]", "Box[A]",
+      NULL},
+    {"[Y: X, X: A, A: Any val, B: (Box[Y] & Box[A])]", "Box[X]", "Box[A]",
+      NULL},
+    {"[A: Any val, X: A, Y: X, Z: Y, Z2: Z, B: (Box[A] & Box[Z2])]", "Box[Y]",
+      "Box[A]", NULL},
+
+    // X has to be a U8 or a U16. It fits A in each case.
+    {"[A: Any val, X: A, L: Any val, B: (Box[X] & (Box[U8] | Box[U16])),\n"
+      "    K: (Box[L] & Box[U8])]", "(X, L)", "(A, U8)", NULL},
+    {"[A: Any val, X: A, L: Any val, B: (Box[X] & Box[L] &\n"
+      "    (Box[U16] | Box[U8]))]", "L", "A", NULL},
+    {"[A: Any val, X: A, B: (Box[X] & Box[U8])]", "U8", "A", NULL},
+
+    // The constraint of X leads back through an alias and through a union.
+    {"[A: Any val, X: Both[A, U8], Y: (X | None), B: (Box[A] & Box[Y])]", "A",
+      "(U8 | None)", NULL},
+    {"[A: Any val, X: ((A & U8) | (A & U16)), Y: (X | None),\n"
+      "    B: (Box[A] & Box[Y])]", "A", "(U8 | U16 | None)", NULL},
+
+    // A can be an iso. Its constraint leads back in each order.
+    {"[X: A, A, Y: (X | None), B: (Box[A] & Box[Y])]", "A", "(X | None)",
+      NULL},
+    {"[A, X: A, Y: (X | None), B: (Box[A] & Box[Y])]", "A", "(X | None)",
+      NULL},
+    {"[X: A, Y: (X | None), A, B: (Box[Y] & Box[A])]", "A", "(X | None)",
+      NULL},
+    {"[Y: (X | None), X: A, A, B: (Box[A] & Box[Y])]", "A", "(X | None)",
+      NULL},
+
+    // X fits A, and A fits the constraint of W.
+    {"[Z: A, A: Any val, X: A, Y: (X | None), W: (Z | Bool),\n"
+      "    B: (Box[A] & Box[Y] & Box[W])]", "X", "(Z | Bool)", NULL},
+    {"[A: Any val, Z: A, X: A, Y: (X | None), W: (Z | Bool),\n"
+      "    B: (Box[A] & Box[Y] & Box[W])]", "X", "(Z | Bool)", NULL},
+
+    // Y has to be a U8, and it isn't known whether that fits X. Z still fits a
+    // U8.
+    {"[X: Any val, Y: X, Z: Y, B: (Box[Y] & Box[U8])]", "Z", "U8", NULL},
+    {"[Z: Y, Y: X, X: Any val, B: (Box[Y] & Box[U8])]", "Z", "U8", NULL},
+    {"[X: Any val, Y: X, Z: (Y | None), B: (Box[Y] & Box[U8])]", "Z",
+      "(U8 | None)", NULL},
+    {"[X: Any val, Y: X, Z: Y, B: (Box[Y] & Box[(U8 | U16)])]", "Z",
+      "(U8 | U16)", NULL},
+    {"[X: Any val, Y: X, Z: Y, B: (Box[Y] & (Box[U8] | Box[U16]))]", "Z",
+      "(U8 | U16)", NULL},
+    {"[X: Any val, Y: X, Z: Y, K, B: (Box[Y] & Box[K]), L: (Box[K] & Box[U8])]",
+      "Z", "U8", NULL},
+    {"[X, Y: X, Z: Y, B: (Box[Y] & Box[C iso])]", "Z", "C iso", NULL},
+
+    // X has to be a C, so a C fits A.
+    {"[A, X: A, B: (Box[X] & Box[C ref])]", "C ref", "A", NULL},
+    {"[A, X: A, B: (Box[X] & Box[C iso])]", "C iso", "A", NULL},
+    {"[A, X: A, B: (Box[X] & Box[C val])]", "C val", "A", NULL},
+
+    // X has to be a tuple that fits A, and its first element fits K.
+    {"[A: Any val, X: A, K: Any val, E: K, B: (Box[X] & Box[(U8, U16)]),\n"
+      "    L: (Box[E] & Box[U8])]", "X", "(K, U16)", NULL},
+
+    // A fits the constraint of Y, in each order.
+    {"[A: Any val, X: A, Y: (X | None), B: (Box[A] & Box[Y])]", "A",
+      "(X | None)", NULL},
+    {"[Y: (X | None), X: A, A: Any val, B: (Box[Y] & Box[A])]", "A",
+      "(X | None)", NULL},
+    {"[X: A, Y: (X | None), A: Any val, B: (Box[A] & Box[Y])]", "A",
+      "(X | None)", NULL},
+    {"[X: A, A: Any val, Y: (X | None), B: (Box[Y] & Box[A])]", "A",
+      "(X | None)", NULL},
+
     // The type parameter has to be the target.
     {"[A, B: (Box[A] & Box[U8])]", "A", "U8", NULL},
     {"[A, B: (Box[U8] & Box[A])]", "A", "U8", NULL},
@@ -240,11 +340,39 @@ TEST_F(ValueFitsTest, DoesntFit)
       NULL},
     {"[A: Any val, K: T1 val, B: (Box[K] & Box[A])]", "C val", "A", NULL},
 
-    // Each member of the constraint makes A a U8. This isn't found.
-    {"[A, B: ((Box[A] & Box[U8]) | (Wrap[A] & Wrap[U8]))]", "A", "U8", NULL},
+    // One member of the constraint makes A a U16.
+    {"[A, B: ((Box[A] & Box[U8]) | (Wrap[A] & Wrap[U16]))]", "A", "U8", NULL},
 
-    // The capabilities of both constraints leave only a val. This isn't found.
-    {"[A: C #any, K: Any val, B: (Box[A] & Box[K])]", "A", "C val", NULL},
+    // More than one case is left, and the value doesn't fit in each one.
+    {"[A: Any val, B: (Box[A] & (Box[U8] | Box[U16]))]", "A", "U8", NULL},
+    {"[A: Any val, B: (Box[A] & (Box[U8] | Box[U16]))]", "U8", "A", NULL},
+    {"[A: Any val, K, B: (Box[(A, K)] & (Box[(U8, U8)] | Box[(U16, U16)])),\n"
+      "    L: (Wrap[K] & (Wrap[U8] | Wrap[U16]))]", "A", "U8", NULL},
+
+    // B can be a union, so the two elements can be different.
+    {"[A: Any val, B: (A & (U8 | U16))]", "(B, B)",
+      "((U8, U8) | (U16, U16))", NULL},
+    {"[A: Any val, B: (A & (U8 | U16))]", "(Take[U8] & Take[U16])", "Take[B]",
+      NULL},
+
+    // One type can be a Tr[A] and also a Tr[U8] or a Tr[U16].
+    {"[A: Any val, B: (Tr[A] & (Tr[U8] | Tr[U16]))]", "A", "(U8 | U16)", NULL},
+
+    // A can be a (U8 | None), and X a U8.
+    {"[A: Any val, X: A, Y: (X | None), B: (Box[A] & Box[Y])]", "A", "X",
+      NULL},
+
+    // X can be a (U8 | U16).
+    {"[X: Any val, Y: X, Z: Y, B: (Box[Y] & Box[U8])]", "X", "U8", NULL},
+
+    // A can be a C ref, and it can be a (C iso | None).
+    {"[A, X: A, B: (Box[X] & Box[C ref])]", "C val", "A", NULL},
+    {"[A, X: A, B: (Box[X] & Box[C iso])]", "A", "C iso", NULL},
+
+    // L can be None.
+    {"[A: Any val, L: Any val, B: (Box[A] & (Box[U8] | Box[U16])),\n"
+      "    K: (Box[L] & (Box[Bool] | Box[None]))]", "(A, L)",
+      "((U8 | U16), Bool)", NULL},
 
     // A constraint isn't what the type argument has to be.
     {"[A: U8, K, B: (Box[K] & Box[A])]", "K", "U16", NULL},
@@ -297,6 +425,54 @@ TEST_F(ValueFitsTest, UndecidedIsAnErrorThatSaysSo)
     TEST_ERROR(src.c_str(), site.error);
     DO(check_frame_contains(0, "ponyc can't tell whether the constraints of"));
   }
+}
+
+
+// Constraints that need more cases than the compiler looks at.
+TEST_F(ValueFitsTest, TooManyCasesIsAnErrorThatSaysSo)
+{
+  // `count` members, which are Box[Wrap[U8]], Box[Wrap[Wrap[U8]]] and so on.
+  auto choices = [](size_t count)
+  {
+    std::string type = "U8";
+    std::string members;
+
+    for(size_t i = 0; i < count; i++)
+    {
+      type = "Wrap[" + type + "] val";
+      members += ((i > 0) ? " | Box[" : "Box[") + type + "]";
+    }
+
+    return "(" + members + ")";
+  };
+
+  // The value doesn't fit in any case.
+  std::string one = "[A: Any val, B: (Box[A] & " + choices(65) + ")]";
+  std::string two = "[A: Any val, L: Any val, B: (Box[A] & " + choices(40) +
+    "),\n    K: (Box[L] & " + choices(40) + ")]";
+  std::string few = "[A: Any val, B: (Box[A] & " + choices(10) + ")]";
+
+  const FitCase too_many[] =
+  {
+    {one.c_str(), "A", "D val", NULL},
+    {two.c_str(), "(A, L)", "(Any val, D val)", NULL}
+  };
+
+  for(const FitCase& c : too_many)
+  {
+    std::string src = program(c, sites[0]);
+    SCOPED_TRACE(src);
+    restart();
+    TEST_ERROR(src.c_str(), sites[0].error);
+    DO(check_frame_contains(0, "ponyc can't tell whether the constraints of"));
+  }
+
+  FitCase c = {few.c_str(), "A", "D val", NULL};
+  std::string src = program(c, sites[0]);
+  SCOPED_TRACE(src);
+  restart();
+  TEST_ERROR(src.c_str(), sites[0].error);
+  DO(check_frame_contains(0, "is not a subtype of D val"));
 }
 
 
@@ -596,6 +772,22 @@ TEST_F(ValueFitsTest, ErrorNamesThePartThatDoesntFit)
 }
 
 
+// The error is about the types of all the type parameters, also if nothing
+// connects them.
+TEST_F(ValueFitsTest, ErrorHasTheTypesOfEachTypeParameter)
+{
+  const char* src =
+    "class Box[R]\n"
+    "primitive P\n"
+    "  fun f[A: Any val, L: Any val, B: (Box[A] & Box[U8]),\n"
+    "    K: (Box[L] & Box[Bool])](v: (A, L)) =>\n"
+    "    let x: (U8, U16) = v\n";
+
+  TEST_ERROR(src, assign_error);
+  DO(check_frame_contains(0, "Bool val is not a subtype of U16 val"));
+}
+
+
 // A condition and an assignment find the same types.
 TEST_F(ValueFitsTest, ConditionAndAssignmentAgree)
 {
@@ -609,8 +801,12 @@ TEST_F(ValueFitsTest, ConditionAndAssignmentAgree)
     {"[A: Any val, K: Make val, B: (Box[A] & Box[Bool]),\n"
       "    L: (Two[A, K] & Two[A, T val])]", true},
 
+    {"[A: Any val, B: (Box[A] & (Box[Bool] | Box[U8])),\n"
+      "    K: (Box[A] & (Box[Bool] | Box[U16]))]", true},
+
     {"[A: Any val, B: (Box[A] & Box[U8])]", false},
-    {"[A: (Bool | C val), B: Box[A]]", false}
+    {"[A: (Bool | C val), B: Box[A]]", false},
+    {"[A: Any val, B: (Box[A] & (Box[Bool] | Box[U8]))]", false}
   };
 
   for(const auto& c : cases)

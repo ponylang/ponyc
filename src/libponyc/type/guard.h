@@ -798,13 +798,16 @@ typeparam_domain_t guard_typeparam_domain(ast_t* tp, pass_opt_t* opt);
 
 /**
  * Find the type parameters that have to be the same as another type. There are
- * two reasons for that:
+ * three reasons for that:
  * - The type arguments of a class, an actor, a primitive or a struct have to
  *   match exactly. With `B: (Box[D] & Box[C val])`, D has to be C val. The
  *   other type can name type parameters: with `B: (Box[D] & Box[K])`, D has to
  *   be the same as K.
  * - Only the type argument of a constructable type parameter satisfies it as a
  *   constraint. With `E: C #read, D: E`, D has to be the same as E.
+ * - The constraints of two type parameters lead to each other, after this
+ *   replaces the ones that have to be the same. With `D: A, E: D,
+ *   B: (Box[A] & Box[E])`, D has to be the same as A.
  *
  * `defs` are `count` type parameters, with the constraints to use. For each one
  * that this solves, adds the type parameter to the TK_TYPEPARAMS `params` and
@@ -827,11 +830,12 @@ guard_rel_t guard_forced_typeargs(ast_t** defs, size_t count, ast_t* params,
 
 /**
  * The members of `type`, if it is a union and each member is a class, an actor,
- * a primitive or a struct. A concrete type argument only fits such a union if
- * it fits one of the members. This opens a union inside the union, and an alias
- * of one. Returns a new union that the caller frees, or NULL for another type.
- * If there are more than `limit` members, this stops early, and the result has
- * some of them, but still more than `limit`.
+ * a primitive or a struct, or an intersection with one of these. A concrete
+ * type argument only fits such a union if it fits one of the members. This
+ * opens a union inside the union, and an alias of one. Returns a new union that
+ * the caller frees, or NULL for another type. If there are more than `limit`
+ * members, this stops early, and the result has some of them, but still more
+ * than `limit`.
  */
 ast_t* guard_class_choices(ast_t* type, size_t limit);
 

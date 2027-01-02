@@ -26207,6 +26207,19 @@ This works because `Box` is a class. With a trait or an interface in its place, 
 
 `ponyc` also uses the constraint of a type parameter that has to be the same as another one. With `[A: Any val, K: U8, B: (Box[A] & Box[K])]`, an `A` is a `U8`. With `[Z: C #read, Y: Z]`, `Y` has to be the same as `Z`, so a `Get[Z]` is a `Get[Y]` for an interface `Get` with a method that returns its type parameter.
 
+A union in a constraint can leave a choice. Then the value has to fit for each member that is left. Here, `C` rules out the `U16`, so `K` is a `U8`, and then `A` is one too:
+
+```pony
+class Pair[A, B]
+
+primitive P
+  fun f[A: Any val, K,
+    B: (Pair[A, K] & (Pair[U8, U8] | Pair[String, U16])),
+    C: (Box[K] & (Box[U8] | Box[U32]))](a: A): U8
+  =>
+    a
+```
+
 If no type argument fits, there is never a value of that type, so it fits everywhere. `ponyc` accepts code like this now too:
 
 ```pony
@@ -26226,10 +26239,9 @@ This is only about where a value can go. These are still errors, although the ty
 - If the argument of a partial application is an `iftype`, its branches don't use this. Assign the `iftype` to a variable first.
 - You can't use `A` as the type argument for a type parameter that has to be a `U8`.
 - A new object doesn't become an `iso` or a `val` because the type parameter has to be one, unless the constraint of the type parameter names the class of the object. Write a `recover`.
-- `ponyc` doesn't combine the capabilities of two type parameters that have to be the same. With `[A: C #any, K: Any val, B: (Box[A] & Box[K])]`, an `A` isn't a `C val`.
-- `ponyc` doesn't find what a type parameter has to be if it takes a union to say so, such as `((Box[A] & Box[U8]) | (Pair[A] & Pair[U8]))`.
+- If a union in a constraint has a member that isn't a class, an actor, a primitive or a struct, or an intersection with one of these, `ponyc` doesn't go through its members. The same is true if the union is in the constraint of a type parameter that can be a union itself, and the value, the type that it goes to, or a constraint names that type parameter.
 
-If `ponyc` can't tell whether any type argument fits, a value that needs that is an error, and the error says so.
+If `ponyc` can't tell whether any type argument fits, or there are too many combinations of union members to look at, a value that needs that is an error, and the error says so.
 
 ## Keep saved PonyTest inputs when a later replay fails
 

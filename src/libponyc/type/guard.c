@@ -20379,7 +20379,7 @@ static bool forced_matches_args(ast_t* type)
 
 // Add the members of `type` to the union `out`, until there are at least two
 // and more than `limit`. Returns false if one isn't a class, an actor, a
-// primitive or a struct.
+// primitive or a struct, or an intersection with one of these.
 static bool add_class_choices(ast_t* type, size_t limit, ast_t* out)
 {
   size_t count = ast_childcount(out);
@@ -20408,6 +20408,19 @@ static bool add_class_choices(ast_t* type, size_t limit, ast_t* out)
       ast_free_unattached(unfolded);
       return added;
     }
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(forced_matches_args(child))
+        {
+          ast_append(out, ast_dup(type));
+          return true;
+        }
+      }
+
+      return false;
 
     default:
       if(!forced_matches_args(type))
@@ -20659,7 +20672,33 @@ typedef struct forced_members_t
   // another capability than one of these.
   ast_t* classes;
   astlist_t* seen;
+
+  // The type parameter that this is for.
+  ast_t* def;
+
+  // The type parameter that `def` has to be the same as, or NULL.
+  ast_t* same;
+
+  // The type parameters that led to the type that the search is at.
+  astlist_t* path;
 } forced_members_t;
+
+// The type parameters in `m->path` have to be the same as `m->def`. This leaves
+// out the ones that are solved already, so that a long chain doesn't take all
+// the steps.
+static void forced_path_is_equal(forced_t* f, forced_members_t* m)
+{
+  for(astlist_t* p = m->path; p != NULL; p = astlist_next(p))
+  {
+    ast_t* def = astlist_data(p);
+    ast_t* solved = guard_forced_typearg(def, f->params, f->args);
+    size_t same = (solved != NULL) ? forced_plain_ref(f, solved) : f->count;
+
+    if((same == f->count) ||
+      ((f->defs[same] != m->def) && (f->defs[same] != m->same)))
+      ast_append(m->equal, typeparam_plain_ref(def, f->opt));
+  }
+}
 
 // Add what the constraint `type` says to `m`. A constructable type parameter
 // needs a concrete type argument, and only that type satisfies it as a
@@ -20698,15 +20737,42 @@ static void forced_members(forced_t* f, ast_t* type, forced_members_t* m)
     {
       size_t i = forced_plain_ref(f, type);
 
-      if((i == f->count) || (astlist_find(m->seen, f->defs[i]) != NULL))
+      if(i == f->count)
+        return;
+
+      // The constraints lead back, so each type argument has to fit the other
+      // ones. With D: A, E: D and B: (Box[A] & Box[E]), D has to be A.
+      if((f->defs[i] == m->def) || (f->defs[i] == m->same))
+      {
+        forced_path_is_equal(f, m);
+        return;
+      }
+
+      if(astlist_find(m->seen, f->defs[i]) != NULL)
         return;
 
       m->seen = astlist_push(m->seen, f->defs[i]);
+      m->path = astlist_push(m->path, f->defs[i]);
 
       if(is_constructable(typeparam_root(f->defs[i])))
         ast_append(m->equal, typeparam_plain_ref(f->defs[i], f->opt));
 
       forced_members(f, ast_childidx(f->defs[i], 1), m);
+      ast_t* solved = guard_forced_typearg(f->defs[i], f->params, f->args);
+
+      // A cycle can go through a type parameter that this one has to be.
+      size_t same = (solved != NULL) ? forced_plain_ref(f, solved) : f->count;
+
+      if(same < f->count)
+      {
+        if((f->defs[same] == m->def) || (f->defs[same] == m->same))
+          forced_path_is_equal(f, m);
+        else if(astlist_find(m->seen, f->defs[same]) == NULL)
+          forced_members(f, solved, m);
+      }
+
+      ast_t* popped;
+      m->path = astlist_pop(m->path, &popped);
       return;
     }
 
@@ -20721,11 +20787,17 @@ static void forced_check_typeparam(forced_t* f, size_t i)
   ast_t* def = f->defs[i];
   BUILD(equal, def, NODE(TK_TYPEARGS));
   BUILD(classes, def, NODE(TK_TYPEARGS));
-  forced_members_t m = {equal, classes, astlist_push(NULL, def)};
   ast_t* type = guard_forced_typearg(def, f->params, f->args);
+  size_t same = (type != NULL) ? forced_plain_ref(f, type) : f->count;
+  forced_members_t m = {equal, classes, astlist_push(NULL, def), def,
+    (same < f->count) ? f->defs[same] : NULL, NULL};
   forced_members(f, ast_childidx(def, 1), &m);
 
-  if(type != NULL)
+  // If `def` has to be the same as another type parameter, the constraint of
+  // that one counts too.
+  if(m.same != NULL)
+    forced_members(f, ast_childidx(m.same, 1), &m);
+  else if(type != NULL)
     forced_members(f, type, &m);
 
   ast_t* self = typeparam_plain_ref(def, opt);
