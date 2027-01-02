@@ -19,6 +19,10 @@ bool verify_lambda_type_params(pass_opt_t* opt, ast_t* type);
 // A parameter's default argument can't raise an error.
 bool verify_param(pass_opt_t* opt, ast_t* ast);
 
+// Reject a field or local whose type can be ephemeral.
+bool verify_field(pass_opt_t* opt, ast_t* ast);
+bool verify_local(pass_opt_t* opt, ast_t* ast);
+
 /** The checks of a method that depend on the type holding it: Main's
  * constructor and runtime options, a primitive's _init, and a _final.
  */

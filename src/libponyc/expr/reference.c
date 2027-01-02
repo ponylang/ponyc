@@ -2080,9 +2080,10 @@ static bool check_addressof_members(addressof_check_t* c, ast_t* type)
 
 // Reports an error if C would get a Pointer to an ephemeral type. `expr` is the
 // local or the field that `ast`, an addressof, is for. The type of a field can
-// be ephemeral because the field is read through an ephemeral object. If not,
-// the field or the local is declared with such a type, which isn't valid. An
-// assignment to it has an error, but there doesn't have to be an assignment.
+// be ephemeral because the field is read through an ephemeral object, or
+// because the field's own declared type is ephemeral. Ephemeral declarations
+// are rejected later in the verify pass, so they still reach this check during
+// expr.
 static bool check_address_not_ephemeral(pass_opt_t* opt, ast_t* ast,
   ast_t* expr)
 {
@@ -2109,14 +2110,17 @@ static bool check_address_not_ephemeral(pass_opt_t* opt, ast_t* ast,
   if(caps == NULL)
     return true;
 
-  const char* name = ast_name((object != NULL) ? ast_sibling(object) :
-    ast_child(expr));
+  ast_t* field = (object != NULL) ? ast_sibling(object) : NULL;
+  ast_t* field_type = (field != NULL) ? ast_type(field) : NULL;
+  const char* name = ast_name((field != NULL) ? field : ast_child(expr));
   const char* type_name = ast_print_type(type, opt->strtab);
   bool plain = ast_id(type) == TK_NOMINAL;
   const char* verb = plain ? "is" : "can be";
   const char* what = plain ? "ephemeral" : caps;
   bool by_object = (object != NULL) &&
-    (pointer_disallowed_caps(ast_type(object), origin, ast, opt) != NULL);
+    (pointer_disallowed_caps(ast_type(object), origin, ast, opt) != NULL) &&
+    ((field_type == NULL) ||
+      (pointer_disallowed_caps(field_type, origin, ast, opt) == NULL));
 
   if(by_object)
   {

@@ -3,6 +3,7 @@
 #include "../expr/call.h"
 #include "../expr/control.h"
 #include "../expr/match.h"
+#include "../pass/expr.h"
 #include "../pass/traits.h"
 #include "../pkg/program.h"
 #include "../type/alias.h"
@@ -923,36 +924,94 @@ bool verify_param(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// Check that a parameter can have the type `p_type`. Errors are at `at`.
-static bool check_param_type(pass_opt_t* opt, ast_t* p_type, ast_t* at)
+typedef enum
 {
-  ast_t* consumed = consume_binding_type(p_type, opt);
+  BINDING_PARAM,
+  BINDING_FIELD,
+  BINDING_LOCAL
+} binding_kind_t;
+
+// Check that a parameter, field, or local can have `type`. Errors are at `at`.
+static bool check_binding_type(pass_opt_t* opt, ast_t* type, ast_t* at,
+  binding_kind_t kind)
+{
+  ast_t* consumed = consume_binding_type(type, opt);
 
   if(consumed != NULL)
   {
-    ast_free_unattached(consumed);
+    if(consumed != type)
+      ast_free_unattached(consumed);
+
     return true;
   }
 
   // The type of an `addressof` can have an ephemeral parameter type, from a
   // method's type argument.
-  if(is_addressof_type(opt->check.frame->type, opt))
+  if((kind == BINDING_PARAM) && is_addressof_type(opt->check.frame->type, opt))
     return true;
 
+  const char* name = (kind == BINDING_PARAM) ? "parameter" :
+    (kind == BINDING_FIELD) ? "field" : "local";
+
   errorframe_t frame = NULL;
-  ast_error_frame(&frame, at, "illegal type for parameter");
+  ast_error_frame(&frame, at, "illegal type for %s", name);
 
-  if(is_binding_type_maybe_unique_only(p_type, opt))
-    ast_error_frame(&frame, at,
-      "the type, or an element of it, is iso^ or trn^ for some type "
-      "arguments or receiver, and a parameter can't have such a type. If "
-      "it has a ^, remove that. A consume of the parameter still gives an "
-      "ephemeral value");
+  if(is_binding_type_maybe_unique_only(type, opt))
+  {
+    if(kind == BINDING_PARAM)
+      ast_error_frame(&frame, at,
+        "the type, or an element of it, is iso^ or trn^ for some type "
+        "arguments or receiver, and a parameter can't have such a type. If "
+        "it has a ^, remove that. A consume of the parameter still gives an "
+        "ephemeral value");
+    else
+      ast_error_frame(&frame, at,
+        "the type, or an element of it, is iso^ or trn^ for some type "
+        "arguments or receiver, and a %s can't have such a type. If it has a "
+        "^, remove that", name);
+  }
 
-  note_star_typeparam(&frame, p_type, p_type);
-  viewpoint_binding_note(&frame, p_type, p_type, opt);
+  ast_t* note_pos = (kind == BINDING_PARAM) ? type : at;
+  note_star_typeparam(&frame, note_pos, type);
+  viewpoint_binding_note(&frame, note_pos, type, opt);
   errorframe_report(&frame, opt->check.errors);
   return false;
+}
+
+static bool check_param_type(pass_opt_t* opt, ast_t* p_type, ast_t* at)
+{
+  return check_binding_type(opt, p_type, at, BINDING_PARAM);
+}
+
+static bool verify_binding(pass_opt_t* opt, ast_t* ast, binding_kind_t kind)
+{
+  ast_inheritflags(ast);
+
+  if(opt->verify_flags_only)
+    return true;
+
+  ast_t* type = ast_type(ast);
+
+  if(is_typecheck_error(type) || (ast_id(type) == TK_NONE) ||
+    (ast_id(type) == TK_DONTCARETYPE))
+    return true;
+
+  ast_t* written = ast_childidx(ast, 1);
+  ast_t* at = (ast_id(written) != TK_NONE) ? written : ast;
+  return check_binding_type(opt, type, at, kind);
+}
+
+bool verify_field(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert((ast_id(ast) == TK_FVAR) || (ast_id(ast) == TK_FLET) ||
+    (ast_id(ast) == TK_EMBED));
+  return verify_binding(opt, ast, BINDING_FIELD);
+}
+
+bool verify_local(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert((ast_id(ast) == TK_VAR) || (ast_id(ast) == TK_LET));
+  return verify_binding(opt, ast, BINDING_LOCAL);
 }
 
 // Whether a parameter in an alias can't have the type `type` at any use of the
