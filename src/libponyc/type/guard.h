@@ -800,6 +800,21 @@ guard_rel_t guard_forced_typeargs(ast_t** defs, size_t count, ast_t* params,
   ast_t* args, size_t* same_as, pass_opt_t* opt);
 
 /**
+ * The members of `type`, if it is a union and each member is a class, an actor,
+ * a primitive or a struct. A concrete type argument only fits such a union if
+ * it fits one of the members. This opens a union inside the union, and an alias
+ * of one. Returns a new union that the caller frees, or NULL for another type.
+ * If there are more than `limit` members, this stops early, and the result has
+ * some of them, but still more than `limit`.
+ */
+ast_t* guard_class_choices(ast_t* type, size_t limit);
+
+/**
+ * Whether `type` has no type parameter, viewpoint or `this` in it.
+ */
+bool guard_is_closed(ast_t* type);
+
+/**
  * The type in `args` for the type parameter `def`, or NULL if `def` isn't in
  * `params`. `params` and `args` are from guard_forced_typeargs.
  */

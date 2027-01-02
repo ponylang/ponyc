@@ -20274,6 +20274,63 @@ static bool forced_matches_args(ast_t* type)
   }
 }
 
+// Add the members of `type` to the union `out`, until there are at least two
+// and more than `limit`. Returns false if one isn't a class, an actor, a
+// primitive or a struct.
+static bool add_class_choices(ast_t* type, size_t limit, ast_t* out)
+{
+  size_t count = ast_childcount(out);
+
+  if((count > 1) && (count > limit))
+    return true;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!add_class_choices(child, limit, out))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool added = (unfolded != NULL) &&
+        (ast_id(unfolded) != TK_TYPEALIASREF) &&
+        add_class_choices(unfolded, limit, out);
+      ast_free_unattached(unfolded);
+      return added;
+    }
+
+    default:
+      if(!forced_matches_args(type))
+        return false;
+
+      ast_append(out, ast_dup(type));
+      return true;
+  }
+}
+
+ast_t* guard_class_choices(ast_t* type, size_t limit)
+{
+  ast_t* out = ast_from(type, TK_UNIONTYPE);
+
+  if(add_class_choices(type, limit, out) && (ast_childcount(out) > 1))
+    return out;
+
+  ast_free_unattached(out);
+  return NULL;
+}
+
+bool guard_is_closed(ast_t* type)
+{
+  return !type_has_typeparamref(type) && !forced_has_view(type);
+}
+
 // Whether `type` has the type parameter `root` inside it, reached only through
 // tuples and the type arguments of classes, actors, primitives and structs.
 // Then the two can't be the same type. X can't be Box[X], but it can be the

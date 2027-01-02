@@ -3211,6 +3211,46 @@ static void connected_sibs_find_reverse(connected_sibs_t* cs)
     ponyint_pool_free_size(cs->count * sizeof(size_t), queue);
 }
 
+// Add to the component each type parameter that a constraint in it names.
+// Unless `forward_only`, also add each one whose constraint names one in it.
+// Returns whether that added any.
+static bool connected_sibs_close(connected_sibs_t* cs, bool forward_only)
+{
+  bool added = false;
+  bool changed = true;
+
+  while(changed)
+  {
+    changed = false;
+
+    for(size_t i = 0; i < cs->count; i++)
+    {
+      if(!cs->in_comp[i])
+        continue;
+
+      ast_t* con_i = ast_childidx(cs->active_sibs[i], 1);
+
+      for(size_t j = 0; j < cs->count; j++)
+      {
+        if(cs->in_comp[j])
+          continue;
+
+        ast_t* con_j = ast_childidx(cs->active_sibs[j], 1);
+
+        if(ast_references_typeparam(con_i, cs->sibs[j]) ||
+          (!forward_only && ast_references_typeparam(con_j, cs->sibs[i])))
+        {
+          cs->in_comp[j] = true;
+          changed = true;
+          added = true;
+        }
+      }
+    }
+  }
+
+  return added;
+}
+
 static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
   bool compute_reverse, connected_sibs_t* cs)
 {
@@ -3328,35 +3368,7 @@ static bool connected_sibs_collect(ast_t* def, ast_t* pos, strtable_t* strtab,
     }
   }
 
-  bool changed = true;
-
-  while(changed)
-  {
-    changed = false;
-
-    for(size_t i = 0; i < count; i++)
-    {
-      if(!cs->in_comp[i])
-        continue;
-
-      ast_t* con_i = ast_childidx(cs->active_sibs[i], 1);
-
-      for(size_t j = 0; j < count; j++)
-      {
-        if(cs->in_comp[j])
-          continue;
-
-        ast_t* con_j = ast_childidx(cs->active_sibs[j], 1);
-
-        if(ast_references_typeparam(con_i, cs->sibs[j]) ||
-          ast_references_typeparam(con_j, cs->sibs[i]))
-        {
-          cs->in_comp[j] = true;
-          changed = true;
-        }
-      }
-    }
-  }
+  connected_sibs_close(cs, false);
 
   if(compute_reverse)
     connected_sibs_find_reverse(cs);
@@ -3948,13 +3960,85 @@ static void refine_capset_with_connected_sibs(ast_t* ref,
   *out_possible = refined_possible;
 }
 
-static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
-  bool declared_only, bool narrowed, ast_t* pos, const connected_sibs_t* cs,
-  bool constructable, const guard_rel_t* comp_unsat, token_id* out_cap,
-  token_id* out_eph, pass_opt_t* opt)
+// The capabilities that a type parameter can have.
+typedef struct tp_caps_t
+{
+  capset_t certain;
+  capset_t undecided;
+
+  // Whether any type arguments satisfy the constraints.
+  guard_rel_t satisfiable;
+} tp_caps_t;
+
+static tp_caps_t tp_caps_none()
+{
+  tp_caps_t caps = {CAPSET_NONE, CAPSET_NONE, GUARD_REL_NO};
+  return caps;
+}
+
+// What `a` or `b` allows.
+static tp_caps_t tp_caps_or(tp_caps_t a, tp_caps_t b)
+{
+  a.certain = (capset_t)(a.certain | b.certain);
+  a.undecided = (capset_t)(a.undecided | b.undecided);
+  a.satisfiable = guard_rel_or(a.satisfiable, b.satisfiable);
+  return a;
+}
+
+// Whether `caps` has type arguments, and all of them give `ref` the same
+// capability, one that a constructor call can be recovered to.
+static guard_rel_t tp_caps_single(ast_t* ref, tp_caps_t caps,
+  token_id* out_cap, token_id* out_eph)
+{
+  capset_t certain = replay_capset_to_capset(ref, caps.certain);
+  capset_t undecided = replay_capset_to_capset(ref, caps.undecided);
+  unsigned int certain_mask = capset_to_base_mask(certain);
+  unsigned int undecided_mask = capset_to_base_mask(undecided);
+  static const token_id candidates[3] = {TK_ISO, TK_TRN, TK_VAL};
+  guard_rel_t result = GUARD_REL_NO;
+
+  for(int i = 0; i < 3; i++)
+  {
+    token_id c = candidates[i];
+    unsigned int b = base_cap_bit(c);
+
+    if(((certain_mask | undecided_mask) & b) == 0)
+      continue;
+
+    guard_rel_t only = GUARD_REL_YES;
+
+    if((certain_mask & ~b) != 0)
+      only = GUARD_REL_NO;
+    else if((undecided_mask & ~b) != 0)
+      only = GUARD_REL_INDETERMINATE;
+
+    only = guard_rel_and(only, caps.satisfiable);
+
+    if(only == GUARD_REL_YES)
+    {
+      capset_t all = (capset_t)(certain | undecided);
+      *out_cap = c;
+      *out_eph = (((c == TK_ISO) && ((all & CAPSET_ISO_EPH) != 0)) ||
+        ((c == TK_TRN) && ((all & CAPSET_TRN_EPH) != 0))) ?
+        TK_EPHEMERAL : TK_NONE;
+      return GUARD_REL_YES;
+    }
+
+    result = guard_rel_or(result, only);
+  }
+
+  return result;
+}
+
+// The capabilities that `def` can have. This looks at each type parameter of
+// the component on its own. If the capabilities so far rule out a recovery, the
+// result can leave out others.
+static tp_caps_t tp_caps_of(ast_t* ref, ast_t* def, bool declared_only,
+  bool narrowed, ast_t* pos, const connected_sibs_t* cs, bool constructable,
+  const guard_rel_t* comp_unsat, pass_opt_t* opt)
 {
   if(def == NULL)
-    return GUARD_REL_NO;
+    return tp_caps_none();
 
   strtable_t* strtab = (opt != NULL) ? opt->strtab : NULL;
   bool has_this = false;
@@ -3981,7 +4065,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
     if(comp_unsat != NULL)
     {
       if(*comp_unsat == GUARD_REL_YES)
-        return GUARD_REL_NO;
+        return tp_caps_none();
 
       if(*comp_unsat == GUARD_REL_INDETERMINATE)
         comp_sat_indet = true;
@@ -3994,7 +4078,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
         guard_rel_t con_rel = guard_constraint_unsatisfiable_rel(con, opt);
 
         if(con_rel == GUARD_REL_YES)
-          return GUARD_REL_NO;
+          return tp_caps_none();
 
         if(con_rel == GUARD_REL_INDETERMINATE)
           comp_sat_indet = true;
@@ -4023,7 +4107,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
       astlist_free(state.checked_defs);
 
       if(sib_unsat || (guard_rel == GUARD_REL_YES))
-        return GUARD_REL_NO;
+        return tp_caps_none();
 
       if(sib_indet)
         comp_sat_indet = true;
@@ -4035,7 +4119,7 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
     ast_free_unattached(probe);
 
     if(guard_rel == GUARD_REL_YES)
-      return GUARD_REL_NO;
+      return tp_caps_none();
 
     if(guard_rel == GUARD_REL_INDETERMINATE)
       comp_sat_indet = true;
@@ -4153,61 +4237,15 @@ static guard_rel_t eval_tp_cap_step(ast_t* ref, ast_t* def,
         replay_capset_to_base_mask(ref, all_exact)))
         ruled_out = true;
     }
-
-    if(ruled_out)
-      return GUARD_REL_NO;
   }
 
-  capset_t exact_replayed = replay_capset_to_capset(ref, all_exact);
-  capset_t undec_replayed = replay_capset_to_capset(ref, all_undecided);
-  unsigned int exact_mask = capset_to_base_mask(exact_replayed);
-  unsigned int undec_mask = capset_to_base_mask(undec_replayed);
-
-  guard_rel_t sat = GUARD_REL_NO;
+  tp_caps_t caps = {all_exact, all_undecided, GUARD_REL_NO};
 
   if(any_sat_yes || any_sat_indet)
-    sat = (comp_sat_indet || !any_sat_yes) ?
+    caps.satisfiable = (comp_sat_indet || !any_sat_yes) ?
       GUARD_REL_INDETERMINATE : GUARD_REL_YES;
 
-  static const token_id candidates[3] = {TK_ISO, TK_TRN, TK_VAL};
-  bool any_indet = false;
-
-  for(int i = 0; i < 3; i++)
-  {
-    token_id c = candidates[i];
-    unsigned int b = base_cap_bit(c);
-
-    if(((exact_mask | undec_mask) & b) == 0)
-      continue;
-
-    guard_rel_t univ = GUARD_REL_YES;
-
-    if((exact_mask & ~b) != 0)
-      univ = GUARD_REL_NO;
-    else if((undec_mask & ~b) != 0)
-      univ = GUARD_REL_INDETERMINATE;
-
-    if((sat == GUARD_REL_YES) && (univ == GUARD_REL_YES))
-    {
-      if(out_cap != NULL)
-        *out_cap = c;
-
-      if(out_eph != NULL)
-      {
-        capset_t replayed = (capset_t)(exact_replayed | undec_replayed);
-        *out_eph = (((c == TK_ISO) && ((replayed & CAPSET_ISO_EPH) != 0)) ||
-          ((c == TK_TRN) && ((replayed & CAPSET_TRN_EPH) != 0))) ?
-          TK_EPHEMERAL : TK_NONE;
-      }
-
-      return GUARD_REL_YES;
-    }
-
-    if((sat != GUARD_REL_NO) && (univ != GUARD_REL_NO))
-      any_indet = true;
-  }
-
-  return any_indet ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+  return caps;
 }
 
 static void rebind_typeparam_refs(ast_t* type, ast_t** from, ast_t** to,
@@ -4246,22 +4284,40 @@ typedef struct forced_typeargs_t
 
 // Whether each type can be the type argument for its type parameter. If the
 // type is another type parameter, this doesn't check it: forced_copies gives
-// that type parameter both constraints.
-static bool forced_typeargs_fit(const forced_typeargs_t* f, pass_opt_t* opt)
+// that type parameter both constraints. GUARD_REL_NO means that there are no
+// type arguments. A type that depends on a type parameter without a forced type
+// or on `this` can fit for some of them, so that is GUARD_REL_INDETERMINATE.
+static guard_rel_t forced_typeargs_fit(const forced_typeargs_t* f,
+  pass_opt_t* opt)
 {
-  opt->check.undecided_caps = false;
+  guard_rel_t result = GUARD_REL_YES;
 
-  for(size_t i = 0; i < f->count; i++)
+  for(size_t i = 0; (i < f->count) && (result != GUARD_REL_NO); i++)
   {
-    ast_t* type = guard_forced_typearg(f->defs[i], f->params, f->args);
+    ast_t* def = f->defs[i];
+    ast_t* type = guard_forced_typearg(def, f->params, f->args);
 
-    if((type != NULL) && (f->same_as[i] == f->count) &&
-      (typearg_fault(f->defs[i], type, f->params, f->args, NULL, opt) !=
-        TYPEARG_OK))
-      return false;
+    if((type == NULL) || (f->same_as[i] != f->count))
+      continue;
+
+    opt->check.undecided_caps = false;
+    typearg_fault_t fault = typearg_fault(def, type, f->params, f->args, NULL,
+      opt);
+
+    if(opt->check.undecided_caps || (fault == TYPEARG_UNDECIDED) ||
+      (fault == TYPEARG_CONCRETE_UNDECIDED))
+    {
+      result = GUARD_REL_INDETERMINATE;
+    } else if(fault != TYPEARG_OK) {
+      ast_t* constraint = reify(ast_childidx(def, 1), f->params, f->args, opt,
+        true);
+      result = (guard_is_closed(type) && guard_is_closed(constraint)) ?
+        GUARD_REL_NO : GUARD_REL_INDETERMINATE;
+      ast_free_unattached(constraint);
+    }
   }
 
-  return !opt->check.undecided_caps;
+  return result;
 }
 
 // Add each member of the constraint `type` to the intersection `out`, unless
@@ -4352,7 +4408,25 @@ static void forced_copies(const forced_typeargs_t* f, ast_t** copies,
   {
     ast_t* def = f->defs[i];
     ast_t* constraint = forced_constraint(f, i, opt);
+
+    // A type parameter without a constraint has itself as its constraint.
+    if(ast_id(constraint) == TK_NONE)
+      ast_replace(&constraint, typeparam_plain_ref(def, opt));
+
     ast_clearflag(constraint, AST_FLAG_SYNTHESIZED);
+
+    // Only the declared constraint says whether the type argument has to be
+    // concrete. This one can also have the condition of an iftype, or a type
+    // that the type parameter has to be.
+    bool constructable = is_constructable(typeparam_root(def));
+
+    for(size_t j = 0; !constructable && (j < f->count); j++)
+      constructable = (f->same_as[j] == i) &&
+        is_constructable(typeparam_root(f->defs[j]));
+
+    if(!constructable)
+      ast_setflag(constraint, AST_FLAG_NOT_CONSTRUCTABLE);
+
     copies[i] = ast_from(def, TK_TYPEPARAM);
 
     ast_append(copies[i], ast_dup(ast_child(def)));
@@ -4363,67 +4437,6 @@ static void forced_copies(const forced_typeargs_t* f, ast_t** copies,
   for(size_t i = 0; i < f->count; i++)
     rebind_typeparam_refs(ast_childidx(copies[i], 1), f->defs, copies,
       f->count);
-}
-
-// Whether eval_tp_cap_step finds a single capability with copies of the
-// component that have the forced types. `base` is the index of the type
-// parameter to check.
-static bool eval_forced_copies(ast_t* ref, ast_t* pos,
-  const forced_typeargs_t* f, size_t base, token_id* out_cap,
-  token_id* out_eph, pass_opt_t* opt)
-{
-  // If the base is the same as another type parameter, use that one. Its copy
-  // has the constraints of both. It needs a concrete type argument if any type
-  // parameter that is the same needs one.
-  if(f->same_as[base] < f->count)
-    base = f->same_as[base];
-
-  bool constructable = false;
-
-  for(size_t i = 0; i < f->count; i++)
-  {
-    if((i == base) || (f->same_as[i] == base))
-      constructable = constructable ||
-        is_constructable(typeparam_root(f->defs[i]));
-  }
-
-  size_t copies_size = f->count * sizeof(ast_t*);
-  size_t bools_size = f->count * sizeof(bool);
-  ast_t** copies = (ast_t**)ponyint_pool_alloc_size(copies_size);
-  bool* in_comp = (bool*)ponyint_pool_alloc_size(bools_size);
-  bool* reaches_base = (bool*)ponyint_pool_alloc_size(bools_size);
-  subtype_temp_typeparam_enter();
-  forced_copies(f, copies, opt);
-
-  // Each one still has to have a type argument, also if nothing connects it to
-  // the base any more.
-  for(size_t i = 0; i < f->count; i++)
-  {
-    in_comp[i] = true;
-    reaches_base[i] = i == base;
-  }
-
-  connected_sibs_t cs;
-  memset(&cs, 0, sizeof(cs));
-  cs.sibs = copies;
-  cs.active_sibs = copies;
-  cs.in_comp = in_comp;
-  cs.reaches_base = reaches_base;
-  cs.base = copies[base];
-  cs.base_idx = base;
-  cs.count = f->count;
-  connected_sibs_find_reverse(&cs);
-  bool found = eval_tp_cap_step(ref, copies[base], false, true, pos, &cs,
-    constructable, NULL, out_cap, out_eph, opt) == GUARD_REL_YES;
-  subtype_temp_typeparam_leave();
-
-  for(size_t i = 0; i < f->count; i++)
-    ast_free_unattached(copies[i]);
-
-  ponyint_pool_free_size(copies_size, copies);
-  ponyint_pool_free_size(bools_size, in_comp);
-  ponyint_pool_free_size(bools_size, reaches_base);
-  return found;
 }
 
 // Fill `f` with the types that guard_forced_typeargs finds for the component
@@ -4461,22 +4474,342 @@ static void forced_typeargs_free(const connected_sibs_t* cs,
   ponyint_pool_free_size(cs->count * sizeof(size_t), f->same_as);
 }
 
-// Whether eval_tp_cap_step finds a single capability after this replaces type
+// The most members of unions that tp_caps_together tries, over all the
+// combinations.
+#define TP_CASE_LIMIT 64
+
+// How many more AST nodes than the constraints in the program tp_caps_together
+// lets constraints have. A type can name a type parameter twice, so the size
+// can double with each choice.
+#define TP_CASE_GROWTH_LIMIT 4096
+
+typedef struct tp_cases_t
+{
+  ast_t* ref;
+  ast_t* pos;
+
+  // How many more members this can try.
+  size_t left;
+
+  // The most nodes that all constraints can have.
+  size_t max_nodes;
+
+  // Whether to stop as soon as there are type arguments.
+  bool any;
+
+  // Whether this stopped at a limit.
+  bool stopped;
+
+  // The capabilities from the cases so far.
+  tp_caps_t caps;
+  pass_opt_t* opt;
+} tp_cases_t;
+
+// Add the members of the constraint `type` to the intersection `out`. This
+// opens each alias of an intersection or of a union.
+static void open_constraint(ast_t* type, ast_t* out)
+{
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    !ast_checkflag(type, AST_FLAG_MODIFIED_SUBJECT))
+  {
+    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      open_constraint(m, out);
+
+    return;
+  }
+
+  ast_t* unfolded = (ast_id(type) == TK_TYPEALIASREF) ?
+    typealias_unfold(type) : NULL;
+
+  if((unfolded != NULL) && ((ast_id(unfolded) == TK_ISECTTYPE) ||
+    (ast_id(unfolded) == TK_UNIONTYPE)))
+    open_constraint(unfolded, out);
+  else if(ast_id(type) != TK_NONE)
+    ast_append(out, ast_dup(type));
+
+  ast_free_unattached(unfolded);
+}
+
+// Whether a type argument for type parameter `i` of the component `cs` can be
+// taken to be one type, and not a union. That's so if it has to be concrete. If
+// not, and no constraint names the type parameter, each member of the union can
+// take the place of the union, and the constraints stay the same. Its own
+// constraint can name it too.
+static bool typearg_is_one_type(const connected_sibs_t* cs, size_t i)
+{
+  if(is_constructable(typeparam_root(cs->active_sibs[i])))
+    return true;
+
+  for(size_t j = 0; j < cs->count; j++)
+  {
+    if(cs->in_comp[j] && ast_references_typeparam(
+      ast_childidx(cs->active_sibs[j], 1), cs->sibs[i]))
+      return false;
+  }
+
+  return true;
+}
+
+// Find a union in a constraint of the component `cs` of which the type argument
+// has to fit one member. Returns the members, and sets `*index` to the type
+// parameter and `*rest` to the other members of its constraint. If the union
+// has more than `limit` members, the result doesn't have to have them all.
+// Returns NULL if there is none. The caller frees both.
+static ast_t* find_constraint_choice(const connected_sibs_t* cs, size_t limit,
+  size_t* index, ast_t** rest)
+{
+  for(size_t i = 0; i < cs->count; i++)
+  {
+    if(!cs->in_comp[i])
+      continue;
+
+    ast_t* def = cs->active_sibs[i];
+    ast_t* members = ast_from(def, TK_ISECTTYPE);
+    open_constraint(ast_childidx(def, 1), members);
+
+    // The choice only says something about a type parameter if the constraint
+    // has another member to compare it with.
+    if((ast_childcount(members) > 1) && type_has_typeparamref(members) &&
+      typearg_is_one_type(cs, i))
+    {
+      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+      {
+        ast_t* choices = guard_class_choices(m, limit);
+
+        if(choices != NULL)
+        {
+          ast_remove(m);
+          *index = i;
+          *rest = members;
+          return choices;
+        }
+      }
+    }
+
+    ast_free_unattached(members);
+  }
+
+  return NULL;
+}
+
+static void tp_caps_case(tp_cases_t* cases, const connected_sibs_t* cs);
+
+// Add the capabilities for the component `cs` without looking at choices. If
+// `stopped`, that's because of a limit. Then there can be more of them than the
+// constraints allow. That's still an answer if they are all the same.
+static void tp_caps_add(tp_cases_t* cases, const connected_sibs_t* cs,
+  bool stopped)
+{
+  ast_t* def = cs->active_sibs[cs->base_idx];
+  tp_caps_t caps = tp_caps_of(cases->ref, def, false, true, cases->pos, cs,
+    is_constructable(def), NULL, cases->opt);
+
+  if(stopped || (caps.satisfiable != GUARD_REL_YES))
+  {
+    caps.undecided = (capset_t)(caps.undecided | caps.certain);
+    caps.certain = CAPSET_NONE;
+  }
+
+  cases->stopped = cases->stopped || stopped;
+  cases->caps = tp_caps_or(cases->caps, caps);
+}
+
+// Add the capabilities for the component `cs`. This looks at each choice
+// between the members of a union on its own, until the limit.
+static void tp_caps_choose(tp_cases_t* cases, const connected_sibs_t* cs)
+{
+  size_t i = 0;
+  ast_t* rest = NULL;
+  ast_t* choices = find_constraint_choice(cs, cases->left, &i, &rest);
+  size_t count = (choices != NULL) ? ast_childcount(choices) : 0;
+
+  if((choices == NULL) || (count > cases->left))
+  {
+    tp_caps_add(cases, cs, choices != NULL);
+  } else {
+    cases->left -= count;
+    ast_t* constraint = ast_childidx(cs->active_sibs[i], 1);
+
+    for(ast_t* choice = ast_child(choices); choice != NULL;
+      choice = ast_sibling(choice))
+    {
+      ast_t* chosen = ast_dup(rest);
+      ast_append(chosen, ast_dup(choice));
+      ast_swap(constraint, chosen);
+      tp_caps_case(cases, cs);
+      ast_swap(chosen, constraint);
+      ast_free_unattached(chosen);
+
+      // Nothing that the other choices allow can change the answer.
+      if((cases->caps.satisfiable == GUARD_REL_YES) && (cases->any ||
+        base_mask_rules_out_all_lifting(
+          replay_capset_to_base_mask(cases->ref, cases->caps.certain))))
+        break;
+    }
+  }
+
+  ast_free_unattached(choices);
+  ast_free_unattached(rest);
+}
+
+// The number of nodes in the constraints of the component `cs`, or `limit` if
+// there are more.
+static size_t constraint_nodes(const connected_sibs_t* cs, size_t limit)
+{
+  size_t nodes = 0;
+
+  for(size_t i = 0; (i < cs->count) && (nodes < limit); i++)
+  {
+    if(cs->in_comp[i])
+      nodes += ast_nodecount_bounded(ast_childidx(cs->active_sibs[i], 1),
+        limit - nodes);
+  }
+
+  return (nodes < limit) ? nodes : limit;
+}
+
+// tp_caps_choose for copies of the component that have the forced types.
+static void tp_caps_forced(tp_cases_t* cases, const forced_typeargs_t* f,
+  size_t base)
+{
+  // If the base is the same as another type parameter, use that one. Its copy
+  // has the constraints of both.
+  if(f->same_as[base] < f->count)
+    base = f->same_as[base];
+
+  size_t copies_size = f->count * sizeof(ast_t*);
+  size_t bools_size = f->count * sizeof(bool);
+  ast_t** copies = (ast_t**)ponyint_pool_alloc_size(copies_size);
+  bool* in_comp = (bool*)ponyint_pool_alloc_size(bools_size);
+  bool* reaches_base = (bool*)ponyint_pool_alloc_size(bools_size);
+  subtype_temp_typeparam_enter();
+  forced_copies(f, copies, cases->opt);
+
+  // Each one still has to have a type argument, also if nothing connects it to
+  // the base any more.
+  for(size_t i = 0; i < f->count; i++)
+  {
+    in_comp[i] = true;
+    reaches_base[i] = i == base;
+  }
+
+  connected_sibs_t cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.sibs = copies;
+  cs.active_sibs = copies;
+  cs.in_comp = in_comp;
+  cs.reaches_base = reaches_base;
+  cs.base = copies[base];
+  cs.base_idx = base;
+  cs.count = f->count;
+  connected_sibs_find_reverse(&cs);
+
+  if(constraint_nodes(&cs, cases->max_nodes) < cases->max_nodes)
+    tp_caps_choose(cases, &cs);
+  else
+    tp_caps_add(cases, &cs, true);
+
+  subtype_temp_typeparam_leave();
+
+  for(size_t i = 0; i < f->count; i++)
+    ast_free_unattached(copies[i]);
+
+  ponyint_pool_free_size(copies_size, copies);
+  ponyint_pool_free_size(bools_size, in_comp);
+  ponyint_pool_free_size(bools_size, reaches_base);
+}
+
+// Add the capabilities for the component `cs`, after this replaces type
 // parameters by the types that guard_forced_typeargs finds for them. Then a
 // constraint that fixes one type parameter also counts where another constraint
-// names that type parameter. False doesn't show that there is no single
-// capability. `cs` is the component.
-static bool eval_tp_cap_forced(ast_t* ref, ast_t* pos,
-  const connected_sibs_t* cs, token_id* out_cap, token_id* out_eph,
-  pass_opt_t* opt)
+// names that type parameter.
+static void tp_caps_case(tp_cases_t* cases, const connected_sibs_t* cs)
 {
   forced_typeargs_t f;
   size_t base = 0;
-  bool found = (forced_typeargs_find(cs, &f, &base, opt) == GUARD_REL_YES) &&
-    (ast_child(f.params) != NULL) && forced_typeargs_fit(&f, opt) &&
-    eval_forced_copies(ref, pos, &f, base, out_cap, out_eph, opt);
+  guard_rel_t fit = forced_typeargs_find(cs, &f, &base, cases->opt);
+
+  if(fit == GUARD_REL_INDETERMINATE)
+  {
+    tp_caps_add(cases, cs, true);
+    forced_typeargs_free(cs, &f);
+    return;
+  }
+
+  if(fit == GUARD_REL_YES)
+    fit = forced_typeargs_fit(&f, cases->opt);
+
+  // The types can depend on a choice that is still open. Go on without them.
+  // That can only give more capabilities.
+  if(fit == GUARD_REL_INDETERMINATE)
+  {
+    ast_free_unattached(f.params);
+    ast_free_unattached(f.args);
+    f.params = ast_from(cs->base, TK_TYPEPARAMS);
+    f.args = ast_from(cs->base, TK_TYPEARGS);
+
+    for(size_t i = 0; i < f.count; i++)
+      f.same_as[i] = f.count;
+  }
+
+  if(fit != GUARD_REL_NO)
+    tp_caps_forced(cases, &f, base);
+
   forced_typeargs_free(cs, &f);
-  return found;
+}
+
+// The capabilities that the base of the component `cs` can have, if the
+// constraints of all its type parameters count together. `satisfiable` is
+// GUARD_REL_NO only if there are no type arguments. If `any`, only that counts,
+// and capabilities can be missing. Sets `*stopped` to whether this stopped at a
+// limit.
+static tp_caps_t tp_caps_together(ast_t* ref, ast_t* pos,
+  const connected_sibs_t* cs, bool any, bool* stopped, pass_opt_t* opt)
+{
+  tp_cases_t cases;
+  memset(&cases, 0, sizeof(cases));
+  cases.ref = ref;
+  cases.pos = pos;
+  cases.left = TP_CASE_LIMIT;
+  cases.max_nodes = constraint_nodes(cs, SIZE_MAX / 2) + TP_CASE_GROWTH_LIMIT;
+  cases.any = any;
+  cases.caps = tp_caps_none();
+  cases.opt = opt;
+  tp_caps_case(&cases, cs);
+  *stopped = cases.stopped;
+  return cases.caps;
+}
+
+// Whether no type arguments fit the declared constraints of the base of `cs`
+// and of the type parameters that those lead to. This doesn't count an iftype
+// around the code. If a limit stops the search, they count as satisfiable.
+static bool declared_constraints_unsatisfiable(ast_t* ref,
+  const connected_sibs_t* cs, pass_opt_t* opt)
+{
+  size_t defs_size = cs->count * sizeof(ast_t*);
+  size_t bools_size = cs->count * sizeof(bool);
+  connected_sibs_t declared;
+  memset(&declared, 0, sizeof(declared));
+  declared.sibs = cs->sibs;
+  declared.active_sibs = (ast_t**)ponyint_pool_alloc_size(defs_size);
+  declared.in_comp = (bool*)ponyint_pool_alloc_size(bools_size);
+  declared.base = cs->base;
+  declared.base_idx = cs->base_idx;
+  declared.count = cs->count;
+
+  for(size_t i = 0; i < cs->count; i++)
+  {
+    declared.active_sibs[i] = viewpoint_declared_typeparam_def(cs->sibs[i]);
+    declared.in_comp[i] = i == cs->base_idx;
+  }
+
+  bool stopped = false;
+  bool unsatisfiable = connected_sibs_close(&declared, true) &&
+    (tp_caps_together(ref, NULL, &declared, true, &stopped,
+      opt).satisfiable == GUARD_REL_NO);
+  ponyint_pool_free_size(defs_size, declared.active_sibs);
+  ponyint_pool_free_size(bools_size, declared.in_comp);
+  return unsatisfiable;
 }
 
 // Whether the constraints that `def` leads to allow a capability that a
@@ -4505,62 +4838,68 @@ guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
   ast_t* decl_def = viewpoint_declared_typeparam_def(orig_def);
   token_id cap = TK_NONE;
   token_id eph = TK_NONE;
-  guard_rel_t step1 = eval_tp_cap_step(ref, decl_def, true, false, pos, NULL,
-    false, NULL, &cap, &eph, opt);
-
-  if(step1 == GUARD_REL_YES)
-  {
-    opt->check.undecided_caps = saved_undecided;
-
-    if(out_cap != NULL)
-      *out_cap = cap;
-
-    if(out_eph != NULL)
-      *out_eph = eph;
-
-    return GUARD_REL_YES;
-  }
-
   bool narrowed = (orig_def != decl_def) ||
     tp_def_has_narrowed_graph_at(orig_def, pos, opt);
   bool constructable = is_constructable(orig_def);
   connected_sibs_t cs;
   bool has_sibs = connected_sibs_collect(orig_def, pos, opt->strtab,
     constructable, &cs);
-  guard_rel_t step2 = step1;
 
-  if(narrowed || (constructable && has_sibs && cs.has_reverse_sib))
-    step2 = eval_tp_cap_step(ref, orig_def, false, narrowed, pos,
-      has_sibs ? &cs : NULL, constructable, comp_unsat, &cap, &eph, opt);
+  guard_rel_t step1 = tp_caps_single(ref, tp_caps_of(ref, decl_def, true,
+    false, pos, NULL, false, NULL, opt), &cap, &eph);
 
-  // Only a yes counts. Without one, the answer is the one for the constraints
-  // as they are.
-  if((step2 != GUARD_REL_YES) && has_sibs &&
-    ((comp_unsat == NULL) || (*comp_unsat != GUARD_REL_YES)) &&
-    can_lift_to_typeparam(ref, orig_def, opt) &&
-    eval_tp_cap_forced(ref, pos, &cs, &cap, &eph, opt))
-    step2 = GUARD_REL_YES;
+  if((step1 == GUARD_REL_YES) && has_sibs &&
+    declared_constraints_unsatisfiable(ref, &cs, opt))
+    step1 = GUARD_REL_NO;
+
+  guard_rel_t result = step1;
+
+  if(step1 != GUARD_REL_YES)
+  {
+    guard_rel_t step2 = step1;
+
+    if(narrowed || (constructable && has_sibs && cs.has_reverse_sib))
+      step2 = tp_caps_single(ref, tp_caps_of(ref, orig_def, false, narrowed,
+        pos, has_sibs ? &cs : NULL, constructable, comp_unsat, opt), &cap,
+        &eph);
+
+    result = guard_rel_or(step1, step2);
+
+    if(has_sibs && ((comp_unsat == NULL) || (*comp_unsat != GUARD_REL_YES)) &&
+      can_lift_to_typeparam(ref, orig_def, opt))
+    {
+      bool stopped = false;
+      bool found = result == GUARD_REL_YES;
+      tp_caps_t together = tp_caps_together(ref, pos, &cs, found, &stopped,
+        opt);
+
+      if(together.satisfiable == GUARD_REL_NO)
+      {
+        result = step1;
+      } else if(!found) {
+        guard_rel_t single = tp_caps_single(ref, together, &cap, &eph);
+
+        if((single == GUARD_REL_YES) || stopped)
+          result = guard_rel_or(result, single);
+      }
+    }
+  }
 
   if(has_sibs)
     connected_sibs_free(&cs);
 
   opt->check.undecided_caps = saved_undecided;
 
-  if(step2 == GUARD_REL_YES)
+  if(result == GUARD_REL_YES)
   {
     if(out_cap != NULL)
       *out_cap = cap;
 
     if(out_eph != NULL)
       *out_eph = eph;
-
-    return GUARD_REL_YES;
   }
 
-  if((step1 == GUARD_REL_NO) && (step2 == GUARD_REL_NO))
-    return GUARD_REL_NO;
-
-  return GUARD_REL_INDETERMINATE;
+  return result;
 }
 
 static void free_owned_asts(astlist_t* owned)
