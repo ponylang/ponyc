@@ -3440,7 +3440,7 @@ TEST_F(IsectTest, ViewedAliasWithFoldedUnion)
     "class X\n  fun f(x: Array[(val->(R val) & I1 val)]) => None\n" MAIN,
     KIND("(None val | Array[R] val)", "a union type"));
   VALID(VIEW_DEFS
-    "type R is (I1 val & {(): R} val)\n"
+    "type R is {(): (R | None)} val\n"
     "type Good is (val->R & I1 val)\n"
     "class X\n  fun f(x: Good) => None\n" MAIN);
 
