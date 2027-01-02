@@ -10213,8 +10213,8 @@ TEST_F(BadPonyTest, AddressOfThisViewNoteOnlyWhenALocalHelps)
     "  var d: D = D\n"
     "  fun go() => @fix(addressof d)\n",
 
-    // x can be a C ref or a C val, and the function gets a C box.
-    "use @fix[None](f: @{(C box): None})\n"
+    // In a primitive, `this` is a val, but x can't be assigned to a `C val`.
+    "use @fix[None](f: @{(C val): None})\n"
     "class C\n"
     "  fun m() => None\n"
     "primitive P\n"

@@ -7729,7 +7729,12 @@ static ast_t* replace_typeparam(ast_t* type, ast_t* typeparamref,
 
 ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt)
 {
-  ast_t* this_cap = ast_from(type, cap_for_this(&opt->check));
+  // In a primitive, the expression `this` is a val. A `this->` in a type still
+  // stands for each capability that the receiver of the method can have.
+  ast_t* method = opt->check.frame->method;
+  token_id cap = ((method != NULL) && (ast_id(method) == TK_FUN)) ?
+    ast_id(ast_child(method)) : cap_for_this(&opt->check);
+  ast_t* this_cap = ast_from(type, cap);
   ast_t* r_type = viewpoint_replacethis(type, this_cap, true, opt);
   ast_free_unattached(this_cap);
   return r_type;

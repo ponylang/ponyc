@@ -1001,6 +1001,67 @@ TEST_F(CapSafetyTest, ThisIsValInAPrimitivesOwnBoxMethod)
   DO(test_expected_errors(delegate, "verify", not_assignable));
 }
 
+// An object literal without fields is a primitive. A literal in one of its
+// methods sees a captured `this->` value as a box, as it does in a class.
+TEST_F(CapSafetyTest, LiteralInAFieldlessLiteralCapturesThisArrowValue)
+{
+  for(const char* field : {"", "      let pad: U8 = 1\n"})
+  {
+    for(const char* cap : {"box", "val", "ref"})
+    {
+      std::string src = std::string("class Cell\n"
+        "primitive P\n"
+        "  fun f() =>\n"
+        "    object\n") + field +
+        "      fun box go(x: this->Cell ref) =>\n"
+        "        object\n"
+        "          fun box look(): Cell " + cap + " => x\n"
+        "        end\n"
+        "    end\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(strcmp(cap, "box") == 0)
+      {
+        TEST_COMPILE(src.c_str());
+      } else {
+        const char* errs[] = {"function body isn't the result type", NULL};
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      }
+    }
+  }
+}
+
+TEST_F(CapSafetyTest, AddressOfThroughThisHintIsTheSameInAPrimitive)
+{
+  for(const char* kind : {"primitive", "class"})
+  {
+    std::string src = std::string("use @foo[None](f: @{(Cell box)})\n"
+      "class Cell\n"
+      "  fun box m() => None\n") + kind + " T\n"
+      "  fun box f(x: this->Cell ref) =>\n"
+      "    @foo(addressof x.m)\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"argument not assignable to parameter", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+
+    bool found = false;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+        found = found || (strstr(f->msg, "assign it to a local of type Cell "
+          "box and take the address through the local") != NULL);
+    }
+
+    EXPECT_TRUE(found);
+  }
+}
+
 TEST_F(CapSafetyTest, ThisArrowInMethodsThatTheRuntimeOrCCalls)
 {
   // They run with a val, but their bodies are checked for ref, val and box.
