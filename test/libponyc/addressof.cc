@@ -1538,9 +1538,6 @@ protected:
       "class G[T: Any #any]\n"
       "  var t: T\n"
       "  new create(t': T) => t = consume t'\n"
-      "class K[T: Any #any*]\n"
-      "  var x: T\n"
-      "  new create() ? => error\n"
       "class Slot\n"
       "  var c_iso: C iso = recover C end\n"
       "  var c_trn: C trn = recover C end\n"
@@ -1549,6 +1546,7 @@ protected:
       "  var c_box: C box = C\n"
       "  var c_tag: C tag = C\n"
       "  var num: U8 = 1\n"
+      "  var held: (C iso^ | C ref) = C\n"
       "  var either: (C ref | U8) = 1\n"
       "  var pair: (C ref, C ref) = (C, C)\n"
       "  var mixed: (C iso, U8) = (recover C end, 1)\n"
@@ -1595,9 +1593,9 @@ protected:
 
   // `x` has an ephemeral type because of its declaration.
   void rejects_declared(const std::string& signature, const std::string& body,
-    const char* type)
+    const char* type, const std::string& extra = "")
   {
-    std::string src = fields(signature + " => " + body);
+    std::string src = fields(signature + " => " + body) + extra;
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
@@ -1622,6 +1620,7 @@ TEST_F(AddressofFieldTest, IsoObject)
   DO(rejects("()", "Slot.c_iso", "c_iso", "C iso^, which is ephemeral"));
   DO(rejects("()", "Slot.c_trn", "c_trn", "C iso^, which is ephemeral"));
   DO(rejects("()", "Slot.c_ref", "c_ref", "C iso^, which is ephemeral"));
+  DO(rejects("()", "Slot.held", "held", "C iso^, which is ephemeral"));
   DO(rejects("()", "Slot.either", "either",
     "(C iso^ | U8 val), which can be iso^"));
   DO(rejects("()", "Slot.mixed", "mixed",
@@ -1662,7 +1661,8 @@ TEST_F(AddressofFieldTest, ObjectThatIsNotEphemeral)
 {
   const char* all = "@sink(addressof s.c_iso, addressof s.c_trn, "
     "addressof s.c_ref, addressof s.c_val, addressof s.c_box, "
-    "addressof s.c_tag, addressof s.num, addressof s.either, addressof s.pair)";
+    "addressof s.c_tag, addressof s.num, addressof s.held, "
+    "addressof s.either, addressof s.pair)";
 
   for(const char* cap : {"iso", "trn", "ref", "val", "box"})
     DO(accepts(std::string("(s: Slot ") + cap + ")", all));
@@ -1710,12 +1710,16 @@ TEST_F(AddressofFieldTest, BranchThatNeverRuns)
 }
 
 
-// The object isn't ephemeral, but the declared type of the field or the local
-// is. Nothing else has to report that before the expr pass ends.
+// Ephemeral declarations are rejected later in verify, so expr_addressof still
+// runs on them and must report the declared-type error on an ephemeral object.
 TEST_F(AddressofFieldTest, DeclaredTypeIsEphemeral)
 {
   const char* local = "can't take the address of 'x', because its type can be "
     "ephemeral";
+  const std::string k_decl =
+    "class K[T: Any #any*]\n"
+    "  var x: T\n"
+    "  new create() ? => error\n";
 
   DO(rejects_declared("()", "var x: C iso^; @sink(addressof x)",
     "the type is C iso^, which is ephemeral"));
@@ -1727,7 +1731,12 @@ TEST_F(AddressofFieldTest, DeclaredTypeIsEphemeral)
   DO(rejects_declared("()", "repeat return until var x: C iso^; "
     "@sink(addressof x); true end", "the type is C iso^, which is ephemeral"));
   DO(rejects_declared("(k: K[C iso^] ref)", "@sink(addressof k.x)",
-    "the type is C iso^, which is ephemeral"));
+    "the type is C iso^, which is ephemeral", k_decl));
+  DO(rejects_declared("(k: K[C iso^] iso)", "@sink(addressof (consume k).x)",
+    "the type is C iso^, which is ephemeral", k_decl));
+  DO(rejects_declared("[T: Any #any*](k: K[T] iso)",
+    "@sink(addressof (consume k).x)",
+    "the type is iso^->T #any*, which can be iso^", k_decl));
 
   // The assignments have errors too.
   std::string src = fields("[A: Any #any*](a: A) => var x: A = consume a; "

@@ -2526,3 +2526,340 @@ TEST_F(CapStarConstraintTest, ExplicitNonStarCapOnSubstitutedEphemeral)
 
   DO(test_expected_errors(bad_src, "verify", err));
 }
+
+
+TEST_F(CapStarConstraintTest, EphemeralFieldDeclarationWithoutAssignment)
+{
+  const char* entity_kinds[] = {"class", "struct"};
+  const char* field_kinds[] = {"var", "let"};
+  const char* bad_types[] = {
+    "C iso^",
+    "C trn^",
+    "T",
+    "(C iso^, U8)",
+    "(C iso^ | None)",
+  };
+
+  for(const char* entity : entity_kinds)
+  {
+    for(const char* field : field_kinds)
+    {
+      for(const char* type : bad_types)
+      {
+        std::string src = std::string(
+          "class C\n") +
+          entity + " K[T: Any #any*]\n  " +
+          field + " x: " + type + "\n"
+          "  new create() ? => error\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        const char* errs[] = {"illegal type for field", NULL};
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      }
+    }
+  }
+
+  const char* embed_types[] = {"C iso^", "C trn^", "CEph"};
+  for(const char* entity : entity_kinds)
+  {
+    for(const char* type : embed_types)
+    {
+      std::string src = std::string(
+        "class C\n"
+        "type CEph is C iso^\n") +
+        entity + " K\n"
+        "  embed x: " + type + "\n"
+        "  new create() ? => error\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      const char* errs[] = {"illegal type for field", NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+
+  const char* actor_types[] = {"C iso^", "T"};
+  for(const char* field : field_kinds)
+  {
+    for(const char* type : actor_types)
+    {
+      std::string src = std::string(
+        "class C\n"
+        "actor A[T: Any #any*]\n  ") +
+        field + " x: " + type + "\n"
+        "  new create() => None\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      const char* errs[] = {
+        "field left undefined in constructor",
+        "illegal type for field",
+        NULL
+      };
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+
+  {
+    const char* actor_embed =
+      "class C\n"
+      "actor A\n"
+      "  embed x: C iso^\n"
+      "  new create() => None\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {
+      "field left undefined in constructor",
+      "illegal type for field",
+      NULL
+    };
+    DO(test_expected_errors(actor_embed, "verify", errs));
+  }
+
+  {
+    const char* no_ctor =
+      "class C\n"
+      "class K\n"
+      "  var x: C iso^\n"
+      "  fun create() => None\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for field", NULL};
+    DO(test_expected_errors(no_ctor, "verify", errs));
+  }
+
+  {
+    const char* frame_src =
+      "class K[T: Any #any*]\n"
+      "  var x: T\n"
+      "  new create() ? => error\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for field", NULL};
+    const char* note =
+      "T has the capability #any*, so it can be ephemeral. Use T! in place of "
+      "T";
+    const char* frame[] = {note, NULL};
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(frame_src, "verify", errs, frames));
+    DO(check_error_at(0, 2, 10));
+    DO(check_nth_info(0, 0, note, 2, 10));
+  }
+
+  {
+    const char* eph_src =
+      "class K[A: Any #any]\n"
+      "  var x: A^\n"
+      "  new create() ? => error\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for field", NULL};
+    const char* note =
+      "the type, or an element of it, is iso^ or trn^ for some type arguments "
+      "or receiver, and a field can't have such a type. If it has a ^, remove "
+      "that";
+    const char* frame[] = {note, NULL};
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(eph_src, "verify", errs, frames));
+    DO(check_error_at(0, 2, 10));
+    DO(check_nth_info(0, 0, note, 2, 10));
+  }
+
+  {
+    const char* vp_src =
+      "class C\n"
+      "class K[T: C iso, A: Any #read]\n"
+      "  var x: T^->A\n"
+      "  new create() ? => error\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for field", NULL};
+    const char* note =
+      "T iso ^->A #read can be iso^ or trn^ for some type arguments and val "
+      "for others. A binding can't have a type that can be iso^ or trn^. The "
+      "type val->A fits the value for every type argument";
+    const char* frame[] = {note, NULL};
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(vp_src, "verify", errs, frames));
+    DO(check_error_at(0, 3, 10));
+    DO(check_nth_info(0, 0, note, 3, 10));
+  }
+
+  const char* ok_src =
+    "class C\n"
+    "class Valid[T: Any #any*]\n"
+    "  var a: (C iso^ | C val)\n"
+    "  let b: T!\n"
+    "  embed c: C iso\n"
+    "  new create() ? => error\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(ok_src, "verify"));
+}
+
+
+TEST_F(CapStarConstraintTest, EphemeralLocalDeclarationWithoutAssignment)
+{
+  const char* bad_until_cases[] = {
+    "class C\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    repeat return until var x: C iso^; true end\n",
+
+    "class C\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    repeat return until var x: (C iso^, U8); true end\n",
+
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A: Any #any*]() =>\n"
+    "    repeat return until var x: A; true end\n",
+
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A: U8]() =>\n"
+    "    repeat return until\n"
+    "      iftype A <: String then\n"
+    "        var x: C iso^\n"
+    "      end\n"
+    "      true\n"
+    "    end\n",
+
+    "class K[A: Any #any*]\n"
+    "  fun box f() =>\n"
+    "    repeat return until var x: this->A; true end\n",
+  };
+
+  for(const char* src : bad_until_cases)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for local", NULL};
+    DO(test_expected_errors(src, "verify", errs));
+  }
+
+  {
+    const char* frame_src =
+      "primitive P\n"
+      "  fun f[A: Any #any*]() =>\n"
+      "    repeat return until var x: A; true end\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for local", NULL};
+    const char* note =
+      "A has the capability #any*, so it can be ephemeral. Use A! in place of "
+      "A";
+    const char* frame[] = {note, NULL};
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(frame_src, "verify", errs, frames));
+    DO(check_error_at(0, 3, 32));
+    DO(check_nth_info(0, 0, note, 3, 32));
+  }
+
+  {
+    const char* eph_src =
+      "primitive P\n"
+      "  fun f[A: Any #any]() =>\n"
+      "    repeat return until var x: A^; true end\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for local", NULL};
+    const char* note =
+      "the type, or an element of it, is iso^ or trn^ for some type arguments "
+      "or receiver, and a local can't have such a type. If it has a ^, remove "
+      "that";
+    const char* frame[] = {note, NULL};
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(eph_src, "verify", errs, frames));
+    DO(check_error_at(0, 3, 32));
+    DO(check_nth_info(0, 0, note, 3, 32));
+  }
+
+  {
+    const char* vp_src =
+      "class C\n"
+      "primitive P\n"
+      "  fun f[T: C iso, A: Any #read]() =>\n"
+      "    repeat return until var x: T^->A; true end\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for local", NULL};
+    const char* note =
+      "T iso ^->A #read can be iso^ or trn^ for some type arguments and val "
+      "for others. A binding can't have a type that can be iso^ or trn^. The "
+      "type val->A fits the value for every type argument";
+    const char* frame[] = {note, NULL};
+    const char** frames[] = {frame, NULL};
+    DO(test_expected_error_frames(vp_src, "verify", errs, frames));
+    DO(check_error_at(0, 4, 32));
+    DO(check_nth_info(0, 0, note, 4, 32));
+  }
+
+  const char* unassigned_local =
+    "class C\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    var x: C iso^\n"
+    "    None\n";
+  TearDown();
+  SetUp();
+  const char* both_errs[] = {
+    "Local variable x is not assigned a value in all code paths",
+    "illegal type for local",
+    NULL
+  };
+  DO(test_expected_errors(unassigned_local, "verify", both_errs));
+
+  {
+    const char* trait_src =
+      "class C\n"
+      "trait Tr\n"
+      "  fun f() =>\n"
+      "    repeat return until var x: C iso^; true end\n"
+      "class Impl is Tr\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"illegal type for local", NULL};
+    DO(test_expected_errors(trait_src, "verify", errs));
+  }
+
+  {
+    const char* final_default_src =
+      "actor Ping\n"
+      "  be ping() => None\n"
+      "primitive Helper\n"
+      "  fun f[A: Any #any*](\n"
+      "    x: U8 = iftype A <: Any #any then\n"
+      "      repeat break (Ping.ping(); 1) until var y: A; true end\n"
+      "    else\n"
+      "      1\n"
+      "    end)\n"
+      "  => None\n"
+      "class HasFinal[B: Any #any*]\n"
+      "  fun _final() => Helper.f[B]()\n";
+    TearDown();
+    SetUp();
+    const char* errs[] = {"_final cannot create actors or send messages", NULL};
+    DO(test_expected_errors(final_default_src, "final", errs));
+  }
+
+  const char* ok_src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[A: Any #any*]() =>\n"
+    "    let fn = {()(_ = C) => None}\n"
+    "    repeat return until\n"
+    "      var a: (C iso^ | C val)\n"
+    "      var b: A!\n"
+    "      iftype A <: Any #any then\n"
+    "        var c: A\n"
+    "      end\n"
+    "      true\n"
+    "    end\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(ok_src, "verify"));
+}
