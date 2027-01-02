@@ -336,6 +336,10 @@ bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref);
 bool pattern_receiver_accepted(pass_opt_t* opt, ast_t* pattern, ast_t* type,
   token_id cap);
 
+// Adds the frames that say why pattern_receiver_accepted is false.
+void pattern_receiver_frames(pass_opt_t* opt, errorframe_t* frame,
+  ast_t* pattern, ast_t* type, token_id cap);
+
 // Check that `type` is concrete, so that a bare method can be found from it
 // with no value. `type` is the type of `receiver`, or what that type is outside
 // an enclosing iftype. If it isn't concrete, report `msg` at `ast`, and why.

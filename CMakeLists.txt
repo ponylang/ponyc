@@ -1497,6 +1497,11 @@ else()
         _add_front_end_leaks_test(undecided-receiver
             main.pony:39: main.pony:42: main.pony:45: main.pony:48:
             main.pony:53: main.pony:57: main.pony:85:)
+        _add_front_end_leaks_test(rejected-member
+            main.pony:39: main.pony:43: main.pony:46: main.pony:49:
+            main.pony:52: main.pony:55: main.pony:60: main.pony:63:
+            main.pony:67: main.pony:72: main.pony:76: main.pony:80:
+            main.pony:87: main.pony:95:)
         set_tests_properties(
             front-end-leaks
             front-end-leaks-syntax-error
@@ -1504,6 +1509,7 @@ else()
             front-end-leaks-type-errors
             front-end-leaks-tuple-condition-errors
             front-end-leaks-undecided-receiver
+            front-end-leaks-rejected-member
             PROPERTIES
             LABELS ci-core
             ENVIRONMENT_MODIFICATION

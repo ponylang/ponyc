@@ -5463,7 +5463,8 @@ TEST_F(TypeParamsTest, UnionConstraintReceiverErrorNamesAPermittedCapability)
     "  fun f[A: (C trn | C tag)](x: A) => x.b()\n";
 
   DO(test_error(src.c_str(), "expr"));
-  ASSERT_TRUE(first_error_has_frame("when the type argument is tag"));
+  ASSERT_TRUE(first_error_has_frame("this method needs a box receiver, but "
+    "the receiver can be C tag"));
 
   // A trn can be recovered as a ref, and a val can't.
   TearDown();
@@ -5472,8 +5473,8 @@ TEST_F(TypeParamsTest, UnionConstraintReceiverErrorNamesAPermittedCapability)
     "  fun f[A: (C trn | C val)](x: A) => x.r()\n";
 
   DO(test_error(src.c_str(), "expr"));
-  ASSERT_TRUE(first_error_has_frame("when the type argument is val, val is not "
-    "a subcap of ref^"));
+  ASSERT_TRUE(first_error_has_frame("this method needs a ref receiver, but "
+    "the receiver can be C val"));
 
   // An alias for the type parameter.
   TearDown();
@@ -5484,8 +5485,8 @@ TEST_F(TypeParamsTest, UnionConstraintReceiverErrorNamesAPermittedCapability)
   src.replace(src.find("x: Or[A]"), 8, "x: Id[A]");
 
   DO(test_error(src.c_str(), "expr"));
-  ASSERT_TRUE(first_error_has_frame("when the type argument is val, val is not "
-    "a subcap of ref^"));
+  ASSERT_TRUE(first_error_has_frame("this method needs a ref receiver, but "
+    "the receiver can be C val"));
 }
 
 TEST_F(TypeParamsTest, UnionConstraintWithAnEphemeralTypeArgument)

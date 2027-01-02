@@ -2729,11 +2729,8 @@ TEST_F(CapSafetyTest, InfixUnionKeepsEphemeralMemberAndAliasesNonEphemeral)
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
   const char* frame0[] = {
     "receiver type: (A iso^ | B iso!)",
-    "target type: (A box^ | B box^)",
-    "B iso! is not a subtype of A box^",
+    "this method needs a box receiver, but the receiver can be B iso!",
     "B iso! is not a subtype of B box^",
-    "B iso! is not a subtype of any element of (A box^ | B box^)",
-    "not every element of (A iso^ | B iso!) is a subtype of (A box^ | B box^)",
     "an infix operator aliases its receiver before evaluating the right operand",
     NULL
   };

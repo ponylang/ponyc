@@ -14621,8 +14621,19 @@ void viewpoint_alias_target_note(errorframe_t* errorf, ast_t* sub,
   ast_free_unattached(written);
 }
 
+static bool fits_supertype(ast_t* type, void* ctx, pass_opt_t* opt)
+{
+  return is_subtype(type, (ast_t*)ctx, NULL, opt);
+}
+
 void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
   pass_opt_t* opt)
+{
+  viewpoint_alias_note_if(errorf, sub, fits_supertype, super, opt);
+}
+
+void viewpoint_alias_note_if(errorframe_t* errorf, ast_t* sub,
+  viewpoint_fits_fn fits, void* ctx, pass_opt_t* opt)
 {
   ast_t* bare = viewpoint_alias_value_note(errorf, sub, opt);
 
@@ -14637,7 +14648,7 @@ void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
     return;
   }
 
-  if(is_subtype(consumed, super, NULL, opt))
+  if(fits(consumed, ctx, opt))
   {
     ast_error_frame(errorf, sub,
       "consuming the value gives %s, which fits here",
@@ -14656,7 +14667,7 @@ void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
   {
     ast_t* written = written_view(sub, lefts[i]);
     bool holds = is_subtype(value, written, NULL, opt) &&
-      is_subtype(written, super, NULL, opt);
+      fits(written, ctx, opt);
 
     if(holds)
     {

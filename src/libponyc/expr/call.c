@@ -5382,9 +5382,16 @@ typedef enum member_call_t
   MEMBER_CALL_REJECTED
 } member_call_t;
 
+// A member of a receiver's type whose method doesn't accept the receiver.
+typedef struct rejected_member_t
+{
+  ast_t* type; // freed by rejected_member_free, or NULL
+  ast_t* method; // the definition of its method
+} rejected_member_t;
+
 static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* view, ast_t* within,
-  ast_t* param, ast_t* positional);
+  ast_t* param, ast_t* positional, rejected_member_t* rejected);
 
 void undecided_result_frame(errorframe_t* frame, ast_t* pos, ast_t* r_type,
   ast_t* result, pass_opt_t* opt)
@@ -5561,7 +5568,7 @@ static bool receiver_accepted(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       GUARD_REL_YES) ||
     ((ast_id(ast) != TK_ADDRESS) &&
     members_accept_receiver(opt, ast, lhs, r_type, r_type, NULL, r_type,
-      NULL, positional) == MEMBER_CALL_ACCEPTED);
+      NULL, positional, NULL) == MEMBER_CALL_ACCEPTED);
 }
 
 bool pattern_receiver_accepted(pass_opt_t* opt, ast_t* pattern, ast_t* type,
@@ -5569,7 +5576,164 @@ bool pattern_receiver_accepted(pass_opt_t* opt, ast_t* pattern, ast_t* type,
 {
   return receiver_type_may_call(opt, pattern, pattern, type, cap, false) ||
     (members_accept_receiver(opt, pattern, NULL, type, type, NULL, type, NULL,
-      NULL) == MEMBER_CALL_ACCEPTED);
+      NULL, NULL) == MEMBER_CALL_ACCEPTED);
+}
+
+static void rejected_member_free(rejected_member_t* rejected)
+{
+  ast_free_unattached(rejected->type);
+  rejected->type = NULL;
+}
+
+// Moves `by` to `rejected`. Frees `by` instead if `rejected` is NULL or already
+// has a member.
+static void rejected_member_keep(rejected_member_t* rejected,
+  rejected_member_t* by)
+{
+  if((rejected != NULL) && (rejected->type == NULL))
+  {
+    *rejected = *by;
+    by->type = NULL;
+  }
+
+  rejected_member_free(by);
+}
+
+// The upper bound of `type`, the type of a receiver, if it's an arrow. NULL if
+// it isn't an arrow, or if its left side can be tag, because that has no upper
+// bound. `recovered` is whether the call recovers the receiver. That can change
+// the bound: an iso and a val join to tag, but a ref and a val join to box. The
+// caller frees the result.
+static ast_t* viewed_receiver(ast_t* type, bool recovered, pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_ARROW)
+    return NULL;
+
+  return recovered ? viewpoint_receiver_upper(type, opt) :
+    viewpoint_full_upper(type, opt);
+}
+
+// The receiver that a method with the capability `cap` needs, for an error. Any
+// receiver can call a tag method.
+static const char* needed_receiver(ast_t* cap)
+{
+  switch(ast_id(cap))
+  {
+    case TK_ISO: return "an iso^";
+    case TK_TRN: return "a trn^";
+    case TK_REF: return "a ref";
+    case TK_VAL: return "a val";
+    case TK_BOX: return "a box";
+    default: {}
+  }
+
+  pony_assert(0);
+  return NULL;
+}
+
+// The call or the pattern that a receiver is for. `lhs` is as in
+// members_accept_receiver, and the others are as in receiver_accepted.
+typedef struct receiver_use_t
+{
+  ast_t* ast;
+  ast_t* lhs;
+  token_id cap;
+  ast_t* positional;
+} receiver_use_t;
+
+static bool fits_receiver_use(ast_t* type, void* ctx, pass_opt_t* opt)
+{
+  receiver_use_t* use = (receiver_use_t*)ctx;
+
+  return (use->lhs != NULL) ?
+    receiver_accepted(opt, use->ast, use->lhs, type, use->cap,
+      use->positional) :
+    pattern_receiver_accepted(opt, use->ast, type, use->cap);
+}
+
+// If `type` has several members, and one of them is the reason that the
+// receiver is rejected, adds the frames that explain it and returns true. `lhs`
+// is as in members_accept_receiver. `whole_cap` is the capability that the whole
+// receiver is checked with.
+static bool rejected_member_frames(pass_opt_t* opt, errorframe_t* frame,
+  ast_t* ast, ast_t* lhs, ast_t* type, token_id whole_cap,
+  ast_t* positional)
+{
+  if(!has_members(type, true))
+    return false;
+
+  rejected_member_t rejected = {NULL, NULL};
+  members_accept_receiver(opt, ast, lhs, type, type, NULL, type, NULL,
+    positional, &rejected);
+  ast_t* member = rejected.type;
+
+  if(member == NULL)
+    return false;
+
+  ast_t* cap = ast_child(rejected.method);
+  bool can_recover = (lhs != NULL) && (receiver_can_recover(opt, lhs, member,
+    positional, NULL) == GUARD_REL_YES);
+  ast_t* a_type;
+  ast_t* t_type;
+  receiver_check_types(opt, ast, (lhs != NULL) ? lhs : ast, member, ast_id(cap),
+    can_recover, &a_type, &t_type);
+
+  ast_t* upper = viewed_receiver(member, a_type != member, opt);
+
+  if(upper != NULL)
+    ast_error_frame(frame, cap, "this method needs %s receiver, but the "
+      "receiver can be %s (which becomes '%s' in this context)",
+      needed_receiver(cap), ast_print_type(member, opt->strtab),
+      ast_print_type(upper, opt->strtab));
+  else
+    ast_error_frame(frame, cap, "this method needs %s receiver, but the "
+      "receiver can be %s", needed_receiver(cap),
+      ast_print_type(member, opt->strtab));
+
+  // The note about `!` can say how to change the receiver. What works for the
+  // member alone doesn't have to work for the whole receiver, so that advice is
+  // only about the whole one. An error has one such note, so is_subtype doesn't
+  // add another.
+  errorframe_t info = NULL;
+  ast_t* whole = (ast_id(type) == TK_TYPEALIASREF) ? typealias_unfold(type) :
+    type;
+
+  if(whole != NULL)
+  {
+    receiver_use_t use = {ast, lhs, whole_cap, positional};
+    viewpoint_alias_note_if(&info, whole, fits_receiver_use, &use, opt);
+  }
+
+  if(whole != type)
+    ast_free_unattached(whole);
+
+  ast_free_unattached(viewpoint_alias_value_note(&info, member, opt));
+  bool ok = is_subtype(a_type, t_type, &info, opt);
+  pony_assert(!ok);
+  (void)ok;
+  errorframe_append(frame, &info);
+
+  if(a_type != member)
+    ast_free_unattached(a_type);
+
+  ast_free_unattached(upper);
+  ast_free_unattached(t_type);
+  rejected_member_free(&rejected);
+  return true;
+}
+
+void pattern_receiver_frames(pass_opt_t* opt, errorframe_t* frame,
+  ast_t* pattern, ast_t* type, token_id cap)
+{
+  if(rejected_member_frames(opt, frame, pattern, NULL, type, cap, NULL))
+    return;
+
+  ast_t* a_type;
+  ast_t* t_type;
+  receiver_check_types(opt, pattern, pattern, type, cap, false, &a_type,
+    &t_type);
+  is_subtype(a_type, t_type, frame, opt);
+  ast_free_unattached(t_type);
 }
 
 // Marks the call in a partial application's lambda if the partial application
@@ -5668,15 +5832,8 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     ast_t* arrow = (ast_id(r_type) == TK_TYPEALIASREF) ?
       typealias_unfold(r_type) : r_type;
 
-    // An arrow type's upper bound shows what it becomes in this context.
-    // An arrow whose left side can be tag has no upper bound. Auto-recovery
-    // can change the bound of one that varies: an iso and a val join to tag,
-    // but a ref and a val join to box.
-    ast_t* upper = NULL;
-
-    if((arrow != NULL) && (ast_id(arrow) == TK_ARROW))
-      upper = (a_type != r_type) ? viewpoint_receiver_upper(arrow, opt) :
-        viewpoint_full_upper(arrow, opt);
+    ast_t* upper = (arrow != NULL) ?
+      viewed_receiver(arrow, a_type != r_type, opt) : NULL;
 
     if(upper != NULL)
     {
@@ -5690,12 +5847,20 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         "receiver type: %s", ast_print_type(r_type, opt->strtab));
     }
 
-    ast_error_frame(&frame, cap,
-      "target type: %s", ast_print_type(t_type, opt->strtab));
+    bool has_reason = (ast_id(ast) != TK_ADDRESS) &&
+      rejected_member_frames(opt, &frame, ast, lhs, r_type, ast_id(cap),
+        positional);
+
+    if(has_reason)
+      errorframe_discard(&info);
+    else
+      ast_error_frame(&frame, cap,
+        "target type: %s", ast_print_type(t_type, opt->strtab));
+
     suggest_consume_receiver(opt, ast, lhs, cap, positional, &info);
     add_maybe_consumed_notes(opt, &frame, &info, method_receiver(lhs));
 
-    if((a_type != r_type) && (arrow != NULL) &&
+    if(!has_reason && (a_type != r_type) && (arrow != NULL) &&
       recovered_receiver_frame(&frame, ast_child(lhs), arrow, t_type, opt))
       errorframe_discard(&info);
     else
@@ -5712,7 +5877,7 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     // Auto-recovery replaced the arrow with its target, so the subtype check
     // above added no note about the arrow.
-    if((a_type != r_type) && (ast_id(a_type) != TK_ARROW))
+    if(!has_reason && (a_type != r_type) && (ast_id(a_type) != TK_ARROW))
       viewpoint_alias_note(&frame, r_type, t_type, opt);
 
     if(unaliased_r_type != NULL)
@@ -5791,9 +5956,11 @@ static ast_t* each_capability(ast_t* type)
 
 // Whether member_may_call holds for `type` with every one of its capabilities
 // that a type argument for `param` can have. False if it can't have any of
-// them.
+// them. If `rejected` isn't NULL, it gets a copy of `type` with the first
+// capability for which member_may_call doesn't hold, which the caller frees. It
+// stays as it is if there is no such capability.
 static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* type, ast_t* param, ast_t* fun, ast_t* positional)
+  ast_t* type, ast_t* param, ast_t* fun, ast_t* positional, ast_t** rejected)
 {
   ast_t* members = each_capability(type);
   bool any = false;
@@ -5806,6 +5973,9 @@ static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     {
       any = true;
       ok = member_may_call(opt, ast, lhs, one, fun, positional);
+
+      if(!ok && (rejected != NULL))
+        *rejected = ast_dup(one);
     }
   }
 
@@ -5815,10 +5985,11 @@ static bool capabilities_may_call(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
 // Whether the method of `type` accepts a receiver of that type. `type` is as
 // `member` in lookup_call_member. `receiver` is the type of the whole receiver,
-// which decides what `this` is in the method. `param` and `lhs` are as in
-// members_accept_receiver.
+// which decides what `this` is in the method. `param`, `lhs` and `rejected` are
+// as in members_accept_receiver.
 static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* lhs, ast_t* type, ast_t* receiver, ast_t* param, ast_t* positional)
+  ast_t* lhs, ast_t* type, ast_t* receiver, ast_t* param, ast_t* positional,
+  rejected_member_t* rejected)
 {
   deferred_reification_t* def;
 
@@ -5836,6 +6007,7 @@ static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
     return MEMBER_CALL_NO_METHOD;
 
   bool ok = !method_checks_receiver(def->ast);
+  ast_t* one = NULL;
 
   if(!ok)
   {
@@ -5844,9 +6016,14 @@ static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
     ok = member_may_call(opt, ast, lhs, type, fun, positional) ||
       ((param != NULL) && (ast_id(type) == TK_NOMINAL) &&
       cap_series_empty(type) && is_cap_set(type_cap(type)) &&
-      capabilities_may_call(opt, ast, lhs, type, param, fun, positional));
+      capabilities_may_call(opt, ast, lhs, type, param, fun, positional,
+        (rejected != NULL) ? &one : NULL));
     ast_free_unattached(fun);
   }
+
+  if(!ok && (rejected != NULL))
+    *rejected = (rejected_member_t){
+      (one != NULL) ? one : ast_dup(type), def->ast};
 
   deferred_reify_free(def);
   return ok ? MEMBER_CALL_ACCEPTED : MEMBER_CALL_REJECTED;
@@ -5858,19 +6035,25 @@ static member_call_t type_accepts_receiver(pass_opt_t* opt, ast_t* ast,
 // MEMBER_CALL_REJECTED.
 static member_call_t capabilities_accept_receiver(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs, ast_t* type, ast_t* receiver, ast_t* view, ast_t* param,
-  ast_t* positional)
+  ast_t* positional, rejected_member_t* rejected)
 {
   ast_t* members = each_capability(type);
   member_call_t result = MEMBER_CALL_REJECTED;
 
   for(ast_t* one = ast_child(members); one != NULL; one = ast_sibling(one))
   {
+    rejected_member_t by = {NULL, NULL};
     member_call_t r = members_accept_receiver(opt, ast, lhs, one, receiver,
-      view, one, param, positional);
+      view, one, param, positional, (rejected != NULL) ? &by : NULL);
 
     if((r == MEMBER_CALL_REJECTED) && (param != NULL) &&
       !typeparam_can_be(param, one, opt))
+    {
+      rejected_member_free(&by);
       continue;
+    }
+
+    rejected_member_keep(rejected, &by);
 
     result = r;
 
@@ -5905,9 +6088,12 @@ static member_call_t capabilities_accept_receiver(pass_opt_t* opt, ast_t* ast,
 // `lhs` is the method reference of a call. It is NULL if `ast` is the value
 // pattern of a match, which calls `eq` on the pattern. `positional` isn't used
 // then.
+// `rejected` is NULL or empty. If the result is MEMBER_CALL_REJECTED,
+// `rejected` gets the first member that explains it, if there is one. The
+// caller frees it with rejected_member_free.
 static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs, ast_t* r_type, ast_t* receiver, ast_t* view, ast_t* within,
-  ast_t* param, ast_t* positional)
+  ast_t* param, ast_t* positional, rejected_member_t* rejected)
 {
   ast_t* members;
 
@@ -5918,34 +6104,59 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
     {
       bool is_union = ast_id(r_type) == TK_UNIONTYPE;
       member_call_t result = MEMBER_CALL_NO_METHOD;
+      rejected_member_t first = {NULL, NULL};
+      bool unexplained = false;
 
       for(ast_t* child = ast_child(r_type); child != NULL;
         child = ast_sibling(child))
       {
+        rejected_member_t by = {NULL, NULL};
         member_call_t r = members_accept_receiver(opt, ast, lhs, child,
-          receiver, view, within, param, positional);
+          receiver, view, within, param, positional,
+          (rejected != NULL) ? &by : NULL);
 
         if(is_union && (r != MEMBER_CALL_ACCEPTED) &&
           (could_overlap(child, within, opt) == OVERLAP_NO))
+        {
+          rejected_member_free(&by);
           continue;
+        }
 
         // This doesn't leave out a member without the method. The union has no
         // method then, and leaves the call to the rest of an intersection. With
         // the member left out, one of the other members could reject the call.
         if(is_union && (r == MEMBER_CALL_REJECTED) && (param != NULL) &&
           !typeparam_can_be(param, child, opt))
+        {
+          rejected_member_free(&by);
           continue;
+        }
+
+        // A rejected child can record no member, for example if one of its own
+        // members accepts the call. Then no other member explains the error.
+        unexplained = unexplained || (r == MEMBER_CALL_ACCEPTED) ||
+          ((r == MEMBER_CALL_REJECTED) && (by.type == NULL));
+        rejected_member_keep(&first, &by);
 
         if(r == MEMBER_CALL_NO_METHOD)
         {
           // The union doesn't have the method either.
           if(is_union)
+          {
+            rejected_member_free(&first);
             return r;
+          }
         } else if(result != MEMBER_CALL_REJECTED) {
           result = r;
         }
       }
 
+      // If a member of an intersection accepts the call, no single member
+      // explains the error.
+      if(!is_union && unexplained)
+        rejected_member_free(&first);
+
+      rejected_member_keep(rejected, &first);
       return result;
     }
 
@@ -5967,7 +6178,7 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
         if((ast_id(r_type) == TK_NOMINAL) && cap_series_empty(r_type) &&
           is_cap_set(type_cap(r_type)))
           return capabilities_accept_receiver(opt, ast, lhs, r_type, receiver,
-            view, param, positional);
+            view, param, positional, rejected);
 
         members = viewpoint_view_as(view, r_type, opt);
         within = members;
@@ -5982,11 +6193,11 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
       // upper bound joins them, and an alias of that is only a tag.
       if((ast_id(r_type) != TK_ARROW) || (ast_id(end) == TK_NOMINAL))
         return type_accepts_receiver(opt, ast, lhs, r_type, receiver, param,
-          positional);
+          positional, rejected);
 
       if(ast_id(end) == TK_TYPEPARAMREF)
         return members_accept_receiver(opt, ast, lhs, end, receiver, r_type,
-          end, NULL, positional);
+          end, NULL, positional, rejected);
 
       members = viewpoint_full_upper(r_type, opt);
       break;
@@ -5994,7 +6205,7 @@ static member_call_t members_accept_receiver(pass_opt_t* opt, ast_t* ast,
 
   member_call_t result = (members == NULL) ? MEMBER_CALL_REJECTED :
     members_accept_receiver(opt, ast, lhs, members, receiver, view, within,
-      param, positional);
+      param, positional, rejected);
   ast_free_unattached(members);
   return result;
 }
