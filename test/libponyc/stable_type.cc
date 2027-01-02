@@ -978,14 +978,37 @@ TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignUnionPreservesMember)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(StableTypeTest, EphemeralReceiverFieldAssignIncompatibleIsect)
+TEST_F(StableTypeTest, EphemeralReceiverFieldAssignMergedIsect)
 {
-  const char* src =
+  // The members of `f` have different capabilities, and `ponyc` gives them the
+  // one that they have together.
+  TEST_COMPILE(
     "trait A\n"
     "trait B\n"
     "class AB is (A & B)\n"
     "class C\n"
     "  var f: (A ref & B box) = AB\n"
+    "class D\n"
+    "  var f: (A trn & B box) = recover AB end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun c(x: C iso, ab: AB iso): (A iso^ & B iso^) =>\n"
+    "    (consume x).f = consume ab\n"
+    "  fun d(x: D iso, ab: AB iso): (A iso^ & B iso^) =>\n"
+    "    (consume x).f = consume ab\n");
+}
+
+// In an alias, `ponyc` doesn't give the members one capability, so this and the
+// tests after it with a `type F` still have an invalid type.
+TEST_F(StableTypeTest, EphemeralReceiverFieldAssignIncompatibleIsect)
+{
+  const char* src =
+    "trait A\n"
+    "type F is (A ref & B box)\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "class C\n"
+    "  var f: F = AB\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    None\n"
@@ -1012,10 +1035,11 @@ TEST_F(StableTypeTest, UnusedAssignWithNoOldValueHasNoResultTypeError)
 
     std::string src = std::string(
       "trait A\n"
+      "type F is (A ref & B box)\n"
       "trait B\n"
       "class AB is (A & B)\n"
       "class C\n"
-      "  var f: (A ref & B box) = AB\n"
+      "  var f: F = AB\n"
       "  fun test(c: C iso, ab: AB iso) =>\n"
       "    var x: U8") + (has_value ? " = 0" : "") + "\n"
       "    (x, (consume c).f) = (1, consume ab)\n";
@@ -1034,10 +1058,11 @@ TEST_F(StableTypeTest, EphemeralReceiverFieldAssignUnionWrappedIncompatibleIsect
 {
   const char* src =
     "trait A\n"
+    "type F is (A ref & B box)\n"
     "trait B\n"
     "class AB is (A & B)\n"
     "class C\n"
-    "  var f: (U8 | (A ref & B box)) = 0\n"
+    "  var f: (U8 | F) = 0\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let c: C iso = recover iso C end\n"
@@ -1117,13 +1142,14 @@ TEST_F(StableTypeTest, ConsumeIsectToCapUnconvertibleMemberFirst)
   const char* src =
     "trait A\n"
     "  fun box a(): U64 => 1\n"
+    "type F is (B tag & A iso)\n"
     "trait B\n"
     "  fun tag b(): U64 => 2\n"
     "class C is (A & B)\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let x: (B tag & A iso) = recover C end\n"
+    "    let x: F = recover C end\n"
     "    consume val x\n";
 
   const char* errs[] = {
@@ -1296,10 +1322,11 @@ TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignIncompatibleRefBoxIsect)
 {
   const char* src =
     "trait A\n"
+    "type F is (A ref & B box)\n"
     "trait B\n"
     "class AB is (A & B)\n"
     "class C\n"
-    "  var f: (A ref & B box) = AB\n"
+    "  var f: F = AB\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
     "  fun test(c: C trn, ab: AB iso) =>\n"
@@ -1317,10 +1344,11 @@ TEST_F(StableTypeTest, EphemeralIsoReceiverFieldAssignIncompatibleTrnBoxIsect)
 {
   const char* src =
     "trait A\n"
+    "type F is (A trn & B box)\n"
     "trait B\n"
     "class AB is (A & B)\n"
     "class C\n"
-    "  var f: (A trn & B box) = recover AB end\n"
+    "  var f: F = recover AB end\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
     "  fun test(c: C iso, ab: AB iso) =>\n"
@@ -1338,10 +1366,11 @@ TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignIncompatibleTrnBoxIsect)
 {
   const char* src =
     "trait A\n"
+    "type F is (A trn & B box)\n"
     "trait B\n"
     "class AB is (A & B)\n"
     "class C\n"
-    "  var f: (A trn & B box) = recover AB end\n"
+    "  var f: F = recover AB end\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
     "  fun test(c: C trn, ab: AB iso) =>\n"

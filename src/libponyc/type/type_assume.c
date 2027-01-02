@@ -276,13 +276,15 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
       bool q_mod = ast_checkflag(query, AST_FLAG_MODIFIED_SUBJECT);
       bool s_mod = ast_checkflag(stored, AST_FLAG_MODIFIED_SUBJECT);
 
-      if((q_mod != s_mod) ||
-        (ast_checkflag(query, AST_FLAG_ALIASED_SUBJECT) !=
-          ast_checkflag(stored, AST_FLAG_ALIASED_SUBJECT)))
+      if(q_mod != s_mod)
         return false;
 
       if(!q_mod)
         return members_same(query, stored, caps);
+
+      if(ast_checkflag(query, AST_FLAG_ALIASED_SUBJECT) !=
+        ast_checkflag(stored, AST_FLAG_ALIASED_SUBJECT))
+        return false;
 
       // Modified-subject intersections encode subject position and arity in
       // child order, matching subtype_cache fingerprinting.

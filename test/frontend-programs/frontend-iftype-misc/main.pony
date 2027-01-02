@@ -29,5 +29,6 @@ actor Main
     IM25Run(out)
     IM26Run(out)
     IM27Run(out)
+    IMIsectRun(out)
     IM28Run(out)
     collector.sync_done(out.into_val())

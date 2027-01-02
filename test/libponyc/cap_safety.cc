@@ -5096,8 +5096,8 @@ TEST_F(CapSafetyTest, NoAssignIncompatibleIsectFieldThroughIsoOrTrn)
     "    (b.u, n) = (None, U32(1))\n";
 
   const char* errs[] = {
-    "I1 trn and I2 ref can't be members of the same intersection type: every "
-      "member must have the same capability and ephemerality",
+    "I1 trn and I2 ref can't be members of the same intersection type: no "
+      "value has both capabilities",
     "Invalid type for field of assignment",
     "Invalid type for field of assignment",
     "Invalid type for field of assignment",
@@ -5128,10 +5128,10 @@ TEST_F(CapSafetyTest, NoConsumeIncompatibleIsectFieldThroughIsoOrTrn)
     "    b.f = consume b.f\n";
 
   const char* errs[] = {
-    "I1 ref and I2 val can't be members of the same intersection type: every "
-      "member must have the same capability and ephemerality",
-    "I1 ref and I2 val can't be members of the same intersection type: every "
-      "member must have the same capability and ephemerality",
+    "I1 ref and I2 val can't be members of the same intersection type: no "
+      "value has both capabilities",
+    "I1 ref and I2 val can't be members of the same intersection type: no "
+      "value has both capabilities",
     "can't consume to this capability",
     "can't consume to this capability",
     "can't consume to this capability",

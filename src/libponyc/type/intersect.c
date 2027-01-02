@@ -85,11 +85,7 @@ static guard_rel_t stands_for(ast_t* a, ast_t* b, isect_use_t use,
     stands;
 }
 
-// Narrows `*cap` and `*eph` to the capability of a value that also has `other`
-// and `other_eph`. Returns false if there is none, and `*cap` has no meaning
-// then. Both must come from cap_aliasing. An iso^ or a trn^ counts as going
-// only with itself, although its value also fits other capabilities.
-static bool cap_meet(token_id* cap, token_id* eph, token_id other,
+bool cap_meet(token_id* cap, token_id* eph, token_id other,
   token_id other_eph)
 {
   if((*cap == other) && (*eph == other_eph))

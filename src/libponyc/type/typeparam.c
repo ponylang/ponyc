@@ -7254,6 +7254,14 @@ static ast_t* write_narrowed_tuple(leaving_t* leaving, ast_t* tuple,
 
   return written;
 }
+// Whether `type` is a union with a member for each capability of one type. The
+// flag has another meaning on other types.
+static bool is_each_cap(ast_t* type)
+{
+  return (ast_id(type) == TK_UNIONTYPE) &&
+    ast_checkflag(type, AST_FLAG_EACH_CAP);
+}
+
 
 // The values of `super`, with each type in it written for a value of
 // `leaving->ref` by write_narrowed_leaf, or for a tuple by
@@ -7333,7 +7341,7 @@ static values_t values_of(leaving_t* leaving, ast_t* super, bool unfold,
 
       // Join repeats first, so that they don't count towards VALUES_SIZE_MAX in
       // an `&`.
-      if(ast_checkflag(m, AST_FLAG_EACH_CAP) && (member.kind == VALUES_OF))
+      if(is_each_cap(m) && (member.kind == VALUES_OF))
       {
         member.first = merge_starts(leaving, member.first, true);
         member.size = 0;
@@ -7559,7 +7567,7 @@ static starts_alts_t starts_from(starts_search_t* search, ast_t* super)
     case TK_UNIONTYPE:
     {
       // The members of a union with AST_FLAG_EACH_CAP are one type.
-      bool one_type = ast_checkflag(super, AST_FLAG_EACH_CAP) != 0;
+      bool one_type = is_each_cap(super);
       starts_alts_t alts = {{0, 0, 0, 0}, NULL};
       starts_alts_t decided = alts;
       starts_alts_t open = alts;
@@ -8671,7 +8679,7 @@ static bool has_each_cap(ast_t* type)
   if((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE))
     return false;
 
-  if(ast_checkflag(type, AST_FLAG_EACH_CAP))
+  if(is_each_cap(type))
     return true;
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
@@ -8694,7 +8702,7 @@ static ast_t* super_for_ref(ast_t* ref, ast_t* super, pass_opt_t* opt)
   ast_t* result = ast_from(super, ast_id(super));
   ast_t* last = NULL;
 
-  if(ast_checkflag(super, AST_FLAG_EACH_CAP))
+  if(is_each_cap(super))
     ast_setflag(result, AST_FLAG_EACH_CAP);
 
   for(ast_t* c = ast_child(super); c != NULL; c = ast_sibling(c))

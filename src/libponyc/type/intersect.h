@@ -14,6 +14,15 @@ PONY_EXTERN_C_BEGIN
  */
 bool takes_fewer(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
+/**
+ * Narrows `*cap` and `*eph` to the capability of a value that also has `other`
+ * and `other_eph`. Returns false if there is none, and `*cap` has no meaning
+ * then. Both must come from cap_aliasing. An iso^ or a trn^ counts as going
+ * only with itself, although its value also fits other capabilities.
+ */
+bool cap_meet(token_id* cap, token_id* eph, token_id other,
+  token_id other_eph);
+
 typedef enum isect_use_t
 {
   // The types that methods return.

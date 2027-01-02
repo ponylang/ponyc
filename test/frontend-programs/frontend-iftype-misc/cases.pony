@@ -1005,6 +1005,25 @@ primitive IM27Run
     out.push("iftype-argument-without-type-argument",
       IM27P.f[None](None, U8(9)))
 
+trait IMIsectA
+trait IMIsectB
+class IMIsectC is (IMIsectA & IMIsectB)
+
+// In a condition, the members of an `&` keep their own capabilities. No type is
+// both a `ref` and a `box` there, so the first condition doesn't hold.
+primitive IMIsectP
+  fun different[A](x: A): String =>
+    iftype A <: ((IMIsectA ref & IMIsectB box) | U8) then "yes" else "no" end
+
+  fun same[A](x: A): String =>
+    iftype A <: ((IMIsectA ref & IMIsectB ref) | U8) then "yes" else "no" end
+
+primitive IMIsectRun
+  fun apply(out: _SyncOut) =>
+    out.push("iftype-capabilities-in-a-condition",
+      IMIsectP.different[IMIsectC ref](IMIsectC) + ", " +
+      IMIsectP.same[IMIsectC ref](IMIsectC) + ", " + IMIsectP.different[U8](1))
+
 class IM28Cell
   var f: String = ""
 

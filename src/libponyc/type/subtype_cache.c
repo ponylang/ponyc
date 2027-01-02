@@ -297,9 +297,11 @@ static void fingerprint_node(ast_t* node)
 
     case TK_ISECTTYPE:
     {
-      uint32_t flags =
-        (ast_checkflag(node, AST_FLAG_MODIFIED_SUBJECT) ? 1u : 0u) |
-        (ast_checkflag(node, AST_FLAG_ALIASED_SUBJECT) ? 2u : 0u);
+      uint32_t flags = 0;
+
+      if(ast_checkflag(node, AST_FLAG_MODIFIED_SUBJECT))
+        flags = ast_checkflag(node, AST_FLAG_ALIASED_SUBJECT) ? 3u : 1u;
+
       scratch_append_u32(flags);
       ast_t* child = ast_child(node);
       uint32_t count = 0;

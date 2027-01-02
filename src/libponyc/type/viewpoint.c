@@ -3,6 +3,7 @@
 #include "assemble.h"
 #include "cap.h"
 #include "guard.h"
+#include "isect.h"
 #include "reify.h"
 #include "subtype.h"
 #include "type_assume.h"
@@ -966,7 +967,7 @@ static ast_t* reduce_recursive_alias_arrow(ast_t* arrow, ast_t* left,
   return result;
 }
 
-static ast_t* viewpoint_reduce_impl(ast_t* arrow, ast_t* left, bool in_typeargs,
+static ast_t* reduce_arrow(ast_t* arrow, ast_t* left, bool in_typeargs,
   bool resolve_steps, pass_opt_t* opt)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
@@ -1020,6 +1021,41 @@ static ast_t* viewpoint_reduce_impl(ast_t* arrow, ast_t* left, bool in_typeargs,
 
   if(result != NULL)
     hoist_same_kind_tree(result);
+
+  return result;
+}
+
+// Merge the capabilities in each intersection type in `type`, outside of
+// nominal types, that has AST_FLAG_WRITTEN_ISECT.
+static void merge_written_isects(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        merge_written_isects(child);
+      break;
+
+    case TK_ISECTTYPE:
+      if(ast_checkflag(type, AST_FLAG_WRITTEN_ISECT))
+        isect_merge_caps(type);
+      break;
+
+    default: {}
+  }
+}
+
+static ast_t* viewpoint_reduce_impl(ast_t* arrow, ast_t* left, bool in_typeargs,
+  bool resolve_steps, pass_opt_t* opt)
+{
+  ast_t* result = reduce_arrow(arrow, left, in_typeargs, resolve_steps, opt);
+
+  // viewpoint_rebuild_arrow does this too, but not every viewpoint goes through
+  // it. One with a recursive alias or with recorded steps doesn't.
+  if(result != NULL)
+    merge_written_isects(result);
 
   return result;
 }
@@ -3814,6 +3850,9 @@ static ast_t* view_ctx_create(ast_t* pos)
 
 static ast_t* counted_form_owned(ast_t* r, pass_opt_t* opt);
 static bool append_adapted(ast_t* type, ast_t* member);
+static ast_t* compound_like(ast_t* type);
+static ast_t* rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
+  pass_opt_t* opt);
 
 // view_ctx_sibs, with a new empty TK_VIEWSIBS if `ctx` has none.
 static ast_t* view_ctx_sibs_create(ast_t* ctx)
@@ -4372,7 +4411,7 @@ static ast_t* evaluate_views(ast_t* type, pass_opt_t* opt)
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      ast_t* r = ast_from(type, ast_id(type));
+      ast_t* r = compound_like(type);
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
@@ -4388,7 +4427,7 @@ static ast_t* evaluate_views(ast_t* type, pass_opt_t* opt)
     }
 
     case TK_ARROW:
-      return viewpoint_rebuild_arrow(type, ast_child(type),
+      return rebuild_arrow(type, ast_child(type),
         ast_childidx(type, 1), opt);
 
     default:
@@ -4791,6 +4830,19 @@ static ast_t* view_leaf(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
   return arrow;
 }
 
+// A union, intersection or tuple type without members, for the members of
+// `type` after a viewpoint.
+static ast_t* compound_like(ast_t* type)
+{
+  ast_t* r = ast_from(type, ast_id(type));
+
+  if((ast_id(type) == TK_ISECTTYPE) &&
+    ast_checkflag(type, AST_FLAG_WRITTEN_ISECT))
+    ast_setflag(r, AST_FLAG_WRITTEN_ISECT);
+
+  return r;
+}
+
 // Append `member`, a new member of `type`, or free `type` if it is NULL.
 static bool append_adapted(ast_t* type, ast_t* member)
 {
@@ -4939,7 +4991,7 @@ static ast_t* view_adapted(ast_t* l_type, ast_t* r_type, ast_t* leaf,
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     {
-      ast_t* type = ast_from(r_type, ast_id(r_type));
+      ast_t* type = compound_like(r_type);
 
       for(ast_t* child = ast_child(r_type); child != NULL;
         child = ast_sibling(child))
@@ -5085,7 +5137,7 @@ static ast_t* view_down(ast_t* l_type, ast_t* r_type, const view_path_t* path,
         child = ast_sibling(child))
         view_parts_add(&parts, child, elem++, NULL, opt);
 
-      ast_t* type = ast_from(r_type, ast_id(r_type));
+      ast_t* type = compound_like(r_type);
 
       for(ast_t* child = ast_child(r_type); child != NULL;
         child = ast_sibling(child))
@@ -5206,7 +5258,7 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      ast_t* type = ast_from(r_type, ast_id(r_type));
+      ast_t* type = compound_like(r_type);
 
       for(ast_t* child = ast_child(r_type); child != NULL;
         child = ast_sibling(child))
@@ -5255,7 +5307,7 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
 
     case TK_ARROW:
     {
-      ast_t* reduced = viewpoint_rebuild_arrow(r_type, ast_child(r_type),
+      ast_t* reduced = rebuild_arrow(r_type, ast_child(r_type),
         ast_childidx(r_type, 1), opt);
 
       if(reduced == NULL)
@@ -5298,7 +5350,7 @@ ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
   return result;
 }
 
-ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
+static ast_t* rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   pass_opt_t* opt)
 {
   pony_assert(ast_id(orig) == TK_ARROW);
@@ -5325,6 +5377,19 @@ ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   return result;
 }
 
+ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
+  pass_opt_t* opt)
+{
+  ast_t* result = rebuild_arrow(orig, l_type, r_type, opt);
+
+  // This comes after all nested viewpoints, because each one can change what
+  // capabilities go together: `box->(T1 ref & T2 val)` is valid.
+  if(result != NULL)
+    merge_written_isects(result);
+
+  return result;
+}
+
 static ast_t* arrow_leaf(ast_t* arrow)
 {
   return view_ctx_leaf(ast_arrow_view_ctx(arrow), ast_childidx(arrow, 1));
@@ -5344,7 +5409,7 @@ static ast_t* rebuild_with_end(ast_t* orig, ast_t* new_right,
 
   if((ast_id(viewpoint_right_end(orig)) != TK_TYPEPARAMREF) ||
     !viewpoint_left_is_ephemeral_isolated(left, NULL, opt))
-    return viewpoint_rebuild_arrow(orig, left, new_right, opt);
+    return rebuild_arrow(orig, left, new_right, opt);
 
   // Store the leaf, which is otherwise the right side.
   ast_t* counted = ast_dup(orig);
@@ -5374,7 +5439,7 @@ static ast_t* rebuild_with_end(ast_t* orig, ast_t* new_right,
   if(create)
     ast_arrow_set_view_ctx(counted, ctx);
 
-  ast_t* result = viewpoint_rebuild_arrow(counted, left, new_right, opt);
+  ast_t* result = rebuild_arrow(counted, left, new_right, opt);
   ast_free_unattached(counted);
   return result;
 }
@@ -5852,7 +5917,7 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
     case TK_UNIONTYPE:
     case TK_TUPLETYPE:
     {
-      ast_t* res = ast_from(r_type, ast_id(r_type));
+      ast_t* res = compound_like(r_type);
 
       for(ast_t* child = ast_child(r_type); child != NULL;
         child = ast_sibling(child))
