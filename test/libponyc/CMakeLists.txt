@@ -83,6 +83,7 @@ add_executable(libponyc.tests
     object.cc
     overlap.cc
     paint.cc
+    pair_table.cc
     partial_application.cc
     parse_entity.cc
     parse_expr.cc

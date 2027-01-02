@@ -9,7 +9,8 @@
 // The type arguments that signatures, guards, constraints, provides lists and
 // type aliases pass on form a graph over the type parameters. `D[P]` is an edge
 // from P to D's type parameter. `D[Wrap[P]]` is one too, and it's an expansive
-// edge, because it passes on more than P. Type arguments can grow forever only
+// edge, because the type argument gets larger each time. A union with P as a
+// member has a plain edge (see add_edges). Type arguments can grow forever only
 // if a cycle in that graph has an expansive edge. The bounds that guards add
 // can grow without one (see add_guard).
 
@@ -172,31 +173,35 @@ static ast_t* typeargs_of(ast_t* ref)
   return ast_childidx(ref, (ast_id(ref) == TK_TYPEALIASREF) ? 1 : 2);
 }
 
-// Add an edge to `to` from each type parameter in `type`. It's a plain edge
-// only for `plain`, a part of `type`.
-static void add_edges(growth_t* g, ast_t* type, ast_t* plain, growth_node_t* to)
+// Add an edge to `to` from each type parameter in `type`. `whole` is whether
+// `type` is the whole type argument or a member of a union that is. Then a type
+// parameter has a plain edge: a union drops the members that it has already, so
+// adding the same ones at each step doesn't make it larger. A member that gets
+// larger itself has an expansive edge.
+static void add_edges(growth_t* g, ast_t* type, bool whole, growth_node_t* to)
 {
+  if(whole)
+    type = unmodified_part(type);
+
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
     ast_t* root = typeparam_root((ast_t*)ast_data(type));
 
     if(root != NULL)
-    {
-      add_edge(growth_find_or_add(g, root, GROWTH_TYPEPARAM), to,
-        type != plain);
-    }
+      add_edge(growth_find_or_add(g, root, GROWTH_TYPEPARAM), to, !whole);
 
     return;
   }
 
   size_t index = 0;
   bool alias = ast_id(type) == TK_TYPEALIASREF;
+  whole = whole && (ast_id(type) == TK_UNIONTYPE);
 
   for(ast_t* child = ast_child(alias ? typeargs_of(type) : type);
     child != NULL; child = ast_sibling(child))
   {
     if(!alias || uses_typearg(type, index++))
-      add_edges(g, child, plain, to);
+      add_edges(g, child, whole, to);
   }
 }
 
@@ -227,7 +232,7 @@ static void add_type(growth_t* g, ast_t* type)
         {
           growth_node_t* to = growth_find_or_add(g, typeparam_root(param),
             GROWTH_TYPEPARAM);
-          add_edges(g, arg, unmodified_part(arg), to);
+          add_edges(g, arg, true, to);
           add_type(g, arg);
         }
 
@@ -422,7 +427,7 @@ static bool has_expansive_cycle(growth_t* g)
   return false;
 }
 
-bool types_might_grow_forever(ast_t* sub, ast_t* super)
+type_growth_t types_growth(ast_t* sub, ast_t* super)
 {
   pony_assert((sub != NULL) && (super != NULL));
 
@@ -442,11 +447,16 @@ bool types_might_grow_forever(ast_t* sub, ast_t* super)
       add_node_types(&g, node);
   }
 
+  type_growth_t growth = g.has_guard ? TYPE_GROWTH_FINITE_GUARDED :
+    TYPE_GROWTH_FINITE;
+
   // Constraints don't grow by themselves (see bound_growing_constraints in
   // reify.c). But to compare methods with guards, a check also tries
   // constraints as type arguments (see guard_conj_find_typeargs).
-  bool found = g.guard_bound_grows || (g.has_guard && g.has_outer_bound) ||
-    has_expansive_cycle(&g);
+  if(g.guard_bound_grows || (g.has_guard && g.has_outer_bound) ||
+    has_expansive_cycle(&g))
+    growth = TYPE_GROWTH_FOREVER;
+
   growth_nodes_destroy(&g.map);
-  return found;
+  return growth;
 }

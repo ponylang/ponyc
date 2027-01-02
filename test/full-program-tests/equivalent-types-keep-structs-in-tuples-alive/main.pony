@@ -8,19 +8,29 @@ use @pony_ctx[Pointer[None]]()
 // structs and their strings alive. All strings have the same size, so that a new
 // one reuses the memory of one that was collected.
 
+// The types below have guard() because TwoGuard has an iftype guard. Without
+// it, ponyc can compare all of them, and this program no longer tests types
+// that ponyc can't compare.
+interface TwoGuard
+  fun guarded[TG: Any val](): (U8 | None)
+  fun guarded[TG: Any val](): U8 iftype TG <: U8
+
 // ponyc can't compare Two and Three, because it takes too many steps. But
 // Two is the same type as One, and so is Three.
 interface val Mid
   fun turn(): Mid
   fun swap(): Mid
+  fun guard(): TwoGuard
 
 interface val R5[V0, V1, V2, V3, V4]
   fun turn(): R5[V1, V2, V3, V4, V0]
   fun swap(): R5[V1, V0, V2, V3, V4]
+  fun guard(): TwoGuard
 
 interface val R3[V0, V1, V2]
   fun turn(): R3[V1, V2, V0]
   fun swap(): R3[V1, V0, V2]
+  fun guard(): TwoGuard
 
 type One is Mid
 type Two is R5[U8, U16, U32, U64, U128]

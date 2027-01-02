@@ -9,6 +9,7 @@
 #include "ponyassert.h"
 #include <limits.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 
@@ -212,7 +213,13 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 
   switch(qid)
   {
+    // Leaves that only have a kind.
     case TK_NONE:
+    case TK_BOOL_TRUE:
+    case TK_BOOL_FALSE:
+    case TK_DONTCARETYPE:
+    case TK_ERRORTYPE:
+    case TK_INFERTYPE:
       return true;
 
     case TK_NOMINAL:
@@ -394,6 +401,48 @@ static uint64_t add_key(uint64_t key, uint64_t value)
 }
 
 
+static int compare_keys(const void* a, const void* b)
+{
+  uint64_t a_key = *(const uint64_t*)a;
+  uint64_t b_key = *(const uint64_t*)b;
+  return (a_key > b_key) - (a_key < b_key);
+}
+
+// Adds the keys of the members of a union or an intersection to `key`, and
+// frees `members`. Neither the order of the members nor a repeated member
+// counts, as in members_same.
+static uint64_t add_member_keys(uint64_t key, uint64_t* members, size_t count)
+{
+  if(count == 0)
+    return key;
+
+  qsort(members, count, sizeof(uint64_t), compare_keys);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if((i == 0) || (members[i] != members[i - 1]))
+      key = add_key(key, members[i]);
+  }
+
+  ponyint_pool_free_size(count * sizeof(uint64_t), members);
+  return key;
+}
+
+// Space for the key of each part of `type`, for add_member_keys. It isn't on
+// the stack, because types can nest deeply.
+static uint64_t* new_member_keys(ast_t* type, size_t* count)
+{
+  *count = 0;
+
+  for(ast_t* part = next_part(type, NULL); part != NULL;
+    part = next_part(type, part))
+    (*count)++;
+
+  return (*count == 0) ? NULL :
+    (uint64_t*)ponyint_pool_alloc_size(*count * sizeof(uint64_t));
+}
+
+
 // `hash_ref` gives the number for a reference to a type parameter.
 static uint64_t type_key_with(ast_t* type, type_assume_hash_ref_t* hash_ref,
   void* arg)
@@ -406,23 +455,15 @@ static uint64_t type_key_with(ast_t* type, type_assume_hash_ref_t* hash_ref,
 
   if((id == TK_UNIONTYPE) || (id == TK_ISECTTYPE))
   {
-    // Neither the order of the members nor a repeated member counts.
-    uint64_t least = UINT64_MAX;
-    uint64_t greatest = 0;
+    size_t count;
+    uint64_t* members = new_member_keys(type, &count);
+    size_t at = 0;
 
     for(ast_t* part = next_part(type, NULL); part != NULL;
       part = next_part(type, part))
-    {
-      uint64_t member = type_key_with(part, hash_ref, arg);
+      members[at++] = type_key_with(part, hash_ref, arg);
 
-      if(member < least)
-        least = member;
-
-      if(member > greatest)
-        greatest = member;
-    }
-
-    return add_key(add_key(key, least), greatest);
+    return add_member_keys(key, members, count);
   }
 
   if((id == TK_NOMINAL) || (id == TK_TYPEALIASREF))
@@ -479,6 +520,16 @@ static uint64_t type_key(ast_t* type)
 }
 
 
+// Adds the capability and the ephemerality of `type` to `key`. `type` has to be
+// a nominal type, an alias or a type parameter.
+static uint64_t add_own_cap(uint64_t key, ast_t* type)
+{
+  token_id cap = (ast_id(type) == TK_NOMINAL) ? type_cap(type) :
+    type_start_cap(type);
+  return add_key(add_key(key, cap), type_eph(type));
+}
+
+
 // Adds the capabilities of the types inside `type` to `key`, but not the
 // capabilities of `type` itself. An assumption about the structure of two types
 // ignores their own capabilities (assumption_implies in subtype.c), so a key
@@ -488,12 +539,14 @@ static uint64_t add_caps(uint64_t key, ast_t* type)
   if(type == NULL)
     return key;
 
-  // As in type_key_with, neither the order of the members of a union or an
-  // intersection nor a repeated member counts.
   bool any_order = (ast_id(type) == TK_UNIONTYPE) ||
     (ast_id(type) == TK_ISECTTYPE);
-  uint64_t least = UINT64_MAX;
-  uint64_t greatest = 0;
+  uint64_t* members = NULL;
+  size_t count = 0;
+  size_t at = 0;
+
+  if(any_order)
+    members = new_member_keys(type, &count);
 
   for(ast_t* part = next_part(type, NULL); part != NULL;
     part = next_part(type, part))
@@ -504,9 +557,7 @@ static uint64_t add_caps(uint64_t key, ast_t* type)
     if((id == TK_NOMINAL) || (id == TK_TYPEALIASREF) ||
       (id == TK_TYPEPARAMREF))
     {
-      token_id cap = (id == TK_NOMINAL) ? type_cap(part) :
-        type_start_cap(part);
-      part_key = add_key(add_key(part_key, cap), type_eph(part));
+      part_key = add_own_cap(part_key, part);
 
       // Tell apart (A ref | B val) and (A val | B ref). An assumption can
       // answer a query that names another type parameter, so leave out which
@@ -517,17 +568,30 @@ static uint64_t add_caps(uint64_t key, ast_t* type)
 
     part_key = add_caps(part_key, part);
 
-    if(!any_order)
+    if(any_order)
+      members[at++] = part_key;
+    else
       key = part_key;
-
-    if(part_key < least)
-      least = part_key;
-
-    if(part_key > greatest)
-      greatest = part_key;
   }
 
-  return any_order ? add_key(add_key(key, least), greatest) : key;
+  return any_order ? add_member_keys(key, members, count) : key;
+}
+
+
+uint64_t type_assume_hash_caps(ast_t* type)
+{
+  uint64_t key = add_caps(type_assume_hash(type, NULL, NULL), type);
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      return add_own_cap(key, type);
+
+    default:
+      return key;
+  }
 }
 
 
@@ -1062,22 +1126,33 @@ static void parts_free(parts_t* s)
     ponyint_pool_free_size(s->cap * sizeof(part_t), s->parts);
 }
 
-// The number of parts that add_parts finds.
-static size_t type_size(ast_t* type)
+// The number of parts that add_parts finds. With `caps`, each recorded
+// capability change counts too.
+static size_t type_size(ast_t* type, bool caps)
 {
+  token_id id = ast_id(type);
   size_t size = 1;
+
+  if(caps && ((id == TK_NOMINAL) || (id == TK_TYPEALIASREF) ||
+    (id == TK_TYPEPARAMREF)))
+    size += cap_series_length(type);
 
   for(ast_t* part = next_part(type, NULL); part != NULL;
     part = next_part(type, part))
-    size += type_size(part);
+    size += type_size(part, caps);
 
   return size;
+}
+
+size_t type_assume_size(ast_t* type)
+{
+  return type_size(type, true);
 }
 
 static size_t pair_size(assume_entry_t* entry)
 {
   if(entry->size == 0)
-    entry->size = type_size(entry->a) + type_size(entry->b) +
+    entry->size = type_size(entry->a, false) + type_size(entry->b, false) +
       bounds_size(entry->a) + bounds_size(entry->b);
 
   return entry->size;
@@ -1095,7 +1170,7 @@ static void add_alias_bodies(parts_t* seen, ast_t* type, size_t* size)
     {
       add_part(seen, def, TK_TYPE);
       ast_t* body = ast_childidx(def, 3);
-      *size += type_size(body);
+      *size += type_size(body, false);
       add_alias_bodies(seen, body, size);
     }
   }
@@ -1123,7 +1198,7 @@ static size_t alias_size(ast_t* type)
   }
 
   parts_free(&seen);
-  return generic ? (size * type_size(type)) : size;
+  return generic ? (size * type_size(type, false)) : size;
 }
 
 // The size that a pair in `entry` can get to without growing: its own, or the

@@ -381,6 +381,11 @@ bool cap_series_can_be_aliased(ast_t* type);
 bool cap_series_empty(ast_t* type);
 
 /**
+ * The number of recorded changes of a type.
+ */
+size_t cap_series_length(ast_t* type);
+
+/**
  * Whether a type has a recorded conversion (a change that is neither a view
  * nor a CAPENTRY_EPH step).
  */

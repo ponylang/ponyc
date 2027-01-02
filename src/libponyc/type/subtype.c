@@ -6,6 +6,7 @@
 #include "guard.h"
 #include "matchtype.h"
 #include "overlap.h"
+#include "pair_table.h"
 #include "reify.h"
 #include "subtype_cache.h"
 #include "type_assume.h"
@@ -487,6 +488,79 @@ static __pony_thread_local size_t check_depth = 0;
 // How many parts the current run has checked.
 static __pony_thread_local size_t run_parts = 0;
 
+// For the errors of a finite check (see finite_check_explain).
+typedef struct finite_explain_t
+{
+  // How many pairs failed before the pair whose reasons are being added.
+  // SIZE_MAX for the types that the check started with.
+  size_t no_before;
+  // Whether the next pair that failed gets its reasons too, and not only one
+  // line.
+  bool next;
+  // Whether the search for the reasons is over, because of a limit.
+  bool stopped;
+} finite_explain_t;
+
+static size_t copied_param_hash(ast_t* param)
+{
+  return ponyint_hash_ptr(param);
+}
+
+static bool copied_param_cmp(ast_t* a, ast_t* b)
+{
+  return a == b;
+}
+
+DECLARE_HASHMAP(copied_params, copied_params_t, ast_t);
+DEFINE_HASHMAP(copied_params, copied_params_t, ast_t, copied_param_hash,
+  copied_param_cmp, NULL);
+
+// The state of a finite check (see run_finite_check).
+typedef struct finite_check_t
+{
+  pair_table_t* pairs;
+  // The pair that is being checked.
+  size_t pair;
+  // The check gives up if it gets to a type with more nodes than this.
+  size_t type_limit;
+  // The copies of type parameters in the generic methods that it compared, and
+  // how many nodes they have. The program keeps the copies. A copy also counts
+  // if the program had it before the check, so the limit doesn't depend on
+  // which checks came before.
+  copied_params_t copied_params;
+  size_t copied_nodes;
+  // The work count at which the check has to end.
+  size_t work_end;
+  // Whether a check from outside_check_begin stopped since the check of the
+  // pair started.
+  bool outside_stopped;
+  // Whether the whole check has no answer.
+  bool gave_up;
+  // Set while the check adds its errors. finite_check_more sets it to NULL for
+  // the checks that it makes.
+  finite_explain_t* explain;
+} finite_check_t;
+
+// The number of the pair that a finite check started with.
+#define FINITE_ROOT 0
+
+typedef enum
+{
+  FINITE_NO_ANSWER,
+  FINITE_NO,
+  FINITE_YES
+} finite_answer_t;
+
+// NULL if the check in progress isn't a part of a finite check.
+static __pony_thread_local finite_check_t* finite_check = NULL;
+
+// Whether the checks on this thread can be finite checks. See
+// subtype_limit_work and subtype_lasting_begin.
+static __pony_thread_local bool finite_allowed = true;
+
+// See subtype_finite_answers.
+static __pony_thread_local size_t finite_answers = 0;
+
 // The guard stops counted so far.
 typedef struct
 {
@@ -717,7 +791,8 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
 static __pony_thread_local size_t work_count = 0;
 static __pony_thread_local bool counting_work = false;
 
-// The work count at which the checks stop; see subtype_limit_work.
+// The work count at which the checks stop. subtype_limit_work and
+// finite_check_pair set it.
 static __pony_thread_local size_t work_end = SIZE_MAX;
 
 // Reifying a type or a method, unfolding an alias, or applying a capability to
@@ -748,11 +823,35 @@ static ast_t* counted_reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   return count_built(reify(ast, typeparams, typeargs, opt, true));
 }
 
+// Count the type parameters of a reified method, if the check didn't have the
+// same copies before. reify.c makes the copies for a method together, so the
+// first one is enough to tell.
+static PONY_NOINLINE void count_copies(finite_check_t* check, ast_t* typeparams)
+{
+  if(ast_id(typeparams) != TK_TYPEPARAMS)
+    return;
+
+  ast_t* copy = (ast_t*)ast_data(ast_child(typeparams));
+  size_t index = HASHMAP_UNKNOWN;
+
+  if((copy == NULL) ||
+    (copied_params_get(&check->copied_params, copy, &index) != NULL))
+    return;
+
+  copied_params_putindex(&check->copied_params, copy, index);
+  check->copied_nodes += ast_nodecount(typeparams);
+}
+
 static ast_t* counted_reify_method_def(ast_t* ast, ast_t* typeparams,
   ast_t* typeargs, ast_t* other, pass_opt_t* opt)
 {
-  return count_built(reify_method_def_apart(ast, typeparams, typeargs, other,
-    opt));
+  ast_t* method = count_built(reify_method_def_apart(ast, typeparams, typeargs,
+    other, opt));
+
+  if(finite_check != NULL)
+    count_copies(finite_check, ast_childidx(method, 2));
+
+  return method;
 }
 
 // The unfolds that the check in progress has made of alias references without
@@ -764,8 +863,13 @@ static ast_t* counted_reify_method_def(ast_t* ast, ast_t* typeparams,
 // The unfolds are nested, because the check records its answers for pairs of
 // aliases. A flat type would give it many more pairs of members to compare. A
 // walk without a record needs the flat type: see typealias_unfold_nested.
-static __pony_thread_local alias_memo_t* check_unfolds;
-static __pony_thread_local astlist_t* check_unfolded;
+typedef struct unfolds_t
+{
+  alias_memo_t* memo;
+  astlist_t* types;
+} unfolds_t;
+
+static __pony_thread_local unfolds_t check_unfolds = {NULL, NULL};
 
 // How many checks are in progress: one, and any that run inside it as checks of
 // their own.
@@ -778,34 +882,37 @@ static ast_t* counted_unfold(ast_t* type)
 
   const void* known = NULL;
 
-  if(!alias_memo_get(check_unfolds, type, &known))
+  if(!alias_memo_get(check_unfolds.memo, type, &known))
   {
     ast_t* unfolded = count_unfolded(typealias_unfold_nested(type));
 
     if(unfolded == NULL)
       return NULL;
 
-    check_unfolded = astlist_push(check_unfolded, unfolded);
-    alias_memo_add(&check_unfolds, type, unfolded);
+    check_unfolds.types = astlist_push(check_unfolds.types, unfolded);
+    alias_memo_add(&check_unfolds.memo, type, unfolded);
     known = unfolded;
   }
 
   return ast_dup((ast_t*)known);
 }
 
+// Free the unfolds, and go on with the ones in `next`.
+static void check_unfolds_replace(unfolds_t next)
+{
+  for(astlist_t* m = check_unfolds.types; m != NULL; m = astlist_next(m))
+    ast_free_unattached(astlist_data(m));
+
+  astlist_free(check_unfolds.types);
+  alias_memo_free(check_unfolds.memo);
+  check_unfolds = next;
+}
+
 // The end of a check. The last one frees the unfolds.
 static void check_unfolds_done()
 {
-  if(--check_unfold_users > 0)
-    return;
-
-  for(astlist_t* m = check_unfolded; m != NULL; m = astlist_next(m))
-    ast_free_unattached(astlist_data(m));
-
-  astlist_free(check_unfolded);
-  check_unfolded = NULL;
-  alias_memo_free(check_unfolds);
-  check_unfolds = NULL;
+  if(--check_unfold_users == 0)
+    check_unfolds_replace((unfolds_t){NULL, NULL});
 }
 
 // Reported at the declaration of a type parameter that isn't constructable.
@@ -2997,6 +3104,18 @@ static void member_undecided(members_check_t* m, const char* name)
     m->undecided_name = name;
 }
 
+// Whether the work ran out, so the check of `name` and of the methods after it
+// is of no use. If so, this records that there's no answer.
+static bool members_out_of_work(members_check_t* m, const char* name)
+{
+  if(!subtype_work_spent())
+    return false;
+
+  subtype_record_expansive_stop();
+  member_undecided(m, name);
+  return true;
+}
+
 static void member_refutation_undecided(members_check_t* m, const char* name)
 {
   m->fails.refutation_undecided = true;
@@ -3362,6 +3481,9 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   for(size_t ni = 0;
     (!m->fails.definite || report_all) && (ni < m->name_count); ni++)
   {
+    if(members_out_of_work(m, m->names[ni]))
+      break;
+
     // As in is_nominal_sub_structural_members.
     if(method_comparisons == 1)
       guard_typeargs_limit_reset();
@@ -8846,6 +8968,9 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
     if(name == NULL)
       continue;
 
+    if(members_out_of_work(m, name))
+      break;
+
     // Each method of the outermost type has its own limit, so that the order of
     // the methods makes no difference.
     if(method_comparisons == 1)
@@ -11960,7 +12085,8 @@ static __pony_thread_local size_t subtype_pushes = 0;
 
 // Active non-monotone check boundary depth on TYPE_ASSUME_SUBTYPE. Assumptions
 // at indices < non_monotone_floor may not be used to prove subtype queries
-// inside the boundary (design/PONY_LANGUAGE_DESIGN.md).
+// inside the boundary (design/PONY_LANGUAGE_DESIGN.md). finite_floor_begin
+// also sets this in a finite check.
 static __pony_thread_local size_t non_monotone_floor = 0;
 
 // Active depth of scopes where temporary unattached TK_TYPEPARAM copies may
@@ -12105,6 +12231,11 @@ size_t subtype_rechecks(void)
   return rechecks;
 }
 
+size_t subtype_finite_answers(void)
+{
+  return finite_answers;
+}
+
 void subtype_set_rechecks(size_t count)
 {
   rechecks = count;
@@ -12153,8 +12284,11 @@ subtype_isolated_state_t subtype_isolate_begin(void)
   saved.no_union_bounds_cap = (int)no_union_bounds.check_cap;
   guard_typeargs_limit_t no_checks = {0, 0};
   saved.typeargs_limit = guard_typeargs_limit_swap(no_checks);
+  saved.work_count = work_count;
   saved.counting_work = counting_work;
   saved.work_end = work_end;
+  saved.finite_check = finite_check;
+  saved.finite_allowed = finite_allowed;
 
   saved.cache = subtype_cache_swap();
   non_monotone_floor = 0;
@@ -12177,7 +12311,18 @@ subtype_isolated_state_t subtype_isolate_begin(void)
   sub_fits_cache = (sub_fits_cache_t){NULL, false, true};
   no_union_bounds = (no_union_bounds_t){NULL, CHECK_CAP_SUB};
   counting_work = false;
+
   work_end = SIZE_MAX;
+  finite_check = NULL;
+  check_temp_depth = 0;
+  unshown_count = 0;
+  rechecks = 0;
+  run_parts = 0;
+  needs_too_much = false;
+  extra_checks = 0;
+  long_run_can_help = false;
+  second_comparisons = 0;
+  stopped_a_part = false;
   return saved;
 }
 
@@ -12225,8 +12370,18 @@ void subtype_isolate_end(subtype_isolated_state_t saved)
   no_union_bounds.sub = saved.no_union_bounds_sub;
   no_union_bounds.check_cap = (check_cap_t)saved.no_union_bounds_cap;
   guard_typeargs_limit_swap(saved.typeargs_limit);
+  work_count = saved.work_count;
   counting_work = saved.counting_work;
   work_end = saved.work_end;
+  finite_check = saved.finite_check;
+  finite_allowed = saved.finite_allowed;
+}
+
+subtype_isolated_state_t subtype_lasting_begin(void)
+{
+  subtype_isolated_state_t saved = subtype_isolate_begin();
+  finite_allowed = false;
+  return saved;
 }
 
 void subtype_temp_typeparam_enter(void)
@@ -12370,10 +12525,12 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 // short run (see short_checks).
 #define KEPT_TAG_SHORT 0x1000
 
-// Added to the tag of a kept answer that can depend on the long run, which a
-// check with a limit on its work doesn't have (see run_whole_check).
+// Added to the tag of a kept answer that can depend on the finite check or the
+// long run. A check with a limit on its work has neither, and some checks have
+// only the long run (see run_whole_check and finite_allowed).
 #define KEPT_TAG_LIMITED 0x2000
 #define KEPT_TAG_UNLIMITED 0x4000
+#define KEPT_TAG_NOT_FINITE 0x6000
 
 static uint8_t get_cache_mode(check_cap_t check_cap)
 {
@@ -12386,6 +12543,16 @@ static uint8_t get_cache_mode(check_cap_t check_cap)
     (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
     (unshown_is_no ? CACHE_MODE_UNSHOWN_IS_NO : 0) |
     (sound_refutation ? CACHE_MODE_SOUND_REFUTATION : 0));
+}
+
+// Set the state that get_cache_mode made `mode` from. This leaves out the check
+// kind, which is a parameter of each check.
+static void set_cache_mode(uint8_t mode)
+{
+  set_ignore_eph((mode & CACHE_MODE_IGNORE_EPH) != 0);
+  dontcare_exact = (mode & CACHE_MODE_DONTCARE_EXACT) != 0;
+  unshown_is_no = (mode & CACHE_MODE_UNSHOWN_IS_NO) != 0;
+  sound_refutation = (mode & CACHE_MODE_SOUND_REFUTATION) != 0;
 }
 
 // Whether the subtype check of two nominal types is a capability comparison
@@ -13211,7 +13378,158 @@ static bool guard_stops_pair(ast_t* sub, ast_t* super)
 static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   bool replaces_this, errorframe_t* errorf, pass_opt_t* opt);
 
-// One run of a check that the caller asked for.
+// Whether `type` names a copy of a type parameter. A check of generic methods
+// makes new ones at each step, so the pairs that name them would never end.
+static bool names_copied_typeparam(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    return (def == NULL) || typeparam_is_temporary(def) ||
+      (program_alpha_origin(def) != NULL);
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(names_copied_typeparam(child))
+      return true;
+  }
+
+  return false;
+}
+
+// A finite check can start inside another one, because a pair can need an
+// isolated check (see subtype_isolate_begin). From this depth on (see
+// check_depth), only the other runs are left, and their limits end the check.
+// The errors of a finite check don't go deeper than this either.
+#define FINITE_DEPTH_LIMIT (SUBTYPE_DEPTH_LIMIT / 2)
+
+// How much work (see subtype_work_count) a finite check can do, if it needs an
+// answer. This limits the time. The number of types can be the factorial of the
+// number of type parameters, and the number of pairs can be the square of that.
+// Each pair has parts for each method, and each method can have large types.
+#define FINITE_WORK_LIMIT 10000000
+
+// How many nodes the types in the table of a finite check can have together.
+// Each one takes about a kilobyte, so this limits the memory. The copies of the
+// type parameters of generic methods count too (see finite_nodes).
+#define FINITE_NODES_LIMIT 1000000
+
+// How many nodes of a copied type parameter take as much memory as one node of
+// the table.
+#define COPIED_NODES_PER_NODE 4
+
+// A finite check gives up if it gets to a type that has over this many nodes
+// more than the two types that it started with have together. Types that grow
+// at each step, but not forever, can get this large if a step makes copies of a
+// type argument. This limit also makes a check end if types_growth is wrong
+// about its types.
+#define FINITE_GROWTH_LIMIT 5000
+
+// The same as FINITE_WORK_LIMIT for a check that is only for the errors, and
+// for the pairs that a check looks at after it has an answer, to find the
+// reasons. The check that writes the errors has no limit on its work.
+#define FINITE_ERROR_WORK_LIMIT 1000000
+
+static __pony_thread_local finite_limits_t finite_limits =
+  {FINITE_WORK_LIMIT, FINITE_NODES_LIMIT};
+
+finite_limits_t subtype_set_finite_limits(finite_limits_t limits)
+{
+  finite_limits_t old = finite_limits;
+  finite_limits = limits;
+  return old;
+}
+
+static bool finite_part_fits(ast_t* sub, ast_t* super, uint32_t context,
+  errorframe_t* errorf, pass_opt_t* opt);
+
+// In a finite check, the checks after this can't use an assumption, until the
+// caller restores non_monotone_floor to the result. This is for a check after
+// which a pair can fail because the answer is yes. If that yes came from a
+// wrong assumption, the finite check would have a wrong answer, because a pair
+// that failed doesn't get another check. A check that needs an assumption
+// stops.
+static size_t finite_floor_begin(void)
+{
+  size_t saved = non_monotone_floor;
+
+  if(finite_check != NULL)
+    non_monotone_floor = type_assume_depth(TYPE_ASSUME_SUBTYPE);
+
+  return saved;
+}
+
+// Ends the finite check in progress, if there is one, without an answer. While
+// it adds its errors, this does nothing.
+static void finite_give_up(void)
+{
+  if((finite_check != NULL) && (finite_check->explain == NULL))
+    finite_check->gave_up = true;
+}
+
+// Use the table of the finite check for a part of the pair that it is checking.
+// Returns false if the table has no result for the part, and then the caller
+// has to check it. Otherwise sets `*ok` to whether the part holds, which can be
+// an assumption. After the finite check gave up, `*ok` means nothing.
+static PONY_NOINLINE bool finite_check_part(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* ok, errorframe_t* errorf, pass_opt_t* opt)
+{
+  // The table's results are assumptions from outside the non-monotone check, or
+  // from outside a check that can't use them (see finite_floor_begin).
+  if(non_monotone_floor > 0)
+    return false;
+
+  if(finite_check->gave_up)
+  {
+    *ok = false;
+    return true;
+  }
+
+  if(names_copied_typeparam(sub) || names_copied_typeparam(super))
+    return false;
+
+  if((type_assume_size(sub) > finite_check->type_limit) ||
+    (type_assume_size(super) > finite_check->type_limit))
+  {
+    // To check it here would go on with types that are larger still. A part
+    // without a result counts as if it held for the errors.
+    *ok = finite_check->explain != NULL;
+    finite_check->gave_up = finite_check->explain == NULL;
+    return true;
+  }
+
+  // A result in the table doesn't say which capabilities don't fit. So compare
+  // the capabilities first, as for an assumption about the structure.
+  if(is_capless_assumption(sub, super) &&
+    !is_sub_cap_and_eph(sub, super, check_cap, errorf, opt))
+  {
+    *ok = false;
+    return true;
+  }
+
+  pair_table_t* pairs = finite_check->pairs;
+  uint32_t context = get_cache_mode(check_cap);
+
+  if(finite_check->explain != NULL)
+  {
+    *ok = finite_part_fits(sub, super, context, errorf, opt);
+  } else {
+    size_t pair = pair_table_add(pairs, sub, super, context);
+    *ok = pair_table_holds(pairs, pair);
+
+    if(*ok)
+      pair_table_rely(pairs, finite_check->pair, pair);
+  }
+
+  if(*ok)
+    subtype_cache_min_match_idx_set(0);
+
+  return true;
+}
+
+// One run of a check that the caller asked for, or of one pair of a finite
+// check.
 static bool run_check(ast_t* sub, ast_t* super, check_cap_t check_cap,
   check_run_t run, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -13231,10 +13549,11 @@ static bool run_check(ast_t* sub, ast_t* super, check_cap_t check_cap,
 // from before the check. Returns whether there's an answer, and sets `*ok` to
 // it. Otherwise, the stops and unshown_count are as they were.
 static PONY_NOINLINE bool run_long_check(ast_t* sub, ast_t* super,
-  check_cap_t check_cap, stops_t before, bool* ok, pass_opt_t* opt)
+  check_cap_t check_cap, type_growth_t growth, stops_t before, bool* ok,
+  pass_opt_t* opt)
 {
   if(!long_run_can_help || (work_end != SIZE_MAX) ||
-    types_might_grow_forever(sub, super))
+    (growth == TYPE_GROWTH_FOREVER))
     return false;
 
   stops_t after = stops_now();
@@ -13256,37 +13575,309 @@ static PONY_NOINLINE bool run_long_check(ast_t* sub, ast_t* super,
   return true;
 }
 
-// Check two types, not as a part of another check.
+// Check one pair of the table of a finite check, check->pair. `sub` and `super`
+// are its types. If the pair fails without a definite no, or after a check in
+// it that set check->outside_stopped, the finite check gives up, unless
+// check->explain is set.
+static PONY_NOINLINE bool finite_check_pair(finite_check_t* check,
+  ast_t* sub, ast_t* super, uint32_t context, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  subtype_isolated_state_t saved = subtype_isolate_begin();
+
+  // There can be thousands of pairs with types of their own, so the unfolds of
+  // one pair don't stay for the next.
+  unfolds_t outer_unfolds = check_unfolds;
+  check_unfolds = (unfolds_t){NULL, NULL};
+
+  finite_check = check;
+  counting_work = true;
+
+  // After the work runs out, the result of a check means nothing, so it can't
+  // be a reason in an error. So a check that adds errors has no limit here. The
+  // pairs that finite_check_more checks for it do.
+  if(check->explain == NULL)
+    work_end = check->work_end;
+
+  check->outside_stopped = false;
+  top_level_active = true;
+  set_cache_mode((uint8_t)context);
+  check_cap_t check_cap = (check_cap_t)(context & CACHE_MODE_CHECK_CAP);
+  pony_assert(get_cache_mode(check_cap) == context);
+
+  stops_t before = stops_now();
+  bool ok = run_check(sub, super, check_cap, CHECK_RUN_LONG, errorf, opt);
+
+  if(!ok && (check->explain == NULL) &&
+    (stopped_since(before) || check->outside_stopped))
+    check->gave_up = true;
+
+  check_unfolds_replace(outer_unfolds);
+
+  // The work of a pair counts for the finite check.
+  size_t work = work_count;
+  subtype_isolate_end(saved);
+  work_count = work;
+  return ok;
+}
+
+// Check a pair with the types that the table has for it, without errors.
+static bool finite_check_stored(finite_check_t* check, size_t pair,
+  pass_opt_t* opt)
+{
+  ast_t* sub;
+  ast_t* super;
+  uint32_t context;
+  pair_table_get(check->pairs, pair, &sub, &super, &context);
+  check->pair = pair;
+  return finite_check_pair(check, sub, super, context, NULL, opt);
+}
+
+// The work count after `work` more.
+static size_t work_end_after(size_t work)
+{
+  return (work < (SIZE_MAX - work_count)) ? (work_count + work) : SIZE_MAX;
+}
+
+// The nodes that count for FINITE_NODES_LIMIT.
+static size_t finite_nodes(const finite_check_t* check)
+{
+  return pair_table_node_count(check->pairs) +
+    (check->copied_nodes / COPIED_NODES_PER_NODE);
+}
+
+// Whether a finite check has to end, whatever it has found out.
+static bool finite_has_to_stop(const finite_check_t* check)
+{
+  return check->gave_up || (work_count >= check->work_end) ||
+    (finite_nodes(check) > finite_limits.nodes);
+}
+
+// Go on with a finite check that has an answer, to find the reasons for the
+// errors. If `only` is SIZE_MAX, this checks the pairs that need a check, until
+// it gets to a limit. Otherwise it checks only the pair `only`. The pair that
+// the check started with doesn't get another check. It counts as if it held, so
+// a pair that fails has a reason of its own.
+static PONY_NOINLINE void finite_check_more(finite_check_t* check, size_t only,
+  pass_opt_t* opt)
+{
+  finite_explain_t* explain = check->explain;
+  size_t user = check->pair;
+  size_t pair = only;
+  check->explain = NULL;
+
+  while(!explain->stopped &&
+    ((only != SIZE_MAX) || pair_table_next(check->pairs, &pair)))
+  {
+    if((pair != FINITE_ROOT) && pair_table_holds(check->pairs, pair) &&
+      !finite_check_stored(check, pair, opt) && !check->gave_up)
+      pair_table_fail(check->pairs, pair);
+
+    explain->stopped = finite_has_to_stop(check);
+
+    if(only != SIZE_MAX)
+      break;
+  }
+
+  check->gave_up = false;
+  check->explain = explain;
+  check->pair = user;
+}
+
+// Say in `errorf` that a pair of the table failed, with the reasons or in one
+// line. `sub` and `super` are its types as the check got to them now, so the
+// error shows where they are.
 //
-// A check without an answer has a short run, in which the guard stops each pair
-// that is inside SUBTYPE_GROWTH_LIMIT others, whether the types grow or not.
-// That can still give an answer. The first run can go past a pair that is a
-// subtype through its provides list, and stop further on. It can also go over a
-// limit, or get to an iftype guard that the short run stops before. The short
-// run ends at the first part that fails, because going on takes exponentially
-// long for some types.
+// There can be thousands of failed pairs, so most get one line. Each failed
+// pair that the caller's own types need gets its reasons. For any other pair,
+// only the first failed pair that it needs does. No pair gets its reasons
+// twice.
+static PONY_NOINLINE void finite_check_explain(size_t pair, ast_t* sub,
+  ast_t* super, uint32_t context, errorframe_t* errorf, pass_opt_t* opt)
+{
+  finite_check_t* check = finite_check;
+  finite_explain_t* explain = check->explain;
+
+  if(explain->next && (check_depth < FINITE_DEPTH_LIMIT) &&
+    pair_table_mark(check->pairs, pair))
+  {
+    size_t user = check->pair;
+    size_t no_before = explain->no_before;
+    explain->no_before = pair_table_fail_order(check->pairs, pair);
+    check->pair = pair;
+    bool ok = finite_check_pair(check, sub, super, context, errorf, opt);
+    check->pair = user;
+    explain->no_before = no_before;
+    explain->next = user == FINITE_ROOT;
+
+    if(!ok)
+      return;
+  }
+
+  ast_error_frame(errorf, sub, "%s is not a subtype of %s",
+    ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+}
+
+// Whether a part of the pair whose reasons are being added holds. If not, this
+// adds the part to `errorf`, unless that's NULL. If the table doesn't have the
+// part, this adds it and checks it. A part that still has no result counts as
+// if it held, so the errors don't name it.
+static PONY_NOINLINE bool finite_part_fits(ast_t* sub, ast_t* super,
+  uint32_t context, errorframe_t* errorf, pass_opt_t* opt)
+{
+  finite_check_t* check = finite_check;
+  size_t pair = pair_table_find(check->pairs, sub, super, context);
+  bool ok;
+
+  if(check->pair == FINITE_ROOT)
+  {
+    // The check stopped at the first part that failed.
+    if(pair == SIZE_MAX)
+      pair = pair_table_add(check->pairs, sub, super, context);
+
+    finite_check_more(check, SIZE_MAX, opt);
+    ok = pair_table_holds(check->pairs, pair);
+  } else if(pair == SIZE_MAX) {
+    // This is after the first part that failed, or the check had a quick answer
+    // for it. In the second case, one check of the part shows that it fails.
+    pair = pair_table_add(check->pairs, sub, super, context);
+    finite_check_more(check, pair, opt);
+    ok = pair_table_holds(check->pairs, pair);
+  } else {
+    // check->pair failed because of pairs that failed before it. If the errors
+    // used later ones as reasons, the reasons could go in a circle.
+    ok = pair_table_fail_order(check->pairs, pair) >=
+      check->explain->no_before;
+  }
+
+  if(!ok && (errorf != NULL))
+    finite_check_explain(pair, sub, super, context, errorf, opt);
+
+  return ok;
+}
+
+// Check two types that can't grow forever. If there's no answer, the stops and
+// unshown_count are as they were. `before` is from before the check. If the
+// types don't match, this adds the reasons to `errorf`, unless that's NULL.
 //
-// If there's still no answer, the check has a long run, for types that grow
-// often but not forever, and for checks that go through many types. The long
-// run is the first run again, with a higher limit on the checks and none on the
-// growth. A check has it only if one of those two limits stopped its first run.
-// The first run keeps its lower limits. With higher ones, a part without an
-// answer could use up the checks before the check gets to a part that
-// definitely fails.
+// The other runs go down into a pair before they go on to the next one. How
+// deep that gets, and how much work it repeats, depends on the order of the
+// methods, so whether they get to a limit does too. This check has a table of
+// pairs. It assumes that each pair in it holds, and checks them one at a time,
+// so a long chain of pairs doesn't make it go deeper. When a pair fails, only
+// the pairs that relied on it have to be checked again.
 //
-// Types that might grow forever have no long run. It would go up to its limits
-// for each of them, and a part that grows forever would use up the limit on the
-// checks, so the answer would depend on the order of the methods. That can
-// still happen in each run with a part that is too deep. A check with a limit
-// on its work (see subtype_limit_work) has no long run either, because that can
-// take a lot more work than the others.
+// There's a finite number of pairs. No type grows without end, because of
+// types_growth and of FINITE_GROWTH_LIMIT, and no pair names the copies
+// of type parameters that checks make at each step. What can't go in the table
+// is checked inside the pair that needs it.
 //
-// The errors come from a run of their own, which repeats the one that gave the
-// answer, or the short run if there's no answer. The runs that don't report
-// errors can use everything that they have already found out.
+// The check ends without an answer in these cases:
+// - The check of a pair fails without a definite no, or after another part of
+//   the compiler started a check in it that stopped (see outside_check_begin).
+//   The pairs after it can take as long again.
+// - It can't tell whether a type parameter needs a concrete type argument (see
+//   constraint_guarantees_concrete).
+// - It has done `max_work` work (see subtype_work_count).
+// - It gets to a type that is too large (see FINITE_GROWTH_LIMIT).
+// - Its types have more than FINITE_NODES_LIMIT nodes (see finite_nodes).
+// The order of the methods can decide whether the check gets to one of these.
+//
+// This doesn't check types that can get to an iftype guard. To compare methods
+// with guards, a check looks for type arguments and tries many of them, and it
+// needs the other limits for that.
+static PONY_NOINLINE finite_answer_t run_finite_check(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, type_growth_t growth, size_t max_work,
+  stops_t before, errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(short_checks || !finite_allowed ||
+    (check_depth >= FINITE_DEPTH_LIMIT) || (growth != TYPE_GROWTH_FINITE))
+    return FINITE_NO_ANSWER;
+
+  finite_check_t check;
+  memset(&check, 0, sizeof(finite_check_t));
+  check.pairs = pair_table_new();
+  check.work_end = work_end_after(max_work);
+  copied_params_init(&check.copied_params, 8);
+  check.type_limit = FINITE_GROWTH_LIMIT + type_assume_size(sub) +
+    type_assume_size(super);
+  uint32_t context = get_cache_mode(check_cap);
+  size_t pair = pair_table_add(check.pairs, sub, super, context);
+  pony_assert(pair == FINITE_ROOT);
+  finite_answer_t answer = FINITE_YES;
+
+  while((answer == FINITE_YES) && pair_table_next(check.pairs, &pair))
+  {
+    bool ok = finite_check_stored(&check, pair, opt);
+
+    if(finite_has_to_stop(&check))
+      answer = FINITE_NO_ANSWER;
+    else if(!ok && (pair == FINITE_ROOT))
+      answer = FINITE_NO;
+    else if(!ok)
+      pair_table_fail(check.pairs, pair);
+  }
+
+  if((answer == FINITE_NO) && (errorf != NULL))
+  {
+    finite_explain_t explain = {SIZE_MAX, true, false};
+    check.explain = &explain;
+    check.work_end = work_end_after(FINITE_ERROR_WORK_LIMIT);
+    check.pair = FINITE_ROOT;
+    methods_looked_at = 0;
+    finite_check_pair(&check, sub, super, context, errorf, opt);
+  }
+
+  pair_table_free(check.pairs);
+  copied_params_destroy(&check.copied_params);
+
+  if(answer != FINITE_NO_ANSWER)
+  {
+    finite_answers++;
+    stops_restore(before);
+  }
+
+  return answer;
+}
+
 static bool kept_usable(const subtype_kept_t* kept)
 {
   return kept->ok || kept->sound || !sound_refutation;
+}
+
+// Add to `errorf` the reasons why a check failed. `run` is the run to repeat,
+// and `before` is from before the check. `answered` is whether the check has an
+// answer, and `tried_finite` whether it tried to get one from a finite check.
+// The stops are the same after this.
+static PONY_NOINLINE void run_for_errors(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, check_run_t run, bool answered, bool tried_finite,
+  stops_t before, errorframe_t* errorf, pass_opt_t* opt)
+{
+  // Each run adds to `errorf` itself, because some notes are added only if the
+  // error doesn't have them yet.
+  errorframe_t* added = errorframe_end(errorf);
+  stops_t after = stops_now();
+  stops_restore(before);
+  methods_looked_at = 0;
+  run_check(sub, super, check_cap, run, errorf, opt);
+
+  // With errors, a run goes on after the part that fails. So it can stop at a
+  // limit even if the check has an answer, and then the errors say that a part
+  // that holds might not. If a finite check had no answer before, it has none
+  // here, because this one has a lower limit.
+  if(answered && stopped_a_part && !tried_finite)
+  {
+    errorframe_t first_run = *added;
+    *added = NULL;
+
+    if(run_finite_check(sub, super, check_cap, types_growth(sub, super),
+      FINITE_ERROR_WORK_LIMIT, before, errorf, opt) == FINITE_NO)
+      errorframe_discard(&first_run);
+    else
+      errorframe_append(errorf, &first_run);
+  }
+
+  stops_restore(after);
 }
 
 static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
@@ -13398,6 +13989,44 @@ static void explain_ref_this(ast_t* sub, ast_t* super, check_cap_t check_cap,
   astlist_free(refs);
 }
 
+// Check two types, not as a part of another check. The first run can stop
+// without an answer. Then the check goes on with the runs below, in this order,
+// until one has an answer.
+//
+// The finite check (see run_finite_check) is for types that can't grow forever
+// and can't get to an iftype guard, if a limit stopped the first run. It comes
+// before the other two, because those can take exponentially long for types
+// with many unions.
+//
+// In the short run, the guard stops each pair that is inside
+// SUBTYPE_GROWTH_LIMIT others, whether the types grow or not. That can still
+// give an answer. The first run can go past a pair that is a subtype through
+// its provides list, and stop further on. It can also go over a limit, or get
+// to an iftype guard that the short run stops before. The short run ends at the
+// first part that fails, because going on takes exponentially long for some
+// types.
+//
+// The long run is for types that grow often but not forever, and for checks
+// that go through many types. It is the first run again, with a higher limit on
+// the checks and none on the growth. A check has it only if one of those two
+// limits stopped its first run. The first run keeps its lower limits. With
+// higher ones, a part without an answer could use up the checks before the
+// check gets to a part that definitely fails.
+//
+// Types that might grow forever have no long run. It would go up to its limits
+// for each of them, and a part that grows forever would use up the limit on the
+// checks, so the answer would depend on the order of the methods. That can
+// still happen in each run with a part that is too deep.
+//
+// A check with a limit on its work (see subtype_limit_work) has no finite check
+// and no long run, because those can take a lot more work than the others.
+//
+// The errors come from the finite check if it found a definite no. Otherwise
+// they come from a run of their own, which repeats the one that gave the
+// answer, or the short run if there's no answer. If the run for the errors
+// stops at a limit although the check has an answer, a finite check can make
+// the errors (see run_for_errors). The runs that don't report errors can use
+// everything that they have already found out.
 static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -13405,8 +14034,8 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
     (check_depth == 0) && (super != NULL) && !type_join_is_running();
   int tag = (get_cache_mode(check_cap) & ~CACHE_MODE_SOUND_REFUTATION) |
     (short_checks ? KEPT_TAG_SHORT : 0);
-  int long_run_tag = tag | ((work_end == SIZE_MAX) ? KEPT_TAG_UNLIMITED :
-    KEPT_TAG_LIMITED);
+  int long_run_tag = tag | ((work_end != SIZE_MAX) ? KEPT_TAG_LIMITED :
+    (finite_allowed ? KEPT_TAG_UNLIMITED : KEPT_TAG_NOT_FINITE));
 
   subtype_kept_t kept = {false, false, false, false, false};
 
@@ -13442,30 +14071,51 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
   check_run_t run = short_checks ? CHECK_RUN_SHORT : CHECK_RUN_FIRST;
   bool ok = run_check(sub, super, check_cap, run, NULL, opt);
   size_t parts = run_parts;
+  // Whether one of the limits in guard_stops_pair stopped the first run.
+  bool at_limit = long_run_can_help || needs_too_much;
+  bool answered = ok || short_checks || !search_stopped_since(before);
+  // A finite check can take long, with or without an answer. So the answer of
+  // this check is worth keeping then, even if the other runs are short.
+  bool try_finite = !answered && at_limit;
+  finite_answer_t finite = FINITE_NO_ANSWER;
+  type_growth_t growth = TYPE_GROWTH_FOREVER;
 
-  if(!ok && !short_checks && search_stopped_since(before))
+  if(try_finite)
+  {
+    growth = types_growth(sub, super);
+    finite = run_finite_check(sub, super, check_cap, growth,
+      finite_limits.work, before, errorf, opt);
+  }
+
+  if(finite != FINITE_NO_ANSWER)
+  {
+    answered = true;
+    ok = finite == FINITE_YES;
+  }
+
+  if(!answered)
   {
     stops_restore(before);
     run = CHECK_RUN_SHORT;
     ok = run_check(sub, super, check_cap, run, NULL, opt);
+    answered = ok || !search_stopped_since(before);
 
-    if(!ok && search_stopped_since(before) &&
-      run_long_check(sub, super, check_cap, before, &ok, opt))
+    if(!answered && run_long_check(sub, super, check_cap, growth, before, &ok,
+      opt))
+    {
       run = CHECK_RUN_LONG;
+      answered = true;
+    }
 
     parts += run_parts;
   }
 
-  if(!ok && (errorf != NULL))
-  {
-    stops_t after = stops_now();
-    stops_restore(before);
-    methods_looked_at = 0;
-    run_check(sub, super, check_cap, run, errorf, opt);
-    stops_restore(after);
-  }
+  if(!ok && (finite == FINITE_NO_ANSWER) && (errorf != NULL))
+    run_for_errors(sub, super, check_cap, run, answered, try_finite, before,
+      errorf, opt);
 
-  if(can_keep && !subtype_work_spent() && subtype_kept_wants(parts) &&
+  if(can_keep && !subtype_work_spent() &&
+    (try_finite || subtype_kept_wants(parts)) &&
     !type_mentions_temp_typeparam(sub) && !type_mentions_temp_typeparam(super))
   {
     kept.ok = ok;
@@ -13474,7 +14124,7 @@ static PONY_NOINLINE bool run_whole_check(ast_t* sub, ast_t* super,
     kept.refutation = !ok && !kept.expansive && !kept.other &&
       (non_monotone_guard_stops != before.non_monotone);
     kept.sound = sound_refutation;
-    subtype_kept_add(sub, super, long_run_can_help ? long_run_tag : tag, kept);
+    subtype_kept_add(sub, super, at_limit ? long_run_tag : tag, kept);
   }
 
   check_unfolds_done();
@@ -14131,6 +14781,26 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
   bool structural = false;
   int tag = 0;
 
+  if(finite_check != NULL)
+  {
+    bool ok;
+
+    if(guard && !replaces_this && (my_depth > 0) &&
+      finite_check_part(sub, super, check_cap, &ok, errorf, opt))
+      return ok;
+
+    // Put the pair of the table on the stack even if it isn't guarded, so that
+    // its parts are never at index 0. A result that rests on the table is
+    // recorded as resting on index 0, so a non-monotone check can't use it.
+    if(!guard && (my_depth == 0))
+    {
+      type_assume_enter_tagged(TYPE_ASSUME_SUBTYPE, sub, super, lookup_mode,
+        NULL, false, 0, 0, NULL);
+      type_assume_dont_count(TYPE_ASSUME_SUBTYPE);
+      entered = true;
+    }
+  }
+
   if(guard)
   {
     // Non-monotone check boundary: a query matching an active assumption below
@@ -14627,18 +15297,19 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
 subtype_work_limit_t subtype_limit_work(size_t work)
 {
-  subtype_work_limit_t outer = {work_end, counting_work};
+  subtype_work_limit_t outer = {work_end, counting_work, finite_allowed};
 
   if((work_end == SIZE_MAX) || ((work_count + work) < work_end))
     work_end = work_count + work;
 
   counting_work = true;
+  finite_allowed = false;
   return outer;
 }
 
 subtype_work_limit_t subtype_work_limit(void)
 {
-  subtype_work_limit_t limit = {work_end, counting_work};
+  subtype_work_limit_t limit = {work_end, counting_work, finite_allowed};
   return limit;
 }
 
@@ -14647,6 +15318,7 @@ bool subtype_unlimit_work(subtype_work_limit_t outer)
   bool spent = subtype_work_spent();
   work_end = outer.end;
   counting_work = outer.counting;
+  finite_allowed = outer.finite_allowed;
   return spent;
 }
 
@@ -14657,6 +15329,12 @@ void subtype_count_limited(ast_t* tree)
 
   work_count++;
   count_built(tree);
+}
+
+void subtype_count_finite(void)
+{
+  if(finite_check != NULL)
+    work_count++;
 }
 
 bool subtype_work_spent(void)
@@ -14674,12 +15352,47 @@ void subtype_count_work(bool on)
   counting_work = on;
 }
 
+// What outside_check_begin changes.
+typedef struct outside_check_t
+{
+  bool ignore_eph;
+  size_t non_monotone_floor;
+  stops_t before;
+} outside_check_t;
+
+// For a check that another part of the compiler starts. It compares each ^,
+// whatever checks are in progress. The other part can use the answer to choose
+// a type, such as a union without one of its members, and then a pair can fail
+// because of that type. So see finite_floor_begin.
+static outside_check_t outside_check_begin(void)
+{
+  outside_check_t saved = {set_ignore_eph(false), finite_floor_begin(),
+    stops_now()};
+  return saved;
+}
+
+// `stopped` is whether the check told its caller that it stopped. Such a check
+// restores the counts of the stops.
+static void outside_check_end_noting(outside_check_t saved, bool stopped)
+{
+  set_ignore_eph(saved.ignore_eph);
+  non_monotone_floor = saved.non_monotone_floor;
+
+  if((finite_check != NULL) && (stopped || stopped_since(saved.before)))
+    finite_check->outside_stopped = true;
+}
+
+static void outside_check_end(outside_check_t saved)
+{
+  outside_check_end_noting(saved, false);
+}
+
 bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_subtype_inline(sub, super, errorf, opt);
-  set_ignore_eph(saved);
+  outside_check_end(saved);
   return ok;
 }
 
@@ -14749,33 +15462,31 @@ static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
   return ok;
 }
 
-// These three are for a check that another part of the compiler starts. It
-// compares each ^, whatever checks are in progress.
 static bool start_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_x_sub_x(sub, super, check_cap, errorf, opt);
-  set_ignore_eph(saved);
+  outside_check_end(saved);
   return ok;
 }
 
 static bool start_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt)
 {
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_x_sub_x_noting_stops(sub, super, check_cap, exp_stopped,
     nm_stopped, NULL, opt);
-  set_ignore_eph(saved);
+  outside_check_end_noting(saved, *exp_stopped || *nm_stopped);
   return ok;
 }
 
 static bool start_x_sub_x_noting_guard(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* guard_stopped, pass_opt_t* opt)
 {
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_x_sub_x_noting_guard(sub, super, check_cap, guard_stopped, opt);
-  set_ignore_eph(saved);
+  outside_check_end_noting(saved, *guard_stopped);
   return ok;
 }
 
@@ -14861,18 +15572,18 @@ bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_fun_sub_fun(sub, super, true, true, false, errorf, opt);
-  set_ignore_eph(saved);
+  outside_check_end(saved);
   return ok;
 }
 
 bool is_subtype_fun_for_call(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_fun_sub_fun(sub, super, false, false, false, errorf, opt);
-  set_ignore_eph(saved);
+  outside_check_end(saved);
   return ok;
 }
 
@@ -14960,17 +15671,17 @@ static bool is_x_eq_x(ast_t* a, ast_t* b, check_cap_t check_cap,
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 {
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_x_eq_x(a, b, CHECK_CAP_SUB, errorf, opt);
-  set_ignore_eph(saved);
+  outside_check_end(saved);
   return ok;
 }
 
 bool is_eqtype_exact(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 {
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_x_eq_x(a, b, CHECK_CAP_EQ, errorf, opt);
-  set_ignore_eph(saved);
+  outside_check_end(saved);
   return ok;
 }
 
@@ -14984,9 +15695,11 @@ bool is_eqtype_exact_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
     is_type_closed(a, opt) && is_type_closed(b, opt))
     sound_refutation = true;
 
-  bool ok = is_eqtype_exact(a, b, NULL, opt);
+  outside_check_t saved = outside_check_begin();
+  bool ok = is_x_eq_x(a, b, CHECK_CAP_EQ, NULL, opt);
   sound_refutation = saved_sr;
   *guard_stopped = !ok && stopped_since(before);
+  outside_check_end_noting(saved, *guard_stopped);
   stops_restore(before);
   return ok;
 }
@@ -14995,9 +15708,9 @@ bool is_sub_provides(ast_t* type, ast_t* provides, errorframe_t* errorf,
   pass_opt_t* opt)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
-  bool saved = set_ignore_eph(false);
+  outside_check_t saved = outside_check_begin();
   bool ok = is_nominal_sub_structural(type, provides, errorf, opt);
-  set_ignore_eph(saved);
+  outside_check_end(saved);
   return ok;
 }
 
@@ -15757,7 +16470,8 @@ typedef struct concrete_search_t
 static bool reference_guarantees_concrete(ast_t* type,
   concrete_search_t* search, pass_opt_t* opt);
 
-// Whether no type argument can fit union member `m` as a constraint.
+// Whether no type argument can fit union member `m` as a constraint. False if it
+// can't tell, and then a finite check gives up.
 static bool union_member_fits_none(ast_t* m, pass_opt_t* opt)
 {
   if((ast_id(m) != TK_ISECTTYPE) && (ast_id(m) != TK_TUPLETYPE) &&
@@ -15774,6 +16488,10 @@ static bool union_member_fits_none(ast_t* m, pass_opt_t* opt)
   fits_t fits = constraint_fits(isect, BOUNDS_UNTRIED, false, &walk, opt);
   unfold_scope_end();
   sound_refutation = saved_sr;
+
+  if(fits == FITS_UNKNOWN)
+    finite_give_up();
+
   stops_restore(before);
   ast_free_unattached(isect);
   return fits == FITS_NONE;
@@ -16068,6 +16786,9 @@ static bool reference_guarantees_concrete(ast_t* type,
   return ok;
 }
 
+// Whether guarantees_concrete holds for the constraint `type`. `siblings` is as
+// in concrete_search_t. Sets `*stopped` (if non-NULL) to whether a false isn't a
+// definite one. If it's false because a check stopped, a finite check gives up.
 static bool constraint_guarantees_concrete(ast_t* type, ast_t* siblings,
   bool* stopped, pass_opt_t* opt)
 {
@@ -16088,17 +16809,36 @@ static bool constraint_guarantees_concrete(ast_t* type, ast_t* siblings,
 
   set_ignore_eph(saved);
 
+  bool check_stopped = stopped_since(before);
+
   if(stopped != NULL)
-    *stopped = search.stopped || stopped_since(before);
+    *stopped = search.stopped || check_stopped;
+
+  // stops_restore drops the stop, and a caller can take a false for a definite
+  // no.
+  if(!ok && check_stopped)
+    finite_give_up();
 
   stops_restore(before);
   alias_memo_free(search.concrete);
   return ok;
 }
 
+// Whether a type parameter with the constraint `type` needs a concrete type
+// argument. `siblings` is as for constraint_guarantees_concrete. A check can
+// fail because this is true.
+static bool constraint_needs_concrete(ast_t* type, ast_t* siblings,
+  pass_opt_t* opt)
+{
+  size_t saved_floor = finite_floor_begin();
+  bool needs = constraint_guarantees_concrete(type, siblings, NULL, opt);
+  non_monotone_floor = saved_floor;
+  return needs;
+}
+
 bool admits_only_concrete(ast_t* type, pass_opt_t* opt)
 {
-  return constraint_guarantees_concrete(type, NULL, NULL, opt);
+  return constraint_needs_concrete(type, NULL, opt);
 }
 
 static bool typeparam_needs_concrete(ast_t* tp, ast_t* siblings,
@@ -16110,7 +16850,7 @@ static bool typeparam_needs_concrete(ast_t* tp, ast_t* siblings,
   ast_t* c = ast_childidx(tp, 1);
 
   if((c != NULL) && (ast_id(c) != TK_NONE) && !is_own_constraint(c, tp) &&
-    constraint_guarantees_concrete(c, siblings, NULL, opt))
+    constraint_needs_concrete(c, siblings, opt))
     return true;
 
   ast_t* root = typeparam_root(tp);
@@ -16120,7 +16860,7 @@ static bool typeparam_needs_concrete(ast_t* tp, ast_t* siblings,
 
   ast_t* rc = ast_childidx(root, 1);
   return (rc != NULL) && (ast_id(rc) != TK_NONE) &&
-    !is_own_constraint(rc, root) && admits_only_concrete(rc, opt);
+    !is_own_constraint(rc, root) && constraint_needs_concrete(rc, NULL, opt);
 }
 
 bool typeparam_constructable_agrees(ast_t* needs, ast_t* gives,

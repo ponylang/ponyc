@@ -11431,6 +11431,9 @@ bool is_alias_body_typeparam(ast_t* ast, ast_t* def)
   return false;
 }
 
+// How many calls of typeparam_cache_canon are in progress on this thread.
+static __pony_thread_local size_t canon_depth = 0;
+
 void typeparam_cache_canon(ast_t* tp, pass_opt_t* opt)
 {
   if((tp == NULL) || (ast_id(tp) != TK_TYPEPARAM))
@@ -11442,7 +11445,24 @@ void typeparam_cache_canon(ast_t* tp, pass_opt_t* opt)
     return;
 
   capset_status_t status;
-  capset_t exact = guard_constraint_exact_capset(root, opt, true, &status);
+  capset_t exact;
+
+  // The program keeps the result, so it shouldn't depend on the check that
+  // asked for it first. But a constraint can need a check of types whose
+  // methods have the same constraint, or a larger one at each step. Only the
+  // assumptions of the checks in progress end that. So a call inside another
+  // one keeps them, and its result can depend on them.
+  if(canon_depth == 0)
+  {
+    subtype_isolated_state_t saved = subtype_lasting_begin();
+    canon_depth++;
+    exact = guard_constraint_exact_capset(root, opt, true, &status);
+    canon_depth--;
+    subtype_isolate_end(saved);
+  } else {
+    exact = guard_constraint_exact_capset(root, opt, true, &status);
+  }
+
   program_set_typeparam_canon(root, exact, status);
 }
 

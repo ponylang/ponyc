@@ -2494,6 +2494,17 @@ static bool cap_pending_start_equal(ast_t* a, ast_t* b)
   return true;
 }
 
+size_t cap_series_length(ast_t* type)
+{
+  size_t length = 0;
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+    length++;
+
+  return length;
+}
+
 bool cap_series_equal(ast_t* a, ast_t* b)
 {
   if(!cap_pending_start_equal(a, b))

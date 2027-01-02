@@ -1144,15 +1144,19 @@ int main(int argc, char** argv)
 }
 
 const char* const uncompared_types =
+  TWO_GUARD_TYPE
   "interface Mid\n"
   "  fun turn(): Mid\n"
   "  fun swap(): Mid\n"
+  TWO_GUARD_IN_INTERFACE
   "interface R5[V0, V1, V2, V3, V4]\n"
   "  fun turn(): R5[V1, V2, V3, V4, V0]\n"
   "  fun swap(): R5[V1, V0, V2, V3, V4]\n"
+  TWO_GUARD_IN_INTERFACE
   "interface R3[V0, V1, V2]\n"
   "  fun turn(): R3[V1, V2, V0]\n"
   "  fun swap(): R3[V1, V0, V2]\n"
+  TWO_GUARD_IN_INTERFACE
   "type Two is R5[U8, U16, U32, U64, U128]\n"
   "type Three is R3[U8, U16, U32]\n";
 

@@ -10,7 +10,8 @@
 #define ASSERT_GROWTH(expected, src) \
   { \
     TEST_COMPILE(src); \
-    ASSERT_EQ(expected, types_might_grow_forever(type_of("a"), type_of("b"))); \
+    ASSERT_EQ(expected, types_growth(type_of("a"), type_of("b")) == \
+      TYPE_GROWTH_FOREVER); \
   }
 
 class TypeGrowthTest : public PassTest
@@ -82,8 +83,8 @@ TEST_F(TypeGrowthTest, OnlyMethodsThatAnInterfaceHasCount)
     "  fun z(a: C[U8], b: I, c: J)\n";
 
   TEST_COMPILE(src);
-  ASSERT_FALSE(types_might_grow_forever(type_of("a"), type_of("b")));
-  ASSERT_TRUE(types_might_grow_forever(type_of("a"), type_of("c")));
+  ASSERT_EQ(TYPE_GROWTH_FINITE, types_growth(type_of("a"), type_of("b")));
+  ASSERT_EQ(TYPE_GROWTH_FOREVER, types_growth(type_of("a"), type_of("c")));
 }
 
 TEST_F(TypeGrowthTest, InterfaceFoundLaterAddsMethodsOfEarlierTypes)
@@ -439,6 +440,40 @@ TEST_F(TypeGrowthTest, AliasesThatAddNothingDontGrow)
     "  fun z(a: C[U8], b: I)\n");
 }
 
+TEST_F(TypeGrowthTest, UnionOnlyGrowsIfAMemberDoes)
+{
+  for(const char* arg : {"(A | None)", "(None | A)", "(A | B | Wrap[U8])",
+    "(this->A | None)", "(A | (B | None))"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    ASSERT_GROWTH(false, ("class Wrap[A]\n"
+      "class C[A, B]\n"
+      "  fun f(): C[" + std::string(arg) + ", A] => f()\n"
+      "interface I\n"
+      "  fun f(): I\n"
+      "interface Test\n"
+      "  fun z(a: C[U8, U16], b: I)\n").c_str());
+  }
+
+  for(const char* arg : {"(Wrap[A] | None)", "(None | (A, U8))",
+    "(Wrap[A] & Other)", "(None | (Wrap[A] & Other))", "Wrap[(A | None)]"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    ASSERT_GROWTH(true, ("interface Wrap[A]\n"
+      "interface Other\n"
+      "class C[A, B]\n"
+      "  fun f(): C[" + std::string(arg) + ", A] => f()\n"
+      "interface I\n"
+      "  fun f(): I\n"
+      "interface Test\n"
+      "  fun z(a: C[U8, U16], b: I)\n").c_str());
+  }
+}
+
 TEST_F(TypeGrowthTest, TypeAliasesAndCompoundTypesCanGrow)
 {
   ASSERT_GROWTH(true,
@@ -503,4 +538,38 @@ TEST_F(TypeGrowthTest, TypeArgumentsAndConstraintsOfTheTypesCount)
     "  fun f(): I\n"
     "interface Test\n"
     "  fun z[T: C[U8]](a: T, b: I)\n");
+}
+
+TEST_F(TypeGrowthTest, GuardThatACheckCanGetToIsFound)
+{
+  const char* src =
+    "interface HasGuard\n"
+    "  fun g[X: Any val](): (U8 | None)\n"
+    "  fun g[X: Any val](): U8 iftype X <: U8\n"
+    "class Wrap[A]\n"
+    "class C[A]\n"
+    "  fun f(): C[A] => f()\n"
+    "  fun h(): HasGuard => h()\n"
+    "  fun grow(): C[Wrap[A]] => grow()\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "  fun h(): HasGuard\n"
+    "interface K\n"
+    "  fun h(): HasGuard\n"
+    "  fun grow(): K\n"
+    "trait T is HasGuard\n"
+    "  fun f(): T\n"
+    "interface Test\n"
+    "  fun z(a: C[U8], i: I, j: J, k: K, t: T)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_EQ(TYPE_GROWTH_FINITE, types_growth(type_of("a"), type_of("i")));
+  ASSERT_EQ(TYPE_GROWTH_FINITE_GUARDED,
+    types_growth(type_of("a"), type_of("j")));
+  ASSERT_EQ(TYPE_GROWTH_FOREVER, types_growth(type_of("a"), type_of("k")));
+  // The guard is in what T lists after `is`.
+  ASSERT_EQ(TYPE_GROWTH_FINITE_GUARDED,
+    types_growth(type_of("t"), type_of("i")));
 }

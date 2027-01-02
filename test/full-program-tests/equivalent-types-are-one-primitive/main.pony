@@ -4,19 +4,30 @@
 // primitive too, but it has no instance that a program can use.
 
 type Opt[X] is (X | None)
+
+// The types below have guard() because TwoGuard has an iftype guard. Without
+// it, ponyc can compare all of them, and this program no longer tests types
+// that ponyc can't compare.
+interface TwoGuard
+  fun guarded[TG: Any val](): (U8 | None)
+  fun guarded[TG: Any val](): U8 iftype TG <: U8
+
 // ponyc can't compare L2 and L3, because it takes too many steps. But
 // L2 is the same type as L1, and so is L3.
 interface val Mid
   fun turn(): Mid
   fun swap(): Mid
+  fun guard(): TwoGuard
 
 interface val R5[V0, V1, V2, V3, V4]
   fun turn(): R5[V1, V2, V3, V4, V0]
   fun swap(): R5[V1, V0, V2, V3, V4]
+  fun guard(): TwoGuard
 
 interface val R3[V0, V1, V2]
   fun turn(): R3[V1, V2, V0]
   fun swap(): R3[V1, V0, V2]
+  fun guard(): TwoGuard
 
 type L1 is Mid
 type L2 is R5[U8, U16, U32, U64, U128]

@@ -4,17 +4,27 @@
 // steps, so nothing connects them until reach finds One. The actor made as a
 // Worker[Three] has to handle the messages of all three.
 
+// The types below have guard() because TwoGuard has an iftype guard. Without
+// it, ponyc can compare all of them, and this program no longer tests types
+// that ponyc can't compare.
+interface TwoGuard
+  fun guarded[TG: Any val](): (U8 | None)
+  fun guarded[TG: Any val](): U8 iftype TG <: U8
+
 interface val Mid
   fun turn(): Mid
   fun swap(): Mid
+  fun guard(): TwoGuard
 
 interface val R5[V, W, X, Y, Z]
   fun turn(): R5[W, X, Y, Z, V]
   fun swap(): R5[W, V, X, Y, Z]
+  fun guard(): TwoGuard
 
 interface val R3[X, Y, Z]
   fun turn(): R3[Y, Z, X]
   fun swap(): R3[Y, X, Z]
+  fun guard(): TwoGuard
 
 type One is (Mid | None)
 type Two is (None | R5[U8, U16, U32, U64, U128])
