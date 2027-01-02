@@ -5322,3 +5322,115 @@ TEST_F(RecursiveTypeAliasTest, CycleThroughAnIntersectionInBoundedTime)
   const char* errs[] = {isect_cycle_error, NULL};
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
+
+// `Other` is only another name for `Rec`, so the two arguments have the same
+// type. The lambda type in `Rec` leads back to `Rec`, and the element of the
+// array has a viewpoint.
+TEST_F(RecursiveTypeAliasTest, OtherNameForAnAliasWithALambdaAndAViewpoint)
+{
+  for(const char* body : {"(None | {(Rec!)} | Array[box->(Rec! | U8)] iso)",
+    "(Array[box->(U8 | Rec!)] iso | None | {(Rec!)})",
+    "(None | {(Rec)} | Array[box->(Rec | U8)])"})
+  {
+    for(const char* other : {"Rec", "Id[Rec]"})
+    {
+      for(const char* args : {"x, y", "y, x"})
+      {
+        std::string src = std::string("class Cell[A]\n"
+          "type Id[X] is X\n"
+          "type Rec is ") + body + "\n"
+          "type Other is " + other + "\n"
+          "primitive P\n"
+          "  fun two[A](x: A, y: A) => None\n"
+          "  fun f(x: Cell[(Rec | U8)], y: Cell[(U8 | Other)]) =>\n"
+          "    two(" + args + ")\n"
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+// Each lambda type that is written has its own definition. That makes no
+// difference, unless nothing satisfies the constraint of a type parameter of
+// its method. Then a viewpoint through it can't be compared with another one.
+TEST_F(RecursiveTypeAliasTest, LambdaTypesWithAnAliasWithALambdaAndAViewpoint)
+{
+  struct { const char* typeparams; const char* x; const char* y; bool fits; }
+    rows[] = {
+    {"", "{(Rec)}", "{(Rec)}", true},
+    {"", "{(Rec): U8}", "{(Other): U8}", true},
+    {"", "{[M](Rec, M)}", "{[N](Other, N)}", true},
+    {"", "{[M: C1 val](Rec): M->Foo ref}", "{[N: C1 val](Other): N->Foo ref}",
+      true},
+    {"[U: C1 val]", "{[M: U](Rec): M->Foo ref}", "{[N: U](Other): N->Foo ref}",
+      true},
+    {"", "{[M: (C1 val & C2 val)](Rec): M->Foo ref}",
+      "{[N: (C1 val & C2 val)](Other): N->Foo ref}", false},
+    {"[U: (C1 val & C2 val)]", "{[M: U](Rec): M->Foo ref}",
+      "{[N: U](Other): N->Foo ref}", false}};
+
+  for(auto& row : rows)
+  {
+    std::string src = std::string("class Cell[A]\n"
+      "class val C1\n"
+      "class val C2\n"
+      "class ref Foo\n"
+      "type Rec is (None | {(Rec!)} | Array[box->(Rec! | U8)] iso)\n"
+      "type Other is Rec\n"
+      "primitive P\n"
+      "  fun two[A](x: A, y: A) => None\n"
+      "  fun f") + row.typeparams + "(x: Cell[" + row.x + "], y: Cell[" +
+      row.y + "]) =>\n"
+      "    two(x, y)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(row.fits)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str());
+    }
+  }
+}
+
+// The viewpoint changes nothing in `Rec`, so it gives `Rec`, also if it's
+// written with another name.
+TEST_F(RecursiveTypeAliasTest, ViewpointOfAnotherNameForAnAlias)
+{
+  for(const char* other : {"Rec", "Id[Rec]", "Id[Id[Rec]]"})
+  {
+    for(const char* view : {"this->", "box->"})
+    {
+      for(const char* args : {"x, y", "y, x"})
+      {
+        std::string src = std::string("class Cell[A]\n"
+          "type Id[X] is X\n"
+          "type Rec is (None | Array[Rec] val)\n"
+          "type Other is ") + other + "\n"
+          "primitive P\n"
+          "  fun two[A](x: A, y: A) => None\n"
+          "  fun f(x: Cell[" + view + "Rec], y: Cell[" + view + "Other]) =>\n"
+          "    two(" + args + ")\n"
+          "  fun g(x: Cell[" + view + "(Rec | U8)],\n"
+          "    y: Cell[" + view + "(U8 | Other)])\n"
+          "  =>\n"
+          "    two(" + args + ")\n"
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
