@@ -1323,7 +1323,7 @@ static void merge_changed_union(ast_t* before, ast_t** astp, pass_opt_t* opt)
   // The subtype checks aren't part of the walk.
   bool keeping = keeping_elements;
   keeping_elements = false;
-  merge_same_members(astp, opt);
+  merge_same_members(astp, NULL, opt);
   keeping_elements = keeping;
 }
 

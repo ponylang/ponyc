@@ -4597,14 +4597,16 @@ TEST_F(ReachTest, UnionsOfTuplesWithUndecidedStorage)
 {
   const char* unions[] =
   {
-    // The interfaces get bigger at each level.
-    "((U8, Array[Grow1[U8]] val) | (U8, Array[Grow2[U8]] val))",
-    "((Array[Grow1[U8]] val, String) | (Array[Grow2[U8]] val, Any val))",
+    // The interfaces get bigger at each level. Grow1 isn't a subtype of Grow2,
+    // so the tuples aren't equivalent, but Grow2 could be a subtype of Grow1.
+    "((U8, Grow1[U8]) | (U8, Grow2[U8]))",
+    "((Array[Grow1[U8]] val, String) | (Array[Grow3[U8]] val, Any val))",
     // To check whether Flip is a FlipI, the compiler has to know whether it is.
     "((FlipI, U8) | (Flip, U8))",
-    // They only differ in their type arguments, which aren't equal: a method of
-    // GiveEphemeral has a ^ that the one of GivePlain doesn't have.
-    "((Grow1[GivePlain], U8) | (Grow1[GiveEphemeral], U8))",
+    // The first elements only differ in their type arguments, which aren't
+    // equal: a method of GiveEphemeral has a ^ that the one of GivePlain
+    // doesn't have. Because of the last elements, the tuples aren't equivalent.
+    "((Grow1[GivePlain], GivePlain) | (Grow1[GiveEphemeral], GiveEphemeral))",
     // The undecided union is a type argument of a member.
     "(Array[((Grow1[U8], U8) | (Grow2[U8], U8))] | None)",
     NULL
@@ -4617,6 +4619,9 @@ TEST_F(ReachTest, UnionsOfTuplesWithUndecidedStorage)
       "  fun f(): Grow1[Array[A]]\n"
       "interface val Grow2[A]\n"
       "  fun f(): Grow2[Array[A]]\n"
+      "  fun more()\n"
+      "interface val Grow3[A]\n"
+      "  fun f(): Grow3[Array[A]]\n"
       "interface val GivePlain\n"
       "  fun give(): Flip iso\n"
       "interface val GiveEphemeral\n"
@@ -4761,6 +4766,7 @@ TEST_F(ReachTest, StorageOfUnionsOfTuples)
       "  fun f(): Grow1[G[A]]\n"
       "interface val Grow2[A]\n"
       "  fun f(): Grow2[G[A]]\n"
+      "  fun more()\n"
       "class C\n"
       "  fun f(a: U8): U8 => a\n"
       "class D\n"

@@ -973,6 +973,10 @@ typedef struct candidate_t
   // The method of the interface, with the interface's type arguments.
   ast_t* def;
 
+  // join_candidates made `def`, and complete_candidate has to join the tuples
+  // in the types that it gathered.
+  bool gathered;
+
   // The interface, seen through the viewpoints on it in the expected type. For
   // a type parameter there, this has the interface from its constraint.
   ast_t* type;
@@ -1365,8 +1369,8 @@ static void find_candidates(pass_opt_t* opt, ast_t* lambda, ast_t* type,
 
 
 // Replaces `type` with its union with `other`, or with the more specific one
-// (see type_join). Returns false if they aren't equivalent, or if there is no
-// such type. Sets `*stopped` if that wasn't decided.
+// (see type_join_gather). Returns false if they aren't equivalent, or if there
+// is no such type. Sets `*stopped` if that wasn't decided.
 static bool join_type(pass_opt_t* opt, ast_t* type, ast_t* other,
   bool* stopped)
 {
@@ -1377,7 +1381,7 @@ static bool join_type(pass_opt_t* opt, ast_t* type, ast_t* other,
     *stopped = true;
 
   ast_t* joined = (same == GUARD_REL_YES) ?
-    type_join(opt, TK_UNIONTYPE, false, type, other) : NULL;
+    type_join_gather(opt, type, other) : NULL;
 
   if(joined == NULL)
     return false;
@@ -1940,7 +1944,8 @@ static candidate_t* candidate_dup(candidate_t* c)
 
 // Combines `a` and `b`, two types that a lambda could get its types from. For
 // each type that the lambda leaves out, the result has the union of the two, or
-// the more specific one (see type_join), so their order doesn't matter. Returns
+// the more specific one (see type_join_gather), so their order doesn't matter.
+// complete_candidate has to join the tuples in it after the last one. Returns
 // NULL if they are different types and one of these holds:
 // - Two types that the lambda leaves out can't be joined.
 // - The lambda would get a different capability from each of them, or one of
@@ -2030,7 +2035,32 @@ static candidate_t* join_candidates(pass_opt_t* opt, ast_t* lambda,
   candidate_t* result = candidate_dup(a);
   ast_free_unattached(result->def);
   result->def = joined;
+  result->gathered = true;
   return result;
+}
+
+static void complete_type(pass_opt_t* opt, ast_t* type, bool* stopped)
+{
+  if(ast_id(type) != TK_UNIONTYPE)
+    return;
+
+  ast_t* complete = type_join_complete(opt, ast_dup(type), stopped);
+  ast_replace(&type, complete);
+}
+
+// Joins the equivalent tuples in the types that join_candidates gathered for
+// `c`. Call this when no other candidate can be combined with it.
+static void complete_candidate(pass_opt_t* opt, candidate_t* c, bool* stopped)
+{
+  if(!c->gathered)
+    return;
+
+  c->gathered = false;
+  complete_type(opt, ast_childidx(c->def, 4), stopped);
+
+  for(ast_t* param = ast_child(ast_childidx(c->def, 3)); param != NULL;
+    param = ast_sibling(param))
+    complete_type(opt, ast_childidx(param, 1), stopped);
 }
 
 // Combines the ones in `list` that fit the lambda (see join_candidates). Of
@@ -2080,6 +2110,9 @@ static candidate_t* combine_candidates(pass_opt_t* opt, ast_t* lambda,
     current->next = result;
     result = current;
   }
+
+  for(candidate_t* c = result; c != NULL; c = c->next)
+    complete_candidate(opt, c, stopped);
 
   return result;
 }
@@ -3860,7 +3893,7 @@ static bool widen_trn_to_val(pass_opt_t* opt, ast_t** typep, ast_t* pos)
       }
 
       if(changed && (ast_id(type) == TK_UNIONTYPE))
-        merge_same_members(typep, opt);
+        merge_same_members(typep, NULL, opt);
 
       break;
 

@@ -1057,7 +1057,9 @@ static void fold_constraint(pass_opt_t* opt, ast_t* ast, bool preserve_isects)
 // loses the members that it doesn't need. Any other union that the source
 // states keeps its members: `Box[(C ref | C box)]` and `Box[C box]` are
 // different types.
-static void fold_union(pass_opt_t* opt, ast_t** astp)
+//
+// Returns false if ponyc can't tell whether tuples in it are equivalent.
+static bool fold_union(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
   bool preserve_isects = isect_checks_deferred_at(opt, ast);
@@ -1065,20 +1067,19 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
   if(type_in_constraint_position(ast))
     fold_constraint(opt, ast, preserve_isects);
 
-  // The subtype check can't compare a viewpoint of a whole tuple, union or
-  // intersection (see is_redundant). Also skip joining when preserving
-  // deferred intersections so tuple joining can't drop an unchecked member.
+  // Skip joining when preserving deferred intersections so tuple joining can't
+  // drop an unchecked member.
   bool can_join = true;
 
   for(ast_t* c = ast_child(ast); can_join && (c != NULL); c = ast_sibling(c))
-    can_join = !has_viewpoint_of_members(c) &&
-      !(preserve_isects && isect_member_must_keep(c, NULL, opt));
+    can_join = !(preserve_isects && isect_member_must_keep(c, NULL, opt));
 
   // Joining is also right for the body of an alias. A capability, a `!`, a `^`
   // or a viewpoint on a reference to the alias does the same to the union of
   // two elements as to each of them.
-  ast_t* joined = can_join ? type_join_equivalent_tuples(opt, true,
-    type_join_keeps_aliases(ast), ast) : NULL;
+  ast_t* joined = NULL;
+  bool decided = !can_join || (type_join_equivalent_tuples(opt, true,
+    type_join_keeps_aliases(ast), ast, &joined) != GUARD_REL_INDETERMINATE);
 
   if(joined != NULL)
   {
@@ -1090,14 +1091,12 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
       next = ast_sibling(c);
 
       if(ast_id(c) == TK_TUPLETYPE)
-        fold_unions(&c, opt);
+        decided = fold_unions(&c, opt) && decided;
     }
 
     // A member of a union or an alias in `ast` is now a member of `joined`. In
-    // a constraint, it can make another one redundant. A joined tuple can be
-    // joined with one that its parts couldn't be joined with.
-    fold_union(opt, astp);
-    return;
+    // a constraint, it can make another one redundant.
+    return fold_union(opt, astp) && decided;
   }
 
   ast_t* child = ast_child(ast);
@@ -1110,26 +1109,57 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
     if(keeps_not_constructable(*astp))
       ast_setflag(*astp, AST_FLAG_NOT_CONSTRUCTABLE);
   }
+
+  return decided;
 }
 
-void fold_unions(ast_t** astp, pass_opt_t* opt)
+bool fold_unions(ast_t** astp, pass_opt_t* opt)
 {
+  bool decided = true;
   ast_t* next;
 
   for(ast_t* child = ast_child(*astp); child != NULL; child = next)
   {
     next = ast_sibling(child);
-    fold_unions(&child, opt);
+    decided = fold_unions(&child, opt) && decided;
   }
 
   if(ast_id(*astp) == TK_UNIONTYPE)
-    fold_union(opt, astp);
+    decided = fold_union(opt, astp) && decided;
+
+  return decided;
+}
+
+static void report_undecided_tuples(pass_opt_t* opt, ast_t* pos, ast_t* type)
+{
+  ast_error(opt->check.errors, pos, "can't tell whether the tuples in %s are "
+    "equivalent", ast_print_type(type, opt->strtab));
+  ast_error_continue(opt->check.errors, pos, "ponyc makes one tuple of "
+    "equivalent tuples in a union if it can, so it can't tell which type this "
+    "is");
+}
+
+bool report_undecided_tuples_once(pass_opt_t* opt, ast_t* pos, ast_t* type)
+{
+  if(errors_get_count(opt->check.errors) > 0)
+    return false;
+
+  report_undecided_tuples(opt, pos, type);
+  return true;
 }
 
 // fold_unions for the type of an expression. The type arguments in it are
 // folded where they're made.
-static void fold_expr_type(ast_t** astp, pass_opt_t* opt)
+static bool fold_expr_type(ast_t** astp, pass_opt_t* opt)
 {
+  // More types can follow (type_union_gather). If a union of the types of
+  // several values is undecided, that's only an error where it's needed
+  // (report_undecided_union).
+  if(type_union_is_undecided(*astp) || ((ast_id(*astp) == TK_UNIONTYPE) &&
+    ast_checkflag(*astp, AST_FLAG_GATHERED_UNION)))
+    return true;
+
+  bool decided = true;
   ast_t* next;
 
   switch(ast_id(*astp))
@@ -1141,23 +1171,23 @@ static void fold_expr_type(ast_t** astp, pass_opt_t* opt)
       for(ast_t* child = ast_child(*astp); child != NULL; child = next)
       {
         next = ast_sibling(child);
-        fold_expr_type(&child, opt);
+        decided = fold_expr_type(&child, opt) && decided;
       }
 
       if(ast_id(*astp) == TK_UNIONTYPE)
-        fold_union(opt, astp);
+        decided = fold_union(opt, astp) && decided;
 
-      return;
+      return decided;
     }
 
     case TK_ARROW:
     {
       ast_t* right = ast_childidx(*astp, 1);
-      fold_expr_type(&right, opt);
-      return;
+      return fold_expr_type(&right, opt);
     }
 
-    default: {}
+    default:
+      return true;
   }
 }
 
@@ -1347,6 +1377,16 @@ static bool check_control_value(pass_opt_t* opt, ast_t* ast)
       return true;
   }
 
+  // The branches of an elseif are branches of the whole chain.
+  if((ast_type(ast) != NULL) && !control_is_elseif(ast))
+  {
+    ast_t* type = ast_type(ast);
+    ast_t* complete = type_union_complete(opt, type);
+
+    if(complete != type)
+      ast_settype(ast, complete);
+  }
+
   if(control_combine_bare_branches(opt, ast) &&
     control_value_type_ok(opt, ast))
     return true;
@@ -1450,8 +1490,9 @@ static bool check_eq_views(pass_opt_t* opt, ast_t* pattern, ast_t* type)
 }
 
 // Whether the type of `ast` comes from another node, which is checked for
-// undecided viewpoints itself: the written type or the value of a declaration,
-// the written type of a capture, or the parts of a sequence or a tuple.
+// undecided viewpoints and tuples itself: the written type or the value of a
+// declaration, the written type of a capture, or the parts of a sequence or a
+// tuple.
 static bool has_type_of_other_node(ast_t* ast)
 {
   switch(ast_id(ast))
@@ -1472,6 +1513,146 @@ static bool has_type_of_other_node(ast_t* ast)
     default:
       return false;
   }
+}
+
+// Whether ponyc can tell if the tuples in `type`, a union, and in the aliases
+// in it are equivalent.
+static bool all_tuples_decided(pass_opt_t* opt, ast_t* type)
+{
+  ast_t* joined;
+  bool decided = type_join_equivalent_tuples(opt, true, false, type,
+    &joined) != GUARD_REL_INDETERMINATE;
+  ast_free_unattached(joined);
+  return decided;
+}
+
+// Whether there is a tuple anywhere in `type`, or in what an alias in it leads
+// to. This unfolds no alias.
+static bool leads_to_tuple(ast_t* type)
+{
+  if((ast_id(type) == TK_TUPLETYPE) || ((ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_body_has_tuple((ast_t*)ast_data(type))))
+    return true;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(leads_to_tuple(c))
+      return true;
+  }
+
+  return false;
+}
+
+// A union in `type` in which ponyc can't tell whether tuples are equivalent, or
+// NULL. This looks at what each alias with type arguments stands for. An alias
+// without them is checked where it's defined. `seen` has the references that
+// were looked at, and `owned` what they stand for, which the result can be in.
+static ast_t* undecided_union_in(pass_opt_t* opt, ast_t* type,
+  alias_memo_t* seen, astlist_t** owned)
+{
+  ast_t* ref = NULL;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    const void* found;
+
+    // Aliases can lead to very many others, so don't unfold them for nothing.
+    if((ast_id(ast_childidx(type, 1)) == TK_NONE) ||
+      alias_memo_get(seen, type, &found) || !leads_to_tuple(type))
+      return NULL;
+
+    if(!type_has_typeparamref(type) && !type_contains_thistype(type))
+    {
+      if(program_tuples_decided(type))
+        return NULL;
+
+      ref = type;
+    }
+
+    // A reference to itself in a recursive alias is the same one, or it has
+    // other type arguments, which can't grow.
+    alias_memo_put(seen, type, type);
+    ast_t* unfolded = typealias_unfold_nested(type);
+
+    if(unfolded == NULL)
+      return NULL;
+
+    *owned = astlist_push(*owned, unfolded);
+    type = unfolded;
+  }
+
+  if((ast_id(type) == TK_UNIONTYPE) && !all_tuples_decided(opt, type))
+    return type;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    ast_t* undecided = undecided_union_in(opt, c, seen, owned);
+
+    if(undecided != NULL)
+      return undecided;
+  }
+
+  if(ref != NULL)
+    program_set_tuples_decided(ref);
+
+  return NULL;
+}
+
+// Whether ponyc can tell which type `ref`, a reference to an alias, is if the
+// type arguments in it put tuples in one union. If not, reports an error.
+static bool check_alias_ref_tuples(pass_opt_t* opt, ast_t* ref)
+{
+  // In the body of an alias, a reference that names the type parameters of that
+  // alias stands for a type only with the type arguments of a use. Each use is
+  // checked.
+  if(type_names_alias_typeparam(ref))
+    return true;
+
+  alias_memo_t* seen = alias_memo_create();
+  astlist_t* owned = NULL;
+  ast_t* undecided = undecided_union_in(opt, ref, seen, &owned);
+
+  if(undecided != NULL)
+    report_undecided_tuples_once(opt, ref, undecided);
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  alias_memo_free(seen);
+  return undecided == NULL;
+}
+
+// Whether there is an error for the tuples of an alias in the union `type`: at
+// the alias (check_alias_ref_tuples), or in its body if it has no type
+// arguments.
+static bool has_undecided_alias(pass_opt_t* opt, ast_t* type)
+{
+  alias_memo_t* seen = alias_memo_create();
+  astlist_t* owned = NULL;
+  bool undecided = false;
+
+  for(ast_t* c = ast_child(type); !undecided && (c != NULL);
+    c = ast_sibling(c))
+  {
+    if((ast_id(c) != TK_TYPEALIASREF) || type_names_alias_typeparam(c))
+      continue;
+
+    ast_t* named = (ast_id(ast_childidx(c, 1)) == TK_NONE) ?
+      typealias_body((ast_t*)ast_data(c)) : c;
+    undecided = undecided_union_in(opt, named, seen, &owned) != NULL;
+
+    // The body can be a union with such an alias, or only name one.
+    if(!undecided)
+      ast_free_unattached(type_join_own_tuples(opt, true, c, &undecided));
+  }
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  alias_memo_free(seen);
+  return undecided;
 }
 
 static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
@@ -1517,7 +1698,7 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
       break;
     case TK_TYPEALIASREF:
       r = check_alias_ref_constraints(options, ast) &&
-        check_isect_types(options, ast);
+        check_isect_types(options, ast) && check_alias_ref_tuples(options, ast);
       break;
     case TK_ISECTTYPE:
       r = check_isect_types(options, ast);
@@ -1566,7 +1747,16 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     case TK_DONTCARE:
     case TK_DONTCAREREF:
                         r = expr_dontcare(options, ast); break;
-    case TK_TYPEREF:    r = expr_typeref(options, astp); break;
+    case TK_TYPEREF:
+      r = expr_typeref(options, astp);
+
+      // A constructor call, for example, can name an alias of a class. `ast` is
+      // still the reference if that made a call of it.
+      if(r && (ast_type(ast) != NULL) &&
+        (ast_id(ast_type(ast)) == TK_TYPEALIASREF))
+        r = check_alias_ref_tuples(options, ast_type(ast));
+
+      break;
     case TK_VARREF:
     case TK_LETREF:     r = expr_localref(options, ast); break;
     case TK_PARAMREF:   r = expr_paramref(options, ast); break;
@@ -1613,7 +1803,17 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
       break;
 
     case TK_UNIONTYPE:
-      fold_union(options, astp);
+      // In a part of a type, fold_union doesn't open an alias.
+      if(!fold_union(options, astp) || ((ast_id(*astp) == TK_UNIONTYPE) &&
+        type_join_keeps_aliases(*astp) && !all_tuples_decided(options, *astp)))
+      {
+        // An alias in it can have an error for the same tuples. If there is no
+        // error yet, it comes when the definition of the alias is checked.
+        if(!has_undecided_alias(options, *astp))
+          report_undecided_tuples(options, *astp, *astp);
+
+        r = errors_get_count(options->check.errors) == 0;
+      }
       break;
 
     case TK_INT:
@@ -1673,11 +1873,23 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     return AST_ERROR;
   }
 
+  // check_control_value has completed it, unless more types can follow.
+  pony_assert((type == NULL) || (ast_id(type) != TK_UNIONTYPE) ||
+    !ast_checkflag(type, AST_FLAG_GATHERED_UNION) ||
+    control_is_elseif(*astp) || (ast_id(*astp) == TK_CASES));
+
   // This keeps the members that only a type argument needs, because the type of
   // an expression can become one. It keeps the aliases as they're written,
   // except in a union in which it joins equivalent tuples.
-  if(type != NULL)
-    fold_expr_type(&type, options);
+  if((type != NULL) && !fold_expr_type(&type, options) &&
+    !has_type_of_other_node(*astp))
+  {
+    // The type can come from a place that has an error for it, and many
+    // expressions can have that type.
+    report_undecided_tuples_once(options, *astp, ast_type(*astp));
+    ast_settype(*astp, ast_from(*astp, TK_ERRORTYPE));
+    return AST_ERROR;
+  }
 
   return AST_OK;
 }

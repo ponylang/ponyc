@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "cap.h"
+#include "guard.h"
 #include "../pass/pass.h"
 
 PONY_EXTERN_C_BEGIN
@@ -103,15 +104,27 @@ bool typeexpr_in_built_constraint(ast_t* ast);
 ast_t* typeexpr_hoist_same_kind_child(ast_t* child);
 
 /**
- * `type`, a union, with one tuple in place of equivalent ones, or NULL if there
- * is nothing to replace. The tuple has the union of the elements at each
- * position. Two tuples stay if they have different structs or different bare
- * types at one position, because those can't be in a union.
+ * Sets `*result` to `type`, a union, with one tuple in place of all tuples that
+ * are equivalent to each other, or to NULL if there is nothing to replace. The
+ * tuple has the union of the elements at each position. There, a member goes if
+ * another one is more specific (guard_type_is_more_specific). If no type can
+ * have the elements at one position, such as two structs, which can't be in a
+ * union, all of those tuples stay. So do tuples that are the same type. The
+ * order of the members makes no difference.
+ *
+ * In an iftype whose condition nothing can satisfy, all types that name the
+ * type parameter would be equivalent. This compares them without the condition
+ * then (guard_typeparam_domain).
+ *
+ * Returns GUARD_REL_YES if there is a result, and GUARD_REL_NO if there isn't.
+ * Returns GUARD_REL_INDETERMINATE, without a result, if ponyc can't tell
+ * whether some tuples are equivalent or which element they become.
  *
  * With `exact`, for a type that is or can become a constraint or a type
  * argument, two tuples are joined only if they also admit the same types as a
- * constraint. The unions in the new elements then have the members of both, and
- * the caller folds them.
+ * constraint. A member of a new element that is only a strict subtype of
+ * another one stays then, and the caller folds it. Without `exact`, for a
+ * value, such a member goes too.
  *
  * With `keep_aliases`, for a part of a tuple or of a type argument, this
  * doesn't open the aliases in `type`, so a tuple that an alias names isn't
@@ -120,13 +133,24 @@ ast_t* typeexpr_hoist_same_kind_child(ast_t* child);
  *
  * The result is a union with the members of the unions in `type`, and without
  * `keep_aliases`, also of the aliases, but a recursive alias without a tuple
- * stays. It can have a single member, members that others make redundant, and
- * tuples that can only be joined now, so the caller folds it again. If the only
- * tuples to join are in one member of `type`, the result is NULL. The caller
- * frees the result.
+ * stays. It can have a single member, and members that others make redundant,
+ * so the caller folds it again. If the only tuples to join are in one member of
+ * `type`, there is no result. The caller frees the result.
  */
-ast_t* type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
-  bool keep_aliases, ast_t* type);
+guard_rel_t type_join_equivalent_tuples(pass_opt_t* opt, bool exact,
+  bool keep_aliases, ast_t* type, ast_t** result);
+
+/**
+ * `type`, a type that is complete by itself, such as an element of a tuple or
+ * the type argument of a class, with the equivalent tuples in it joined, or
+ * NULL if there are none. Use this before it becomes a member of a union.
+ * Otherwise, its tuples would be joined together with those of the union. With
+ * an alias, a join of the union can't tell that its tuples came from there.
+ * Sets `undecided` if ponyc can't tell whether tuples are equivalent. The
+ * caller frees the result.
+ */
+ast_t* type_join_own_tuples(pass_opt_t* opt, bool exact, ast_t* type,
+  bool* undecided);
 
 /**
  * Whether `type`, a union, is in an element of a tuple or in a type argument,
@@ -146,7 +170,8 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);
  * tuple, a union has both, and an intersection isn't valid. NULL if the type
  * isn't valid: a union can't have a struct or a bare type as a member, and an
  * intersection can't have a class either. Also NULL if two members are too
- * large to find out whether one is more specific.
+ * large to find out whether one is more specific, or if ponyc can't tell
+ * whether two tuples in a union are equivalent.
  *
  * If one is more specific (see guard_type_is_more_specific), such as Array[A]
  * and not Array[F64] in an `iftype A <: F64`, it's that one, unless dropping
@@ -160,6 +185,19 @@ bool types_are_equivalent(ast_t* a, ast_t* b, pass_opt_t* opt);
  */
 ast_t* type_join(pass_opt_t* opt, token_id t, bool is_param, ast_t* a,
   ast_t* b);
+
+/**
+ * type_join for a union of several types. Combine the types one by one with
+ * type_join_gather, which keeps equivalent tuples apart and sets
+ * AST_FLAG_GATHERED_UNION on a union that it makes. Then type_join_complete
+ * joins all of those together, so that the order makes no difference. If all of
+ * the types are the same, or one is more specific than the others, the result
+ * is that type. It has no flag, and it stays as it is. type_join_complete takes
+ * ownership of `type`, which can be NULL. If ponyc can't tell which tuples are
+ * equivalent, it sets `*undecided`, and the result is `type`.
+ */
+ast_t* type_join_gather(pass_opt_t* opt, ast_t* a, ast_t* b);
+ast_t* type_join_complete(pass_opt_t* opt, ast_t* type, bool* undecided);
 
 /**
  * Adds `type`, or what it names if it's an alias, to `members`. `t` is
@@ -188,17 +226,18 @@ typedef struct join_t
   // The types are those of parameters.
   bool is_param;
 
-  // No type joins two parts of the types, or they are too large to find out
-  // whether one is more specific.
+  // No type joins two parts of the types, or ponyc can't tell whether one is
+  // more specific or a subtype of the other.
   bool conflict;
 } join_t;
 
 /**
  * Adds `append` to `ast`, a union if `is_union` and an intersection if not. If
  * `append` is of the same kind, or an alias for a type with a tuple, adds each
- * of its members. A member goes if another one makes it redundant, and
- * equivalent tuples are joined into one if they can be. `append` doesn't
- * change.
+ * of its members. A member goes if another one makes it redundant. Equivalent
+ * tuples in an intersection are joined into one if they can be. In a union,
+ * they stay until type_join_added_tuples joins them, because more can follow.
+ * `append` doesn't change.
  *
  * With a `join`, a member also goes if another one is more specific
  * (guard_type_is_more_specific). This sets `join->conflict` if it can't decide
@@ -207,6 +246,13 @@ typedef struct join_t
  */
 void type_append_members(pass_opt_t* opt, ast_t* ast, ast_t* append,
   bool is_union, join_t* join);
+
+/**
+ * Join the equivalent tuples in the union `ast`, in place, after
+ * type_append_members added its members. Without this, they stay apart. Returns
+ * what type_join_equivalent_tuples does. `join` is as in type_append_members.
+ */
+guard_rel_t type_join_added_tuples(pass_opt_t* opt, ast_t* ast, join_t* join);
 
 /**
  * Build a type that is the union of these two types.
@@ -224,16 +270,27 @@ ast_t* type_union_owned(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
  * the branches of an `if`. If both are the same type, also as type arguments,
  * it's that type, with all of its members. Otherwise, no part of the source
  * states the union, so it has no redundant members (fold_as_value). To combine
- * more than two types, use this for each next one: the order makes no
- * difference. If the compiler can't tell which members are redundant,
- * type_union_is_undecided holds for the result. Same ownership as type_union.
+ * more types, use this for each next one. Call type_union_complete for the
+ * result after the last type, also if there are only two. The order of the
+ * types makes no difference then. If the compiler can't tell which members are
+ * redundant, type_union_is_undecided holds for the result. Same ownership as
+ * type_union.
  */
-ast_t* type_union_unstated(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
+ast_t* type_union_gather(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 
 /**
- * Whether type_union_unstated made `type`, and couldn't tell which members are
- * redundant. An array literal or a local with such a type is an error. A
- * control structure with one is an error if its value is used.
+ * `type`, the union of all types that type_union_gather combined, with the
+ * equivalent tuples in it joined. Takes ownership of `type` unless it has a
+ * parent. The result is `type` itself if it has no AST_FLAG_GATHERED_UNION, so
+ * if it is one of the types that were combined. `type` can be NULL.
+ */
+ast_t* type_union_complete(pass_opt_t* opt, ast_t* type);
+
+/**
+ * Whether type_union_gather or type_union_complete made `type`, and couldn't
+ * tell which members are redundant. An array literal or a local with such a
+ * type is an error. A control structure with one is an error if its value is
+ * used.
  */
 bool type_union_is_undecided(ast_t* type);
 

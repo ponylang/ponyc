@@ -443,22 +443,30 @@ static bool check_aliases(ast_t* program, pass_opt_t* options)
 }
 
 
-// Re-reduce deferred arrows and fold unions in the signature of `method`,
-// which its type gets from a trait or interface. The types aren't checked
-// here, because they're checked there.
-static void fold_provided_signature(ast_t* method, pass_opt_t* options)
+// Re-reduce deferred arrows and fold unions in the signature of `method`, which
+// its type gets from a trait or interface. The types are checked there. Only
+// the type arguments for the trait can put equivalent tuples in a union, so
+// this reports an error and returns false if ponyc can't tell whether tuples
+// are equivalent.
+static bool fold_provided_signature(ast_t* method, pass_opt_t* options)
 {
   bool pop = frame_push(&options->check, method);
+  ast_t* undecided = NULL;
 
   for(ast_t* typeparam = ast_child(ast_childidx(method, 2)); typeparam != NULL;
     typeparam = ast_sibling(typeparam))
   {
     ast_t* constraint = ast_childidx(typeparam, 1);
     flatten_re_reduce_arrows_in_tree(options, &constraint);
-    fold_unions(&constraint, options);
+
+    if(!fold_unions(&constraint, options))
+      undecided = constraint;
+
     ast_t* defarg = ast_childidx(typeparam, 2);
     flatten_re_reduce_arrows_in_tree(options, &defarg);
-    fold_unions(&defarg, options);
+
+    if(!fold_unions(&defarg, options))
+      undecided = defarg;
   }
 
   ast_t* params = ast_childidx(method, 3);
@@ -469,7 +477,10 @@ static void fold_provided_signature(ast_t* method, pass_opt_t* options)
   {
     ast_t* type = ast_childidx(param, 1);
     flatten_re_reduce_arrows_in_tree(options, &type);
-    fold_unions(&type, options);
+
+    if(!fold_unions(&type, options))
+      undecided = type;
+
     ast_settype(param, type);
   }
 
@@ -482,7 +493,9 @@ static void fold_provided_signature(ast_t* method, pass_opt_t* options)
   {
     bool pop_res = frame_push(&options->check, result);
     flatten_re_reduce_arrows_in_tree(options, &result);
-    fold_unions(&result, options);
+
+    if(!fold_unions(&result, options))
+      undecided = result;
 
     if(pop_res)
       frame_pop(&options->check);
@@ -490,6 +503,18 @@ static void fold_provided_signature(ast_t* method, pass_opt_t* options)
 
   if(pop)
     frame_pop(&options->check);
+
+  // If the trait or the interface has such a union without the type arguments,
+  // there is an error for that already.
+  if((undecided != NULL) &&
+    report_undecided_tuples_once(options, method, undecided))
+  {
+    ast_t* entity = ast_parent(ast_parent(method));
+    ast_error_continue(options->check.errors, entity, "%s gets this method",
+      ast_name(ast_child(entity)));
+  }
+
+  return undecided == NULL;
 }
 
 // Whether the arguments of `method` have to be sendable. A behaviour and the
@@ -546,8 +571,7 @@ static bool check_signature_types(ast_t* ast, pass_opt_t* options,
     case TK_FUN:
       if(is_provided_method(ast, options))
       {
-        fold_provided_signature(ast, options);
-        return true;
+        return fold_provided_signature(ast, options);
       }
 
       last = ast_childidx(ast, 6);

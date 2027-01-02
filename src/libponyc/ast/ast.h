@@ -255,8 +255,8 @@ enum
   // type arguments of a class don't count.
   AST_FLAG_NO_TUPLE = AST_FLAG_ONLY_DEFAULT,
   // On a TK_UNIONTYPE or a TK_TUPLETYPE only (disjoint from the nodes above).
-  // type_union_unstated made the type, and the compiler can't tell which of its
-  // members are redundant.
+  // type_union_gather or type_union_complete made the type, and the compiler
+  // can't tell which of its members are redundant.
   AST_FLAG_UNDECIDED_UNION = AST_FLAG_ONLY_DEFAULT,
   // Loop part has a reachable value break.
   // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
@@ -350,7 +350,14 @@ enum
   // On the None that sugar_fun_body appends to the body of a function that
   // returns None. Read it only on an expression in a sequence.
   AST_FLAG_APPENDED_NONE = AST_FLAG_SYNTHESIZED,
-  AST_FLAG_OBJECT_LITERAL = 0x80000000u, // Literal's type, constructor call or member.
+  // An object literal's type, constructor call or member.
+  // On a TK_UNIONTYPE, the bit is AST_FLAG_GATHERED_UNION.
+  AST_FLAG_OBJECT_LITERAL = 0x80000000u,
+  // On a TK_UNIONTYPE only (disjoint from classes, calls and members).
+  // type_union_gather or type_join_gather made the type, and
+  // type_union_complete or type_join_complete hasn't joined the tuples in it
+  // yet.
+  AST_FLAG_GATHERED_UNION = AST_FLAG_OBJECT_LITERAL,
 };
 
 DECLARE_LIST(astlist, astlist_t, ast_t);

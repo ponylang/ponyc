@@ -619,6 +619,9 @@ typedef struct program_t
   // See program_constraint_answer.
   alias_memo_t* constraint_answers;
 
+  // See program_tuples_decided.
+  alias_memo_t* decided_tuples;
+
   // See program_alias_parts.
   alias_memo_t* alias_parts;
   ast_ptr_map_t effective_decls;
@@ -715,6 +718,7 @@ program_t* program_create()
   typeparam_copies_map_init(&p->typeparam_copies, 16);
   typeparam_canon_map_init(&p->typeparam_canon, 64);
   p->constraint_answers = NULL;
+  p->decided_tuples = NULL;
   p->alias_parts = NULL;
   p->cap_canon_gen = 0;
   p->cap_canon_suppress_depth = 0;
@@ -801,6 +805,7 @@ void program_free(program_t* program)
   ast_ptr_map_destroy(&program->effective_decls);
   typeparam_canon_map_destroy(&program->typeparam_canon);
   alias_memo_free(program->constraint_answers);
+  alias_memo_free(program->decided_tuples);
   alias_memo_free(program->alias_parts);
   typeparam_copies_map_destroy(&program->typeparam_copies);
   alpha_origin_map_destroy(&program->alpha_origins);
@@ -2053,6 +2058,8 @@ void program_alias_body_changed(ast_t* def)
   // Another alias can have the one that changed as a part.
   alias_memo_free(p->alias_parts);
   p->alias_parts = NULL;
+  alias_memo_free(p->decided_tuples);
+  p->decided_tuples = NULL;
 
   for(size_t i = 0; i < ALIAS_QUESTION_COUNT; i++)
   {
@@ -3199,6 +3206,21 @@ static void set_memo_answer(program_t* p, alias_memo_t** memo, ast_t* type,
 {
   if(p->recording_alias_answers)
     alias_memo_add(memo, type, (const void*)((uintptr_t)answer + 1));
+}
+
+
+bool program_tuples_decided(ast_t* ref)
+{
+  unsigned answer;
+  program_t* p = program_of((ast_t*)ast_data(ref));
+  return memo_answer(p->decided_tuples, ref, &answer);
+}
+
+
+void program_set_tuples_decided(ast_t* ref)
+{
+  program_t* p = program_of((ast_t*)ast_data(ref));
+  set_memo_answer(p, &p->decided_tuples, ref, 1);
 }
 
 

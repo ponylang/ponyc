@@ -24,7 +24,8 @@ protected:
     EXPECT_EQ(TK_UNIONTYPE, ast_id(type));
     ast_t* first = ast_child(type);
     ast_t* second = ast_sibling(first);
-    ast_t* joined = type_union_unstated(&opt, first, second);
+    ast_t* joined = type_union_complete(&opt,
+      type_union_gather(&opt, first, second));
     bool one = ast_id(joined) == TK_NOMINAL;
     ast_free_unattached(joined);
     return one;

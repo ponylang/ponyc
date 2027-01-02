@@ -442,6 +442,13 @@ void unfold_temp_typeparam_leave();
 ast_t* typealias_unfold_keep_recursive(ast_t* typealiasref);
 
 /**
+ * Sets whether the functions that unfold an alias use its body as the program
+ * wrote it (program_alias_written_body), without equivalent tuples joined in
+ * it. Returns what that was before, to restore it.
+ */
+bool typealias_use_written_bodies(bool use);
+
+/**
  * Like typealias_unfold_keep_recursive, but keeps the aliases in a union or
  * intersection, as typealias_unfold_nested does.
  */
@@ -713,6 +720,25 @@ bool typealias_has_body_cap(ast_t* def);
  * alias or lambda interface (including inside nominal type arguments).
  */
 bool typealias_body_has_arrow(ast_t* def);
+
+/**
+ * Whether `type` is a type argument in a reference to a type alias, in a type
+ * or in an expression such as a constructor call.
+ */
+bool typealias_has_typearg(ast_t* type);
+
+/**
+ * Whether the body of the type alias `def`, or of an alias reachable from it,
+ * has a tuple, also inside the type arguments of a class.
+ */
+bool typealias_body_has_tuple(ast_t* def);
+
+/**
+ * Whether `type` leads to an alias with a body that union folding changed, also
+ * inside type arguments. If not, typealias_use_written_bodies makes no
+ * difference for it.
+ */
+bool typealias_has_folded_body(ast_t* type);
 
 /**
  * Return true if a TK_ARROW appears in `def`'s body or in any reachable type

@@ -13,6 +13,10 @@ use @pony_ctx[Pointer[None]]()
 // The ones that are always opaque have to lose them, which shows that the
 // collector ran.
 //
+// If everything beside the two lambda types were the same, the compiler
+// couldn't tell whether the tuples are one tuple. That's an error, so one tuple
+// always has a type that the other one doesn't have.
+//
 // The bare lambda comes from C. For a lambda in the program, the compiler
 // reports an error, because it has to know whether the lambda has each type.
 class W[A]
@@ -137,7 +141,7 @@ class OnlyI is I
 class Both is (I & J)
 
 type OpaqueC14 is
-  ((Two, C14 ref) | (Three, C14 tag) | (Two, C14 tag) | None)
+  ((Two, C14 ref) | (Three, (C14 tag | D3 tag)) | (Two, C14 tag) | None)
 
 actor User
   new create(
@@ -150,7 +154,7 @@ actor User
 actor Main
   let _env: Env
 
-  let _same_capability: ((Two, C1 ref) | (Three, C1 ref) | None)
+  let _same_capability: ((Two, C1 ref) | (Three, (C1 ref | D3 ref)) | None)
   let _ref_and_box: ((Two, C2 ref) | (Three, C2 box) | None)
 
   // The second elements keep the tuples apart.
@@ -166,7 +170,7 @@ actor Main
   let _unique_interface:
     ( (Two, Any iso)
     | (Two, (C6 iso, C7 ref))
-    | (Three, Any iso)
+    | (Three, (Any iso | None))
     | (Three, (C6 val, C7 ref))
     | None )
 
@@ -176,14 +180,14 @@ actor Main
 
   // A tuple of the type (Any val, U8) can hold another one.
   let _recursive:
-    ((Two, Any ref) | (Three, Any ref) | (Two, (Any val, U8)) | None)
+    ((Two, Any ref) | (Three, (Any ref | None)) | (Two, (Any val, U8)) | None)
 
   // A lambda that fits Two matches the first and the last tuple, and the last
   // one has a C tag. The tuple with Three has one too. So the C is always
   // opaque.
   let _always_tag:
     ( (Two, C8 ref)
-    | (Three, C8 tag)
+    | (Three, (C8 tag | D3 tag))
     | (Two, C8 tag)
     | None ) = None
 
@@ -241,7 +245,8 @@ actor Main
     | (Three, Overlap, Overlap, Overlap, Overlap, Overlap, Overlap, Overlap,
         Overlap, Overlap, Overlap, Overlap, Overlap, Overlap, Overlap,
         Overlap, Overlap, Overlap, Overlap, Overlap, Overlap, Overlap,
-        Overlap, Overlap, Overlap, Overlap, Overlap, Overlap, Overlap)
+        Overlap, Overlap, Overlap, Overlap, Overlap, Overlap,
+        (Overlap | String))
     | None ) = None
 
   // The same for the order in which the elements rule out the tuples.

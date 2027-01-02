@@ -477,9 +477,9 @@ static void find_possible_element_types(pass_opt_t* opt, ast_t* type,
 // doesn't matter. Those that are one type are replaced by one of them. Others,
 // such as two interfaces that name a parameter differently, are replaced by
 // their union, which is a subtype of each, or by the more specific one (see
-// type_join). Other equivalent structs or bare types can't be combined, so they
-// stay as they are. A combined type stays uncertain only if each of its parts
-// is. Returns false if a comparison stopped before it decided.
+// type_join_gather). Other equivalent structs or bare types can't be combined,
+// so they stay as they are. A combined type stays uncertain only if each of its
+// parts is. Returns false if a comparison stopped before it decided.
 static bool combine_equivalent_types(pass_opt_t* opt, elem_types_t* types)
 {
   astlist_t* combined = NULL;
@@ -507,8 +507,7 @@ static bool combine_equivalent_types(pass_opt_t* opt, elem_types_t* types)
         same = true;
       } else if(is_eqtype_exact_noting_guard(candidate, other, &eq_stopped,
         opt)) {
-        ast_t* joined = type_join(opt, TK_UNIONTYPE, false, other,
-          candidate);
+        ast_t* joined = type_join_gather(opt, other, candidate);
 
         if(joined != NULL)
         {
@@ -536,7 +535,22 @@ static bool combine_equivalent_types(pass_opt_t* opt, elem_types_t* types)
   }
 
   astlist_free(types->list);
-  types->list = combined;
+  types->list = NULL;
+
+  for(astlist_t* c = combined; c != NULL; c = astlist_next(c))
+  {
+    ast_t* type = astlist_data(c);
+    ast_t* complete = type_join_complete(opt, ast_dup(type), &stopped);
+    types->owned = astlist_push(types->owned, complete);
+    ast_set_scope(complete, types->literal);
+
+    if(astlist_find(types->uncertain, type) != NULL)
+      types->uncertain = astlist_push(types->uncertain, complete);
+
+    types->list = astlist_append(types->list, complete);
+  }
+
+  astlist_free(combined);
   return !stopped;
 }
 
@@ -1660,9 +1674,9 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
       }
 
       ast_t* prev_type = type;
-      type = type_union_unstated(opt, prev_type, c_type);
+      type = type_union_gather(opt, prev_type, c_type);
 
-      // type_union_unstated may return prev_type, c_type, or a freshly-built
+      // type_union_gather may return prev_type, c_type, or a freshly-built
       // tree. Free any input it did not return as-is: ast_free_unattached is a
       // no-op on aliases (still parented) and on NULL, so no ownership
       // tracking is needed.
@@ -1675,6 +1689,9 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
 
   newref_target_cache_free(&target_cache);
   ast_free_unattached(w_type);
+
+  if(!told_type)
+    type = type_union_complete(opt, type);
 
   if(!told_type && type_union_is_undecided(type))
   {

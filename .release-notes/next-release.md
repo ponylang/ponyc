@@ -2313,6 +2313,7 @@ interface val Grow1[A]
 
 interface val Grow2[A]
   fun next(): Grow2[Array[A]]
+  fun more(): U8
 
 type Either is ((Grow1[U8], String) | (Grow2[U8], String))
 ```
@@ -2660,7 +2661,7 @@ class val Grow[X] is HasNext
   fun next(): Grow[Wrap[X]] => Grow[Wrap[X]]
 ```
 
-There are three similar errors. One is for a single case, when the compiler can't decide whether its pattern can match a value that reaches it. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The last one is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. The last two come up when a generic type is used with type arguments that `ponyc` can't compare. For those, use the same type argument in each place. For the first one, use simpler types, or remove the pattern if it should never match. The last one also comes up for some unions of tuples with bare lambdas. For those, give the object beside the lambda the same capability in each tuple, or use simpler types in the lambdas.
+There are three similar errors. One is for a single case, when the compiler can't decide whether its pattern can match a value that reaches it. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The last one is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. The last two come up when a generic type is used with type arguments that `ponyc` can't compare. For those, use the same type argument in each place. For the first one, use simpler types, or remove the pattern if it should never match. The last one also comes up for some unions of tuples with bare lambdas. For those, use the same type for the lambda in each tuple, or simpler types in the lambdas.
 
 ## Fix wrong `pony-agent-server` answers in field initialisers
 
@@ -16453,7 +16454,7 @@ This applies to equivalent types: two types that are subtypes of each other but 
 
 Two types that are only written differently, such as `Array[(U8 | None)]` and `Array[(None | U8)]`, are still one type.
 
-The order can still matter in a few cases. A union that you write keeps only the first of two equivalent tuples, such as `(WidthFirst, U8)` and `(HeightFirst, U8)`. The value of an `if`, a `match` or an array literal with two equivalent tuples has the type of one of them if the tuples have elements that can't be in a union, such as an `S[WidthFirst]` and an `S[HeightFirst]` where `S` is a struct. And if `ponyc` infers a type argument from an intersection, such as `(Get[WidthFirst] & Get[HeightFirst])`, it uses the first type.
+The order can still matter in two cases. If `ponyc` infers a type argument from an intersection, such as `(Get[WidthFirst] & Get[HeightFirst])`, it uses the first type. And if the value of a branch is another `if` or `match`, that one gets its type first. So how you nest them can matter for tuples that can't all become one tuple.
 
 Some code that compiled before now gives an error, because the type of a value is a union of equivalent types:
 
@@ -21095,12 +21096,12 @@ This union compiled, unless the program also had a lambda literal of one of thes
 
 `ponyc` now reports an error when a field or a parameter of a message has such a union as its type, even if the program never puts a lambda in it. The same error comes up for an array of such a union, if the program uses its elements or uses one of the tuple types somewhere else. A few unions that are safe get it too.
 
-To avoid the error, give the object the same capability in each tuple, or use simpler types in the bare lambdas:
+To avoid the error, use the same type for the bare lambda in each tuple, or a type with simpler types in it:
 
 ```pony
 type U is
   ( (@{(GrowTwo[U8]): None}, C ref)
-  | (@{(GrowThree[U8]): None}, C ref)
+  | (@{(GrowTwo[U8]): None}, C tag)
   | None )
 ```
 

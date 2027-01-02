@@ -40,6 +40,13 @@ PONY_EXTERN_C_BEGIN
 bool fold_value(ast_t** astp, bool* undecided, pass_opt_t* opt);
 
 /**
+ * As fold_value, but equivalent tuples stay apart. Use this if more members
+ * follow, because all equivalent tuples have to be joined together.
+ * `undecided` can't be NULL.
+ */
+bool fold_value_keep_tuples(ast_t** astp, bool* undecided, pass_opt_t* opt);
+
+/**
  * Folds several types as fold_as_value does, and remembers what it finds out
  * about the aliases in them. Each type parameter in those types has to stay
  * until value_folder_free.
@@ -127,11 +134,25 @@ guard_rel_t is_same_written_type(ast_t* a, ast_t* b, pass_opt_t* opt);
  * Keep one of the members of the union `*astp` that are the same type. An alias
  * in it is replaced by its members if it shares one with the rest of the union.
  * If one member is left, `*astp` becomes that member. If the compiler can't
- * decide whether two are the same type, both stay. Use this only for a union in
- * which a conversion changed the capability of a member, or left one out. Any
- * other union keeps its members, as the source states them.
+ * decide whether two are the same type, both stay, and `*undecided` is set
+ * unless it is NULL. Use this only for a union that no source states, such as
+ * one in which a conversion changed the capability of a member, or left one
+ * out. Any other union keeps its members, as the source states them.
  */
-void merge_same_members(ast_t** astp, pass_opt_t* opt);
+void merge_same_members(ast_t** astp, bool* undecided, pass_opt_t* opt);
+
+/**
+ * Remove each member of the union `ast` for which another one is more specific
+ * (guard_type_is_more_specific), and if `as_value`, each one that is a strict
+ * subtype of another one. The order of the members doesn't matter. An alias for
+ * a union counts as its members, and stays as it's written if all of them do.
+ * At least one member stays. `undecided` can't be NULL. Sets `*undecided` if
+ * the compiler can't decide whether one that stays should go, but if
+ * `as_value`, not if it only can't decide which one is more specific. Use this
+ * only for a union that no source states.
+ */
+void drop_replaced_members(ast_t* ast, bool as_value, bool* undecided,
+  pass_opt_t* opt);
 
 /**
  * `type`, an expected type, without each member that is a strict subtype of

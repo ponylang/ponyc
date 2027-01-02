@@ -20,6 +20,9 @@ class Baz
 
 class Qux
 
+// The program never makes one.
+class NeverMade
+
 class W[A]
 
 interface GrowTwo[A]
@@ -64,12 +67,13 @@ actor Recv
   // decide whether the Any iso matches the tuples that Main sends. This
   // compiles because the Foo is immutable with each answer. A tuple with a U8
   // can't be an Any iso, so the (U8, Foo val) always comes from the last tuple
-  // type.
+  // type. Without the NeverMade, the compiler couldn't tell whether the tuples
+  // with a Foo first are one tuple, and that's an error.
   be undecided(
     x:
       ( (Three, Any iso)
       | (Three, (Foo val, Bar val))
-      | (Two, (Foo val, Bar val))
+      | (Two, (Foo val, (Bar val | NeverMade val)))
       | (Two, (U8, Foo val))
       | None ))
   =>

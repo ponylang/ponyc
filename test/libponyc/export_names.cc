@@ -1239,19 +1239,23 @@ TEST_F(ExportNamesTest, UndecidedUnionInSignature)
       "  fun exported(x: Undecided): U8 => 1\n", 1},
     {"primitive \\c_api\\ Exported\n"
       "  fun twice(y: (U8, U8), x: Undecided): Undecided => x\n", 2},
+    // Only with a U8 as T, ponyc can't tell whether the tuples are equivalent.
     {"type \\c_api\\ Exported is Generic[U8]\n"
       "primitive Generic[T: Any val]\n"
-      "  fun skipped(x: ((T, Array[Grow1[U8]]) | (U8, Array[Grow2[U8]])),\n"
+      "  fun skipped(x: ((T, Grow1[U8]) | (U8, Grow3[U8])),\n"
       "    y: (U8, U8)): U8 => 1\n", 1}};
 
   for(auto& c : cases)
   {
     std::string src = std::string(
       "interface Grow1[T]\n"
-      "  fun f(x: Grow1[Array[T]])\n"
+      "  fun f(): Grow1[Array[T]]\n"
       "interface Grow2[T]\n"
-      "  fun f(x: Grow2[Array[T]])\n"
-      "type Undecided is ((U8, Array[Grow1[U8]]) | (U8, Array[Grow2[U8]]))\n")
+      "  fun f(): Grow2[Array[T]]\n"
+      "  fun more()\n"
+      "interface Grow3[T]\n"
+      "  fun f(): Grow3[Array[T]]\n"
+      "type Undecided is ((U8, Grow1[U8]) | (U8, Grow2[U8]))\n")
       + c.type +
       "  fun ok(): U8 => 1\n"
 
@@ -1276,10 +1280,11 @@ TEST_F(ExportNamesTest, UndecidedUnionThatIsAllowed)
   // are.
   const char* src =
     "interface Grow1[T]\n"
-    "  fun f(x: Grow1[Array[T]])\n"
+    "  fun f(): Grow1[Array[T]]\n"
     "interface Grow2[T]\n"
-    "  fun f(x: Grow2[Array[T]])\n"
-    "type Undecided is ((U8, Array[Grow1[U8]]) | (U8, Array[Grow2[U8]]))\n"
+    "  fun f(): Grow2[Array[T]]\n"
+    "  fun more()\n"
+    "type Undecided is ((U8, Grow1[U8]) | (U8, Grow2[U8]))\n"
 
     "primitive \\c_api\\ Exported\n"
     "  fun ok(): U8 => 1\n"
