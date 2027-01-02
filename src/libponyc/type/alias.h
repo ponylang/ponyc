@@ -357,36 +357,36 @@ void add_undecided_value_note(pass_opt_t* opt, errorframe_t* frame, ast_t* ast,
  * forward-only declared constraints and `ref`'s active constraints within
  * `orig_def`'s connected dependency component at `pos` (including constraints
  * on connected siblings that directly or transitively reference `orig_def`
- * when `orig_def` is constructable). If neither gives GUARD_REL_YES, can check
- * the component again with type parameters replaced by the types that they have
- * to be (see guard_forced_typeargs). Only a GUARD_REL_YES from that check
- * counts.
+ * when `orig_def` is constructable). Then checks the constraints of the
+ * component together, so that the constraint of one type parameter can rule out
+ * a member of a union in the constraint of another one.
  *
  * `orig_def` is the active TK_TYPEPARAM definition for `ref`. `comp_unsat`
  * points to an optional precomputed unsatisfiability result for `orig_def` at
  * `pos`, or is NULL when not precomputed.
  *
- * Returns GUARD_REL_YES and writes the single base capability to `*out_cap`
- * (when non-NULL) and the target ephemerality (`TK_EPHEMERAL` if any
- * surviving instantiation after modifiers is `iso^` or `trn^`, else
- * `TK_NONE`) to `*out_eph` (when non-NULL) if any of these checks succeeds,
- * GUARD_REL_NO if the first two both return GUARD_REL_NO and the last one
- * doesn't succeed, and GUARD_REL_INDETERMINATE otherwise. Preserves
+ * Returns GUARD_REL_YES if one of these checks finds a single capability,
+ * GUARD_REL_NO if they rule one out, and GUARD_REL_INDETERMINATE if that isn't
+ * known, or if the third one has too many or too large cases to look at. If it
+ * finds that the constraints together have no type arguments, only the declared
+ * constraints that `orig_def` leads to count. With GUARD_REL_YES, writes the
+ * base capability to `*out_cap` and the target ephemerality (`TK_EPHEMERAL` if
+ * any surviving instantiation after modifiers is `iso^` or `trn^`, else
+ * `TK_NONE`) to `*out_eph`, if they aren't NULL. Preserves
  * `opt->check.undecided_caps`.
  *
- * In some cases, `ref` has a single capability and this doesn't find it:
- * - Only a choice between the members of a union decides it.
- * - The types that have to be the same are instantiations of a trait or an
- *   interface.
- * - A forced type has `this->` in it.
+ * In some cases, `ref` has a single capability, or there are no type arguments,
+ * and this doesn't find it:
+ * - It depends on a type argument of a trait or an interface, or on a member of
+ *   a union that is a type argument, as in `Box[(A | None)]`.
+ * - It depends on a union with a member that isn't a class, an actor, a
+ *   primitive or a struct, or on a union in the constraint of a type parameter
+ *   that doesn't need a concrete type argument and that a constraint names.
+ * - A type that a type parameter has to be fits the constraint of the type
+ *   parameter only for some type arguments.
+ * - A type that a type parameter has to be has `this->` in it.
  * - Two type parameters are the same, and the constraint of one names the other
  *   with a capability or a `!`, as in `D: K val`.
- * - A forced type satisfies the constraint of its type parameter only for some
- *   type arguments.
- * - The forced types are too large, or it takes too much work to find them.
- *
- * The checks look at each type parameter of the component on its own, so this
- * can also succeed when no type arguments satisfy all the constraints together.
  */
 guard_rel_t typeparam_single_cap_target(ast_t* ref, ast_t* orig_def,
   ast_t* pos, const guard_rel_t* comp_unsat, token_id* out_cap,
